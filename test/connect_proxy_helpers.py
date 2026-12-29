@@ -11,7 +11,9 @@ import base64
 import datetime
 import ipaddress
 import re
+import select
 import socket
+import ssl
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -27,7 +29,7 @@ from kiro_crew import _ssl_compat
 def write_certificate(path: Path, hosts: list[str]) -> Path:
     """A self-signed certificate for *hosts* (names and addresses) and its key, in one file."""
     key = ec.generate_private_key(ec.SECP384R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "proxy test origin")])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"proxy test {path.stem}")])
     names: list[x509.GeneralName] = []
     for host in hosts:
         try:
@@ -71,6 +73,15 @@ def _read_head(conn: socket.socket) -> bytes:
 def _host_of(head: bytes) -> str:
     lines = head.decode("latin-1").split("\r\n")
     return next((x[5:].strip() for x in lines if x.lower().startswith("host:")), "")
+
+
+def _tls(certificate: Path, names: list[str | None]) -> ssl.SSLContext:
+    """A server context with *certificate* that adds each server name it is asked for to *names*."""
+    # Not ssl.SSLContext: on Windows and macOS that can be a client-only class.
+    context = _ssl_compat.server_context()
+    context.load_cert_chain(certificate)
+    context.sni_callback = lambda _sock, name, _context: names.append(name)
+    return context
 
 
 class _Server:
@@ -120,11 +131,8 @@ class Origin(_Server):
     def __init__(self, certificate: Path, answers: dict[str, bytes] | None = None) -> None:
         self.answers = answers or {}
         self.hosts: list[str] = []
-        # Not ssl.SSLContext: on Windows and macOS that can be a client-only class.
-        self._context = _ssl_compat.server_context()
-        self._context.load_cert_chain(certificate)
         self.names: list[str | None] = []
-        self._context.sni_callback = lambda _sock, name, _context: self.names.append(name)
+        self._context = _tls(certificate, self.names)
         super().__init__()
 
     def handle(self, conn: socket.socket) -> None:
@@ -155,7 +163,9 @@ class Origin(_Server):
 class ConnectProxy(_Server):
     """Tunnels every ``CONNECT`` to *origin_port*; ``asked`` lists the targets in order.
 
-    ``named`` lists the ``Host`` of each. A target in *unreachable* gets a 502.
+    ``named`` lists the ``Host`` of each. A target in *unreachable* gets a 502. With a
+    *certificate* the proxy itself speaks TLS: ``names`` lists the server name (SNI) of each
+    connection, and ``ended`` is set once one is over.
     """
 
     def __init__(
@@ -165,10 +175,14 @@ class ConnectProxy(_Server):
         user: str = "",
         password: str = "",
         unreachable: tuple[str, ...] = (),
+        certificate: Path | None = None,
     ) -> None:
         self.asked: list[str] = []
         self.named: list[str] = []
         self._unreachable = unreachable
+        self.names: list[str | None] = []
+        self.ended = threading.Event()
+        self._context = _tls(certificate, self.names) if certificate else None
         self._origin_port = origin_port
         self._wanted = ""
         if user:
@@ -177,7 +191,20 @@ class ConnectProxy(_Server):
         super().__init__()
 
     def handle(self, conn: socket.socket) -> None:
+        if self._context is None:
+            self._tunnel(conn)
+            return
+        try:
+            with self._context.wrap_socket(conn, server_side=True) as secure:
+                self._open.append(secure)
+                self._tunnel(secure)
+        finally:
+            self.ended.set()
+
+    def _tunnel(self, conn: socket.socket) -> None:
         head = _read_head(conn)
+        if not head:
+            return
         method, _, rest = head.decode("latin-1").partition(" ")
         assert method == "CONNECT", "only an https url goes through the proxy"
         target = rest.split(" ")[0]
@@ -194,15 +221,23 @@ class ConnectProxy(_Server):
             return
         with socket.create_connection(("127.0.0.1", self._origin_port)) as upstream:
             conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            back = threading.Thread(target=self._copy, args=(upstream, conn), daemon=True)
-            back.start()
-            self._copy(conn, upstream)
-            back.join()
+            _copy_both_ways(conn, upstream)
 
-    @staticmethod
-    def _copy(source: socket.socket, target: socket.socket) -> None:
-        with suppress(OSError):
-            while data := source.recv(65536):
-                target.sendall(data)
-        with suppress(OSError):
-            target.shutdown(socket.SHUT_WR)
+
+def _copy_both_ways(one: socket.socket, other: socket.socket) -> None:
+    """Until both sides have ended. One thread, since a TLS socket must not be shared by two."""
+    reading = {one: other, other: one}
+    while reading:
+        ready = [s for s in reading if isinstance(s, ssl.SSLSocket) and s.pending()]
+        for source in ready or select.select(list(reading), [], [])[0]:
+            target = reading[source]
+            try:
+                data = source.recv(65536)
+                if data:
+                    target.sendall(data)
+                    continue
+            except OSError:
+                pass
+            del reading[source]
+            with suppress(OSError):
+                target.shutdown(socket.SHUT_WR)

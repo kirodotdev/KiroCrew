@@ -378,6 +378,43 @@ def test_the_check_and_the_engine_treat_each_form_of_a_host_alike(
 
 
 @needs_node
+@pytest.mark.parametrize("host", ["proxy.example", "127.0.0.1"])
+@pytest.mark.parametrize("genuine", [True, False])
+def test_a_tls_proxy_proves_its_own_name_before_it_gets_the_password(
+    tmp_path, origin, host, genuine
+):
+    # The other certificate names the target and another host, never the proxy.
+    names = [host] if genuine else ["unknown.example", "localhost"]
+    certificate = write_certificate(tmp_path / "proxy.pem", names)
+    with (tmp_path / "origin.pem").open("ab") as trusted:
+        trusted.write(certificate.read_bytes())
+    with ConnectProxy(
+        origin.port, user="user", password=_PASSWORD, certificate=certificate
+    ) as proxy:
+        env = {"HTTPS_PROXY": f"https://user:{_PASSWORD}@{host}:{proxy.port}"}
+        known = {"proxy.example": ["127.0.0.1"], "public.example": ["93.184.216.34"]}
+        urls = ["https://unknown.example/", "https://public.example/"]
+        answers = _run(tmp_path, env, known, urls)["answers"]
+        assert proxy.ended.wait(30)  # flake-ok: a hang guard; the test passes on the event
+        assert set(proxy.names) == {None if host == "127.0.0.1" else host}
+        asked = list(proxy.asked)
+    if genuine:
+        assert answers == ["unknown.example", "public.example"]
+        assert asked == ["unknown.example:443", "93.184.216.34:443"]
+    else:
+        assert all("(ERR_TLS_CERT_ALTNAME_INVALID)" in answer for answer in answers)
+        assert asked == []
+
+
+def test_a_proxy_address_that_cannot_be_read_does_not_stop_the_engine(caplog):
+    # A byte of the environment that is not UTF-8 arrives as a lone surrogate.
+    ctx = _ctx({"HTTPS_PROXY": f"http://user:{_PASSWORD}\udcff@p.example:3128"})
+    assert kas_engine_proxy.apply(["node"], ctx) == (["node"], {})
+    assert "without the HTTP proxy" in caplog.text
+    assert _PASSWORD not in caplog.text and "udcff" not in caplog.text
+
+
+@needs_node
 def test_a_simple_name_exception_does_not_match_an_ipv6_address(tmp_path, origin, monkeypatch):
     rules = http_proxy.OsBypassRules(exclude_simple=True)
     monkeypatch.setattr(http_proxy, "_read_os_bypass_rules", lambda: rules)

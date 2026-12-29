@@ -229,7 +229,7 @@ def _no_proxy_rule(name: str) -> dict[str, Any]:
     if name == "*":
         return {"host": ".*"}
     host, colon, port = name.rpartition(":")
-    if colon and port.isdigit() and ":" not in host:
+    if colon and port.isdecimal() and ":" not in host:
         return {"host": rf"(.*\.)?{_literal(host)}", "port": int(port)}
     return {"host": rf"(.*\.)?{_literal(name)}"}
 
@@ -533,7 +533,7 @@ def _bypass_rule(raw: str) -> dict[str, Any] | None:
     else:
         host, has_port = pattern, False
     if has_port:
-        if not port_text.isdigit():
+        if not port_text.isdecimal():
             return None
         rule["port"] = int(port_text)
     if "/" in host:

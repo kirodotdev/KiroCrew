@@ -615,6 +615,7 @@ def test_child_proxy_takes_the_os_bypass_list_only_with_the_os_proxy(monkeypatch
         ("10.0.0.5", "10.0.0.5", 443),
         ("10.0.0.0/8", "10.0.0.5", 443),
         ("fd00::1", "fd00::1", 443),
+        ("a.example:\u00b2", "a.example", 443),
     ],
 )
 def test_child_proxy_reads_no_proxy_as_resolve_proxy_does(monkeypatch, no_proxy, host, port):

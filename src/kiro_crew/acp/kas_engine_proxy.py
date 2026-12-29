@@ -27,7 +27,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_to_bytes, urlsplit
 
 from kiro_crew.acp.kas_key_preload import preload_dir, with_preload, write_preload
@@ -178,6 +178,9 @@ __IS_INNER__
     const request = (config.tls ? https : http).request({
       host: config.host,
       port: config.port,
+      // The proxy's own certificate: Node takes an unset name from the Host header, the target.
+      // '' sends no name (an address has none) and the certificate is checked against host.
+      servername: net.isIP(config.host) ? '' : config.host,
       method: 'CONNECT', path: target, agent: false, headers: { Host: target, ...proxyHeaders },
     });
     request.once('error', (error) => finish(new Error(
@@ -256,13 +259,26 @@ def apply(
     except OSError as exc:
         logger.warning("the engine starts without the HTTP proxy: %s", exc)
         return argv, {}
+    try:
+        config = _config(proxy, bypass)
+    except ValueError as exc:  # its text can hold a part of the password
+        logger.warning(
+            "the engine starts without the HTTP proxy: its address cannot be read (%s)",
+            type(exc).__name__,
+        )
+        return argv, {}
+    return with_preload(argv, preload), {CONFIG_ENV: json.dumps(config)}
+
+
+def _config(proxy: str, bypass: list[dict[str, Any]]) -> dict[str, Any]:
+    """The preload's settings. ``ValueError`` when *proxy* holds text no request can carry."""
     parts = urlsplit(proxy)
     secure = parts.scheme.lower() == "https"
     auth = ""
     if parts.username or parts.password:
         pair = b":".join(unquote_to_bytes(x or "") for x in (parts.username, parts.password))
         auth = "Basic " + base64.b64encode(pair).decode()
-    config = {
+    return {
         "host": parts.hostname,
         "port": parts.port or (443 if secure else 80),
         "tls": secure,
@@ -272,4 +288,3 @@ def apply(
         "localSuffixes": LOCAL_HOST_SUFFIXES,
         "lookupMs": int(LOCAL_LOOKUP_SECS * 1000),
     }
-    return with_preload(argv, preload), {CONFIG_ENV: json.dumps(config)}

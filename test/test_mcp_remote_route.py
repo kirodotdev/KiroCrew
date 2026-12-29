@@ -12,6 +12,7 @@ import functools
 import json
 import socket
 import ssl
+import sys
 import threading
 
 import aiohttp
@@ -346,6 +347,31 @@ def test_a_failing_proxy_is_named_without_its_password(monkeypatch, caplog, case
     assert ("HTTP 407" in result.error) == (case == "wrong password")
     for text in (result.error, str(failed.value), caplog.text):
         assert _PASSWORD not in text
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="asyncio has no TLS inside TLS before")
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+@pytest.mark.parametrize("genuine", [True, False])
+def test_a_tls_proxy_proves_its_own_name_before_it_gets_the_password(
+    monkeypatch, tmp_path, host, genuine
+):
+    served = write_certificate(tmp_path / "origin.pem", ["unknown.example"])
+    # The other certificate names the target, never the proxy.
+    own = write_certificate(tmp_path / "proxy.pem", [host if genuine else "unknown.example"])
+    both = tmp_path / "both.pem"
+    both.write_bytes(served.read_bytes() + own.read_bytes())
+    _trust(monkeypatch, both)
+    with (
+        Origin(served, {"/mcp": _ANSWER}) as origin,
+        ConnectProxy(origin.port, user="user", password=_PASSWORD, certificate=own) as proxy,
+    ):
+        _use_proxy(monkeypatch, f"https://user:{_PASSWORD}@{host}:{proxy.port}")
+        result = _check("https://unknown.example/mcp")
+        assert proxy.ended.wait(30)  # flake-ok: a hang guard; the test passes on the event
+        asked = set(proxy.asked)
+        assert result.status == ("ok" if genuine else "error"), result.error
+        assert asked == ({"unknown.example:443"} if genuine else set())
+        assert _PASSWORD not in result.error
 
 
 def test_a_failure_past_the_proxy_keeps_its_own_text(monkeypatch):
