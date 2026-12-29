@@ -1039,9 +1039,16 @@ def _maybe_provision_backendless_deps(app_name: str, manifest: "AppManifest") ->
 
 
 def _register_mcp_servers(
-    app_name: str, manifest: AppManifest, live_port: int | None = None
+    app_name: str,
+    manifest: AppManifest,
+    live_port: int | None = None,
+    *,
+    declined: list[str] | None = None,
 ) -> list[str]:
     """Register app-provided MCP servers into Kiro Crew's agent config.
+
+    ``declined``, when supplied, receives the app's name when nothing was written because
+    another data home owns the shared agent spec, which an empty answer alone does not say.
 
     Uses ``{app_name}:{server_name}`` namespace to avoid collisions. HTTP MCP urls have
     their port rewritten to the backend's live allocated port (see
@@ -1181,6 +1188,8 @@ def _register_mcp_servers(
             "shared agent spec",
             app_name,
         )
+        if declined is not None:
+            declined.append(app_name)
         return []
     logger.log(
         logging.INFO if changed else logging.DEBUG,
