@@ -72,7 +72,7 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
 
 def test_the_settings_switch_can_save_the_auto_background_key():
     """The Settings row PATCHes this key; with no rule the route answers 400."""
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
 

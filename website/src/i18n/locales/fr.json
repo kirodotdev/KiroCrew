@@ -535,6 +535,7 @@
   "apps": {
     "backend": {
       "server_down": "Serveur arrêté",
+      "server_starting": "Démarrage du serveur…",
       "server_down_retry": "Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_title": "{{app}} n’arrive pas à redémarrer",
       "restart_exhausted_message_one": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
@@ -1282,6 +1283,13 @@
       "owned_by": "Certains fichiers {{productName}} dans {{home}} appartiennent à {{owner}}, et {{productName}} ne peut pas les lire.",
       "unusable": "Certains fichiers {{productName}} dans {{home}} sont fermés à ce compte, et {{productName}} ne peut pas les lire."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disque plein : les nouveaux messages ne sont pas enregistrés",
+      "title_quota": "Quota disque atteint : les nouveaux messages ne sont pas enregistrés",
+      "title_read_only": "Dossier de données en lecture seule : les nouveaux messages ne sont pas enregistrés",
+      "message_free_space": "Libère de l’espace sur le disque qui contient le dossier de données de {{productName}}. Laisse {{productName}} tourner jusqu’à la disparition de cet avis : les messages non enregistrés sont perdus s’il s’arrête.",
+      "message_read_only": "Rends de nouveau inscriptible le disque qui contient le dossier de données de {{productName}}. Laisse {{productName}} tourner jusqu’à la disparition de cet avis : les messages non enregistrés sont perdus s’il s’arrête."
+    },
     "mateWorkers": {
       "approvals_label": "Approbations d’outils des sessions de ce Bot : {{n}}",
       "trust": "Faire confiance à cette session",
@@ -1826,7 +1834,7 @@
       "yolo_approves_everything": "YOLO approuve sans carte, y compris la plupart des règles de blocage que tu as activées.",
       "normal_line": "Demande avant de modifier.",
       "reads_line": "Cherche aussi dans la mémoire et les anciennes conversations.",
-      "approve_for_me_line": "Approuve les actions courantes. Demande en cas de doute.",
+      "approve_for_me_line": "Approuve les actions courantes. En cas de doute, demande ou refuse.",
       "trust_line": "Ne demande que pour les actions risquées.",
       "yolo_line": "Approuve tout, sauf les limites fixes et les règles d’arrêt YOLO.",
       "how_approvals_work_link": "Voir le détail des modes",
@@ -3901,6 +3909,7 @@
       "agent_restart_required_detail": "{{name}} est installé sur l’hôte de la passerelle. Appuie sur Revérifier pour qu’il soit pris en compte. Si cette ligne reste, redémarre {{productName}} sur cet hôte.",
       "agent_unverified_detail": "{{productName}} n’a pas pu confirmer que {{name}} est installé. Appuie sur Revérifier pour vérifier l’installation avant d’utiliser cet agent. La configuration reste ouverte jusqu’à ce que l’agent choisi soit prêt. Tu peux changer d’agent ici, ou plus tard dans Paramètres > Harness de l’agent.",
       "agent_ready_to_use": "{{name}} est installé et prêt à l’emploi.",
+      "agent_version_unreadable_detail": "{{name}} est installé, mais {{productName}} ne peut pas lire sa version ici. {{productName}} ne fonctionne qu’avec la version {{version}}. Avec une autre, le premier message est refusé.",
       "sandbox_blocked_agent_detail": "{{productName}} exécute {{name}} dans un bac à sable qui garde tes identifiants hors de sa portée. Cet hôte ne peut pas fournir ce bac à sable pour le moment, et {{name}} reste indisponible jusqu’à ce qu’il le puisse.",
       "sandbox_windows_agent_detail": "{{productName}} exécute {{name}} dans un bac à sable qui garde tes identifiants hors de sa portée. {{productName}} ne peut pas construire ce bac à sable pour {{name}} sous Windows natif, et {{name}} ne s’exécute pas ici. Choisis un agent qui fonctionne sous Windows, ou exécute {{productName}} sous WSL, Linux ou macOS pour utiliser {{name}}.",
       "workload_pod_no_sandbox": "Cet hôte ne peut pas créer de bac à sable, comme dans un pod Kubernetes Restricted. Pour que le conteneur soit la seule frontière, définis ceci et redémarre {{productName}}.",
@@ -4397,7 +4406,13 @@
         "cron_deny_refused_body": "La règle {{rule}} a refusé : {{command}}. Cette règle ne peut pas être autorisée pour une tâche.",
         "cron_deny_refused_body_about": "La règle {{rule}} a refusé : {{command}}. À propos de cette règle : {{about}}. Cette règle ne peut pas être autorisée pour une tâche.",
         "cron_deny_allow_once_action": "Autoriser une fois et relancer",
-        "cron_deny_review_action": "Examiner dans la tâche"
+        "cron_deny_review_action": "Examiner dans la tâche",
+        "wake_waits_title": "Un réveil attend dans une conversation fermée",
+        "wake_waits_named_title": "Un réveil attend dans «\u00a0{{chat}}\u00a0»",
+        "wake_waits_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
+        "wake_waits_event_body": "Il était prévu le {{due}}. Il arrivera quand tu ouvriras la conversation.",
+        "wake_chat_deleted_title": "Réveil d’une conversation supprimée",
+        "wake_chat_deleted_body": "«\u00a0{{text}}\u00a0» était prévu le {{due}}. Sa conversation est supprimée, il ne peut donc pas arriver."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",
@@ -5132,7 +5147,8 @@
       "run": "Exécuter",
       "run_anyway": "Exécuter quand même",
       "title": "Exécuter dans le terminal",
-      "title_copy": "Copier dans le terminal"
+      "title_copy": "Copier dans le terminal",
+      "written_for_linux_or_macos": "Ce bloc est écrit pour Linux ou macOS. Un terminal Windows peut l'exécuter différemment."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Partez d’une planification prédéfinie — vous la relisez et l’enregistrez avant que quoi que ce soit ne s’exécute.",
@@ -5906,6 +5922,7 @@
       "work_holders_more_one": "{{n}} autre",
       "work_holders_more_other": "{{n}} autres",
       "work_kind_approval": "en attente d’approbation",
+      "work_kind_background_job": "tâche en arrière-plan",
       "work_kind_callback": "message entrant",
       "work_kind_channel_handler": "message du canal",
       "work_kind_other": "autre travail",
@@ -5939,7 +5956,8 @@
       "update_available": "Mise à jour disponible",
       "update_ready": "Mise à jour prête",
       "update_when_i_restart": "Mettre à jour au redémarrage",
-      "installing": "Installation de la mise à jour…"
+      "installing": "Installation de la mise à jour…",
+      "did_not_install": "La mise à jour ne s'est pas installée"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Échap pour annuler, cliquez sur le micro pour terminer",
@@ -7319,7 +7337,7 @@
       "addition_from_registry": "Il est installé depuis le registre MCP ({{id}}) pour {{name}} seulement.",
       "addition_from_source": "Il est installé depuis {{source}} ({{id}}) pour {{name}} seulement.",
       "addition_from_card": "Il est configuré sur cette carte pour {{name}} seulement.",
-      "addition_runs_unasked": "S'exécute sans te demander : {{tools}}.",
+      "addition_runs_unasked": "S'exécute sans te demander : {{tools}}. Les autres outils suivent tes réglages d'approbation actuels.",
       "addition_no_new_grants": "N'ajoute aucune nouvelle autorisation d'exécuter un outil sans demander ; tes réglages d'approbation actuels s'appliquent toujours.",
       "addition_runs_all_unasked": "Chaque outil s'exécute sans te demander.",
       "addition_skill": "Donne la compétence {{skill}} au travailleur de {{name}}.",
@@ -8417,6 +8435,9 @@
         "reason_goal_loop": "Une boucle d’objectif y tourne. La fermer arrête la boucle.",
         "reason_monitor": "Un moniteur y surveille les changements. La fermer arrête le moniteur.",
         "reason_work": "Du travail y est encore en cours. La fermer arrête ce travail.",
+        "reason_background_tasks_one": "{{count}} tâche en arrière-plan y est en cours. La fermer l’arrête.",
+        "reason_background_tasks_many": "{{count}} tâches en arrière-plan y sont en cours. La fermer les arrête.",
+        "reason_background_tasks_other": "{{count}} tâches en arrière-plan y sont en cours. La fermer les arrête.",
         "reason_setting": "Rien n’y est en cours. Cette question s’affiche parce que « {{setting}} » est activé dans les Paramètres.",
         "actions": "La conversation et le brouillon de ta zone de message sont conservés, et tu peux rouvrir la session plus tard.",
         "confirm": "Fermer la session",
@@ -8676,7 +8697,7 @@
       "close": "Fermer",
       "confirm_uninstall": "Confirmer la désinstallation",
       "copy_command": "Copier la commande",
-      "cron_yes": "Cron : oui",
+      "cron_yes": "S'exécuter selon un planning",
       "desktop_app_hint": "Tu peux l'activer d'ici, mais la fenêtre propre à l'app nécessite l'app de bureau {{productName}}.",
       "details": "Détails",
       "disable": "Désactiver",
@@ -8723,7 +8744,7 @@
       "memory_value": "Mémoire : {{value}}",
       "memory_yes": "Mémoire : oui",
       "min_product_version": "{{productName}} min : v{{version}}",
-      "network_yes": "Réseau : oui",
+      "network_yes": "Utiliser le réseau",
       "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées restent hors de ta barre latérale et de ta liste de sessions ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
       "next": "Suivant",
       "once_launched_the_app_will_automatically_connect": "Une fois lancée, l'application se connectera automatiquement à cette instance {{productName}} et apparaîtra dans Applications.",
@@ -8752,7 +8773,7 @@
       "screenshots": "Captures d'écran",
       "self_managed": "Autogérée",
       "starting_install": "Démarrage de l’installation…",
-      "storage_yes": "Stockage : oui",
+      "storage_yes": "Conserver ses propres données",
       "sync": "Synchroniser",
       "sync_app_from_its_source_directory": "Synchroniser l'application depuis son répertoire source",
       "trust_repository_and_update": "Faire confiance au dépôt et mettre à jour",
@@ -10197,7 +10218,8 @@
         "tool_call_blocked": "Appel d'outil bloqué",
         "tool_stopped_responding": "L'outil ne répond plus",
         "turn_interrupted": "Tour interrompu",
-        "turn_stalled": "Tour bloqué"
+        "turn_stalled": "Tour bloqué",
+        "wake_up": "Réveil programmé"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Modifiez votre palette de couleurs dans les paramètres d'affichage",
@@ -11633,7 +11655,7 @@
         "stopped_session_close": "Arrêtée à la fermeture de la session du chat",
         "stopped_shutdown": "Arrêtée à l’arrêt de Kiro",
         "stopped_memory": "Arrêtée, car elle utilisait trop de mémoire",
-        "stopped_trust_expired": "Arrêtée, car l’autorisation de confiance qui la permettait a expiré",
+        "stopped_trust_expired": "Arrêtée, car le mode YOLO qui la permettait a pris fin",
         "stopped_time_limit": "Arrêtée, car elle a atteint la limite de 2 heures",
         "stopped_run_deadline": "Arrêtée, car l’exécution s’est terminée ou a atteint une limite",
         "waiting_for_approval": "Attend ton approbation",
@@ -19100,9 +19122,9 @@
           "turn_all_off": "Tout désactiver",
           "turn_all_on": "Tout activer",
           "all_off_title": "Désactiver toutes les commandes cloud irréversibles ?",
-          "all_off_body": "Ces {{number}} commandes s'exécuteront alors sans carte dans toutes les conversations, y compris en modes Normal et Confiance. Tu peux réactiver les lignes ici une par une, ou toutes d'un coup avec Tout activer.",
+          "all_off_body": "Les commandes de ces {{number}} lignes suivront alors tes réglages d'approbation, comme toute autre commande. Tu peux réactiver les lignes ici une par une, ou toutes d'un coup avec Tout activer.",
           "cancel": "Annuler",
-          "all_off_notice": "Tout est désactivé : ces commandes s'exécutent sans carte. Réactive une ligne ci-dessous, ou utilise Tout activer.",
+          "all_off_notice": "Tout est désactivé : une commande suit tes réglages d'approbation, comme les autres, jusqu'à ce que tu réactives sa ligne ci-dessous ou utilises Tout activer.",
           "switch_label": "Demander d'abord",
           "allows_title": "Autorisés par toi",
           "allow_exact": "Cette commande exacte",
@@ -21492,7 +21514,7 @@
       "fresh_start": "Repartir à zéro",
       "fresh_start_failed": "Impossible de repartir à zéro. La conversation est conservée.",
       "fresh_start_confirm_title": "Faire repartir ce Bot à zéro ?",
-      "fresh_start_confirm_body": "Ce qu'il fait s'arrête et il oublie cette conversation. Les messages restent ici, repliés.",
+      "fresh_start_confirm_body": "Sa réponse en cours et ses tâches en arrière-plan s'arrêtent, et il oublie cette conversation. Les workers qu'il a lancés continuent. Les messages restent ici, repliés.",
       "fresh_start_confirm_action": "Repartir à zéro",
       "fresh_start_failed_queued": "Des messages sont encore en file. Attends qu'ils finissent, puis réessaie Repartir à zéro.",
       "fresh_start_failed_busy": "Le Bot travaille encore et ne s'est pas arrêté. Arrête-le d'abord, puis réessaie.",
@@ -22234,6 +22256,7 @@
       "staged_many": "{{count}} modifications non appliquées",
       "staged_other": "{{count}} modifications non appliquées",
       "saved_not_in_chats": "Enregistré. Les nouveaux chats l’ont. Un chat ouvert devra peut-être redémarrer pour l’avoir.",
+      "change_restarts_chats": "Ajouter, retirer, activer ou désactiver un serveur peut redémarrer tes chats ouverts. Un chat en train de répondre redémarre à la fin de sa réponse, mais ses appels en cours aux serveurs partagés peuvent échouer.",
       "later": "Plus tard",
       "restart_hint": "Tu as modifié un fichier de config ? Redémarre les chats ouverts pour l’appliquer.",
       "remove_title": "Retirer {{name}} ?",
@@ -22639,6 +22662,9 @@
       "open_session": "Ouvrir la session",
       "new_chat_with": "Nouvelle discussion avec {{name}}",
       "session_closed": "Session fermée.",
+      "session_closed_tasks_stopped_one": "Session fermée. {{count}} tâche en arrière-plan en cours arrêtée.",
+      "session_closed_tasks_stopped_many": "Session fermée. {{count}} tâches en arrière-plan en cours arrêtées.",
+      "session_closed_tasks_stopped_other": "Session fermée. {{count}} tâches en arrière-plan en cours arrêtées.",
       "undo_close": "Annuler"
     },
     "channelOrigin": {
@@ -24176,6 +24202,7 @@
       "state_failed": "Impossible de joindre {{productName}}",
       "allow_mic": "Autorise le micro dans les Paramètres",
       "busy": "Toujours occupé par la demande précédente",
+      "start_helper": "Lancer un assistant : {{task}} ?",
       "not_taken": "Attends que ce chat soit libre, puis renvoie.",
       "not_taken_editor": "Termine la modification du message en attente dans le chat, puis renvoie.",
       "not_taken_stopping": "Attends un instant, puis renvoie.",

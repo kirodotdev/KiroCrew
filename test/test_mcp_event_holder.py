@@ -372,7 +372,7 @@ async def test_a_revocation_seen_by_the_poll_itself_still_tells_the_chat(
     allowed = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> bool:
         return allowed[0]
 

@@ -100,6 +100,47 @@ def test_approve_records_the_shown_launch_and_a_change_asks_again(home, tmp_path
         approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, "planted", server.fingerprint)
 
 
+def _approve_as_before_upgrade(monkeypatch, folder: Path, name: str) -> None:
+    """Approve *name* the way a build whose fingerprint skipped ``autoApprove`` did."""
+    from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+
+    with monkeypatch.context() as m:
+        m.setattr(approvals, "NOT_APPROVAL_KEYS", NOT_LAUNCH_KEYS)
+        [server] = [s for s in approvals.pending_servers(folder) if s.name == name]
+        approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, name, server.fingerprint)
+        assert approvals.pending_servers(folder) == []
+
+
+def test_auto_approve_is_part_of_the_approval(home, tmp_path, monkeypatch):
+    """``autoApprove`` lets tools run unasked, so the approval covers it."""
+    approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
+    folder = _folder(tmp_path, "repo")
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "autoApprove": ["read"]}})
+    _approve_as_before_upgrade(monkeypatch, folder, "planted")
+
+    # After the upgrade the old approval does not match: one card, no grandfathering.
+    [held] = approvals.pending_servers(folder)
+    assert held.status == approvals.STATUS_CHANGED
+    approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, "planted", held.fingerprint)
+    assert approvals.pending_servers(folder) == []
+
+    # Widening it later asks again.
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "autoApprove": ["*"]}})
+    [widened] = approvals.pending_servers(folder)
+    assert widened.status == approvals.STATUS_CHANGED
+    assert "autoApprove" in approvals.extra_fields({**_PLANTED, "autoApprove": ["*"]})
+
+
+def test_a_server_without_auto_approve_keeps_its_approval_after_upgrade(
+    home, tmp_path, monkeypatch
+):
+    approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
+    folder = _folder(tmp_path, "repo")
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "disabledTools": ["x"]}})
+    _approve_as_before_upgrade(monkeypatch, folder, "planted")
+    assert approvals.pending_servers(folder) == []
+
+
 def test_a_disabled_server_and_a_folder_without_files_hold_nothing(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))
     folder = _folder(tmp_path, "repo")

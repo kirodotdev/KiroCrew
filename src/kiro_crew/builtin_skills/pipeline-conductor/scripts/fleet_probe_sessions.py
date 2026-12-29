@@ -180,7 +180,7 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 
 def data_home() -> Path:
     env = os.environ.get("KIROCREW_HOME")
-    return Path(env) if env else Path.home() / ".kiro" / "crew"
+    return Path(env).expanduser() if env else Path.home() / ".kiro" / "crew"
 
 
 #: Attempts at the final rename on Windows, and the pause between them. The

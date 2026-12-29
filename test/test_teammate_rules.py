@@ -23,11 +23,11 @@ from yarl import URL
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
+from kiro_crew.dashboard import config_all_settings as settings
 from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers import change_cards as card_routes
-from kiro_crew.dashboard.handlers import config_all_settings as settings
 from kiro_crew.dashboard.handlers import knowledge
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CARD_UNDO_CREWMATE_EXPECT
 from kiro_crew.shared_crew import owner, teammate_gate
@@ -63,6 +63,7 @@ REFUSED = {
     "channels.connect": ("PUT", "/api/telegram/config"),
     "bot_channels.connect": ("PUT", "/api/members/scout/channels/slack"),
     "webhooks.switch": ("PUT", "/api/webhooks/switch"),
+    "webhooks.connections": ("DELETE", "/api/webhooks/tokens/t1"),
     "security_policy.write": ("PATCH", "/api/security/denied-commands/scope"),
     "config_pending.resolve": ("POST", "/api/security/config-pending/config.json/apply"),
     "bots_missing.resolve": ("POST", "/api/security/bots-missing/put-back"),
@@ -106,6 +107,7 @@ OPEN = (
     ("POST", "/api/system/session-storage/trash"),
     ("POST", "/api/members/scout/channels/restart"),
     ("GET", "/api/slack/config"),
+    ("GET", "/api/webhooks"),
     ("GET", "/api/security/denied-commands"),
     ("GET", "/api/mcp/sources"),
     ("POST", "/api/mcp/discover/install"),

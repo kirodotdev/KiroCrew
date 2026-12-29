@@ -28,6 +28,10 @@ interface TrustDropdownProps {
       Explicit rather than inferred from `fullCommand`, so command-bearing
       surfaces keep every tier no matter what the command text looks like. */
   hasCommand?: boolean
+  /** Whether the base tier can be granted, when that differs from `hasCommand`: in a
+      chained command one program can refuse the exact grant and another still take
+      its own. Omitted, it follows `hasCommand`. */
+  hasBase?: boolean
   disabled?: boolean
   className?: string
   // Overrides the catalog key for the "trust all tools" option. The default
@@ -248,7 +252,7 @@ export default function TrustDropdown(props: TrustDropdownProps) {
   return props.timedGrants ? <TimedTrustMenu {...props} /> : <PlainTrustMenu {...props} />
 }
 
-function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
+function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   // `confirmTrustAll`: the all-tools row is armed by its first choice; closing
   // the menu disarms it.
@@ -329,7 +333,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       ),
     })
   }
-  if (hasCommand && isShell && showTrustBase) {
+  if (hasBase && isShell && showTrustBase) {
     tiers.push({
       action: 'trust_base',
       fire: () => onAction('trust_base', basePattern),
@@ -427,7 +431,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         {/* The width cap is viewport-aware: a flat max-w overflows a narrow screen
             (measured at 320px, the menu reached 440px and ran off the right edge),
             which hides the very label this menu exists to make readable. */}
-        <DropdownMenuContent side="top" align="end" className="min-w-[220px] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
+        <DropdownMenuContent side="top" align="end" className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
           {/* Every row also runs the pending call, which the open menu covers
               on the approval card (a browser site grant's op and arguments):
               printed first, as the timed menu prints it. Only the card passes
@@ -469,7 +473,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
  * inside it is out of the keyboard's reach, while radio items sit in the same
  * arrow-key order as the rows below and announce which lifetime is in effect.
  */
-function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
+function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
   // When a timed lifetime ends, fixed at the moment it is chosen: the caption
@@ -496,7 +500,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   const durationRowRef = useStackWhenOverflowing(open)
   const basePattern = trustBasePattern(baseCommand)
   const showCommand = hasCommand
-  const showBase = hasCommand && isShell && showTrustBase
+  const showBase = hasBase && isShell && showTrustBase
   const showReads = !!trustReadsLabelKey
   const showAlways = !!(alwaysAllowTool || alwaysAllowRefusal)
   const allConfirmLabel = i18nT('components.trustDropdown.scope_all_confirm')

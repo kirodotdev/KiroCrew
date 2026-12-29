@@ -180,6 +180,7 @@
   "apps": {
     "backend": {
       "server_down": "Server not running",
+      "server_starting": "Server starting…",
       "server_down_retry": "To retry now, disable and re-enable {{app}}.",
       "restart_exhausted_title": "{{app}} keeps failing to restart",
       "restart_exhausted_message_one": "{{app}} has failed to restart {{count}} time in a row and will keep retrying every few minutes. To retry now, disable and re-enable {{app}}.",
@@ -785,6 +786,13 @@
       "help_link": "How to give the files back",
       "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, and {{productName}} can't read them.",
       "unusable": "Some {{productName}} files in {{home}} are closed to this account, and {{productName}} can't read them."
+    },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disk full: new messages are not being saved",
+      "title_quota": "Disk quota reached: new messages are not being saved",
+      "title_read_only": "Data folder is read-only: new messages are not being saved",
+      "message_free_space": "Free space on the disk that holds the {{productName}} data folder. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops.",
+      "message_read_only": "Make the disk that holds the {{productName}} data folder writable again. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops."
     },
     "crewWakeSection": {
       "cancel_new_schedule": "Cancel new schedule",
@@ -2261,7 +2269,8 @@
       "run": "Run",
       "run_anyway": "Run anyway",
       "title": "Run in terminal",
-      "title_copy": "Copy to terminal"
+      "title_copy": "Copy to terminal",
+      "written_for_linux_or_macos": "This block is written for Linux or macOS. A Windows terminal may run it differently."
     },
     "secretField": {
       "cancel": "Cancel",
@@ -2637,7 +2646,8 @@
       "update_available": "Update available",
       "update_ready": "Update ready",
       "update_when_i_restart": "Update when I restart",
-      "installing": "Installing update…"
+      "installing": "Installing update…",
+      "did_not_install": "Update did not install"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc to cancel, click the mic to finish",
@@ -3611,7 +3621,7 @@
       "close": "Close",
       "confirm_uninstall": "Confirm uninstall",
       "copy_command": "Copy command",
-      "cron_yes": "Cron: yes",
+      "cron_yes": "Run on a schedule",
       "desktop_app_hint": "Enabling works from here, but the app's own window needs the {{productName}} desktop app.",
       "details": "Details",
       "disable": "Disable",
@@ -3636,7 +3646,7 @@
       "memory_value": "Memory: {{value}}",
       "memory_yes": "Memory: yes",
       "min_product_version": "Min {{productName}}: v{{version}}",
-      "network_yes": "Network: yes",
+      "network_yes": "Use the network",
       "hidden_sessions_desc": "Chats it creates as its own private chats stay out of your sidebar and session list; open them from the app's page. Its other chats stay listed under the app. Approvals and questions from hidden chats still reach you.",
       "next": "Next",
       "once_launched_the_app_will_automatically_connect": "Once launched, the app will automatically connect to this {{productName}} instance and appear in Apps.",
@@ -3660,7 +3670,7 @@
       "resources": "Resources",
       "screenshots": "Screenshots",
       "self_managed": "Self-managed",
-      "storage_yes": "Storage: yes",
+      "storage_yes": "Keep data of its own",
       "sync": "Sync",
       "sync_app_from_its_source_directory": "Sync app from its source directory",
       "trust_repository_and_update": "Trust the repository and update",
@@ -8604,9 +8614,9 @@
           "turn_all_off": "Turn all off",
           "turn_all_on": "Turn all on",
           "all_off_title": "Turn off every irreversible cloud command?",
-          "all_off_body": "These {{number}} commands will then run with no card in every chat, in Normal and Trust modes too. You can turn rows back on here one by one, or all at once with Turn all on.",
+          "all_off_body": "The commands in these {{number}} rows then follow your approval settings, like any other command. You can turn rows back on one by one, or all at once with Turn all on.",
           "cancel": "Cancel",
-          "all_off_notice": "Turned all off: these commands run with no card. Turn a row back on below, or use Turn all on.",
+          "all_off_notice": "Turned all off: a command follows your approval settings, like any other, until you turn its row back on below or use Turn all on.",
           "switch_label": "Ask first",
           "allows_title": "Allowed by you",
           "allow_exact": "This exact command",
@@ -10298,6 +10308,7 @@
       "state_failed": "Could not reach {{productName}}",
       "allow_mic": "Allow microphone in Settings",
       "busy": "Still working on the last request",
+      "start_helper": "Start a helper: {{task}}?",
       "not_taken": "Wait until this chat is free, then send again.",
       "not_taken_editor": "Finish editing the waiting message in the chat, then send again.",
       "not_taken_stopping": "Wait a moment, then send again.",
