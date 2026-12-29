@@ -31,9 +31,8 @@ requests:
 1. **#38872.** A completion that finds its parent busy in a system turn (another
    completion, a synthesis, a health notice) on kiro or KAS is steered into that
    running turn at its next tool boundary. Anything not confirmed consumed, and every
-   completion on other backends or during a person's turn, goes to a completion lane
-   that the next system turn carries, with one wake turn at a turn's end if nothing
-   else takes it.
+   completion on other backends or during a person's turn, keeps today's path: it
+   waits for the turn to end, then starts or queues a turn of its own.
 2. **#49972.** After an unplanned exit (watchdog, crash, kill -9) the boot continues
    the sub-agent runs a planned restart would have continued, with the same cap, and
    wakes an idle parent that holds the cut runs' notices. Both are bounded per
@@ -77,16 +76,21 @@ time. A turn is empty when it found nothing new.
 |---|---|---|---|---|
 | 20 s | main | 139 | 15 | 1.4 / 27.6 s |
 | 20 s | lane only | 138 | 14 | 1.2 / 19.6 s |
-| 20 s | steer (5 s tool steps) + lane | 128 | 3 | 0.3 / 4.6 s |
+| 20 s | steer (5 s tool steps), else today's path | 128 | 3 | 0.3 / 4.6 s |
+| 20 s | steer (5 s tool steps), else lane | 128 | 3 | 0.3 / 4.6 s |
 | 60 s | main | 139 | 54 | 16.0 / 148.9 s |
 | 60 s | lane only | 132 | 39 | 9.6 / 59.2 s |
-| 60 s | steer (5 s tool steps) + lane | 106 | 4 | 0.7 / 5.0 s |
-| 60 s | steer (15 s tool steps) + lane | 110 | 10 | 2.1 / 14.7 s |
-| 60 s | steer (30 s tool steps) + lane | 115 | 20 | 4.4 / 30.0 s |
+| 60 s | steer (5 s tool steps), else today's path | 106 | 4 | 0.7 / 5.0 s |
+| 60 s | steer (5 s tool steps), else lane | 106 | 4 | 0.7 / 5.0 s |
+| 60 s | steer (15 s tool steps), else today's path | 110 | 11 | 2.5 / 70.0 s |
+| 60 s | steer (15 s tool steps), else lane | 110 | 10 | 2.1 / 14.7 s |
+| 60 s | steer (30 s tool steps), else today's path | 117 | 24 | 5.5 / 84.5 s |
+| 60 s | steer (30 s tool steps), else lane | 115 | 20 | 4.4 / 30.0 s |
 
-No row loses a result. The steer rows model the busy branch in the test driver; they
-assume every turn is a system turn and every backend steers, so real savings are lower,
-falling toward the lane-only row when a parent sits in long tool calls.
+No row loses a result. "Lane" is a ride-along list that the next system turn carries
+(a design this RFC considered and does not take, see 4.2). The steer rows model the
+busy branch in the test driver; they assume every turn is a system turn and every
+backend steers, so real savings are lower when a parent sits in long tool calls.
 
 ## 4. Design for #38872
 
@@ -100,7 +104,7 @@ A completion is steered when all of these hold:
 - no steer from the person is pending or consumed in that turn;
 - the run was not started by a blocking `spawn_sub_agents` call, and `_inline_verdict`
   still says deliver;
-- the tab is one the wake (4.3) accepts.
+- the tab is a `dashboard:` parent's own tab, not remote, with no Stop hold.
 
 The steered text uses its own escaped context envelope, never `<user_message>`, so a
 child's output is never presented as the person's words. It does not go through
@@ -108,28 +112,29 @@ child's output is never presented as the person's words. It does not go through
 notices do, settled only by that live turn's steer-consumed event. A consumed steer
 counts toward the synthesis gate and records its delivery against the turn that took it.
 
-### 4.2 The completion lane (fallback)
+### 4.2 Fallback: today's path
 
-`slot._pending_subagent_completions`, beside the existing failure lane. An entry keeps
-its announce, carried ids, delivery debt and a wake-attempt count. It is filled by:
-a busy completion that is not steered; a steer the turn ended without consuming,
-including a soft or hard Stop and "possibly delivered". Only system turns drain it; a
-person's turn never carries sub-agent output. At drain time `_inline_verdict` runs
-again per entry. Unconsumed entries are put back, as the failure lane does. The
-synthesis gate counts lane entries.
+A completion that is not steered, or whose steer the turn did not confirm consumed (the
+turn ended first, a soft or hard Stop, a failed write), takes today's path unchanged:
+it waits for the running turn to end, then starts or queues a turn of its own. So the
+change can only remove turns, never lose a result, and the worst case is one extra
+turn when a consumed steer is not confirmed.
 
-Tabs the wake does not accept (cron tabs, channel-born tabs, remote tabs) keep today's
-path.
+A ride-along completion lane, carried by the next system turn and woken at a turn's
+end, was weighed as the fallback. In the repro it saves at most 4 more turns at
+60 s turns (24 empty against 20 at 30 s steps, and the same at 5 s steps), and it
+needs a second lane, prompt-assembly and synthesis-gate changes and its own wake. It
+is not taken.
 
 ### 4.3 The wake
 
-`wake_for_notices` starts one system turn on a tab that holds a deliverable lane entry,
-when the tab passes the checks `_health_notify` uses (a `dashboard:` parent, not remote,
-its own session, idle, nothing queued, not paused, no Stop hold), and its newest turn
-did not end with the person's Stop card. It is called at a turn's end and at boot.
-Each entry is woken at most twice (`_MAX_INJECT_ATTEMPTS`); a wake counts only when the
-woken turn did not consume its prompt. Past that the entry stays shown and waits for
-the next system turn.
+`wake_for_notices` belongs to #49972 (section 5). It starts one system turn on an
+idle tab that holds boot notices for cut runs, when the tab passes the checks
+`_health_notify` uses (a `dashboard:` parent, not remote, its own session, idle,
+nothing queued, not paused, no Stop hold), and its newest turn did not end with the
+person's Stop card. Each notice is woken at most twice (`_MAX_INJECT_ATTEMPTS`); a wake
+counts only when the woken turn did not consume its prompt. Past that the notice stays
+shown and waits for the next turn.
 
 ## 5. Design for #49972
 
@@ -153,7 +158,7 @@ the next system turn.
 | 2 resumes per run conversation per 24 h (existing, shared with planned restarts) | a run whose work brings the gateway down, resumed for ever |
 | 2 crash wakes or resumes per chat per 24 h (new, same counts file, key `wake:<chat>`) | a parent turn that brings the gateway down, woken for ever |
 | counts written before dispatch; an unreadable file reads as spent | a crash between count and start, or a damaged file, opening a cap |
-| 2 wake attempts per lane entry | a turn that fails before reading its prompt, woken for ever |
+| 2 wake attempts per notice | a turn that fails before reading its prompt, woken for ever |
 | clean-exit mark and 30-minute heartbeat age | a deliberate quit, or old work, resuming silently |
 
 There is no cap across all runs: each run and each chat is bounded on its own.
@@ -180,18 +185,18 @@ whose newest turn ends with the Stop card is never woken or resumed.
 |---|---|
 | Two crashes in a row | each spends a count; past the cap, notices and Resume only |
 | Crash during the wake | the notices are re-announced at the next start; the wake is counted |
-| Notice after the wake turn's prompt | steered, or lane and one more wake |
+| Notice after the wake turn's prompt | steered, or today's path |
 | Parent closed | bell or owner message, as today; no resume, no wake |
 | Cron or channel parent | today's path; no wake |
 | Wave half done | finished members keep their results; cut members resume as single runs |
 | Usage-limit wait | a resumed run waits again and spends nothing until the limit lifts |
 | Shared Crew | resumes and wakes are refused under admission, as resumes are today |
-| Process death with steers pending | the delivery debt is re-announced at the next start, as for the lane |
+| Process death with a steer pending | as today for a completion that waits on a busy turn |
 
 ## 8. Pull requests
 
-1. #38872: steer, completion lane, wake. Touches the completion route, the turn's
-   prompt assembly and queue cycle, the synthesis gate, one new module, and
+1. #38872: the steer. Touches the completion route's busy branch, the turn's
+   steer-consumed handler, the slot (turn actor), one new module, and
    `docs/system-specs/modules/subagent.md`.
 2. #49972: clean-exit mark, crash resume set, boot wake. Touches the exit path,
    `subagent_restart_resume.py`, the boot sweep, `restart_resume.py` (one new entry
