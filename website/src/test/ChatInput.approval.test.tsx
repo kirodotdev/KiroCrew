@@ -1083,6 +1083,8 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     // The person's own no: a stop that says who made it, never an error.
     expect(store.getState().chat.subagents.a1.startRejected).toBe(true)
     expect(store.getState().chat.subagents.a1.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
     // No longer pending -> the banner unmounts.
     await waitFor(() => {
       expect(screen.queryByText(/awaiting your approval to run/)).not.toBeInTheDocument()

@@ -40,6 +40,7 @@ from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION, contract_error
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import models_for_grant, usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_result_agents import without_result_tool_off_loop
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _MAX_PROMPT_BYTES
 
@@ -102,15 +103,15 @@ OWNER_FEATURES: Final[frozenset[str]] = frozenset(
 )
 
 
-def _agent() -> dict[str, Any]:
+def _agent(structured_output: bool) -> dict[str, Any]:
     """One agent's abilities: text and text files in (``input_file``, read by the
-    gateway into the prompt, so every agent takes them), plain text or a
-    ``json_schema`` result out (the gateway gives every such turn its result tool,
-    ``crew_api_structured_output``), no reasoning summary. No image: no turn takes
-    ``input_image`` yet."""
+    gateway into the prompt, so every agent takes them), plain text or, with
+    *structured_output*, a ``json_schema`` result out
+    (``crew_api_result_agents.without_result_tool``), no reasoning summary. No image:
+    no turn takes ``input_image`` yet."""
     return {
         "input_modalities": ["text", "file"],
-        "structured_output": True,
+        "structured_output": structured_output,
         "reasoning_summary": [],
     }
 
@@ -151,6 +152,7 @@ async def _capabilities(request: web.Request) -> web.Response:
                 "the Bot roster is unavailable",
                 request_id_for(request),
             )
+    no_result = await without_result_tool_off_loop(row["id"] for row in models)
     limits: dict[str, int] = {"max_input_bytes": _MAX_PROMPT_BYTES}
     if credential is not None:
         limits["rate_limit_per_minute"] = request_limit(credential.rate_limit_per_minute)
@@ -161,7 +163,7 @@ async def _capabilities(request: web.Request) -> web.Response:
         {
             "api_version": {"current": CREW_API_VERSION},
             "features": {name: name in served for name in FEATURES},
-            "agents": {row["id"]: _agent() for row in models},
+            "agents": {row["id"]: _agent(row["id"] not in no_result) for row in models},
             "limits": limits,
         }
     )

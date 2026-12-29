@@ -1235,6 +1235,8 @@ describe('useWebSocket frame router', () => {
     expect(chat().subagents['no']?.status).toBe('stopped')
     expect(chat().subagents['no']?.startRejected).toBe(true)
     expect(chat().subagents['no']?.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
   })
 
   it('retires an expired approval with the stale vocabulary, not as a rejection', () => {
@@ -1291,7 +1293,7 @@ describe('useWebSocket frame router', () => {
     // The card renders this value verbatim under its error label, so the wire
     // token must arrive as the catalog sentence, not as the machine word.
     const expiredCopy = i18nT('hooks.useWebSocket.approval_wait_expired')
-    expect(expiredCopy).toBe('The approval wait expired, so the request was denied.')
+    expect(expiredCopy).toBe('The approval wait expired. The request was denied.')
     expect(doneFor('agent-x')[0][0].payload.error).toBe(expiredCopy)
     expect(doneFor('agent-x')[0][0].payload.error).not.toBe('expired')
     expect(chat().subagents['agent-x']?.status).toBe('error')

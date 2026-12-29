@@ -391,7 +391,7 @@ describe('ActivityViewer — subagent card controls', () => {
     )
     expect(screen.getByText('Rejected')).toBeInTheDocument()
     fireEvent.click(cardHeader(container))
-    expect(screen.getByText('The approval was rejected, so the request was denied.')).toBeInTheDocument()
+    expect(screen.getByText('The approval was rejected. The request was denied.')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
