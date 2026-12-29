@@ -388,8 +388,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
 
 
 def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:
-    """The record keeps the first 1024; each readable entry after them is named,
-    and so is the list, as too long to check."""
+    """The record keeps the first 1024; each readable entry after them is named."""
     denied = [rf"docker\s+push img{i}" for i in range(1026)]
     spec = {"toolsSettings": {"shell": {"deniedCommands": denied}}}
     _, grant = _project(**spec)
@@ -397,12 +396,11 @@ def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:
     lost = kas_agents.spec_keys_without_carrier(
         {"name": "a", **spec}, translates_tools_settings=True
     )
-    assert "toolsSettings.shell.deniedCommands past the check limit: 1026" in lost
-    decoded = [json.loads(item)["deniedCommand"] for item in lost if item.startswith("{")]
+    decoded = [json.loads(item)["deniedCommand"] for item in lost]
     past = [item for item in decoded if item["past_bound"]]
     assert [item["entry"] for item in past] == [rf"docker\s+push img{i}" for i in (1024, 1025)]
     assert all(not item["conditional"] for item in past)
-    assert len(decoded) == 1026
+    assert len(lost) == 1026
 
 
 def test_denied_commands_under_a_non_shell_key_stays_named() -> None:

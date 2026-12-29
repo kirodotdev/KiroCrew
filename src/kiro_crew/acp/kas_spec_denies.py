@@ -54,14 +54,15 @@ _LIFTABLE: frozenset[str] = frozenset(
 )
 _SHELL_LIFTABLE: frozenset[str] = frozenset({"execute_bash", "execute_pwsh"})
 
-#: Bound on each recorded ``web_fetch`` list and scoped shell ``ask`` globs.
+#: Bound on each recorded ``web_fetch`` list, write ``deniedPaths`` list and set
+#: of scoped shell ``ask`` globs.
 _MAX_DENIES = 64
 
-#: Bound on the distinct ``deniedCommands`` and write ``deniedPaths`` entries the
-#: gate checks, the ``allowedCommands`` bound: each shell call is matched against
-#: every entry on one step budget, and a call that spends it is not granted. Past
-#: it no entry is lifted, so the grants beside the list keep their prompt, and the
-#: session-start notice says the bound is why (:func:`denies_past_bound`).
+#: Bound on the distinct ``deniedCommands`` entries the gate checks, the
+#: ``allowedCommands`` bound: a shell call is matched against them on a step
+#: budget, and a call that spends it is not granted. Past it nothing is lifted, so
+#: the grants beside the list keep their prompt, and the session-start notice says
+#: the bound is why (:func:`commands_held_by_bound`).
 _MAX_CHECKED_DENIES = _MAX_ALLOWED_COMMANDS
 
 #: The capabilities whose rule reaches a ``web_fetch`` call.
@@ -340,32 +341,36 @@ def _readable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any)
 
 
 def _checkable(tools_settings: Any, keys: tuple[str, ...], field: str, read: Any) -> list[str]:
-    """:func:`_readable`, or ``[]`` past :data:`_MAX_CHECKED_DENIES` distinct
-    entries: then the deny is not lifted and keeps its grant at the prompt (fail
-    toward ask), and :func:`denies_past_bound` names the list for the notice."""
+    """:func:`_readable`, or ``[]`` past the field's bound: :data:`_MAX_CHECKED_DENIES`
+    distinct ``deniedCommands`` entries, :data:`_MAX_DENIES` ``deniedPaths``. Then
+    the deny is not lifted and keeps its grant at the prompt (fail toward ask)."""
     out = _readable(tools_settings, keys, field, read)
-    return out if len(out) <= _MAX_CHECKED_DENIES else []
+    limit = _MAX_CHECKED_DENIES if field == "deniedCommands" else _MAX_DENIES
+    return out if len(out) <= limit else []
 
 
-def denies_past_bound(tools_settings: Any) -> list[tuple[str, int]]:
-    """``(<key>.<field>, distinct entries)`` for each ``deniedCommands`` and write
-    ``deniedPaths`` list Crew reads whole but :func:`_checkable` refuses only for
-    its length, so the session-start notice can say the bound is why the grants
-    beside it prompt. *tools_settings* has one key per kiro-cli alias group."""
-    out = []
-    for keys, field, read in (
-        (_SHELL_SETTINGS_KEYS, "deniedCommands", allowed_commands.parse_deny),
-        (_WRITE_SETTINGS_KEYS, "deniedPaths", allowed_paths.parse),
-    ):
-        count = len(_readable(tools_settings, keys, field, read))
-        if count > _MAX_CHECKED_DENIES:
-            key = next(
-                k
-                for k in keys
-                if isinstance(tools_settings.get(k), dict) and field in tools_settings[k]
-            )
-            out.append((f"{key}.{field}", count))
-    return out
+def commands_held_by_bound(spec: dict[str, Any]) -> tuple[str, int] | None:
+    """``(<key>.deniedCommands, distinct entries)`` when only that list's length
+    keeps *spec*'s ``allowedCommands`` at the prompt: Crew reads every entry, there
+    are more than :data:`_MAX_CHECKED_DENIES`, and the same spec with the list cut
+    to its first entries lifts them (:func:`commands_lifted_by_denies`). ``None``
+    otherwise, so the session-start notice never blames the length for a prompt
+    that shortening the list would not lift."""
+    tools_settings, _ = canonical_tools_settings(spec.get("toolsSettings"))
+    keys = _SHELL_SETTINGS_KEYS
+    denied = _readable(tools_settings, keys, "deniedCommands", allowed_commands.parse_deny)
+    if len(denied) <= _MAX_CHECKED_DENIES:
+        return None
+    setting = [
+        k
+        for k in keys
+        if isinstance(tools_settings.get(k), dict) and "deniedCommands" in tools_settings[k]
+    ]
+    cut = _without(tools_settings, keys, "deniedCommands")
+    cut[setting[0]] = {**cut.get(setting[0], {}), "deniedCommands": denied[:_MAX_CHECKED_DENIES]}
+    if not commands_lifted_by_denies({**spec, "toolsSettings": cut}):
+        return None
+    return f"{setting[0]}.deniedCommands", len(denied)
 
 
 def _refusable_deny(raw: object) -> bool:

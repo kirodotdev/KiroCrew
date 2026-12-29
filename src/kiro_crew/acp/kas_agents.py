@@ -188,10 +188,12 @@ from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
 from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
+from kiro_crew.acp.kas_spec_denies import (
+    commands_held_by_bound,
+)
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
 from kiro_crew.acp.kas_spec_denies import (
     denied_command_items,
-    denies_past_bound,
     hook_added_shell_ask,
     spec_denies_record,
     uncarried_denied_commands,
@@ -413,11 +415,12 @@ def spec_keys_without_carrier(
             if isinstance(tools_settings.get(key), dict)
             and tools_settings[key].get("allowedCommands")
         )
-    # A deny list too long for the gate to check is named as why its grants prompt.
-    lost.extend(
-        f"toolsSettings.{as_authored(raw, path)}{DENIES_OVER_LIMIT_HEAD}: {count}"
-        for path, count in denies_past_bound(tools_settings)
-    )
+        # A deny list too long for the gate to check is named when it is why.
+        held = commands_held_by_bound(spec)
+        if held:
+            lost.append(
+                f"toolsSettings.{as_authored(raw, held[0])}{DENIES_OVER_LIMIT_HEAD}: {held[1]}"
+            )
     for tool, keys, answered in (
         ("fs_write", ("fs_write", "write"), crew_answered_paths),
         ("fs_read", ("fs_read", "read"), crew_answered_read_paths),
@@ -1178,6 +1181,12 @@ def to_client_custom_agent(
     if uncarried and not (denies and denies["deniedCommands"]):
         base = denies or {"builtins": [], "commands": [], "deniedCommands": [], "deniedPaths": []}
         denies = {**base, "deniedCommands": uncarried}
+    elif uncarried and denies:
+        # The refusal row reads the leading entries on a budget of their own
+        # (`spec_denied_gate.REFUSAL_GROUP`), so the ones it refuses lead.
+        held = set(uncarried)
+        rest = [raw for raw in denies["deniedCommands"] if raw not in held]
+        denies = {**denies, "deniedCommands": [*uncarried, *rest]}
     if denies:
         out[CREW_SPEC_DENIES_KEY] = denies
     # `toolsSettings.shell.denyByDefault`: the only commands the shell may run.

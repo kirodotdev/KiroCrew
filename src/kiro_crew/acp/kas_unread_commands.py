@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -57,12 +58,23 @@ OVER_LIMIT_HEAD = ".allowedCommands past the limit"
 #: limit: entry 65: /work/dir64/**``.
 PATHS_OVER_LIMIT_HEAD = ".allowedPaths past the limit"
 
-#: What follows ``<key>.deniedCommands`` or ``<key>.deniedPaths`` in the item for a
-#: deny list too long for the gate to check, with its distinct entry count:
+#: What follows ``<key>.deniedCommands`` in the item for a deny list too long for
+#: the gate to check, with its distinct entry count:
 #: ``toolsSettings.shell.deniedCommands past the check limit: 1100``. It names no
-#: lost limit: the grants beside that list keep their prompt
-#: (``kas_spec_denies.denies_past_bound``).
+#: lost limit: the ``allowedCommands`` beside that list keep their prompt
+#: (``kas_spec_denies.commands_held_by_bound``).
 DENIES_OVER_LIMIT_HEAD = " past the check limit"
+
+_DENIES_OVER_LIMIT_ITEM = re.compile(
+    r"toolsSettings\.[A-Za-z_]+\.deniedCommands" + re.escape(DENIES_OVER_LIMIT_HEAD) + r": \d+"
+)
+
+
+def is_denies_over_limit_item(key: str) -> bool:
+    """Whether *key* is the generated item above, read whole, so an authored entry
+    quoted inside another item never reads as one."""
+    return _DENIES_OVER_LIMIT_ITEM.fullmatch(key) is not None
+
 
 #: How many entries past the bound that item names before it counts the rest.
 _NAMED_OVER_LIMIT = 10
@@ -489,17 +501,16 @@ def _denies_over_limit_notice(agent: str, keys: list[str]) -> tuple[str, list[st
     *keys*, and *keys* without them: why the grants beside that list prompt."""
     from kiro_crew.acp.kas_spec_denies import _MAX_CHECKED_DENIES as limit
 
-    over = [key for key in keys if key.partition(": ")[0].endswith(DENIES_OVER_LIMIT_HEAD)]
+    over = [key for key in keys if is_denies_over_limit_item(key)]
     sentences = []
     for item in over:
         named, _, count = item.partition(": ")
         listed = named.removesuffix(DENIES_OVER_LIMIT_HEAD)
-        grants = "writes" if listed.endswith(".deniedPaths") else "commands"
         sentences.append(
             f"Agent {agent} sets {count} {listed} entries, more than the {limit} Kiro Crew "
-            f"checks, so Kiro Crew pre-approves none of the {grants} the agent's file "
-            f"allows beside them: each asks for approval, and a scheduled job fails it. "
-            f"To pre-approve them again, shorten that list to {limit} entries or fewer."
+            "checks, so Kiro Crew pre-approves none of its allowedCommands: each asks for "
+            "approval, and a scheduled job fails it. To pre-approve them again, shorten "
+            f"that list to {limit} entries or fewer."
         )
     return " ".join(sentences), [k for k in keys if k not in over]
 

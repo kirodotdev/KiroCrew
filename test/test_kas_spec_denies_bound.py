@@ -1,4 +1,4 @@
-"""How many ``deniedCommands`` entries Kiro Crew checks beside a KAS grant (#61594).
+"""How many ``deniedCommands`` entries Kiro Crew checks beside a KAS grant.
 
 Within the bound every entry is checked, so the ``allowedCommands`` beside the list
 run without a prompt and a command any entry names is refused. Past it nothing is
@@ -15,9 +15,11 @@ from test_kas_spec_denies import _judge, _no_profiles, _project, _shell  # noqa:
 
 from kiro_crew.acp import kas_agents
 from kiro_crew.acp.kas_permissions import _MAX_ALLOWED_COMMANDS
+from kiro_crew.acp.kas_unread_commands import is_denies_over_limit_item
 from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 from kiro_crew.agent_sdk.spec_limit_loss import kas_lost_names
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
+from kiro_crew.platform.spec_denied_gate import REFUSAL_GROUP
 
 LIMIT = _MAX_ALLOWED_COMMANDS
 _ALLOWED = [r"python3?\b.*"]
@@ -33,9 +35,13 @@ def _settings(denied: list[str]) -> dict[str, Any]:
     return {"shell": {"allowedCommands": _ALLOWED, "deniedCommands": denied}}
 
 
-def _lost(denied: list[str]) -> list[str]:
-    spec = {"name": "a", "toolsSettings": _settings(denied)}
+def _lost(denied: list[str], **spec: Any) -> list[str]:
+    spec = {"name": "a", "toolsSettings": _settings(denied), **spec}
     return kas_agents.spec_keys_without_carrier(spec, translates_tools_settings=True)
+
+
+def _over(lost: list[str]) -> list[str]:
+    return [key for key in lost if "past the check limit" in key]
 
 
 def test_the_bound_is_the_allowed_commands_one() -> None:
@@ -54,7 +60,7 @@ def test_allowed_commands_run_beside_a_deny_list_within_the_bound(count: int) ->
     for i in (0, count - 1):
         verdict = _judge(_shell(f"tool{i} push img"), out, grant)
         assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), i
-    assert not [k for k in _lost(denied) if "past the check limit" in k]
+    assert not _over(_lost(denied))
 
 
 def test_a_duplicated_entry_counts_once() -> None:
@@ -84,7 +90,7 @@ def test_past_the_bound_grants_prompt_denies_hold_and_the_notice_says_why(count:
     notice = spec_keys_notice("a", lost)
     assert (
         f"Agent a sets {count} toolsSettings.shell.deniedCommands entries, more than "
-        f"the {LIMIT} Kiro Crew checks, so Kiro Crew pre-approves none of the commands"
+        f"the {LIMIT} Kiro Crew checks, so Kiro Crew pre-approves none of its allowedCommands"
     ) in notice
     assert "past the check limit" not in notice
     assert item not in kas_lost_names(_settings(denied))
@@ -94,4 +100,58 @@ def test_a_long_deny_list_with_an_unreadable_entry_is_not_called_too_long() -> N
     """An entry Crew cannot read keeps the grant at the prompt whatever the length,
     and is named for that, never as the bound."""
     denied = [*_denies(LIMIT + 1), r"\bx\b{start}"]
-    assert not [k for k in _lost(denied) if "past the check limit" in k]
+    assert not _over(_lost(denied))
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"toolsSettings": {"shell": {"deniedCommands": _denies(LIMIT + 1)}}},
+        {"permissions": {"rules": [{"capability": "shell", "effect": "ask"}]}},
+    ],
+    ids=["no-grant", "authored-ask"],
+)
+def test_the_bound_is_named_only_when_shortening_the_list_lifts_the_grant(spec) -> None:
+    """With no ``allowedCommands``, or one an authored rule holds anyway, a shorter
+    list would pre-approve nothing, so the notice does not ask for one."""
+    assert not _over(_lost(_denies(LIMIT + 1), **spec))
+
+
+def test_the_count_item_is_recognized_only_whole() -> None:
+    """An authored entry quoted inside another item never reads as the count item,
+    so ``kas_lost_names`` keeps that item."""
+    item = "toolsSettings.shell.deniedCommands past the check limit: 1025"
+    assert is_denies_over_limit_item(item)
+    for other in (
+        f"toolsSettings.web_fetch.blocked: https://x/{item}",
+        f"{item} x",
+        "toolsSettings.shell.deniedPaths past the check limit: 1025",
+    ):
+        assert not is_denies_over_limit_item(other), other
+
+
+def test_entries_the_gate_refuses_lead_the_record() -> None:
+    """The refusal row reads the leading entries on a budget of their own, so once
+    KAS misses an entry, the ones the row refuses come first, in written order."""
+    redirects = [f"echo{i} .* > /etc/hosts" for i in range(100)]
+    refused = [rf"job{i}\s+push( .*)?" for i in range(20)]
+    _, grant = _project(toolsSettings=_settings([*redirects, *refused]))
+    assert grant is not None
+    assert list(grant.denied_commands) == [*refused, *redirects]
+
+
+def test_the_leading_entries_refuse_on_their_own_budget(monkeypatch) -> None:
+    """A judge that runs out on a long list still refuses what a leading entry
+    names: the leading entries are matched apart from the rest."""
+    from kiro_crew.platform import spec_denied_gate
+
+    real = spec_denied_gate.shell_denies_match
+
+    def judge(patterns: tuple[str, ...], command: str | None) -> bool | None:
+        return None if len(patterns) > REFUSAL_GROUP else real(patterns, command)
+
+    monkeypatch.setattr(spec_denied_gate, "shell_denies_match", judge)
+    out, grant = _project(toolsSettings=_settings(_denies(LIMIT)))
+    for i in (0, REFUSAL_GROUP - 1):
+        verdict = _judge(_shell(f"tool{i} push img"), out, grant)
+        assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), i

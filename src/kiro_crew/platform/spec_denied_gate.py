@@ -33,6 +33,13 @@ if TYPE_CHECKING:
 
 #: kiro-cli's shell and write names, as :func:`gate_spec_tiers._spec_builtin_names` gives them.
 _SHELL_NAMES = frozenset({"execute_bash", "execute_pwsh"})
+
+#: How many leading ``deniedCommands`` entries the refusal row matches on a match
+#: budget of their own before it matches the rest on another, so a long list never
+#: leaves them less budget than a list of this length has. When KAS misses an
+#: entry, the projection puts the ones this row refuses first, in written order
+#: (``kas_spec_denies.uncarried_denied_commands``).
+REFUSAL_GROUP = 64
 _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
 
@@ -377,7 +384,9 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
         return None
     prefix = "Blocked by this agent's spec: "
     if grant.denied_commands and call.is_shell and _SHELL_NAMES.intersection(names):
-        if shell_denies_match(grant.denied_commands, call.command) is True:
+        denied = grant.denied_commands
+        groups = (denied[:REFUSAL_GROUP], denied[REFUSAL_GROUP:])
+        if any(group and shell_denies_match(group, call.command) is True for group in groups):
             return prefix + "the command matches its deniedCommands"
     if grant.denied_write_paths and _is_write(call, names):
         if _write_denied(call, grant) is True:

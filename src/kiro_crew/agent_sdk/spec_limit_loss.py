@@ -72,8 +72,8 @@ def kas_lost_names(limits: dict) -> list[str]:
     """
     from kiro_crew.acp.kas_agents import spec_keys_without_carrier
     from kiro_crew.acp.kas_unread_commands import (
-        DENIES_OVER_LIMIT_HEAD,
         fails_closed_on_uncarried_blocked,
+        is_denies_over_limit_item,
     )
     from kiro_crew.agent_sdk.tools_settings_reach import GATE_READ_MARK
 
@@ -86,7 +86,7 @@ def kas_lost_names(limits: dict) -> list[str]:
             name = str(json.loads(name).get("deniedCommand", {}).get("key", ""))
         if not name.startswith("toolsSettings") or name.endswith(GATE_READ_MARK):
             continue
-        if DENIES_OVER_LIMIT_HEAD in name:
+        if is_denies_over_limit_item(name):
             # A deny list too long to check loses its grants, never its limit.
             continue
         tool, _, rest = name.removeprefix("toolsSettings.").partition(".")
