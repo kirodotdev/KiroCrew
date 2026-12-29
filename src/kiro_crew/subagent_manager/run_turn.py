@@ -825,7 +825,7 @@ async def _run_inner_impl(
         _child_activity = False
 
         while True:
-            if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+            if await _parts.over_budget(self._manager, info, usage, result_text, _limit_bailed):
                 return
             usage.begin(client)
             # A new prompt starts with nothing in flight. A call the last
@@ -1043,7 +1043,7 @@ async def _run_inner_impl(
                 # Written before the wait, which a stop can cut.
                 _persist_usage_row(_withheld)
                 await _fire_stop_hooks(_withheld, may_continue=False)
-                if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+                if await _parts.over_budget(self._manager, info, usage, result_text, _limit_bailed):
                     return
                 if _infra is not None:
                     _nudge = await self._manager._yield_for_infra_retry(info, _infra)
@@ -1069,7 +1069,7 @@ async def _run_inner_impl(
                     raise
                 usage.settle()
                 await _send_text(_text.release_at_boundary())
-                if await _lb.over_budget(self._manager, info, usage, result_text, _limit_bailed):
+                if await _parts.over_budget(self._manager, info, usage, result_text, _limit_bailed):
                     return  # before the park or the backoff below, not after it
                 if not acp_error_is_transient(exc):
                     msg = await _park(self, info, exc, client, result_text or turns, full_message)
@@ -1323,7 +1323,7 @@ async def _run_inner_impl(
             lambda request: tool_permission.bail(
                 tool_permission.Ask(request, _wire, session_key, agent), _policy, cause
             ),
-            result_text,
+            _parts.apart(result_text),
             cause,
             log=logger,
         )
@@ -1587,7 +1587,7 @@ async def _run_inner_impl(
                 if _cut > 0:
                     if result_text[-_cut:].strip():
                         _refused_text = result_text[-_cut:]
-                    result_text = result_text[:-_cut]
+                    result_text = _parts.cut(result_text, _cut)
                     _final_segment = _final_segment[:-_cut]
                     _text.reset()
                     info.streaming_text = cap_streaming_text(_redact(result_text))

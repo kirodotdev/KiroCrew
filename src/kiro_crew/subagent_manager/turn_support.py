@@ -106,6 +106,20 @@ class Parts:
         elif event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
             self.ends.append(length)
 
+    async def over_budget(
+        self, manager: Any, info: Any, usage: Any, text: str, bailed: list[bool]
+    ) -> bool:
+        """``limit_bail.over_budget``, whose report sets the parts of *text* apart."""
+        from kiro_crew.subagent_manager import limit_bail
+
+        return await limit_bail.over_budget(manager, info, usage, text, bailed, self.apart)
+
+    def cut(self, text: str, count: int) -> str:
+        """*text* without its last *count* characters, and without the ends in them."""
+        kept = text[:-count]
+        self.ends = [end for end in self.ends if end <= len(kept)]
+        return kept
+
     def apart(self, text: str) -> str:
         """The whole reply *text* with a blank line where two parts meet without a space.
 

@@ -29,7 +29,7 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.subagent import SubagentInfo, SubagentManager
-from kiro_crew.subagent_manager import limit_bail
+from kiro_crew.subagent_manager import limit_bail, turn_support
 from kiro_crew.testing.wait import default_timeout
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory")
@@ -320,8 +320,10 @@ async def test_a_stop_hook_continuation_does_not_open_a_prompt_past_the_budget()
 
     usage.live_credits.return_value = 12.0
     with patch("kiro_crew.subagent.Stats", MagicMock()):
-        assert await limit_bail.over_budget(manager, info, usage, "so far", bailed) is True
-    assert (info.error, info.done, info.result) == ("credit_limit:10", True, "so far")
+        parts = turn_support.Parts()
+        parts.ends = [3]
+        assert await parts.over_budget(manager, info, usage, "so.Far.", bailed) is True
+    assert (info.error, info.done, info.result) == ("credit_limit:10", True, "so.\n\nFar.")
     assert bailed == [True], "the run loop writes no second ending"
     manager._write_tombstone_off_loop.assert_awaited_once_with(info, "credit_limit")
 

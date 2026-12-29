@@ -513,6 +513,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",
         "subagent_manager/turn_session.py",
+        # Redacts only to compare two spellings of a report; ``run_turn`` redacts and
+        # sends the one it keeps.
+        "subagent_manager/turn_support.py",
         # The other owners composed onto the ``subagent.py`` namespace hold moved
         # redactor calls; they add no transport or audience either.
         "subagent_parts/admission_surface.py",
