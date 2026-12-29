@@ -2021,7 +2021,11 @@ one scope down:
   the pins lift. The write sleeps a debounce on the gateway's `mc-maint` pool, which no
   loop join reaches, so without the cancel it fires inside a LATER test. Its paths are
   pinned when it is armed (the caller-resolves rule), so this is the owner paying for its
-  own queued work rather than a repair of the resolution.
+  own queued work rather than a repair of the resolution. The same cancel also runs once
+  BEFORE `_join_shared_pool_work`: that join waits on every future the test handed a
+  shared pool, and an armed checkpoint is one, so without the early cancel each test that
+  appends a crew-log entry waited out the whole 1 s debounce in teardown (1,032 such
+  teardowns on one Windows main run, about 130 worker-seconds a shard).
 * `_restore_log_record_factory` puts `logging`'s record factory back. There is one such
   slot per process, and `log_redaction`'s wrapper ALWAYS renders and clears
   `exc_info` (frame locals are unscannable), and clears `args` on any record that

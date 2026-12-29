@@ -1159,6 +1159,11 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
+    # Before the pool join: a debounced checkpoint write the test armed sits on the
+    # ``mc-maint`` pool for CHECKPOINT_DEBOUNCE_SECS, so the join would wait out that
+    # debounce in every test that appends a crew-log entry. Cancelled, it returns at once;
+    # the call below the fold stop still cancels one armed after this.
+    _cancel_session_tree_checkpoints()
     # After the loop join: its cancels are what let go of shielded pool work.
     _join_shared_pool_work()
     # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
