@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
@@ -232,7 +233,7 @@ def latest_change(
     want_ts, want_blobs = _parse_change_id(change_id)
     if want_blobs not in (None, ("", "")):
         want_ts = None  # the sides pin the edit; a stale row time must not unpin it
-    found: Mapping[str, Any] | None = None
+    matches: list[Mapping[str, Any]] = []
     for row in rows:
         if not isinstance(row, Mapping) or row.get("role") != "assistant":
             continue
@@ -262,8 +263,24 @@ def latest_change(
                 != want_blobs
             ):
                 continue
-            found = change
-    return found
+            matches.append(change)
+    # A ".." spelling folds to this path by its text alone. When a plainly spelled
+    # match names another file under the same signing key, that one is this path.
+    plain = [k for c in matches if not climbs(c["path"]) and (k := file_key_of(c))]
+
+    def another_file(change: Mapping[str, Any]) -> bool:
+        key = file_key_of(change)
+        if key is None or not climbs(change["path"]):
+            return False
+        same_signer = {other for other in plain if other[:8] == key[:8]}
+        return bool(same_signer) and key not in same_signer
+
+    ours = [change for change in matches if not another_file(change)]
+    # An id that names no stored side pins only the row time. Where two files share
+    # it, which one was asked for is not known.
+    if want_blobs == ("", "") and len(ours) != len(matches):
+        return None
+    return ours[-1] if ours else None
 
 
 def _parse_change_id(
@@ -299,6 +316,28 @@ class ExistingEmptyText(str):
 
 
 EXISTING_EMPTY = ExistingEmptyText("")
+
+#: A ``file_key``: which signing key made it, then the keyed name of the file.
+_FILE_KEY_SHAPE = re.compile(r"[0-9a-f]{8}\.[0-9a-f]{64}")
+
+
+def file_key_of(change: Mapping[str, Any]) -> str | None:
+    """The identity *change* carries for its file, or None. Pure.
+
+    Only its own shape counts: anything else is none. A value a redactor replaced
+    would be alike for two files and make them one. The first eight digits name
+    the signing key, so two values compare only when those agree.
+    """
+    key = change.get("file_key")
+    return key if isinstance(key, str) and _FILE_KEY_SHAPE.fullmatch(key) else None
+
+
+def climbs(path: str) -> bool:
+    """Whether *path* has a ``..`` part, which its text alone cannot fold. Pure.
+
+    A link before the ``..`` makes it lead elsewhere than the folded text says.
+    """
+    return ".." in Path(path).parts
 
 
 def change_pair(change: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -470,7 +509,8 @@ def snapshot_sides(
         sides, storing = _open_blob_pair(blobs)
         if sides is None:
             return None, None, "snapshot_storing" if storing else "snapshot_expired"
-        return sides[0], sides[1], "ok"
+        # Regenerate can keep a run's stored pair for a file the rerun removed.
+        return sides[0], "" if change.get("after_read") is False else sides[1], "ok"
     pair = change_pair(change)
     if pair is None or pair_is_excerpt(change):
         return None, None, "no_snapshot"

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import FileChangeChips, { countLines, headerClickAction, type FileChangeEntry } from '../components/FileChangeChips'
+import { RowDisclosureProvider } from '../pages/chat/rowDisclosure'
 import enManual from '../i18n/locales/en.manual.json'
 import pluralKeys from '../i18n/pluralKeys.json'
 import { CATALOGS } from '../i18n/catalogs'
@@ -118,6 +119,33 @@ describe('FileChangeChips', () => {
     expect(rows(container)).toHaveLength(2)
     expect(container.querySelector('[data-testid="fcc-row-/a.ts"]')).toBeInTheDocument()
     expect(container.querySelector('[data-testid="fcc-row-/b.py"]')).toBeInTheDocument()
+  })
+
+  it('keeps two files that carry one path apart', () => {
+    // Two files can carry one displayed path: a link retargeted between two
+    // runs, or two paths the redactor writes alike.
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const files = [change('/twice.ts', 'one', 'two'), change('/twice.ts', 'three', 'four')]
+    for (const style of ['expanded', 'minimal'] as const) {
+      const { unmount } = render(<FileChangeChips fileChanges={files} style={style} />)
+      unmount()
+    }
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything(), expect.anything())
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('same key'), expect.anything())
+    warn.mockRestore()
+    // Opening one row's diff leaves the other closed, also after the card is
+    // unmounted by a scroll and drawn again from the remembered state.
+    const card = (shown: boolean) => (
+      <RowDisclosureProvider>
+        {shown && <FileChangeChips fileChanges={files} disclosureKey="fcc-twice" />}
+      </RowDisclosureProvider>
+    )
+    const { rerender } = render(card(true))
+    fireEvent.click(screen.getAllByTestId('fcc-toggle-/twice.ts')[0])
+    rerender(card(false))
+    rerender(card(true))
+    const open = screen.getAllByTestId('fcc-toggle-/twice.ts').map(el => el.getAttribute('aria-expanded'))
+    expect(open).toEqual(['true', 'false'])
   })
 
   it('keys rows by path (no duplicate-key warnings)', () => {

@@ -645,6 +645,32 @@ def _apply_turn_snapshot_budget(
     return ordered, demoted, len(dropped)
 
 
+#: What a ``file_key`` is made under (:func:`_file_key`).
+_FILE_KEY_LABEL = b"kiro-crew/file-change-identity"
+
+
+def _file_key(canonical: str) -> str | None:
+    """The identity a change carries for the file capture found at *canonical*.
+
+    ``<which signing key>.<keyed hash of the path>``: equal values are one file, and
+    the path can be neither read nor guessed back without the gateway's signing key.
+    None when that key cannot be read. The first read opens a file: worker threads only.
+    """
+    # Imported here: this function runs on the runner's names, which hold no hmac.
+    import hmac
+
+    from kiro_crew.dashboard import token_secret
+
+    try:
+        key = hmac.new(token_secret._get_secret(), _FILE_KEY_LABEL, hashlib.sha256).digest()
+    except Exception:
+        logger.debug("No signing key: a file change carries no identity", exc_info=True)
+        return None
+    which = hmac.new(key, b"which key", hashlib.sha256).hexdigest()[:8]
+    named = os.path.normcase(canonical).encode("utf-8", "surrogatepass")
+    return f"{which}.{hmac.new(key, named, hashlib.sha256).hexdigest()}"
+
+
 def _whole_sides(change: dict[str, Any]) -> tuple[str, str, str] | None:
     """``(kind, before, after)``: what proves *change*'s two whole sides, or None.
 
@@ -663,6 +689,19 @@ def _whole_sides(change: dict[str, Any]) -> tuple[str, str, str] | None:
     return "text", change["before"], change["after"]
 
 
+def _ended_empty(change: dict[str, Any]) -> bool:
+    """Whether *change* proves its run left the file there and empty."""
+    from kiro_crew.dashboard.file_diff.blob_store import captured_text_id
+    from kiro_crew.dashboard.session_files import change_blobs
+
+    # A before beside the empty after: two empty texts also stand for "no change".
+    if change.get("after_read") is True and change.get("after") == "" and change.get("before"):
+        return True
+    # A budget notice keeps no text. An id made by this process can be compared.
+    blobs = change_blobs(change)
+    return blobs is not None and blobs[1] in {captured_text_id("", raw=r) for r in (False, True)}
+
+
 def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any]:
     """Two runs' changes to one file as one entry, by what their whole sides prove.
 
@@ -670,13 +709,21 @@ def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any
     first run's change standing. Two changes proven to touch, the last starting where
     the first ended, are one: the first before, the last after. Otherwise the last
     stands alone: what someone else wrote between the runs is not the agent's change,
-    and a side that is not known whole proves nothing.
+    and a side that is not known whole proves nothing. A file not read at the end of
+    a run is recorded with an empty after, which is no proof that nothing changed.
     """
     failed = "unverified_write"
     one, two = _whole_sides(first), _whole_sides(last)
-    idle = two is not None and two[1] == two[2]
-    if first.get("omitted_reason") != failed and (idle or last.get("omitted_reason") == failed):
-        return first
+    unread = last.get("after_read") is False
+    idle = two is not None and two[1] == two[2] and not unread
+    if first.get("omitted_reason") != failed:
+        if idle or last.get("omitted_reason") == failed:
+            return first
+        if unread and two == ("text", "", ""):  # the rerun found nothing to read
+            if first.get("after_read") is False:
+                return first
+            if _ended_empty(first):
+                return {**first, "after_read": False}
     if one is None or two is None or (one[0], one[2]) != (two[0], two[1]):
         return last
     if one[0] == "text":
@@ -690,19 +737,48 @@ def _joined_change(first: dict[str, Any], last: dict[str, Any]) -> dict[str, Any
 
 
 def _file_named(path: str, project: str) -> str:
-    """The file a recorded *path* names, as the Files tab tells one file from another.
+    """The file a recorded *path* spells, for records that carry no identity.
 
     ``session_files._resolve`` against the chat's *project*, without letter case on
-    Windows; *path* itself when it has no absolute form. Lexical, so it may run on the
-    event loop: a link is not followed, and ``~user`` is left as it is, since expanding
-    it is an account lookup.
+    Windows; *path* itself when it has no absolute form, or has a ``..`` part, which a
+    link before it could lead elsewhere. Lexical, so it may run on the event loop: a
+    link is not followed, and ``~user`` is left as it is, since expanding it is an
+    account lookup.
     """
-    from kiro_crew.dashboard.session_files import _resolve
+    from kiro_crew.dashboard.session_files import _resolve, climbs
 
-    if path.startswith("~") and path[1:2] not in ("", "/", "\\"):
+    if (path.startswith("~") and path[1:2] not in ("", "/", "\\")) or climbs(path):
         return path
     resolved = _resolve(path, project)
     return path if resolved is None else os.path.normcase(resolved)
+
+
+#: The redactor's word. Two paths can both carry it, so a spelling with it names no file.
+_REDACTED_WORD = "[REDACTED"
+
+
+def _same_file_at(
+    kept: list[tuple[str, str | None, dict]], spelling: str, entry: dict
+) -> int | None:
+    """Where in *kept* the entry for *entry*'s file stands, or None.
+
+    Two identities made with one signing key answer alone: equal is one file.
+    Otherwise the spelling decides, and only when it can: one kept entry has it, and
+    it carries nothing the redactor replaced.
+    """
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    key = file_key_of(entry)
+    for at, (_, held_key, _) in enumerate(kept):
+        if key and held_key == key:
+            return at
+    if _REDACTED_WORD in entry["path"]:
+        return None
+    spelled = [at for at, (held_spelling, _, _) in enumerate(kept) if held_spelling == spelling]
+    if len(spelled) != 1:
+        return None
+    other = kept[spelled[0]][1]
+    return None if key and other and key[:8] == other[:8] else spelled[0]
 
 
 def carried_file_changes(
@@ -713,15 +789,19 @@ def carried_file_changes(
     A Regenerate retires those rows, not the edits they record: the files stay
     changed on disk. So the row that keeps the old reply as a version lists the files
     of every run, whichever version it shows. Empty when no replaced row has any.
-    Two spellings of one file (:func:`_file_named`, read against the chat's *project*)
-    are one entry, under the spelling its change was recorded with.
+    Two runs' entries for one file (:func:`_same_file_at`) are one, under the
+    spelling and identity of the later run's change.
     A side read back from a transcript line meets the per-file cap here; the turn
     budget is then spent once over all, on the newest run's files first.
     """
-    by_file: dict[str, dict[str, Any]] = {}
+    from kiro_crew.dashboard.session_files import file_key_of
+
+    # (spelling, identity, entry), newest last. The identity is read once per entry:
+    # this runs on the event loop, and a row holds up to 200 entries.
+    kept_by_file: list[tuple[str, str | None, dict[str, Any]]] = []
     omitted = 0
     for row in (*replaced, reply):
-        if row is reply and not by_file:
+        if row is reply and not kept_by_file:
             return {}
         meta = row.get("meta") if row.get("role") == "assistant" else None
         fields = meta if isinstance(meta, dict) else {}
@@ -742,10 +822,16 @@ def carried_file_changes(
                 )
                 if cut:
                     entry.update(truncated=True, snapshot_limit_chars=_MAX_SNAPSHOT)
-            file = _file_named(path, project)
-            first = by_file.pop(file, None)
-            by_file[file] = _joined_change(first, entry) if first else entry
-    kept, _demoted, dropped = _apply_turn_snapshot_budget(list(by_file.values()))
+            spelling = _file_named(path, project)
+            at = _same_file_at(kept_by_file, spelling, entry)
+            if at is not None:
+                joined = _joined_change(kept_by_file.pop(at)[2], entry)
+                if "file_key" in entry:
+                    joined = {**joined, "file_key": entry["file_key"]}
+                entry = joined
+            kept_by_file.append((spelling, file_key_of(entry), entry))
+    merged = [entry for _, _, entry in kept_by_file]
+    kept, _demoted, dropped = _apply_turn_snapshot_budget(merged)
     omitted += dropped
     return {"file_changes": kept, **({"file_changes_omitted_files": omitted} if omitted else {})}
 
@@ -1251,6 +1337,13 @@ def _prepare_file_changes(
                 "_fragment": bool(fc.get("fragment_before")),
                 **_entry_blobs(fc),
             }
+            # A relative path was resolved against the gateway's folder, which need not
+            # be the chat's: what capture found there is no identity for it.
+            canonical = fc.get("canonical_path")
+            if canonical and os.path.isabs(os.path.expanduser(p)):
+                file_key = _file_key(canonical)
+                if file_key:
+                    deduped[key]["file_key"] = file_key
             if fc.get("pending_str_replace"):
                 pending_by_path[key] = fc["pending_str_replace"]
         if fc.get("unverified_write"):

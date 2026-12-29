@@ -142,26 +142,37 @@ def test_the_final_text_shown_is_the_last_runs_when_its_span_reads_like_the_file
     assert entry["after"] == "ab"
 
 
+#: Absolute on the machine that runs the test: a drive-less "/p" is not one on Windows.
+_ROOT = os.path.abspath(os.sep + "p")
+_PLAIN = os.path.join(_ROOT, "a.txt")
+
+
 @pytest.mark.parametrize(
     "spelling",
     [
-        "/p/./a.txt",
-        "/p/x/../a.txt",
+        os.path.join(_ROOT, ".", "a.txt"),
         pytest.param(
-            "/P/A.TXT", marks=pytest.mark.skipif(os.name != "nt", reason="letter case counts here")
+            _PLAIN.upper(),
+            marks=pytest.mark.skipif(os.name != "nt", reason="letter case counts here"),
         ),
     ],
 )
 @pytest.mark.parametrize("which", ["first", "last"])
 def test_two_spellings_of_one_file_are_one_entry(spelling: str, which: str) -> None:
-    first, last = _change("one", "two"), _change("two", "three")
+    first, last = _change("one", "two", path=_PLAIN), _change("two", "three", path=_PLAIN)
     (first if which == "first" else last)["path"] = spelling
     [entry] = _carried(first, last)
     assert (entry["before"], entry["after"]) == ("one", "three")
     # Shown as the last run wrote it, and found by the Files tab under the one file.
     assert entry["path"] == last["path"]
     target = os.path.normpath(entry["path"])
-    assert latest_change([_row(entry)], target, "/p") == entry
+    assert latest_change([_row(entry)], target, _ROOT) == entry
+
+
+def test_a_dotdot_past_a_name_nobody_looked_at_stays_two() -> None:
+    # "x" may be a link, so the text "x/.." does not prove which file this is.
+    first = _change("one", "two", path=os.path.join(_ROOT, "x", "..", "a.txt"))
+    assert len(_carried(first, _change("two", "three", path=_PLAIN))) == 2
 
 
 def test_a_home_path_is_the_file_it_expands_to_and_an_account_is_not_looked_up(

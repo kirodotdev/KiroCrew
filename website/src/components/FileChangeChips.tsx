@@ -578,6 +578,17 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
  *   shows the true total + aggregate stats while collapsed).                */
 const COLLAPSED_COUNT = 8
 
+/** One key per row: the path, told apart by place when two files carry one path
+ *  (a link retargeted between two runs, two paths the redactor writes alike). */
+function rowKeys(fileChanges: readonly FileChangeEntry[]): string[] {
+  const seen = new Set<string>()
+  return fileChanges.map(({ path }, i) => {
+    const key = seen.has(path) ? `${path}\n${i}` : path
+    seen.add(path)
+    return key
+  })
+}
+
 function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, disclosureKey }: {
   fileChanges: FileChangeEntry[]
   /** Already validated by `omittedFilesOf`; 0 renders no notice. */
@@ -603,6 +614,7 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
   const overflow = n > COLLAPSED_COUNT
   const visibleCount = overflow && !expanded ? COLLAPSED_COUNT : n
   const hiddenCount = n - COLLAPSED_COUNT
+  const keys = rowKeys(fileChanges)
   return (
     <div className="ft-block-reveal mt-2 mb-1.5 w-full max-w-full rounded-xl border border-border bg-bg-elevated overflow-hidden">
       {/* Matches Pierre's header band exactly: 44px min-height, the same
@@ -642,14 +654,14 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
         {fileChanges.slice(0, visibleCount).map((fc, i) => (
           fc.truncated ? (
             <TruncatedRow
-              key={fc.path}
+              key={keys[i]}
               fc={fc}
               isArtifact={artifactPaths?.has(fc.path)}
               onFileOpen={onFileOpen}
             />
           ) : (
             <ExpandedRow
-              key={fc.path}
+              key={keys[i]}
               fc={fc}
               added={stats[i].added}
               removed={stats[i].removed}
@@ -658,7 +670,7 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
               sideBySide={sideBySide}
               // Per-file key so each row's open/closed state survives a
               // re-render (and a scroll-out remount) independently.
-              disclosureKey={disclosureKey ? `${disclosureKey}-${fc.path}` : undefined}
+              disclosureKey={disclosureKey ? `${disclosureKey}-${keys[i]}` : undefined}
             />
           )
         ))}
@@ -764,11 +776,12 @@ const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFile
   if (style === 'minimal') {
     // The pill row says each reason once, for every pill without content.
     const demoted = noticeEntries(fileChanges)
+    const keys = rowKeys(fileChanges)
     return (
       <div className="ft-block-reveal flex flex-wrap items-center gap-1.5 mt-2 mb-1.5">
-        {fileChanges.map(fc => (
+        {fileChanges.map((fc, i) => (
           <MinimalChip
-            key={fc.path}
+            key={keys[i]}
             fc={fc}
             named={demoted.length > 0}
             onClick={fc.truncated

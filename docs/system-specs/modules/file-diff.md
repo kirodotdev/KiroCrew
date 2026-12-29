@@ -653,7 +653,9 @@ spells a deleted file, an unreadable one and an emptied one all as an empty `aft
 snapshot staging reads an empty inline side as a file that is not there, unless the turn
 runner marked the entry `after_read` (its turn-end read found the file): then
 `snapshot_sides` hands the empty side over as `session_files.EXISTING_EMPTY` and the side
-exists, so an emptied file keeps its editor link. A recorded chat edit
+exists, so an emptied file keeps its editor link. A stored pair on an entry with
+`after_read` False (Regenerate keeps a run's pair for a file the rerun removed,
+`carried_file_changes`) is served with the new side missing. A recorded chat edit
 (the `snapshot` base) offers no download at all, for a cut line, a context gap or a
 refusal notice: the download is the file on disk now, which a later turn may have
 rewritten, not the side on screen. A hunk draws no
