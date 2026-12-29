@@ -49,6 +49,7 @@ from kiro_crew.apps.registry import minimal_env
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     NPMRC_NOT_READ_HINT,
     isolated_user_config,
+    without_gateway_site_pythonpath,
 )
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
@@ -164,6 +165,7 @@ _BACKEND_LOG_MAX_BYTES = 1_048_576  # 1 MiB
 # ---------------------------------------------------------------------------
 # Node.js binary resolution
 # ---------------------------------------------------------------------------
+
 
 def _resolve_nvm_path(binary_name: str) -> str | None:
     """Resolve a binary via nvm, returning its full path or None.
@@ -578,7 +580,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             if not (_MIN_PORT <= port <= _MAX_PORT):
                 logger.error(
                     "App %s: port %d outside allowed range %d-%d",
-                    app_name, port, _MIN_PORT, _MAX_PORT,
+                    app_name,
+                    port,
+                    _MIN_PORT,
+                    _MAX_PORT,
                 )
                 return None
             # Claim it immediately so a concurrently-starting auto-port app cannot
@@ -619,7 +624,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 allowed = _adoption_allowed()
                 try:
                     sel().log_api_access(
-                        caller="gateway", operation="app_backend_adopt",
+                        caller="gateway",
+                        operation="app_backend_adopt",
                         outcome="adopted" if allowed else "refused_not_spawned_this_run",
                         resources=f"{app_name} port={port}",
                     )
@@ -630,7 +636,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                         "App %s: not adopting the instance on port %d: "
                         "apps_never_adopt_backend_listener is on, so a listener this run did "
                         "not start is not adopted. Stop that process, or free the port.",
-                        app_name, port,
+                        app_name,
+                        port,
                     )
                     return None
                 # Record owning PIDs at adoption time, scoped to the listener
@@ -648,10 +655,20 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 if adopted is None:
                     return None
                 adopted_pids, adopted_start_times = adopted
-                logger.info("App %s: healthy instance already on port %d — adopting (pids=%s)", app_name, port, adopted_pids)
+                logger.info(
+                    "App %s: healthy instance already on port %d — adopting (pids=%s)",
+                    app_name,
+                    port,
+                    adopted_pids,
+                )
                 ap = AppProcess(
-                    app_name=app_name, port=port, pid=0, proc=None,
-                    healthy=True, started_at=time.time(), log_path=str(log_path),
+                    app_name=app_name,
+                    port=port,
+                    pid=0,
+                    proc=None,
+                    healthy=True,
+                    started_at=time.time(),
+                    log_path=str(log_path),
                     adopted_pids=adopted_pids,
                     adopted_start_times=adopted_start_times,
                     gateway_started=True,
@@ -678,10 +695,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 # would kill a healthy service we would immediately re-adopt. stop's
                 # adopted path kills only the re-validated PIDs for this reason.
                 with _lock:
-                    if (
-                        _spawn_owner is not None
-                        and _processes.get(app_name) is not _spawn_owner
-                    ):
+                    if _spawn_owner is not None and _processes.get(app_name) is not _spawn_owner:
                         return None
                     _processes[app_name] = ap
                     _allocated_ports[app_name] = port
@@ -697,7 +711,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             else:
                 try:
                     sel().log_api_access(
-                        caller="gateway", operation="app_backend_spawn",
+                        caller="gateway",
+                        operation="app_backend_spawn",
                         outcome="rejected_port_unhealthy",
                         resources=f"{app_name} port={port}",
                     )
@@ -705,7 +720,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                     logger.debug("SEL audit failed for app %s port rejection: %s", app_name, exc)
                 logger.warning(
                     "App %s: port %d occupied by unhealthy process — "
-                    "kill it manually then retry", app_name, port,
+                    "kill it manually then retry",
+                    app_name,
+                    port,
                 )
                 return None
         except OSError:
@@ -831,7 +848,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     _grant_env_names = _host_grants.backend_env_names()
     _grant_env_prefixes = _host_grants.backend_env_prefixes()
     for _k, _v in os.environ.items():
-        if (_k in _grant_env_names and _v) or (_grant_env_prefixes and _k.startswith(_grant_env_prefixes)):
+        if (_k in _grant_env_names and _v) or (
+            _grant_env_prefixes and _k.startswith(_grant_env_prefixes)
+        ):
             _platform_extra[_k] = _v
     env = minimal_env(
         PORT=str(port),
@@ -842,6 +861,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         KIROCREW_HOME=str(config_dir()),
         **_platform_extra,
     )
+    # The gateway's own site-packages on an inherited PYTHONPATH would reach
+    # every Python program the backend starts, ahead of that program's own
+    # packages (#62520). The backend's interpreter does not need it there.
+    without_gateway_site_pythonpath(env)
     # Identity this backend's whole tree carries, so the startup stale-reap can
     # still find it once the LEADER is gone. The backend is spawned with
     # start_new_session=True, so its group outlives it: when the gateway is
@@ -1045,8 +1068,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             logger.info("Installing npm deps for app %s in %s", app_name, pkg_dir)
             try:
                 sel().log_api_access(
-                    caller="gateway", operation="app_backend_npm_install",
-                    outcome="started", resources=f"{app_name}",
+                    caller="gateway",
+                    operation="app_backend_npm_install",
+                    outcome="started",
+                    resources=f"{app_name}",
                 )
             except Exception as exc:
                 logger.debug("SEL audit failed for npm install %s: %s", app_name, exc)
@@ -1079,7 +1104,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             if npm_run.returncode != 0:
                 logger.warning(
                     "Failed to install npm deps for app %s in %s: npm exited %s%s",
-                    app_name, pkg_dir, npm_run.returncode, NPMRC_NOT_READ_HINT if user_cfg else "",
+                    app_name,
+                    pkg_dir,
+                    npm_run.returncode,
+                    NPMRC_NOT_READ_HINT if user_cfg else "",
                 )
 
     # --- Module-style Python builtin (e.g. kiro_crew.apps.builtins.<name>) ---
@@ -1130,9 +1158,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         cwd = str(root)
 
     # --- ASGI (Python) backend ---
-    elif backend_type == "asgi" or (
-        not backend_type and _is_asgi_entry(entry)
-    ):
+    elif backend_type == "asgi" or (not backend_type and _is_asgi_entry(entry)):
         # Prefer the app's venv interpreter, else the gateway's own (sys.executable) —
         # never a bare "python3": a bare name relies on PATH, which isn't guaranteed
         # (e.g. some build environments ship only a versioned interpreter, so
@@ -1390,12 +1416,16 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         logger.info("App %s backend not launched: its start was withdrawn", app_name)
         return None
     logger.info(
-        "Spawning app %s backend: %s", app_name, " ".join(sandboxed_cmd),
+        "Spawning app %s backend: %s",
+        app_name,
+        " ".join(sandboxed_cmd),
     )
     try:
         sel().log_api_access(
-            caller="gateway", operation="app_backend_spawn",
-            outcome="started", resources=f"{app_name} port={port}",
+            caller="gateway",
+            operation="app_backend_spawn",
+            outcome="started",
+            resources=f"{app_name} port={port}",
         )
     except Exception as exc:
         logger.debug("SEL audit failed for app %s backend spawn: %s", app_name, exc)
@@ -1516,7 +1546,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         collided = "address already in use" in tail.lower() or "errno 98" in tail.lower()
         logger.error(
             "App %s backend exited immediately (rc=%s) on port %d%s — %s",
-            app_name, proc.returncode, port,
+            app_name,
+            proc.returncode,
+            port,
             " [PORT COLLISION]" if collided else "",
             tail or "(no output)",
         )

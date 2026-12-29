@@ -434,6 +434,52 @@ def minimal_env(**extra: str) -> dict[str, str]:
     return env
 
 
+def _gateway_site_dirs() -> list[str]:
+    """This interpreter's own site-packages directories, resolved."""
+    import site
+    import sysconfig
+
+    found: list[str] = []
+    candidates = [sysconfig.get_paths().get("purelib"), sysconfig.get_paths().get("platlib")]
+    with contextlib.suppress(AttributeError):
+        candidates.extend(site.getsitepackages())
+    for raw in candidates:
+        if not raw:
+            continue
+        resolved = os.path.normcase(os.path.realpath(raw))
+        if resolved not in found:
+            found.append(resolved)
+    return found
+
+
+def without_gateway_site_pythonpath(env: dict[str, str]) -> dict[str, str]:
+    """*env* with this interpreter's own site-packages removed from ``PYTHONPATH``.
+
+    An app backend can start a Python program of its own (an MCP server in its
+    own virtualenv, for example). Such a child inherits the backend's
+    ``PYTHONPATH``, and an entry naming the gateway's site-packages makes it
+    import the gateway's packages ahead of its own: a different major version of
+    a shared dependency then fails at import. The gateway's interpreter already
+    has those directories on ``sys.path``, so a backend run on it loses nothing.
+    Other entries (the operator's own, an app's deps dir) are kept in order, and
+    ``PYTHONPATH`` is dropped when nothing is left.
+    """
+    raw = env.get("PYTHONPATH")
+    if not raw:
+        return env
+    site_dirs = set(_gateway_site_dirs())
+    kept = [
+        part
+        for part in raw.split(os.pathsep)
+        if part and os.path.normcase(os.path.realpath(part)) not in site_dirs
+    ]
+    if kept:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        env.pop("PYTHONPATH", None)
+    return env
+
+
 # Env keys that let git present the gateway's *ambient* identity to a remote:
 # the SSH agent socket, and any GIT_SSH / GIT_SSH_COMMAND override that could
 # route auth through the owner's keys. Stripped for index-originated clones.
