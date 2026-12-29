@@ -193,6 +193,7 @@ test("a restart asked for while the quit waits reaches the stop that runs, and i
     isQuitting: false,
     quittingForUpdate: false,
     osSessionEnding: false,
+    quitBySignal: false,
     isRelaunching: intent.isRelaunching,
     shellBundleWatch: { stop: () => {} },
     desktopMetricsRecorder: null,

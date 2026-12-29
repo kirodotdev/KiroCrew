@@ -67,6 +67,7 @@ const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
 const { createSessionEndStop } = require("./session-end-stop");
+const { quitOnSignal, watchQuits } = require("./signal-quit");
 const { watchDisplayJournal } = require("./display-journal");
 const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
@@ -349,8 +350,11 @@ let isQuitting = false;
 // not emitted for a shutdown, restart or log off at all, and the main window's
 // `session-end` says it instead (sessionEndStop below). The managed update lane
 // reads `osSessionEnding` too: a session end's quit runs no update command.
+// A SIGTERM or SIGHUP (a Linux logout, systemd, `kill`, a restart handoff stopping
+// its successor) is not the user's choice either: signal-quit.js notes it.
 let quittingForUpdate = false;
 let osSessionEnding = false;
+watchQuits(app, (bySignal) => { quitBySignal = bySignal; });
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
@@ -969,6 +973,11 @@ app.whenReady().then(async () => {
   // here on an exception is recovered, not fatal.
   releaseEarlyBootGuard();
 
+  quitOnSignal({
+    app,
+    onSignal: (signal) => glog(`${signal}: quitting; not a stop the user chose`),
+  });
+
   // A managed SSH forward does not survive sleep; reopen it on wake. A no-op
   // unless this launch is keeping one.
   try {
@@ -1392,6 +1401,9 @@ app.whenReady().then(async () => {
   }
 });
 
+// Set by watchQuits above before each quit gets here. A Quit the user makes after a
+// signal's quit runs this listener again, so it reaches the gateway as a user stop.
+let quitBySignal = false;
 app.on("before-quit", () => {
   isQuitting = true;
   shellBundleWatch.stop();
@@ -1425,7 +1437,7 @@ app.on("before-quit", () => {
   // end that already stopped the gateway owns that stop: no second one here.
   if (sessionEndStop.claimQuitStop()) {
     quitHold.until(gateway.stopOnQuit({
-      userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
+      userStop: !quittingForUpdate && !osSessionEnding && !quitBySignal && !isRelaunching(),
       restart: isRelaunching(),
     }));
   }
