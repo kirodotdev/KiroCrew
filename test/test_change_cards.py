@@ -87,6 +87,10 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("telemetry.enabled", False, True, "normal"),
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
                 ("browser.choice", "auto", "headless", "tighten"),
+                # On keeps loops waking through restarts; off gives new ones the old
+                # engine's rights: each way asks for the acknowledgement.
+                ("channel_servers.loops_on_schedule", False, True, "widen"),
+                ("channel_servers.loops_on_schedule", True, False, "widen"),
                 ("browser.live.mask_passwords", True, False, "widen"),
                 ("browser.local_network_access", False, True, "widen"),
                 ("browser.local_network_access", True, False, "tighten"),

@@ -4,10 +4,12 @@ Settings > Developer > Feature previews shows a "Restart required" tag on a
 switch whose saved value differs from the one the running gateway started with.
 :func:`record` runs on the orchestrator's boot config, and ``GET /api/status``
 reports :func:`at_start`. Only a switch that waits for a gateway restart
-(``config.schema.requires_restart``: ``channel_servers.webhook_inbox``) is reported;
+(``config.schema.requires_restart``: ``channel_servers.webhook_inbox`` and
+``channel_servers.loops_on_schedule``) is reported;
 the three ``mcp_gateway`` switches apply on the running gateway, so the page has
 nothing to compare them with and tags none of them. A restart re-runs the process,
-so the snapshot is always this gateway's own.
+so the snapshot is always this gateway's own. A switch read only at start reads it
+here too (:func:`started_on`), so its tag and its effect agree.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ DEV_SWITCH_KEYS: tuple[str, ...] = (
     "mcp_gateway.resource_subscriptions.enabled",
     "mcp_gateway.resource_subscriptions.event_service",
     "channel_servers.webhook_inbox",
+    "channel_servers.loops_on_schedule",
 )
 
 
@@ -77,3 +80,9 @@ def at_start() -> dict[str, bool] | None:
     from kiro_crew.config.schema import requires_restart
 
     return {path: on for path, on in _at_start.switches.items() if requires_restart(path)}
+
+
+def started_on(path: str) -> bool:
+    """Whether this gateway started with the switch *path* on: False before :func:`record`,
+    so code that runs outside a gateway reads every switch as off, its default."""
+    return _at_start is not None and _at_start.switches.get(path) is True
