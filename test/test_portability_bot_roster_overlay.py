@@ -14,10 +14,9 @@ from pathlib import Path
 
 import pytest
 import test_portability_bot_roster
-from test_portability_bot_roster import _archive, _bot, _carry, _read, _reasons, _store
+from test_portability_bot_roster import NOVA, VEGA, _bot, _merge, _read, _reasons, _store
 
 from conftest import requires_symlinks
-from kiro_crew import portability_bot_roster as roster
 from kiro_crew.config import loader, loader_document
 from kiro_crew.config.loader import (
     WorkspaceConfig,
@@ -29,29 +28,11 @@ from kiro_crew.member_workspace import MemberWorkspaceUnavailable, publish_membe
 
 #: The import home those tests use, registered here under the same name.
 home = test_portability_bot_roster.home
-
-NOVA = _bot("nova", "nova-mem", "member-nova")
-VEGA = _bot("vega", "vega-mem", "member-vega")
+_merge_nova = test_portability_bot_roster._nova_merge
 
 
 def _overlay(mc: Path, doc: object) -> None:
     (mc / "config.local.json").write_text(json.dumps(doc), encoding="utf-8")
-
-
-def _merge_nova(mc: Path) -> roster.RosterMerge:
-    return roster.merge_roster(
-        _archive(Nova=(NOVA, _store("nova"))), mc, stores_added=_carry(mc, "nova-mem")
-    )
-
-
-def test_an_overlay_bot_of_the_name_with_another_identity_is_name_taken(home):
-    _overlay(home, {"agents": {"Nova": _bot("other", "other-mem", "member-o")}})
-    before = (home / "config.json").read_bytes()
-
-    result = _merge_nova(home)
-
-    assert _reasons(result) == {"Nova": "name_taken"}
-    assert (home / "config.json").read_bytes() == before
 
 
 def test_the_same_bot_in_the_overlay_is_kept(home):
@@ -67,17 +48,20 @@ def test_the_same_bot_in_the_overlay_is_kept(home):
 @pytest.mark.parametrize(
     ("overlay", "reason"),
     [
+        ({"agents": {"Nova": _bot("other", "other-mem", "member-o")}}, "name_taken"),
         ({"agents": {"Nova!": {"kiro_agent": "kirocrew"}}}, "slug_taken"),
         ({"memory_stores": {"x-mem": _store("nova")}}, "member_id_taken"),
         ({"memory_stores": {"nova-mem": {}}}, "store_taken"),
         ({"workspaces": {"member-nova": {"dir": "workspace-x"}}}, "workspace_taken"),
     ],
-    ids=["slug", "member-id", "store", "workspace"],
+    ids=["name", "slug", "member-id", "store", "workspace"],
 )
 def test_what_the_overlay_holds_is_taken(home, overlay, reason):
     _overlay(home, overlay)
+    before = (home / "config.json").read_bytes()
 
     assert _reasons(_merge_nova(home)) == {"Nova": reason}
+    assert (home / "config.json").read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -121,9 +105,8 @@ def test_a_linked_overlay_is_read_through(home, tmp_path):
 )
 def test_a_second_bot_is_judged_against_the_overlay_after_an_add(home, overlay, reason):
     _overlay(home, overlay)
-    archive = _archive(Nova=(NOVA, _store("nova")), Vega=(VEGA, _store("vega")))
 
-    result = roster.merge_roster(archive, home, stores_added=_carry(home, "nova-mem", "vega-mem"))
+    result = _merge(home, Nova=NOVA, Vega=VEGA)
 
     assert result.added == ["Nova"]
     assert _reasons(result) == {"Vega": reason}
@@ -301,11 +284,7 @@ def test_an_overlay_linked_to_config_json_is_judged_as_that_document(home, monke
     (home / "config.local.json").symlink_to(home / "config.json")
     relocked = _refuse_a_second_lock(monkeypatch)
 
-    result = roster.merge_roster(
-        _archive(Atlas=(_bot("other", "other-mem", "member-other"), _store("other"))),
-        home,
-        stores_added=_carry(home, "other-mem"),
-    )
+    result = _merge(home, Atlas=(_bot("other", "other-mem", "member-other"), _store("other")))
 
     assert relocked == []
     assert result.added == []

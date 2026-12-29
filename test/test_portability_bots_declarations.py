@@ -14,15 +14,24 @@ import json
 from pathlib import Path
 
 import test_portability_bots
-import test_portability_bots_config
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
+from portability_bot_helpers import (
+    MadeBot,
+    apply_dashboard,
+    archive_members,
+    create_bot,
+    export_archive,
+    rewrite_archive,
+    tree_bytes,
+)
 from test_portability_bots import Units, _bot, _config, _manifest, _replace, _summary_for
 
-from kiro_crew import portability, portability_bots
+from kiro_crew import portability, portability_bot_types, portability_bots
+from kiro_crew.config.loader import _invalidate_config_cache
 
 #: The fixtures those tests use, registered here under the same names.
 dest = test_portability_bots.dest
 fake_replace = test_portability_bots.fake_replace
-homes = test_portability_bots_config.homes
 
 
 # -- a Bot the source ran behind a linked settings file (bot_declarations_not_carried) --
@@ -34,8 +43,6 @@ _BOARD = '<p data-dashboard-field="goal">atlas</p>'
 
 
 def test_destination_bots_are_the_declared_identities_of_the_document(tmp_path):
-    from kiro_crew import portability_bot_types
-
     doc = {
         "agents": {
             "Old": {"memory_store": "work"},
@@ -101,6 +108,7 @@ class TestDeclarationsNotCarried:
 
         assert [row["bot"] for row in summary["bots"]] == ["Atlas"]
         assert _LEFT_OUT not in summary
+        assert not [line for line in summary["items"] if "linked settings file" in line]
 
     def test_the_more_count_adds_one_line_and_the_summary_key(self):
         summary = _summary_for([_bot("Atlas")], [], bot_stores=1, **{f"{_LEFT_OUT}_more": 3})
@@ -119,13 +127,6 @@ class TestDeclarationsNotCarried:
         assert _NOTICE.format(2) in summary["report_items"]
         assert "refused_merges" not in summary
 
-    def test_a_list_of_reserved_names_only_writes_no_notice(self):
-        # Control: nothing is said for a list that names no Bot.
-        summary = _summary_for([_bot("Atlas")], [], bot_stores=1, **{_LEFT_OUT: ["default"]})
-
-        assert _LEFT_OUT not in summary
-        assert not [line for line in summary["items"] if "linked settings file" in line]
-
     def test_the_notice_counts_every_listed_name_past_the_row_cap(self, monkeypatch):
         monkeypatch.setattr(portability_bots, "MAX_BOT_ROWS", 2)
 
@@ -139,7 +140,6 @@ class TestDeclarationsNotCarried:
 
 def _listed(archive: Path, *names: object) -> Path:
     """*archive* with *names* in its manifest's list of Bots a linked settings file declared."""
-    from portability_bot_helpers import rewrite_archive
 
     def edit(manifest: dict) -> dict:
         manifest[_LEFT_OUT] = list(names)
@@ -157,8 +157,6 @@ def _stores(summary: dict, name: str) -> tuple[tuple[str, str], tuple[str, str]]
 
 
 def test_a_listed_bot_new_here_has_its_absent_stores_judged_not_carried(homes, tmp_path):
-    from portability_bot_helpers import archive_members, create_bot, export_archive
-
     homes.use("a")
     create_bot("Atlas")
     archive = export_archive(tmp_path / "a.zip")
@@ -175,8 +173,6 @@ def test_a_listed_bot_new_here_has_its_absent_stores_judged_not_carried(homes, t
 
 
 def test_a_listed_bot_new_here_is_not_given_the_archives_folder(homes, tmp_path):
-    from portability_bot_helpers import apply_dashboard, archive_members, create_bot, export_archive
-
     mc = homes.use("a")
     atlas = create_bot("Atlas")
     board = apply_dashboard(atlas, _BOARD)
@@ -200,29 +196,18 @@ def test_a_listed_bot_new_here_is_not_given_the_archives_folder(homes, tmp_path)
     assert _NOTICE.format(1) in summary["report_items"]
 
 
-def _self_restore_of_a_listed_bot(homes, tmp_path) -> dict:
-    """The summary of a Replace onto the install that made the archive, its one Bot listed."""
-    from portability_bot_helpers import create_bot, export_archive
-
+def test_a_listed_bot_that_was_here_keeps_an_absent_store_as_none_and_the_import_stays_whole(
+    homes, tmp_path
+):
+    # Control. A Replace onto the install that made the archive: its own Bot is not marked
+    # for a part it never had, and the notice alone makes no import partial.
     homes.use("a")
     create_bot("Atlas")
     archive = export_archive(tmp_path / "a.zip")
-    return portability.apply_import_zip(_listed(archive, "Atlas"), mode="replace")
 
-
-def test_a_listed_bot_that_was_here_keeps_an_absent_store_as_none(homes, tmp_path):
-    # Control. This install's own Bot is not marked for a part it never had.
-    summary = _self_restore_of_a_listed_bot(homes, tmp_path)
+    summary = portability.apply_import_zip(_listed(archive, "Atlas"), mode="replace")
 
     assert _stores(summary, "Atlas") == (("none", ""),) * 2
-    assert "bots" not in summary.get("refused_merges", [])
-
-
-def test_the_notice_is_written_for_a_listed_bot_that_was_here_and_the_import_stays_whole(
-    homes, tmp_path
-):
-    summary = _self_restore_of_a_listed_bot(homes, tmp_path)
-
     assert summary[_LEFT_OUT] == ["Atlas"]
     assert _NOTICE.format(1) in summary["items"]
     assert _NOTICE.format(1) in summary["report_items"]
@@ -231,10 +216,6 @@ def test_the_notice_is_written_for_a_listed_bot_that_was_here_and_the_import_sta
 
 def _atlas_on_work(homes, home: str):
     """Home *home* with the version-1 Bot Atlas on store ``work``: its data home and the Bot."""
-    from portability_bot_helpers import MadeBot
-
-    from kiro_crew.config.loader import _invalidate_config_cache
-
     mc = homes.use(home)
     mc.mkdir(parents=True, exist_ok=True)
     entry = {"kiro_agent": "Atlas", "workspace": "default", "memory_store": "work"}
@@ -246,8 +227,6 @@ def _atlas_on_work(homes, home: str):
 
 def _listed_atlas_on_work(homes, tmp_path) -> Path:
     """Home ``a`` exported: Atlas on ``work`` with a dashboard and a briefing, and listed."""
-    from portability_bot_helpers import apply_dashboard, archive_members, export_archive
-
     mc, atlas = _atlas_on_work(homes, "a")
     apply_dashboard(atlas, _BOARD)
     (mc / "members" / "atlas" / "briefing.md").write_text("theirs\n", encoding="utf-8")
@@ -260,8 +239,6 @@ def _listed_atlas_on_work(homes, tmp_path) -> Path:
 
 
 def test_a_listed_bot_that_was_here_is_not_given_the_archives_folder(homes, tmp_path, monkeypatch):
-    from portability_bot_helpers import tree_bytes
-
     listed = _listed_atlas_on_work(homes, tmp_path)
     mc, _mine = _atlas_on_work(homes, "b")
     prepared: list[portability_bots.PreparedBots] = []
@@ -288,8 +265,6 @@ def test_a_listed_bot_that_was_here_is_not_given_the_archives_folder(homes, tmp_
 def test_a_listed_bot_that_was_here_keeps_its_own_dashboard_and_is_given_no_briefing(
     homes, tmp_path
 ):
-    from portability_bot_helpers import apply_dashboard, tree_bytes
-
     listed = _listed_atlas_on_work(homes, tmp_path)
     mc, mine = _atlas_on_work(homes, "b")
     apply_dashboard(mine, '<p data-dashboard-field="goal">mine</p>')

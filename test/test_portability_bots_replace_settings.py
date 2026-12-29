@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 import test_portability_bots
-import test_portability_bots_round_trip
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     archive_members,
     boot_first_crewmate,
@@ -52,7 +52,6 @@ from kiro_crew.memory_stores import (
 from kiro_crew.portability import apply_import_zip
 
 #: The fixtures those tests use, registered here under the same names.
-homes = test_portability_bots_round_trip.homes
 dest = test_portability_bots.dest
 fake_replace = test_portability_bots.fake_replace
 
@@ -268,15 +267,18 @@ def _old_on_a_named_store(dest: Path, *, folder: bool, in_archive: bool = False)
     return {"MANIFEST.json": _manifest(), "config.json": json.dumps(archive_doc)}
 
 
+@pytest.mark.parametrize("picked", [False, True], ids=["settings-kept", "settings-picked"])
 def test_a_version_1_bot_whose_store_folder_a_replace_moved_gets_a_row_and_the_place(
-    tmp_path, dest, clearing_replace
+    tmp_path, dest, clearing_replace, picked
 ):
     # The reader's check on disk looks at version-2 Bots alone. A version-1 Bot whose
-    # store had a folder before the import and has none after it gets its row here.
-    members = _old_on_a_named_store(dest, folder=True)
+    # store had a folder before the import and has none after it gets its row here. With
+    # the settings picked it is a Bot of the archive's config, on the same named store.
+    members = _old_on_a_named_store(dest, folder=True, in_archive=picked)
 
-    summary = _replace(tmp_path, members)
+    summary = _replace(tmp_path, members, include_settings=picked)
 
+    assert "config.json" in summary["settings_installed" if picked else "settings_kept"], summary
     [row] = summary["bots"]
     assert (row["bot"], row["roster"], row["reasons"]) == ("Old", "skipped", ["store_not_carried"])
     assert row["in_roster"] is True, row
@@ -298,26 +300,6 @@ def test_a_version_1_bot_with_no_store_folder_before_a_replace_gets_no_row(
     assert summary["bots"] == []
     assert not [line for line in summary["items"] if line.startswith("bot Old ")]
     assert "bots" not in summary.get("refused_merges", [])
-
-
-def test_a_replace_with_the_settings_picked_reports_a_version_1_bot_whose_store_it_moved(
-    tmp_path, dest, clearing_replace
-):
-    # The archive's config holds the same version-1 Bot on the same named store, and
-    # the archive carries no folder for that store. The settings are picked, so the Bot
-    # is one of the installed config, and its store folder is gone all the same.
-    members = _old_on_a_named_store(dest, folder=True, in_archive=True)
-
-    summary = _replace(tmp_path, members, include_settings=True)
-
-    assert "config.json" in summary["settings_installed"], summary
-    [row] = summary["bots"]
-    assert (row["bot"], row["roster"], row["reasons"]) == ("Old", "skipped", ["store_not_carried"])
-    assert row["in_roster"] is True, row
-    assert "bot Old (not whole: roster skipped: store_not_carried)" in summary["items"]
-    place = f"{BACKUPS}/{SAVED}/old-mem"
-    assert f"bot Old (memory store moved aside by this Replace: {place})" in summary["items"]
-    assert "bots" in summary["refused_merges"]
 
 
 # --------------------------------------------------------------------------- #

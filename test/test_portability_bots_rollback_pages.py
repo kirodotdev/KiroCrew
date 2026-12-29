@@ -17,6 +17,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     AppliedDashboard,
     Homes,
@@ -26,12 +27,13 @@ from portability_bot_helpers import (
     dashboard_package,
     export_archive,
     get_dashboard,
+    put_in_force,
+    rewrite_package,
+    save_package,
 )
-from test_portability_bot_stores_retained import _row, homes, store_notices  # noqa: F401 - fixtures
+from test_portability_bot_stores_retained import _row, store_notices  # noqa: F401 - fixture
 
 from kiro_crew.agent_panel import panel_dir
-from kiro_crew.artifact_store import dashboard_package as dp
-from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import instance
 from kiro_crew.portability import apply_import_zip
@@ -42,23 +44,10 @@ SECOND_TEXT = "second-current-page"
 
 def _next_package_version(bot: MadeBot, first: AppliedDashboard, text: str) -> int:
     """Save version 2 of *first*'s package and put it in force; the record's version."""
-    store = ArtifactStore(data_home() / "artifacts")
-    token = store.get(first.package, assign_token=True).content_token
-    store.update(
-        first.package,
-        content=dp.dump_package(
-            dashboard_package(bot.slug, f'<p data-dashboard-field="goal">{text}</p>')
-        ),
-        expected_token=token,
-    )
-    loaded = store.get(first.package)
-    assert int(loaded.version) == 2
-    record = instance.apply_package(
-        bot.slug,
-        package_slug=first.package,
-        package_version=2,
-        content=dp.canonical_package_content(loaded.content or ""),
-    )
+    page = f'<p data-dashboard-field="goal">{text}</p>'
+    rewrite_package(first.package, dashboard_package(bot.slug, page))
+    record = put_in_force(bot.slug, first.package)
+    assert record.package_version == 2
     return record.instance_version
 
 
@@ -145,21 +134,9 @@ async def test_a_self_restore_after_losing_every_page_brings_back_the_older_ones
 
 def _apply_same_page_from_another_package(bot: MadeBot, html: str) -> str:
     """Save a second package showing exactly *html* for *bot* and put it in force."""
-    store = ArtifactStore(data_home() / "artifacts")
-    art = store.create(
-        name=f"{bot.slug} copy",
-        content=dp.dump_package(dashboard_package(bot.slug, html)),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
-    )
-    loaded = store.get(art.slug)
-    instance.apply_package(
-        bot.slug,
-        package_slug=art.slug,
-        package_version=int(loaded.version),
-        content=dp.canonical_package_content(loaded.content or ""),
-    )
-    return art.slug
+    copy = save_package(f"{bot.slug} copy", dashboard_package(bot.slug, html))
+    put_in_force(bot.slug, copy)
+    return copy
 
 
 @pytest.mark.asyncio

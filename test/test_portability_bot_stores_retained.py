@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     Homes,
     MadeBot,
@@ -31,8 +32,11 @@ from portability_bot_helpers import (
     create_bot,
     dashboard_package,
     export_archive,
-    install_fixture_catalog,
+    put_in_force,
+    rebind,
     rewrite_archive,
+    rewrite_package,
+    save_package,
     tree_bytes,
 )
 from test_portability_bot_stores import (  # noqa: F401 - _catalog is an autouse fixture
@@ -68,12 +72,6 @@ def world(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> tuple[_Sour
     return _Source(tmp_path / "src-home", _floor_monkeypatch), _Import(
         tmp_path / "dst-home", _floor_monkeypatch
     )
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 @pytest.fixture
@@ -123,17 +121,9 @@ def _edit_version(snap: Path, n: int, change: Callable[[dict[str, Any]], None]) 
 
 def _second_version(src: _Source, html: str) -> tuple[int, str]:
     """Save a second version of the source's package and put it in force: (version, digest)."""
-    store = ArtifactStore(src.home / "artifacts")
-    token = store.get(src.package, assign_token=True).content_token
-    store.update(src.package, content=dp.dump_package(_package(html=html)), expected_token=token)
-    loaded = store.get(src.package)
-    record = instance.apply_package(
-        SLUG,
-        package_slug=src.package,
-        package_version=int(loaded.version),
-        content=dp.canonical_package_content(loaded.content or ""),
-    )
-    return int(loaded.version), str(record.package_digest)
+    rewrite_package(src.package, _package(html=html))
+    record = put_in_force(SLUG, src.package)
+    return record.package_version, str(record.package_digest)
 
 
 def _page_name(digest: str, slug: str = SLUG) -> str:
@@ -385,32 +375,11 @@ def _drop_pages(slug: str) -> None:
         page.unlink()
 
 
-def _rebind(package: str, bound_to: str) -> None:
-    """Rebind *package* the ordinary way: same layout, so no new version is written."""
-    store = ArtifactStore(data_home() / "artifacts")
-    before = store.get(package, assign_token=True)
-    raw = dp._decode_package(before.content or "")
-    store.update(
-        package,
-        content=dp.dump_package(dashboard_package(bound_to.split(":", 1)[1], raw["view"]["html"])),
-        expected_token=before.content_token,
-    )
-    assert store.get(package).version == before.version
-
-
-def _apply_existing(bot: MadeBot, package: str) -> str:
-    """Put the live version of *package* in force for *bot*; the digest it pins."""
-    store = ArtifactStore(data_home() / "artifacts")
-    loaded = store.get(package)
+def _apply_existing(bot: MadeBot, package: str) -> None:
+    """Put the live version of *package* in force for *bot*."""
     if instance.read(bot.slug).instance_version == 0:
         instance.adopt(bot.slug, "fixture-board")
-    record = instance.apply_package(
-        bot.slug,
-        package_slug=package,
-        package_version=int(loaded.version),
-        content=dp.canonical_package_content(loaded.content or ""),
-    )
-    return str(record.package_digest)
+    put_in_force(bot.slug, package)
 
 
 def _without(archive: Path, dst: Path, name: str, slug: str) -> Path:
@@ -437,7 +406,7 @@ def test_a_template_bot_whose_carried_package_was_rebound_imports_with_the_notic
     applied = apply_dashboard(atlas, '<p data-dashboard-field="goal">atlas page</p>')
     instance.rollback(atlas.slug, 1)
     other = create_bot("Other")
-    _rebind(applied.package, f"crewmate:{other.slug}")
+    rebind(applied.package, other.slug)
     _apply_existing(other, applied.package)
     archive = export_archive(tmp_path / "a.zip")
     alone = _without(archive, tmp_path / "alone.zip", "Atlas", atlas.slug)
@@ -466,15 +435,9 @@ def test_a_retained_pin_of_a_rebound_package_here_is_named_not_rebuilt(
     homes.use("a")
     atlas = create_bot("Atlas")
     first = apply_dashboard(atlas, '<p data-dashboard-field="goal">first board</p>')
-    _rebind(first.package, "crewmate:other")
-    store = ArtifactStore(data_home() / "artifacts")
-    second = store.create(
-        name="atlas second board",
-        content=dp.dump_package(dashboard_package(atlas.slug, "<p>second board</p>")),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
-    )
-    _apply_existing(atlas, second.slug)
+    rebind(first.package, "other")
+    second = dashboard_package(atlas.slug, "<p>second board</p>")
+    _apply_existing(atlas, save_package("atlas second board", second))
     archive = export_archive(tmp_path / "a.zip")
     _drop_pages(atlas.slug)
     summary = apply_import_zip(archive, mode="merge")

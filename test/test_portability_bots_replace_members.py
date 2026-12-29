@@ -19,13 +19,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     Homes,
     apply_dashboard,
     archive_members,
     create_bot,
     export_archive,
-    install_fixture_catalog,
     rewrite_archive,
     tree_bytes,
 )
@@ -34,12 +34,6 @@ from kiro_crew.config.paths import data_home
 from kiro_crew.portability import apply_import_zip
 
 ATLAS_PAGE = '<p data-dashboard-field="goal">atlas</p>'
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 @pytest.mark.parametrize("include_settings", [False, True], ids=["kept", "picked"])

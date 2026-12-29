@@ -15,25 +15,21 @@ import asyncio
 import inspect
 import shutil
 import textwrap
-from pathlib import Path
 from typing import Any
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
-    TEMPLATE_ID,
-    AppliedDashboard,
-    Homes,
     MadeBot,
     apply_dashboard,
     chat_in_dm,
     create_bot,
     dashboard_package,
     export_archive,
-    install_fixture_catalog,
+    save_package,
 )
 
 from kiro_crew.artifact_store import dashboard_package as dp
-from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.dashboard_templates import instance
@@ -49,34 +45,8 @@ _LINE = (
 )
 
 
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
-
-
 def _entry(type_name: str, script: str, every_min: int = 10) -> dict[str, Any]:
     return {"type": type_name, "every_min": every_min, "script": script}
-
-
-def _apply(bot: MadeBot, entries: list[dict[str, Any]]) -> AppliedDashboard:
-    """As ``apply_dashboard``, for a page that declares the refresh *entries*."""
-    package = dashboard_package(bot.slug, PAGE)
-    package["refresh"] = entries
-    store = ArtifactStore(data_home() / "artifacts")
-    art = store.create(
-        name=f"{bot.slug} board",
-        content=dp.dump_package(dp.validate_package(package)),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
-    )
-    loaded = store.get(art.slug)
-    content = dp.canonical_package_content(loaded.content or "")
-    instance.adopt(bot.slug, TEMPLATE_ID)
-    record = instance.apply_package(
-        bot.slug, package_slug=art.slug, package_version=int(loaded.version), content=content
-    )
-    return AppliedDashboard(art.slug, int(loaded.version), str(record.package_digest), PAGE)
 
 
 def _crons() -> Any:
@@ -92,6 +62,13 @@ def _spec(bot: MadeBot, script: str) -> str:
     return page_refresh.script_spec(bot.slug, script)
 
 
+async def _sync(crons: Any, bot: MadeBot) -> tuple[int, int, int]:
+    """The gateway's page sync for *bot*: how many jobs it kept, added and removed."""
+    counts = await page_refresh.sync(crons, bot.slug, bot.name)
+    assert set(counts) == {"kept", "added", "removed"}, counts
+    return counts["kept"], counts["added"], counts["removed"]
+
+
 def _row(summary: dict[str, Any], name: str) -> dict[str, Any]:
     [row] = [r for r in summary.get("bots", []) if r["bot"] == name]
     return row
@@ -101,15 +78,19 @@ def _script_lines(summary: dict[str, Any]) -> list[str]:
     return [line for line in summary["items"] if "page scripts" in line]
 
 
+def _assert_named(summary: dict[str, Any], count: int) -> None:
+    """The import named *count* scripts for Atlas: notice, row, line and list; none for 0."""
+    row = _row(summary, "Atlas")
+    assert not count or row["dashboard"] == "restored", row
+    assert ("page_scripts_off" in row["notices"]) is bool(count), row
+    assert row.get("page_scripts", 0) == count, row
+    assert _script_lines(summary) == ([_LINE.format(count=count)] if count else [])
+    assert summary.get("bot_page_scripts_off", []) == ([f"Atlas ({count})"] if count else [])
+
+
 def _another_package_bound_to(bot: MadeBot) -> None:
     """A second package here bound to *bot*: the import then rebuilds no page from the first."""
-    other = dashboard_package(bot.slug, "<p>other</p>")
-    ArtifactStore(data_home() / "artifacts").create(
-        name="other board",
-        content=dp.dump_package(dp.validate_package(other)),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
-    )
+    save_package("other board", dashboard_package(bot.slug, "<p>other</p>"))
 
 
 def _in_force(bot: MadeBot) -> int | None:
@@ -126,7 +107,7 @@ async def test_a_page_with_scripts_arrives_whole_and_is_named(homes, tmp_path) -
     atlas = create_bot("Atlas")
     await chat_in_dm(atlas, "hello from the first install")
     entries = [_entry("ci", _CI), _entry("tickets", _TICKETS, every_min=30)]
-    board = _apply(atlas, entries)
+    board = apply_dashboard(atlas, PAGE, entries)
     archive = export_archive(tmp_path / "a.zip")
     ok, message, manifest = validate_import_zip(archive)
     assert ok, message
@@ -149,11 +130,7 @@ async def test_a_page_with_scripts_arrives_whole_and_is_named(homes, tmp_path) -
     # The import added no job. The gateway's own sync adds one per script, each off.
     crons = _crons()
     assert await page_refresh.refresh_jobs(crons, atlas.slug) == []
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 0,
-        "added": 2,
-        "removed": 0,
-    }
+    assert await _sync(crons, atlas) == (0, 2, 0)
     jobs = await page_refresh.refresh_jobs(crons, atlas.slug)
     assert [job.enabled for job in jobs] == [False, False]
     # The preview counts the Bot's one chat, and the import adds that one.
@@ -184,7 +161,7 @@ async def test_the_sync_keeps_a_job_on_the_same_script_and_asks_again_for_a_chan
 ) -> None:
     homes.use("a")
     atlas = create_bot("Atlas")
-    _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    apply_dashboard(atlas, PAGE, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
     archive = export_archive(tmp_path / "a.zip")
     homes.use("b")
     # This install's own cron store, as its owner left it: a job on the SAME ci script
@@ -206,11 +183,7 @@ async def test_the_sync_keeps_a_job_on_the_same_script_and_asks_again_for_a_chan
 
     assert _row(summary, "Atlas")["page_scripts"] == 2, summary
     crons = _crons()
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 1,
-        "added": 1,
-        "removed": 1,
-    }
+    assert await _sync(crons, atlas) == (1, 1, 1)
     listed = await page_refresh.refresh_jobs(crons, atlas.slug)
     jobs = {page_refresh.job_type(job): job for job in listed}
     # The same script keeps the yes this install's owner gave it.
@@ -218,52 +191,6 @@ async def test_the_sync_keeps_a_job_on_the_same_script_and_asks_again_for_a_chan
     # A changed script is a new job that waits for the owner again.
     assert jobs["tickets"].enabled is False
     assert jobs["tickets"].script == _spec(atlas, _TICKETS)
-
-
-@pytest.mark.asyncio
-async def test_a_job_that_was_on_at_the_source_is_off_after_a_replace_and_after_the_sync(
-    homes, tmp_path
-) -> None:
-    homes.use("a")
-    atlas = create_bot("Atlas")
-    _apply(atlas, [_entry("ci", _CI)])
-    source = _crons()
-    assert await page_refresh.sync(source, atlas.slug, atlas.name) == {
-        "kept": 0,
-        "added": 1,
-        "removed": 0,
-    }
-    [job] = await page_refresh.refresh_jobs(source, atlas.slug)
-    assert await source.enable_job_async(job.id, True)  # the owner's yes, at the source
-    [job] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
-    assert job.enabled is True
-    archive = export_archive(tmp_path / "a.zip")
-    homes.use("b")
-
-    # A Replace installs the archive's cron store, every job that runs a script paused.
-    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
-
-    assert _row(summary, "Atlas")["page_scripts"] == 1, summary
-    crons = _crons()
-    [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
-    assert job.enabled is False
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 1,
-        "added": 0,
-        "removed": 0,
-    }
-    [job] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
-    assert job.enabled is False
-
-
-def _assert_named(summary: dict[str, Any], count: int) -> None:
-    """The import named *count* scripts for Atlas: the notice, the row, the line, the list."""
-    row = _row(summary, "Atlas")
-    assert row["dashboard"] == "restored", row
-    assert "page_scripts_off" in row["notices"], row
-    assert row["page_scripts"] == count, row
-    assert _script_lines(summary) == [_LINE.format(count=count)]
-    assert summary["bot_page_scripts_off"] == [f"Atlas ({count})"]
 
 
 @pytest.mark.parametrize("snapshot_lost", [False, True])
@@ -275,7 +202,7 @@ def test_a_record_from_the_archive_over_a_package_already_here_names_its_scripts
     # the page is written from this install's own package.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
     assert (data_home() / "artifacts" / board.package).is_dir()
@@ -298,7 +225,7 @@ def test_a_kept_record_whose_package_comes_back_from_the_archive_names_its_scrip
     # written from it: the import put that page in force.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "artifacts" / board.package)
     instance._page_snapshot_path(atlas.slug, board.digest).unlink()
@@ -319,13 +246,9 @@ async def test_a_kept_record_whose_page_stayed_in_force_names_nothing(homes, tmp
     # puts no page in force.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
     crons = _crons()
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 0,
-        "added": 2,
-        "removed": 0,
-    }
+    assert await _sync(crons, atlas) == (0, 2, 0)
     for job in await page_refresh.refresh_jobs(crons, atlas.slug):
         assert await crons.enable_job_async(job.id, True)  # the owner's yes
     archive = export_archive(tmp_path / "a.zip")
@@ -342,11 +265,7 @@ async def test_a_kept_record_whose_page_stayed_in_force_names_nothing(homes, tmp
     assert "bot_page_scripts_off" not in summary
     assert _script_lines(summary) == []
     crons = _crons()
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 2,
-        "added": 0,
-        "removed": 0,
-    }
+    assert await _sync(crons, atlas) == (2, 0, 0)
     jobs = await page_refresh.refresh_jobs(_crons(), atlas.slug)
     assert [job.enabled for job in jobs] == [True, True]
 
@@ -361,7 +280,7 @@ async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names
     # serves it.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
     _another_package_bound_to(atlas)
@@ -378,11 +297,7 @@ async def test_a_record_from_the_archive_whose_page_an_old_snapshot_serves_names
     assert instance.read(atlas.slug).package_digest == board.digest
     # The page sync then adds the job for the script, off.
     crons = _crons()
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 0,
-        "added": 1,
-        "removed": 0,
-    }
+    assert await _sync(crons, atlas) == (0, 1, 0)
     [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
     assert job.enabled is False
 
@@ -395,7 +310,7 @@ def test_a_record_from_the_archive_whose_page_nothing_here_serves_names_nothing(
     # step, so none is named.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "members" / atlas.slug / "dashboard")
     instance._page_snapshot_path(atlas.slug, board.digest).unlink()
@@ -425,7 +340,7 @@ def test_a_kept_record_whose_carried_package_is_refused_names_nothing(
     # lost no page is in force before or after. Either way the import put none in force.
     homes.use("a")
     atlas = create_bot("Atlas")
-    board = _apply(atlas, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
+    board = apply_dashboard(atlas, PAGE, [_entry("ci", _CI), _entry("tickets", _TICKETS)])
     archive = export_archive(tmp_path / "a.zip")
     shutil.rmtree(data_home() / "artifacts" / board.package)
     if snapshot_lost:
@@ -447,41 +362,34 @@ def test_a_kept_record_whose_carried_package_is_refused_names_nothing(
 
 
 @pytest.mark.asyncio
-async def test_a_replace_over_the_same_bot_names_its_job_as_paused_and_no_page(
-    homes, tmp_path
+@pytest.mark.parametrize(
+    ("destination", "named"), [("b", 1), ("a", 0)], ids=["another-install", "over-the-same-bot"]
+)
+async def test_a_replace_pauses_the_job_and_names_only_a_page_it_put_in_force(
+    homes, tmp_path, destination, named
 ) -> None:
-    # The destination has the Bot, its page in force and its job on. A Replace keeps the
-    # Bot's record, so it puts no page in force. It installs the archive's cron store, in
-    # which the job is paused, and names the job among the paused ones.
+    # A Replace installs the archive's cron store, every job that runs a script paused. Over
+    # the same Bot it keeps the Bot's record, so it puts no page in force.
     homes.use("a")
     atlas = create_bot("Atlas")
-    _apply(atlas, [_entry("ci", _CI)])
-    crons = _crons()
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 0,
-        "added": 1,
-        "removed": 0,
-    }
-    [job] = await page_refresh.refresh_jobs(crons, atlas.slug)
-    assert await crons.enable_job_async(job.id, True)  # the owner's yes
+    apply_dashboard(atlas, PAGE, [_entry("ci", _CI)])
+    source = _crons()
+    assert await _sync(source, atlas) == (0, 1, 0)
+    [job] = await page_refresh.refresh_jobs(source, atlas.slug)
+    assert await source.enable_job_async(job.id, True)  # the owner's yes, at the source
+    [job] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
+    assert job.enabled is True
     archive = export_archive(tmp_path / "a.zip")
+    homes.use(destination)
 
     summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
-    row = _row(summary, "Atlas")
-    assert "page_scripts_off" not in row["notices"], row
-    assert "page_scripts" not in row, row
-    assert _script_lines(summary) == []
-    assert "bot_page_scripts_off" not in summary
+    _assert_named(summary, named)
     assert job.name in summary["paused_crons"], summary
     crons = _crons()
     [after] = await page_refresh.refresh_jobs(crons, atlas.slug)
     assert after.enabled is False
-    assert await page_refresh.sync(crons, atlas.slug, atlas.name) == {
-        "kept": 1,
-        "added": 0,
-        "removed": 0,
-    }
+    assert await _sync(crons, atlas) == (1, 0, 0)
     [after] = await page_refresh.refresh_jobs(_crons(), atlas.slug)
     assert after.enabled is False
 

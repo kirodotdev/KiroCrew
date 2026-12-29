@@ -7,34 +7,20 @@ these tests pin the order, the error capture and the summary, not the units' wor
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import types
-import zipfile
 from pathlib import Path
 
 import pytest
+from portability_bot_helpers import imported_bot as _bot
+from portability_bot_helpers import write_archive
 
 from kiro_crew import portability, portability_bot_bindings, portability_bots
 from kiro_crew.portability_bot_types import ImportedBot, PartOutcome
 from kiro_crew.snapshot_components import COMPONENTS
 
 PREFIX = "kirocrew-export"
-
-
-def _bot(name: str, slug: str | None = None) -> ImportedBot:
-    slug = slug or name.lower()
-    store = f"{slug}-store"
-    return ImportedBot(
-        name=name,
-        slug=slug,
-        member_id=slug,
-        memory_store=store,
-        generation=store,
-        slot_key=f"member-{slug}.memory-{store}",
-        kiro_agent=name,
-    )
 
 
 def _chat(text: str = "hi") -> bytes:
@@ -44,13 +30,7 @@ def _chat(text: str = "hi") -> bytes:
 
 
 def _archive(tmp_path: Path, members: dict[str, bytes | str], name: str = "a.zip") -> Path:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        for rel, data in members.items():
-            zf.writestr(f"{PREFIX}/{rel}", data)
-    path = tmp_path / name
-    path.write_bytes(buf.getvalue())
-    return path
+    return write_archive(tmp_path / name, members, PREFIX)
 
 
 def _manifest(**extra) -> str:
@@ -297,12 +277,37 @@ def _replace(
     return portability.apply_import_zip(archive, mode="replace", include_settings=include_settings)
 
 
+def _members(names, members, manifest) -> dict[str, bytes | str]:
+    """A manifest with the fields *manifest*, a config of the Bots *names*, then *members*."""
+    base = {"MANIFEST.json": _manifest(**manifest), "config.json": _config(*names)}
+    return {**base, **(members or {})}
+
+
+@pytest.fixture
+def replace(tmp_path, dest, fake_replace):
+    """Replace with an archive of :func:`_members`."""
+
+    def run(*names, members=None, **manifest) -> dict:
+        return _replace(tmp_path, _members(names, members, manifest))
+
+    return run
+
+
+@pytest.fixture
+def merge(tmp_path, dest):
+    """Merge an archive of :func:`_members`."""
+
+    def run(*names, members=None) -> dict:
+        archive = _archive(tmp_path, _members(names, members, {}))
+        return portability.apply_import_zip(archive, mode="merge")
+
+    return run
+
+
 class TestOrder:
-    def test_replace_runs_every_step_in_order(self, tmp_path, dest, monkeypatch, fake_replace):
+    def test_replace_runs_every_step_in_order(self, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas")])
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         quiet = ("member_stem", "crewmate_file_notices", "read_effective_document")
         assert [c for c in units.calls if c not in quiet] == [
             "sessions_listing",
@@ -339,17 +344,12 @@ class TestOrder:
         assert "refused_merges" not in summary
         assert not [line for line in summary["items"] if line.startswith("bot")]
 
-    def test_crewmate_notices_merge_into_the_row(self, tmp_path, dest, monkeypatch, fake_replace):
+    def test_crewmate_notices_merge_into_the_row(self, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas")])
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(
-                    crewmate_files_customised=["Atlas", "Gone"],
-                    member_records_not_carried={"atlas": ["member-goals"]},
-                ),
-                "config.json": _config("Atlas"),
-            },
+        summary = replace(
+            "Atlas",
+            crewmate_files_customised=["Atlas", "Gone"],
+            member_records_not_carried={"atlas": ["member-goals"]},
         )
         assert units.args["crewmate_file_notices"] == {
             "customised": frozenset({"Atlas", "Gone"}),
@@ -368,18 +368,13 @@ class TestOrder:
         ],
     )
     def test_the_stores_step_is_told_when_the_export_carried_no_member_stores(
-        self, tmp_path, dest, monkeypatch, fake_replace, extra, not_carried
+        self, monkeypatch, replace, extra, not_carried
     ):
         units = Units(monkeypatch, [_bot("Atlas")])
-        _replace(
-            tmp_path,
-            {"MANIFEST.json": _manifest(**extra), "config.json": _config("Atlas")},
-        )
+        replace("Atlas", **extra)
         assert units.not_carried is not_carried
 
-    def test_the_stores_and_crewmate_steps_notices_merge_into_the_row(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_the_stores_and_crewmate_steps_notices_merge_into_the_row(self, monkeypatch, replace):
         # Both steps hand notices back by Bot name through their ``notices`` dict; the
         # row carries them once each, crewmate file first, and each adds one line.
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
@@ -390,9 +385,7 @@ class TestOrder:
                 "Bea": ["not_a_notice"],
             },
         }
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-        )
+        summary = replace("Atlas", "Bea")
         assert isinstance(units.args["install_bot_stores"]["notices"], dict)
         assert isinstance(units.args["restore_crewmate_files"]["notices"], dict)
         assert units.args["restore_crewmate_files"]["pins"] == {}
@@ -407,7 +400,7 @@ class TestOrder:
         assert "bot_page_scripts_off" not in summary
 
     def test_the_stores_steps_page_script_count_is_named_once_with_its_count(
-        self, tmp_path, dest, monkeypatch, fake_replace
+        self, monkeypatch, replace
     ):
         # The stores step hands back, by Bot name, how many refresh scripts the page it
         # put in force declares. Such a Bot gets the notice, the count on its row, one
@@ -416,9 +409,7 @@ class TestOrder:
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
         units.notices = {"install_bot_stores": {"Atlas": ["older_pages_not_restored"]}}
         units.page_scripts = {"Atlas": 2}
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-        )
+        summary = replace("Atlas", "Bea")
         assert units.args["install_bot_stores"]["page_scripts"] == {"Atlas": 2}
         rows = {row["bot"]: row for row in summary["bots"]}
         assert rows["Atlas"]["notices"] == ["older_pages_not_restored", "page_scripts_off"]
@@ -436,7 +427,7 @@ class TestOrder:
         assert summary["bot_page_scripts_off"] == ["Atlas (2)"]
         assert "refused_merges" not in summary
 
-    def test_no_notice_for_what_is_still_here(self, tmp_path, dest, monkeypatch, fake_replace):
+    def test_no_notice_for_what_is_still_here(self, monkeypatch, replace):
         # The crewmate file was already here (kept) and the goals record is too: the
         # Bot lost neither, so the summary claims no loss (A13).
         units = Units(monkeypatch, [_bot("Atlas")])
@@ -446,15 +437,10 @@ class TestOrder:
         goals = records_dir("member-goals")
         goals.mkdir(parents=True, exist_ok=True)
         (goals / "atlas.json").write_text("{}")
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(
-                    crewmate_files_customised=["Atlas"],
-                    member_records_not_carried={"atlas": ["member-goals", "member-rules"]},
-                ),
-                "config.json": _config("Atlas"),
-            },
+        summary = replace(
+            "Atlas",
+            crewmate_files_customised=["Atlas"],
+            member_records_not_carried={"atlas": ["member-goals", "member-rules"]},
         )
         assert summary["bots"][0]["notices"] == ["rules_not_carried"]
         assert not [line for line in summary["items"] if "notice: goals" in line]
@@ -469,11 +455,11 @@ class TestOrder:
         ],
     )
     def test_only_a_bot_that_was_here_owns_its_existing_entries(
-        self, tmp_path, dest, monkeypatch, fake_replace, here, owned
+        self, monkeypatch, replace, here, owned
     ):
         units = Units(monkeypatch, [_bot("Atlas")])
         units.destination = {"agents": {"Atlas": here}} if here else None
-        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")})
+        replace("Atlas")
         for step in ("install_bot_stores", "rebuild_bindings"):
             assert units.args[step]["owned_slugs"] == owned, step
         # The crewmate step takes the Bots that were here by name: its file is named
@@ -492,21 +478,18 @@ class TestOrder:
         ],
     )
     def test_only_a_bot_the_archive_names_is_carried_its_stores(
-        self, tmp_path, dest, monkeypatch, fake_replace, entry, carried
+        self, monkeypatch, replace, entry, carried
     ):
         # The archive names a Bot's stores by slug alone. They go to the imported Bot
         # only when the archive's own config names that same Bot: the same name,
         # member_id and memory store.
         units = Units(monkeypatch, [_bot("Atlas")])
-        config = json.dumps({"agents": {"Atlas": entry}})
-        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": config})
+        replace(members={"config.json": json.dumps({"agents": {"Atlas": entry}})})
         assert units.args["install_bot_stores"]["carried_slugs"] == carried
 
-    def test_replace_passes_the_instance_components(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_replace_passes_the_instance_components(self, monkeypatch, replace, fake_replace):
         Units(monkeypatch, [])
-        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config()})
+        replace()
         assert fake_replace == [list(portability_bots.INSTANCE_REPLACE_COMPONENTS)]
         # `dashboard` must be a real component, so leaving it out is not vacuous.
         assert "dashboard" in COMPONENTS
@@ -517,9 +500,7 @@ class TestOrder:
             "dashboard",
         }
 
-    def test_claims_are_read_before_the_replace_strip(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_claims_are_read_before_the_replace_strip(self, monkeypatch, replace):
         units = Units(monkeypatch, [])
         seen: list[bool] = []
 
@@ -528,20 +509,13 @@ class TestOrder:
             return {}
 
         units.modules["portability_bot_bindings"].read_archive_binding_claims = claims
-        _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(),
-                "config.json": _config(),
-                "member-records/member-bindings/atlas.json": "{}",
-            },
-        )
+        replace(members={"member-records/member-bindings/atlas.json": "{}"})
         assert seen == [True]
         assert units.calls.count("read_archive_binding_claims") == 0
 
 
 class TestMerge:
-    def test_roster_merge_runs_after_the_store_merge(self, tmp_path, dest, monkeypatch):
+    def test_roster_merge_runs_after_the_store_merge(self, dest, monkeypatch, merge):
         (dest / "config.json").write_text(_config("Local"))
         (dest / "memory_stores" / "kept-store").mkdir(parents=True)
         units = Units(monkeypatch, [_bot("Atlas")])
@@ -554,19 +528,13 @@ class TestMerge:
             return stub_merge(archive_config, mc, **kwargs)
 
         units.modules["portability_bot_roster"].merge_roster = merge_adding_atlas
-        summary = portability.apply_import_zip(
-            _archive(
-                tmp_path,
-                {
-                    "MANIFEST.json": _manifest(),
-                    "config.json": json.dumps(
-                        {"agents": {"Atlas": {"member_id": "atlas"}, "Local": {}}}
-                    ),
-                    "memory_stores/atlas-store/manifest.json": "{}",
-                    "memory_stores/kept-store/manifest.json": "{}",
-                },
-            ),
-            mode="merge",
+        config = {"agents": {"Atlas": {"member_id": "atlas"}, "Local": {}}}
+        summary = merge(
+            members={
+                "config.json": json.dumps(config),
+                "memory_stores/atlas-store/manifest.json": "{}",
+                "memory_stores/kept-store/manifest.json": "{}",
+            }
         )
         args = units.args["merge_roster"]
         assert args["stores_added"] == frozenset({"atlas-store"})
@@ -586,22 +554,14 @@ class TestMerge:
         assert rows["Local"]["part_reasons"]["roster"] == "name_taken"
 
     def test_a_bot_the_roster_step_names_is_in_the_roster_only_when_the_config_holds_it(
-        self, tmp_path, dest, monkeypatch
+        self, dest, monkeypatch, merge
     ):
         # The roster step names Atlas as added, but the installed config the import
         # loads holds no Atlas: no row may claim it is in the Bot list.
         (dest / "config.json").write_text(_config("Local"))
         units = Units(monkeypatch, [_bot("Atlas")])
-        summary = portability.apply_import_zip(
-            _archive(
-                tmp_path,
-                {
-                    "MANIFEST.json": _manifest(),
-                    "config.json": json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}),
-                },
-            ),
-            mode="merge",
-        )
+        config = json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}})
+        summary = merge(members={"config.json": config})
         assert units.args["imported_bots"]["names"] == ["Atlas"]
         [row] = [row for row in summary["bots"] if row["bot"] == "Atlas"]
         assert row["in_roster"] is False
@@ -611,27 +571,17 @@ class TestMerge:
         assert portability_bots._in_roster(config, ["Atlas", "Ghost"]) == frozenset({"Atlas"})
         assert portability_bots._in_roster(None, ["Atlas"]) == frozenset()
 
-    def test_merge_without_a_config_imports_every_installed_agent(
-        self, tmp_path, dest, monkeypatch
-    ):
+    def test_merge_without_a_config_imports_every_installed_agent(self, monkeypatch, merge):
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
-        portability.apply_import_zip(
-            _archive(
-                tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-            ),
-            mode="merge",
-        )
+        merge("Atlas", "Bea")
         assert "merge_roster" not in units.calls
         assert units.args["imported_bots"]["names"] == ["Atlas", "Bea"]
 
-    def test_a_bot_already_here_is_kept_and_imported(self, tmp_path, dest, monkeypatch):
+    def test_a_bot_already_here_is_kept_and_imported(self, dest, monkeypatch, merge):
         (dest / "config.json").write_text(_config("Atlas"))
         units = Units(monkeypatch, [_bot("Atlas")])
         units.added, units.kept = [], ["Atlas"]
-        summary = portability.apply_import_zip(
-            _archive(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}),
-            mode="merge",
-        )
+        summary = merge("Atlas")
         assert units.args["imported_bots"]["names"] == ["Atlas"]
         assert "install_bot_stores" in units.calls
         [row] = summary["bots"]
@@ -795,20 +745,20 @@ class TestSkippedBotStores:
         ]
 
     def test_a_merge_takes_back_the_store_of_a_bot_it_skipped_and_says_so(
-        self, tmp_path, dest, monkeypatch
+        self, dest, monkeypatch, merge
     ):
         (dest / "config.json").write_text(_config("Local"))
         units = Units(monkeypatch, [])
         units.added = []
         units.skipped = [PartOutcome("Atlas", "roster", "skipped", "name_taken")]
         agents = {"Atlas": {"member_id": "atlas", "memory_store": "atlas-store"}}
-        members = {
-            "MANIFEST.json": _manifest(),
-            "config.json": json.dumps({"agents": agents}),
-            "memory_stores/atlas-store/manifest.json": "{}",
-            "memory_stores/shared-store/manifest.json": "{}",
-        }
-        summary = portability.apply_import_zip(_archive(tmp_path, members), mode="merge")
+        summary = merge(
+            members={
+                "config.json": json.dumps({"agents": agents}),
+                "memory_stores/atlas-store/manifest.json": "{}",
+                "memory_stores/shared-store/manifest.json": "{}",
+            }
+        )
         added = units.args["merge_roster"]["stores_added"]
         assert added == frozenset({"atlas-store", "shared-store"})
         assert not (dest / "memory_stores" / "atlas-store").exists()
@@ -907,23 +857,13 @@ class TestTemplateWarning:
 
 
 class TestTranscripts:
-    def test_member_thread_of_a_non_imported_slot_is_withheld(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_member_thread_of_a_non_imported_slot_is_withheld(self, dest, monkeypatch, replace):
         atlas = _bot("Atlas")
         units = Units(monkeypatch, [atlas])
         own = f"dashboard_{atlas.slot_key}"
         ghost = "dashboard_member-ghost.memory-ghost-store"
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(),
-                "config.json": _config("Atlas"),
-                f"sessions/{own}.jsonl": _chat(),
-                f"sessions/{ghost}.jsonl": _chat(),
-                "sessions/dashboard_plain.jsonl": _chat(),
-            },
-        )
+        chats = (own, ghost, "dashboard_plain")
+        summary = replace("Atlas", members={f"sessions/{stem}.jsonl": _chat() for stem in chats})
         sessions = dest / "sessions"
         assert (sessions / f"{own}.jsonl").is_file()
         assert (sessions / "dashboard_plain.jsonl").is_file()
@@ -942,20 +882,14 @@ class TestTranscripts:
         return atlas, units
 
     def test_a_thread_whose_binding_verdict_refuses_is_withheld_and_orphaned(
-        self, tmp_path, dest, monkeypatch, fake_replace
+        self, dest, monkeypatch, replace
     ):
         atlas, units = self._refused_atlas(monkeypatch)
         own = f"dashboard_{atlas.slot_key}"
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(),
-                "config.json": _config("Atlas", "Bea"),
-                f"sessions/{own}.jsonl": _chat(),
-            },
-        )
+        summary = replace("Atlas", "Bea", members={f"sessions/{own}.jsonl": _chat()})
         assert not (dest / "sessions" / f"{own}.jsonl").exists()
         assert summary["sessions_member_withheld"] == 1
+        assert units.args["binding_ladder"]["owned_slugs"] == frozenset()
         # The rebuild and the orphan list run without Atlas, on the config loaded once.
         assert [b.name for b in units.args["rebuild_bindings"]["bots"]] == ["Bea"]
         assert [b.name for b in units.args["orphan_transcripts"]["bots"]] == ["Bea"]
@@ -967,32 +901,23 @@ class TestTranscripts:
         assert row["binding"] == "not_rebuilt" and row["reasons"] == ["no_member_id"], row
 
     def test_a_withheld_thread_already_here_counts_as_already_here(
-        self, tmp_path, dest, monkeypatch, fake_replace
+        self, dest, monkeypatch, replace
     ):
         atlas, _units = self._refused_atlas(monkeypatch, reason="slug_collision")
         own = f"dashboard_{atlas.slot_key}"
         (dest / "sessions").mkdir()
         (dest / "sessions" / f"{own}.jsonl").write_bytes(_chat("mine"))
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(),
-                "config.json": _config("Atlas", "Bea"),
-                f"sessions/{own}.jsonl": _chat("theirs"),
-            },
-        )
+        summary = replace("Atlas", "Bea", members={f"sessions/{own}.jsonl": _chat("theirs")})
         assert (dest / "sessions" / f"{own}.jsonl").read_bytes() == _chat("mine")
         assert summary["sessions_member_withheld"] == 0
         assert summary["sessions_skipped_existing"] == 1
 
     def test_a_refused_verdict_withholds_nothing_the_archive_does_not_carry(
-        self, tmp_path, dest, monkeypatch, fake_replace
+        self, monkeypatch, replace
     ):
         _atlas, units = self._refused_atlas(monkeypatch)
         units.archive_stems = set()
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-        )
+        summary = replace("Atlas", "Bea")
         assert [b.name for b in units.args["rebuild_bindings"]["bots"]] == ["Atlas", "Bea"]
         [row] = [r for r in summary["bots"] if r["bot"] == "Atlas"]
         assert row["binding"] == "rebuilt", row
@@ -1022,13 +947,11 @@ class TestFailures:
         ],
     )
     def test_a_part_that_raises_is_reported_and_the_import_returns(
-        self, tmp_path, dest, monkeypatch, fake_replace, step, parts
+        self, monkeypatch, replace, step, parts
     ):
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
         units.raise_in = {step}
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-        )
+        summary = replace("Atlas", "Bea")
         # One call with both Bots and no retry: what it wrote before raising is
         # unknown, so every Bot's part is reported write_failed.
         assert units.calls.count(step) == 1
@@ -1040,37 +963,27 @@ class TestFailures:
             assert row["reasons"] == ["write_failed"]
         assert summary["refused_merges"] == ["bots"]
 
-    def test_a_unit_missing_its_call_is_reported_per_bot(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_a_unit_missing_its_call_is_reported_per_bot(self, monkeypatch, replace):
         Units(monkeypatch, [_bot("Atlas")])
         monkeypatch.setattr(
             portability_bots, "portability_bot_stores", types.ModuleType("portability_bot_stores")
         )
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         row = summary["bots"][0]
         assert (row["dashboard"], row["binding"]) == ("not_restored", "rebuilt")
 
-    def test_imported_bots_raising_becomes_unreadable_rows(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_imported_bots_raising_becomes_unreadable_rows(self, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas")])
         units.raise_in = {"imported_bots"}
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         assert summary["bots"][0]["roster"] == "skipped"
         assert summary["bots"][0]["reasons"] == ["unreadable_record"]
         assert "install_bot_stores" not in units.calls
 
-    def test_unreadable_claims_rebuild_no_binding(self, tmp_path, dest, monkeypatch, fake_replace):
+    def test_unreadable_claims_rebuild_no_binding(self, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas")])
         units.raise_in = {"read_archive_binding_claims"}
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         # The rebuild is handed the unread claim set (``None``); its own ladder
         # refuses the write (``test_portability_bot_bindings``).
         assert units.args["rebuild_bindings"]["claims"] is None
@@ -1096,14 +1009,10 @@ class TestFailures:
         assert summary["bots_failed"] == "RuntimeError"
         assert summary["refused_merges"] == ["bots"]
 
-    def test_report_items_lists_only_the_bot_lines_of_an_import(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_report_items_lists_only_the_bot_lines_of_an_import(self, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas")])
         units.raise_in = {"install_bot_stores"}
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         assert summary["report_items"] == [
             "bot Atlas (not whole: dashboard not restored: write_failed; "
             "briefing not restored: write_failed)"
@@ -1113,9 +1022,7 @@ class TestFailures:
         assert "full replace" in summary["items"]
         assert "full replace" not in summary["report_items"]
 
-    def test_the_archive_chats_are_listed_once_and_shared(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_the_archive_chats_are_listed_once_and_shared(self, monkeypatch, replace):
         atlas = _bot("Atlas")
         units = Units(monkeypatch, [atlas])
         listed: list[Path] = []
@@ -1127,14 +1034,7 @@ class TestFailures:
 
         monkeypatch.setattr(portability, "_listing", listing)
         own = f"dashboard_{atlas.slot_key}"
-        summary = _replace(
-            tmp_path,
-            {
-                "MANIFEST.json": _manifest(),
-                "config.json": _config("Atlas"),
-                f"sessions/{own}.jsonl": _chat(),
-            },
-        )
+        summary = replace("Atlas", members={f"sessions/{own}.jsonl": _chat()})
         assert units.calls.count("sessions_listing") == 1
         shared = units.args["sessions_listing"]
         assert set(shared) == {f"{own}.jsonl"}
@@ -1145,47 +1045,39 @@ class TestFailures:
         assert len([d for d in listed if d.name == "sessions" and d.parent.name == PREFIX]) == 1
         assert summary["sessions_added"] == 1
 
-    def test_the_binding_verdict_judges_on_the_owned_slugs(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_the_binding_verdict_judges_on_the_owned_slugs(self, monkeypatch, replace):
         atlas = _bot("Atlas")
         units = Units(monkeypatch, [atlas])
         units.archive_stems = {f"dashboard_{atlas.slot_key}"}
         units.refusals["Atlas"] = "held_by_other_bot"
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas")}
-        )
+        summary = replace("Atlas")
         assert units.args["binding_ladder"]["owned_slugs"] == frozenset()
         [row] = summary["bots"]
         assert row["binding"] == "not_rebuilt" and row["reasons"] == ["held_by_other_bot"], row
         assert [b.name for b in units.args["orphan_transcripts"]["bots"]] == []
 
     def test_the_verdicts_judged_before_the_chat_merge_reach_the_rebuild(
-        self, tmp_path, dest, monkeypatch, fake_replace
+        self, monkeypatch, replace
     ):
         # A44: the binding ladder runs once, before the chat merge; the rebuild acts on
         # those verdicts (with their generation) instead of judging again.
         atlas, bea = _bot("Atlas"), _bot("Bea")
         units = Units(monkeypatch, [atlas, bea])
         units.archive_stems = {f"dashboard_{atlas.slot_key}"}
-        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")})
+        replace("Atlas", "Bea")
         verdicts = units.args["rebuild_bindings"]["verdicts"]
         assert verdicts == {"Atlas": (PartOutcome("Atlas", "binding", "rebuilt"), atlas.generation)}
 
-    def test_each_unit_is_called_once_with_every_bot(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_each_unit_is_called_once_with_every_bot(self, dest, monkeypatch, replace):
         units = Units(monkeypatch, [_bot("Atlas"), _bot("Bea")])
-        _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")})
+        replace("Atlas", "Bea")
         for step in ("install_bot_stores", "restore_crewmate_files"):
             assert units.calls.count(step) == 1
             assert [b.name for b in units.args[step]["bots"]] == ["Atlas", "Bea"]
         assert units.calls.count("rebuild_bindings") == 1
         assert units.args["orphan_transcripts"]["mc"] == dest
 
-    def test_an_unreadable_installed_config_still_gives_every_bot_a_row(
-        self, tmp_path, dest, monkeypatch, fake_replace
-    ):
+    def test_an_unreadable_installed_config_still_gives_every_bot_a_row(self, monkeypatch, replace):
         units = Units(monkeypatch, [])
 
         def broken():
@@ -1197,9 +1089,7 @@ class TestFailures:
 
         monkeypatch.setattr(portability_bots, "_installed_config", broken)
         units.modules["portability_bot_roster"].imported_bots = unreadable
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config("Atlas", "Bea")}
-        )
+        summary = replace("Atlas", "Bea")
         assert units.args["imported_bots"]["names"] == ["Atlas", "Bea"]
         assert [(r["bot"], r["slug"]) for r in summary["bots"]] == [
             ("Atlas", "atlas"),
@@ -1235,7 +1125,7 @@ def _summary_for(
 
 class TestSummary:
     def test_rows_are_capped_with_a_more_count(self):
-        bots = [_bot(f"Bot{i:03d}", f"bot{i:03d}") for i in range(203)]
+        bots = [_bot(f"Bot{i:03d}") for i in range(203)]
         summary = _summary_for(bots, [], bot_stores=1)
         assert len(summary["bots"]) == portability_bots.MAX_BOT_ROWS
         assert summary["bots_more"] == 3
@@ -1243,7 +1133,7 @@ class TestSummary:
 
     def test_rows_past_the_cap_are_only_counted(self, monkeypatch):
         cap = portability_bots.MAX_BOT_ROWS
-        bots = [_bot(f"Bot{i:03d}", f"bot{i:03d}") for i in range(cap + 3)]
+        bots = [_bot(f"Bot{i:03d}") for i in range(cap + 3)]
         built: list[str] = []
         noticed: list[str] = []
         real_row, real_notices = portability_bots._row, portability_bots._notices_for
@@ -1449,13 +1339,12 @@ class TestSummary:
 
     @pytest.mark.parametrize(("agents", "flagged"), [((), False), (("Atlas",), True)])
     def test_dashboards_not_carried_needs_a_bot_in_the_archive_config(
-        self, tmp_path, dest, monkeypatch, fake_replace, agents, flagged
+        self, monkeypatch, replace, agents, flagged
     ):
         Units(monkeypatch, [])
         config = json.dumps({"agents": {"default": {}, **{n: {} for n in agents}}})
-        summary = _replace(
-            tmp_path, {"MANIFEST.json": json.dumps({"version": 1}), "config.json": config}
-        )
+        old = json.dumps({"version": 1})
+        summary = replace(members={"MANIFEST.json": old, "config.json": config})
         assert summary.get("bot_dashboards_not_carried", False) is flagged
         line = "bot dashboards (not carried: the archive was made before Bot stores)"
         assert (line in summary["items"]) is flagged

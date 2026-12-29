@@ -11,11 +11,14 @@ import json
 from pathlib import Path
 
 import pytest
+from portability_bot_helpers import imported_bot as _bot
+from portability_bot_helpers import tree_bytes, version_1_bot
+from test_portability_bot_stores import hold_files
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 from conftest import requires_symlinks
-from kiro_crew import mate_config, platform_compat
+from kiro_crew import mate_config
 from kiro_crew.portability_bot_crewmates import (
     crewmate_file_notices,
     crewmate_name_held,
@@ -39,26 +42,6 @@ def kiro(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: home / "agents")
     monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda _agent: None)
     return home
-
-
-def _bot(name: str, kiro_agent: str | None = None) -> ImportedBot:
-    return ImportedBot(
-        name=name,
-        slug=name.lower(),
-        member_id=name.lower(),
-        memory_store=f"{name.lower()}-store",
-        generation="1",
-        slot_key=f"members:{name.lower()}",
-        kiro_agent=name if kiro_agent is None else kiro_agent,
-    )
-
-
-def _tree(root: Path) -> dict[str, bytes | None]:
-    return {
-        p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else None)
-        for p in sorted(root.rglob("*"))
-        if not p.name.endswith(".lock")
-    }
 
 
 def _only(outcomes):
@@ -187,22 +170,10 @@ def test_a_sharing_violation_on_the_crewmate_open_is_retried(
     path = mate_config.mate_config_path("ada")
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps(mate_config.minimal_mate_spec("ada")), encoding="utf-8")
-    real_open = platform_compat.open_file_no_reparse
-    opens: list[str] = []
-
-    def held_once(target, **kwargs):
-        if Path(target).name == path.name:
-            opens.append(str(target))
-            if len(opens) == 1:
-                raise PermissionError(13, "being used by another process", str(target))
-        return real_open(target, **kwargs)
-
-    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr("kiro_crew.atomic_write._REPLACE_BACKOFF_SECONDS", 0)
-    monkeypatch.setattr(platform_compat, "open_file_no_reparse", held_once)
+    tried = hold_files(monkeypatch, times=1, only=lambda held: held.name == path.name)
 
     assert crewmate_file_state("ada") == "minimal"
-    assert len(opens) == 2
+    assert sum(tried.values()) == 2
 
 
 def _foreign_file(name: str, body: bytes) -> Path:
@@ -323,10 +294,10 @@ def test_bot_running_another_agent_needs_no_file(kiro: Path) -> None:
 @pytest.mark.parametrize("name", ["../x", "a/b", ".hidden", "a\\b", "nul\0x", ""])
 def test_unsafe_names_write_nothing_anywhere(kiro: Path, name: str) -> None:
     mate_config.mate_config_path("seed").parent.mkdir(parents=True)
-    before = _tree(kiro)
+    before = tree_bytes(kiro)
 
     assert _only(restore_crewmate_files([_bot(name)])) == ("not_written", "unsafe_name")
-    assert _tree(kiro) == before
+    assert tree_bytes(kiro) == before
     assert not safe_crewmate_name(name)
 
 
@@ -354,10 +325,10 @@ def test_a_mate_service_name_never_reaches_the_crewmate_step(kiro: Path) -> None
     name = sorted(MATE_SERVICE_AGENT_NAMES)[0]
     assert is_reserved_bot_name(name)
     assert "reserved_name" not in REASONS
-    before = _tree(kiro)
+    before = tree_bytes(kiro)
 
     assert _only(restore_crewmate_files([_bot(name)])) == ("not_written", "write_failed")
-    assert _tree(kiro) == before
+    assert tree_bytes(kiro) == before
 
 
 def test_a_user_level_agent_on_a_bot_that_was_here_is_not_needed(kiro: Path) -> None:
@@ -366,7 +337,7 @@ def test_a_user_level_agent_on_a_bot_that_was_here_is_not_needed(kiro: Path) -> 
     (kiro / "agents" / "ada.json").write_text(
         json.dumps({"name": "ada", "prompt": "mine"}), encoding="utf-8"
     )
-    before = _tree(kiro)
+    before = tree_bytes(kiro)
     notices: dict[str, list[str]] = {}
 
     assert _only(restore_crewmate_files([_bot("ada")], notices=notices)) == (
@@ -375,19 +346,19 @@ def test_a_user_level_agent_on_a_bot_that_was_here_is_not_needed(kiro: Path) -> 
     )
     assert notices == {}
     assert not mate_config.mate_config_path("ada").exists()
-    assert _tree(kiro) == before
+    assert tree_bytes(kiro) == before
 
 
 def test_a_user_level_agent_on_a_bot_new_here_is_still_not_written(kiro: Path) -> None:
     (kiro / "agents" / "ada.json").write_text(
         json.dumps({"name": "ada", "prompt": "mine"}), encoding="utf-8"
     )
-    before = _tree(kiro)
+    before = tree_bytes(kiro)
 
     outcomes = restore_crewmate_files([_bot("ada")], owned_names=frozenset())
     assert _only(outcomes) == ("not_written", "user_agent_named")
     assert not mate_config.mate_config_path("ada").exists()
-    assert _tree(kiro) == before
+    assert tree_bytes(kiro) == before
 
 
 def test_a_user_level_agent_on_a_bot_of_a_fresh_home_is_not_needed_with_a_notice(
@@ -415,18 +386,7 @@ def _twins() -> tuple[ImportedBot, ImportedBot]:
     # Names that stop sharing a slug must fail here, not pass for another reason.
     assert here != new and slug_for_name(new) == slug
 
-    def bot(name: str) -> ImportedBot:
-        return ImportedBot(
-            name=name,
-            slug=slug,
-            member_id="",
-            memory_store="default",
-            generation="",
-            slot_key=f"member-{slug}",
-            kiro_agent=name,
-        )
-
-    return bot(here), bot(new)
+    return version_1_bot(here, slug), version_1_bot(new, slug)
 
 
 def test_a_new_bot_that_shares_an_owned_slug_on_a_user_level_agent_is_not_written(
@@ -439,7 +399,7 @@ def test_a_new_bot_that_shares_an_owned_slug_on_a_user_level_agent_is_not_writte
         (kiro / "agents" / f"{bot.name}.json").write_text(
             json.dumps({"name": bot.name, "prompt": "mine"}), encoding="utf-8"
         )
-    before = _tree(kiro)
+    before = tree_bytes(kiro)
 
     outcomes = restore_crewmate_files([here, new], owned_names=frozenset({here.name}))
 
@@ -447,7 +407,7 @@ def test_a_new_bot_that_shares_an_owned_slug_on_a_user_level_agent_is_not_writte
         (here.name, "not_needed", "user_agent_named"),
         (new.name, "not_written", "user_agent_named"),
     ]
-    assert _tree(kiro) == before
+    assert tree_bytes(kiro) == before
 
 
 def test_a_new_bot_that_shares_an_owned_slug_does_not_keep_a_file_with_additions(

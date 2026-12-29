@@ -2,7 +2,8 @@
 
 ``test_portability_bots_round_trip.py`` builds real Bots on one data home and Kiro
 home, exports them through ``create_export_zip`` and imports the archive into another
-pair with ``apply_import_zip``. Nothing here is a fixture: the test module owns those.
+pair with ``apply_import_zip``. :func:`homes_fixture` is the one fixture here: a test
+module imports it by that name and its tests request ``homes``.
 
 * :class:`Homes` switches the data home (``KIROCREW_HOME``) and the Kiro home
   (``KIRO_HOME``) between named pairs under ``tmp_path``, so each side of a round trip
@@ -29,7 +30,7 @@ import json
 import os
 import zipfile
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.portability_bot_types import ImportedBot
 from kiro_crew.testing.wait import async_wait_until
 
 #: The top directory of an archive this module writes from nothing.
@@ -142,6 +144,13 @@ class Homes:
         return self.root / name / "kiro"
 
 
+@pytest.fixture(name="homes")
+def homes_fixture(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
+    """Named data homes under the test's folder, and the fixture template to adopt."""
+    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
+    return Homes(tmp_path / "homes", _floor_monkeypatch)
+
+
 @dataclass(frozen=True)
 class MadeBot:
     """A Bot :func:`create_bot` made, with what its derived DM thread is keyed by."""
@@ -163,6 +172,19 @@ class MadeBot:
         from kiro_crew.members import member_thread_session_alias
 
         return member_thread_session_alias(self.slug, self.store)
+
+
+def imported_bot(name: str, **fields: str) -> ImportedBot:
+    """Version-2 Bot *name* as the roster step hands it to the others; *fields* override."""
+    slug = fields.get("slug", name.lower())
+    store = fields.get("memory_store", f"{slug}-store")
+    slot = f"member-{slug}.memory-{store}"
+    return replace(ImportedBot(name, slug, slug, store, store, slot, name), **fields)
+
+
+def version_1_bot(name: str, slug: str) -> ImportedBot:
+    """Version-1 Bot *name*: no ``member_id``, and the default memory store."""
+    return ImportedBot(name, slug, "", "default", "", f"member-{slug}", name)
 
 
 def create_bot(name: str, *, crewmate_file: bool = True) -> MadeBot:
@@ -273,22 +295,58 @@ class AppliedDashboard:
     html: str
 
 
-def apply_dashboard(bot: MadeBot, html: str) -> AppliedDashboard:
-    """Save a package for *bot* to the artifact store and put it in force."""
+def save_package(name: str, package: Mapping[str, Any]) -> str:
+    """Save dashboard *package* as a new artifact of the current home; the artifact's slug."""
+    return (
+        ArtifactStore(data_home() / "artifacts")
+        .create(
+            name=name,
+            content=dp.dump_package(package),
+            kind=dp.DASHBOARD_KIND,
+            source="dashboard",
+        )
+        .slug
+    )
+
+
+def rewrite_package(package: str, content: Mapping[str, Any]) -> None:
+    """Save *content* over artifact *package*, under the token of the content it holds."""
     store = ArtifactStore(data_home() / "artifacts")
-    art = store.create(
-        name=f"{bot.slug} board",
-        content=dp.dump_package(dashboard_package(bot.slug, html)),
-        kind=dp.DASHBOARD_KIND,
-        source="dashboard",
+    token = store.get(package, assign_token=True).content_token
+    store.update(package, content=dp.dump_package(content), expected_token=token)
+
+
+def rebind(package: str, slug: str) -> None:
+    """Rebind *package* to Bot *slug* the ordinary way: same layout, so no new version."""
+    store = ArtifactStore(data_home() / "artifacts")
+    before = store.get(package)
+    html = dp._decode_package(before.content or "")["view"]["html"]
+    rewrite_package(package, dashboard_package(slug, html))
+    assert store.get(package).version == before.version
+
+
+def put_in_force(slug: str, package: str) -> instance.Instance:
+    """Apply the live version of artifact *package* to Bot *slug*; the new record."""
+    loaded = ArtifactStore(data_home() / "artifacts").get(package)
+    return instance.apply_package(
+        slug,
+        package_slug=package,
+        package_version=int(loaded.version),
+        content=dp.canonical_package_content(loaded.content or ""),
     )
-    loaded = store.get(art.slug)
-    content = dp.canonical_package_content(loaded.content or "")
+
+
+def apply_dashboard(
+    bot: MadeBot, html: str, refresh: list[dict[str, Any]] | None = None
+) -> AppliedDashboard:
+    """Save a package for *bot* to the artifact store and put it in force."""
+    package = dashboard_package(bot.slug, html)
+    if refresh is not None:
+        package = dp.validate_package({**package, "refresh": refresh})
+    slug = save_package(f"{bot.slug} board", package)
     instance.adopt(bot.slug, TEMPLATE_ID)
-    record = instance.apply_package(
-        bot.slug, package_slug=art.slug, package_version=int(loaded.version), content=content
-    )
-    return AppliedDashboard(art.slug, int(loaded.version), str(record.package_digest), html)
+    record = put_in_force(bot.slug, slug)
+    return AppliedDashboard(slug, record.package_version, str(record.package_digest), html)
 
 
 async def open_thread(slug: str) -> tuple[int, dict[str, Any], list[str]]:
@@ -376,7 +434,9 @@ def archive_members(path: Path) -> dict[str, bytes]:
     return out
 
 
-def write_archive(path: Path, members: Mapping[str, bytes], prefix: str = ARCHIVE_PREFIX) -> Path:
+def write_archive(
+    path: Path, members: Mapping[str, bytes | str], prefix: str = ARCHIVE_PREFIX
+) -> Path:
     """An archive at *path* holding *members* (names below the top directory *prefix*)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

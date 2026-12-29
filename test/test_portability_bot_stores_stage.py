@@ -11,25 +11,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     Homes,
     apply_dashboard,
     archive_members,
     create_bot,
     export_archive,
-    install_fixture_catalog,
     write_archive,
 )
 
 from kiro_crew import portability_bot_stores as stores
 from kiro_crew.config.paths import data_home
 from kiro_crew.portability import apply_import_zip
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])

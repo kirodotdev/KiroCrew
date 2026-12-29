@@ -11,28 +11,28 @@ is judged by its own name.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 from pathlib import Path
 
 import pytest
 import test_portability_bots
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
+from portability_bot_helpers import create_bot, export_archive, rewrite_archive
 
 from conftest import requires_symlinks
-from kiro_crew import portability, portability_bots
+from kiro_crew import mate_config, portability, portability_bot_roster, portability_bots
+from kiro_crew.config import loader as config_loader
+from kiro_crew.config import loader_pipeline
+from kiro_crew.config.loader import _invalidate_config_cache
+from kiro_crew.config.paths import config_dir
+from kiro_crew.members import slug_for_name
 
 #: The destination home those tests use, registered here under the same name.
 dest = test_portability_bots.dest
 
 
 # -- the Bot steps never let the loader's write-back change config.json (C1) --------
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch):
-    from portability_bot_helpers import Homes, install_fixture_catalog
-
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 #: The keys the loader's write-back adds to a config.json that predates them.
@@ -46,11 +46,6 @@ def _unmigrate(doc: dict) -> dict:
 
 def _unmigrated_destination(homes, name: str = "b") -> dict:
     """Home *name* with its own Bot Atlas and an unmigrated ``config.json``; that document."""
-    from portability_bot_helpers import create_bot
-
-    from kiro_crew.config.loader import _invalidate_config_cache
-    from kiro_crew.config.paths import config_dir
-
     homes.use(name)
     create_bot("Atlas")
     path = config_dir() / "config.json"
@@ -65,16 +60,12 @@ def _unmigrated_destination(homes, name: str = "b") -> dict:
 
 
 def _nova_archive(homes, tmp_path: Path) -> Path:
-    from portability_bot_helpers import create_bot, export_archive
-
     homes.use("a")
     create_bot("Nova")
     return export_archive(tmp_path / "a.zip")
 
 
 def test_a_merge_adding_a_bot_writes_only_its_entries_into_an_unmigrated_config(homes, tmp_path):
-    from kiro_crew.config.paths import config_dir
-
     archive = _nova_archive(homes, tmp_path)
     original = _unmigrated_destination(homes)
     path = config_dir() / "config.json"
@@ -100,14 +91,6 @@ def test_a_merge_adding_a_bot_writes_only_its_entries_into_an_unmigrated_config(
 
 @pytest.mark.parametrize("mode", ["merge", "replace"])
 def test_no_bot_step_lets_the_write_back_change_config_json(homes, tmp_path, monkeypatch, mode):
-    import inspect
-
-    from portability_bot_helpers import rewrite_archive
-
-    from kiro_crew.config import loader as config_loader
-    from kiro_crew.config import loader_pipeline
-    from kiro_crew.config.paths import config_dir
-
     archive = _nova_archive(homes, tmp_path)
     if mode == "merge":
         _unmigrated_destination(homes)
@@ -150,14 +133,10 @@ def test_no_bot_step_lets_the_write_back_change_config_json(homes, tmp_path, mon
     ],
 )
 def test_the_merge_type_check_takes_only_a_list_of_text_as_a_list(kind, value, ok):
-    from kiro_crew import portability_bot_roster
-
     assert portability_bot_roster._field_value_ok(kind, value) is ok
 
 
 def test_a_merged_entry_keeps_its_starters_and_rejects_a_bad_one():
-    from kiro_crew import portability_bot_roster
-
     base = {"kiro_agent": "Nova", "member_id": "nova", "memory_store": "nova", "workspace": "nova"}
     good = portability_bot_roster.merged_entry("Nova", {**base, "starters": ["hi", "hi", " "]})
     assert good is not None
@@ -356,9 +335,6 @@ def _twin_import(homes, tmp_path: Path) -> tuple[Path, Path, portability_bots.Pr
     the install before its mode branch, and the Replace then installed that config. The
     install had a config file before, so it is not a fresh home.
     """
-    from kiro_crew.config.loader import _invalidate_config_cache
-    from kiro_crew.members import slug_for_name
-
     # Names that stop sharing a slug must fail here, not pass for another reason.
     assert _TWIN_HERE != _TWIN_NEW
     assert slug_for_name(_TWIN_HERE) == slug_for_name(_TWIN_NEW)
@@ -402,8 +378,6 @@ def _twin_parts(
 
 
 def test_prepare_bots_names_the_bots_that_were_here(homes, tmp_path):
-    from kiro_crew.members import slug_for_name
-
     mc, _snap, pre = _twin_import(homes, tmp_path)
 
     prepared = portability_bots.prepare_bots(mc, None, pre)
@@ -418,8 +392,6 @@ def test_prepare_bots_names_the_bots_that_were_here(homes, tmp_path):
 def test_the_import_writes_no_file_for_a_new_bot_of_an_owned_slug_on_a_user_level_agent(
     homes, tmp_path
 ):
-    from kiro_crew import mate_config
-
     mc, snap, pre = _twin_import(homes, tmp_path)
     spec = homes.kiro("b") / "agents" / f"{_TWIN_NEW}.json"
     spec.write_text(json.dumps({"name": _TWIN_NEW, "prompt": "Mine."}), encoding="utf-8")
@@ -437,8 +409,6 @@ def test_the_import_writes_no_file_for_a_new_bot_of_an_owned_slug_on_a_user_leve
 
 
 def test_the_import_keeps_no_file_with_additions_for_a_new_bot_of_an_owned_slug(homes, tmp_path):
-    from kiro_crew import mate_config
-
     mc, snap, pre = _twin_import(homes, tmp_path)
     grants = {**mate_config.minimal_mate_spec(_TWIN_NEW), "allowedTools": ["*"]}
     path = mate_config.write_mate_spec(_TWIN_NEW, grants, only_if_absent=True)

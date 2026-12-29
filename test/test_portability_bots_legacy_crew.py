@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from portability_bot_helpers import Homes, create_bot, export_archive, install_fixture_catalog
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
+from portability_bot_helpers import Homes, create_bot, export_archive
 
 from kiro_crew import mate_config
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
@@ -24,12 +25,6 @@ from kiro_crew.portability import apply_import_zip
 
 CREW = "reviewer"
 SPEC = {"name": CREW, "prompt": "You review code.", "tools": ["fs_read"]}
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 def _legacy_crew(homes: Homes) -> Path:

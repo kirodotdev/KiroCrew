@@ -158,58 +158,48 @@ def test_every_read_failure_is_a_stored_read_failure(tmp_path: Path, data: bytes
         _read(store, art.slug)
 
 
+_ONE, _REFUSED = ("content", "<p>one</p>"), ("raised", "ArtifactError")
+
+
 @requires_symlinks
-def test_it_refuses_a_linked_meta_that_get_follows(tmp_path: Path) -> None:
-    # The link's target stays in the record's own folder: get follows a link that
-    # stays inside the store, and this read refuses any link at that name.
+@pytest.mark.parametrize(
+    ("name", "inside", "from_get", "from_read"),
+    [
+        # get follows a link that stays inside the store, here in the record's own folder.
+        # This read refuses any link at that name.
+        ("meta.json", True, _ONE, _REFUSED),
+        ("meta.json", False, _REFUSED, _REFUSED),
+        # The same path resolution, fence and descriptor-pinned open as get's: no read
+        # reaches a file get would not.
+        ("current.html", True, _ONE, _ONE),
+        ("current.html", False, _REFUSED, _REFUSED),
+    ],
+)
+def test_a_linked_file_is_answered_as_get_answers_it_but_a_linked_meta_is_refused(
+    tmp_path: Path, name: str, inside: bool, from_get: tuple, from_read: tuple
+) -> None:
     store = _store(tmp_path)
     art = store.create(name="Board", content="<p>one</p>")
-    target = store.root / art.slug / "meta.json"
-    moved = store.root / art.slug / "moved-meta.json"
+    target = store.root / art.slug / name
+    moved = (target.parent if inside else tmp_path) / f"moved-{name}"
     rename_with_retry(target, moved)
     os.symlink(moved, target)
 
-    assert _outcome(lambda: store.get(art.slug)) == ("content", "<p>one</p>")
-    with pytest.raises(ArtifactError):
-        _read(store, art.slug)
+    assert _outcome(lambda: store.get(art.slug)) == from_get
+    assert _outcome(lambda: _read(store, art.slug)) == from_read
 
 
 @requires_symlinks
-def test_a_meta_linked_out_of_the_store_is_refused_by_get_too(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    art = store.create(name="Board", content="<p>one</p>")
-    target = store.root / art.slug / "meta.json"
-    moved = tmp_path / "moved-meta.json"
-    rename_with_retry(target, moved)
-    os.symlink(moved, target)
-
-    with pytest.raises(ArtifactError, match="refusing to read"):
-        store.get(art.slug)
-    with pytest.raises(ArtifactError):
-        _read(store, art.slug)
-
-
-@requires_symlinks
-def test_a_linked_current_html_is_answered_as_get_answers_it(tmp_path: Path) -> None:
-    # The same path resolution, fence and descriptor-pinned open as get's: no read
-    # reaches a file get would not.
-    store = _store(tmp_path)
-    art = store.create(name="Board", content="<p>one</p>")
-    target = store.root / art.slug / "current.html"
-    moved = tmp_path / "moved-current.html"
-    rename_with_retry(target, moved)
-    os.symlink(moved, target)
-
-    assert _outcome(lambda: _read(store, art.slug)) == _outcome(lambda: store.get(art.slug))
-
-
-@requires_symlinks
-def test_a_current_html_linked_out_of_the_store_is_refused_not_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dangling", [False, True])
+def test_a_current_html_linked_out_of_the_store_is_refused_not_read(
+    tmp_path: Path, dangling: bool
+) -> None:
     store = _store(tmp_path)
     art = store.create(name="Board", content="<p>one</p>")
     target = store.root / art.slug / "current.html"
     outside = tmp_path / "elsewhere.html"
-    outside.write_text("<p>a made-up line</p>", encoding="utf-8")
+    if not dangling:
+        outside.write_text("<p>a made-up line</p>", encoding="utf-8")
     target.unlink()
     os.symlink(outside, target)
 
@@ -217,31 +207,6 @@ def test_a_current_html_linked_out_of_the_store_is_refused_not_read(tmp_path: Pa
         _read(store, art.slug)
 
     assert "made-up line" not in str(refused.value)
-
-
-@requires_symlinks
-def test_a_current_html_linked_inside_the_store_is_read_as_get_reads_it(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    art = store.create(name="Board", content="<p>one</p>")
-    target = store.root / art.slug / "current.html"
-    moved = store.root / art.slug / "moved-current.html"
-    rename_with_retry(target, moved)
-    os.symlink(moved, target)
-
-    assert store.get(art.slug).content == "<p>one</p>"
-    assert _read(store, art.slug).content == "<p>one</p>"
-
-
-@requires_symlinks
-def test_a_dangling_current_html_link_out_of_the_store_is_refused(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    art = store.create(name="Board", content="<p>one</p>")
-    target = store.root / art.slug / "current.html"
-    target.unlink()
-    os.symlink(tmp_path / "gone.html", target)
-
-    with pytest.raises(ArtifactError, match="refusing to read"):
-        _read(store, art.slug)
 
 
 def test_a_record_folder_linked_out_of_the_store_is_refused_like_get(tmp_path: Path) -> None:

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import test_portability_bots_round_trip
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     AppliedDashboard,
     Homes,
@@ -41,10 +41,6 @@ from kiro_crew import crew_teams, mate_config
 from kiro_crew.members import dm_binding_path, read_dm_binding_for_slot
 from kiro_crew.portability import apply_import_zip
 from kiro_crew.portability_bot_types import is_minimal_crewmate_file
-
-#: The two data homes those tests use, registered here under the same name.
-homes = test_portability_bots_round_trip.homes
-
 
 MATE_PAGE = '<p data-dashboard-field="goal">mate</p>'
 

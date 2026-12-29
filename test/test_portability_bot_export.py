@@ -10,23 +10,50 @@ crewmate file instead. A memory-only export is byte-identical with or without an
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
 import shutil
+import stat
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import portability_helpers
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
+from portability_bot_helpers import (
+    apply_dashboard,
+    archive_members,
+    create_bot,
+    dashboard_package,
+    export_archive,
+    rebind,
+)
+from test_portability_bot_stores import hold_files
 
 from conftest import make_dir_link, requires_symlinks
-from kiro_crew import platform_compat, portability, portability_bot_export, portability_stream
+from kiro_crew import (
+    platform_compat,
+    portability,
+    portability_bot_export,
+    portability_bot_types,
+    portability_stream,
+)
+from kiro_crew.artifact_store import dashboard_package as dp
+from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.paths import data_home
+from kiro_crew.config.resolution import _deep_merge
+from kiro_crew.dashboard_frame import MAX_PAGE_BYTES
+from kiro_crew.dashboard_templates import instance
+from kiro_crew.dashboard_templates.instance import MAX_RETAINED_VERSIONS
 from kiro_crew.mate_config import minimal_mate_spec
 from kiro_crew.portability import create_export_zip
+from kiro_crew.portability_bot_types import MAX_RECORD_BYTES, carried_pin
 from kiro_crew.testing.clock import ManualClock
 
 fake_kirocrew_home = portability_helpers.fake_kirocrew_home
@@ -223,9 +250,6 @@ class TestCarriedStores:
     ):
         # Between the page cap (3 MiB) and the record cap the import reads with
         # (8 MiB): the export must carry the package the import will look for (A22).
-        from kiro_crew.dashboard_frame import MAX_PAGE_BYTES
-        from kiro_crew.portability_bot_types import MAX_RECORD_BYTES
-
         mc = patched_config_dir
         _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
         _member_store(mc, "atlas", "atlas-dash")
@@ -659,8 +683,6 @@ class TestRoster:
         }
 
     def test_a_loaded_config_goes_through_member_slug(self, patched_config_dir):
-        from kiro_crew.config.loader import KiroCrewConfig
-
         _write_roster(patched_config_dir, {"Atlas": _bot("Atlas", "atlas-7")})
 
         assert portability_bot_export.roster(KiroCrewConfig.load()) == [("Atlas", "atlas-7")]
@@ -707,23 +729,12 @@ class TestRoster:
 
     def test_a_sharing_violation_on_the_config_open_is_retried(self, tmp_path, monkeypatch):
         # Windows refuses an open of a file another process holds; the loader tries again.
-        _write(tmp_path / "config.json", json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
-        real_open = platform_compat.open_file_no_reparse
-        opens: list[str] = []
-
-        def held_once(path, **kwargs):
-            if os.path.basename(path) == "config.json":
-                opens.append(path)
-                if len(opens) == 1:
-                    raise PermissionError(13, "being used by another process", path)
-            return real_open(path, **kwargs)
-
-        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-        monkeypatch.setattr("kiro_crew.atomic_write._REPLACE_BACKOFF_SECONDS", 0)
-        monkeypatch.setattr(platform_compat, "open_file_no_reparse", held_once)
+        config = tmp_path / "config.json"
+        _write(config, json.dumps({"agents": {"Atlas": {"member_id": "atlas"}}}))
+        tried = hold_files(monkeypatch, times=1, only=lambda path: path == config)
 
         assert portability_bot_export.load_roster(str(tmp_path)) == [("Atlas", "atlas")]
-        assert len(opens) == 2
+        assert tried == {("open", str(config)): 2}
 
     _DOC = '{"agents": {"Atlas": {"member_id": "atlas"}}}'
     _MARK = b"\xef\xbb\xbf"
@@ -759,8 +770,6 @@ class TestRoster:
     )
     def test_the_config_is_parsed_as_the_loader_parses_it(self, patched_config_dir, raw, live):
         # The loader reads the file as UTF-8 text, drops one mark, then parses the text's bytes.
-        from kiro_crew.config.loader import KiroCrewConfig
-
         (patched_config_dir / "config.json").write_bytes(raw)
         want = [("Atlas", "atlas")] if live else []
 
@@ -867,9 +876,6 @@ def _archived_settings(zip_bytes: bytes) -> dict[str, dict]:
 
 def _declared_by(*docs: dict) -> dict[str, tuple[str, str]]:
     """The Bots the merge of *docs* declares, by the one rule the export and the import share."""
-    from kiro_crew import portability_bot_types
-    from kiro_crew.config.resolution import _deep_merge
-
     merged: dict = {}
     for doc in docs:
         merged = _deep_merge(merged, doc)
@@ -1065,8 +1071,6 @@ class TestBotsOnUserAgents:
         assert manifest["bots_on_user_agents_more"] == 2
 
     def test_the_export_never_loads_the_config(self, patched_config_dir, mates_dir, monkeypatch):
-        from kiro_crew.config.loader import KiroCrewConfig
-
         _write_roster(patched_config_dir, {"Legacy": _bot("Legacy", "legacy")})
         _user_agent("Legacy")
 
@@ -1110,17 +1114,7 @@ class TestBotsOnUserAgents:
 # artifact store, exported through create_export_zip.
 
 
-@pytest.fixture
-def homes(tmp_path, _floor_monkeypatch):
-    from portability_bot_helpers import Homes, install_fixture_catalog
-
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
-
-
 def _bot_artifacts(archive: Path) -> set[str]:
-    from portability_bot_helpers import archive_members
-
     return {
         rel.split("/")[1] for rel in archive_members(archive) if rel.startswith("bot-artifacts/")
     }
@@ -1128,38 +1122,13 @@ def _bot_artifacts(archive: Path) -> set[str]:
 
 def _atlas_on_its_template():
     """Atlas applies package ``atlas-board``, then rolls back to its template version."""
-    from portability_bot_helpers import apply_dashboard, create_bot
-
-    from kiro_crew.dashboard_templates import instance
-
     atlas = create_bot("Atlas")
     applied = apply_dashboard(atlas, '<p data-dashboard-field="goal">board</p>')
     assert not instance.rollback(atlas.slug, 1).package_slug
     return atlas, applied
 
 
-def _rebind_away(package: str, slug: str) -> None:
-    """Rebind *package* to Bot *slug* the ordinary way: same layout, no new version."""
-    from portability_bot_helpers import dashboard_package
-
-    from kiro_crew.artifact_store import dashboard_package as dp
-    from kiro_crew.artifacts import ArtifactStore
-    from kiro_crew.config.paths import data_home
-
-    store = ArtifactStore(data_home() / "artifacts")
-    before = store.get(package, assign_token=True)
-    html = dp._decode_package(before.content or "")["view"]["html"]
-    store.update(
-        package,
-        content=dp.dump_package(dashboard_package(slug, html)),
-        expected_token=before.content_token,
-    )
-    assert store.get(package).version == before.version
-
-
 def test_a_bot_on_its_template_carries_the_package_its_retained_versions_pin(homes, tmp_path):
-    from portability_bot_helpers import export_archive
-
     homes.use("a")
     _atlas, applied = _atlas_on_its_template()
 
@@ -1169,11 +1138,9 @@ def test_a_bot_on_its_template_carries_the_package_its_retained_versions_pin(hom
 
 
 def test_a_template_bot_does_not_carry_a_package_rebound_to_another_bot(homes, tmp_path):
-    from portability_bot_helpers import export_archive
-
     homes.use("a")
     _atlas, applied = _atlas_on_its_template()
-    _rebind_away(applied.package, "other")
+    rebind(applied.package, "other")
 
     archive = export_archive(tmp_path / "a.zip")
 
@@ -1181,14 +1148,6 @@ def test_a_template_bot_does_not_carry_a_package_rebound_to_another_bot(homes, t
 
 
 def test_the_carried_pin_reads_the_highest_numbered_versions_by_number(homes, tmp_path):
-    from portability_bot_helpers import dashboard_package, export_archive
-
-    from kiro_crew.artifact_store import dashboard_package as dp
-    from kiro_crew.artifacts import ArtifactStore
-    from kiro_crew.config.paths import data_home
-    from kiro_crew.dashboard_templates import instance
-    from kiro_crew.portability_bot_types import carried_pin
-
     homes.use("a")
     atlas, applied = _atlas_on_its_template()
     store = ArtifactStore(data_home() / "artifacts")
@@ -1202,7 +1161,7 @@ def test_the_carried_pin_reads_the_highest_numbered_versions_by_number(homes, tm
     beta_digest = instance._page_digest(
         dp.canonical_package_content(store.get(beta.slug).content or "")
     )
-    _rebind_away(applied.package, "other")
+    rebind(applied.package, "other")
     versions = data_home() / "members" / atlas.slug / "dashboard" / "versions"
     pinned = json.loads((versions / "2.json").read_text())
     assert pinned["package"]["slug"] == applied.package
@@ -1249,10 +1208,6 @@ def test_a_version_file_with_a_leading_zero_is_neither_carried_nor_read_for_the_
 ):
     # The import reads version n from "<n>.json" only, so a hand-named "07.json" is no
     # version on either side: it is not archived, not held, and pins no package.
-    from portability_bot_helpers import archive_members, export_archive
-
-    from kiro_crew.config.paths import data_home
-
     homes.use("a")
     atlas, _applied = _atlas_on_its_template()
     versions = data_home() / "members" / atlas.slug / "dashboard" / "versions"
@@ -1279,9 +1234,6 @@ def test_a_version_file_with_a_leading_zero_is_neither_carried_nor_read_for_the_
 
 
 def test_the_export_parses_only_the_newest_version_files(homes, monkeypatch):
-    from kiro_crew.config.paths import data_home
-    from kiro_crew.dashboard_templates.instance import MAX_RETAINED_VERSIONS
-
     homes.use("a")
     atlas, applied = _atlas_on_its_template()
     versions = data_home() / "members" / atlas.slug / "dashboard" / "versions"
@@ -1320,8 +1272,6 @@ def test_the_export_parses_only_the_newest_version_files(homes, monkeypatch):
 
 
 def _package_meta(package: str) -> Path:
-    from kiro_crew.config.paths import data_home
-
     return data_home() / "artifacts" / package / "meta.json"
 
 
@@ -1338,26 +1288,7 @@ def _edit_meta(package: str, change: dict, drop: tuple[str, ...] = ()) -> None:
 _LEGACY_DROP = ("events", "events_backfilled")
 
 
-@pytest.mark.parametrize("version", [None, [], {}], ids=["null", "list", "object"])
-def test_a_package_version_the_store_cannot_read_carries_nothing_and_the_export_completes(
-    homes, tmp_path, version
-):
-    # records.decode_meta raises TypeError for these: the read answers "not bound".
-    from portability_bot_helpers import archive_members, export_archive
-
-    homes.use("a")
-    atlas, applied = _atlas_on_its_template()
-    _edit_meta(applied.package, {"version": version})
-
-    archive = export_archive(tmp_path / "a.zip")
-
-    assert _bot_artifacts(archive) == set()
-    assert f"bot-members/{atlas.slug}/dashboard/instance.json" in archive_members(archive)
-
-
 def test_the_live_binding_read_leaves_a_legacy_meta_byte_identical(homes, tmp_path):
-    from portability_bot_helpers import export_archive
-
     homes.use("a")
     _atlas, applied = _atlas_on_its_template()
     _edit_meta(applied.package, {}, drop=_LEGACY_DROP)
@@ -1370,10 +1301,6 @@ def test_the_live_binding_read_leaves_a_legacy_meta_byte_identical(homes, tmp_pa
 
 
 def test_the_export_does_not_create_a_missing_artifacts_directory(homes, tmp_path):
-    from portability_bot_helpers import export_archive
-
-    from kiro_crew.config.paths import data_home
-
     homes.use("a")
     _atlas_on_its_template()
     shutil.rmtree(data_home() / "artifacts")
@@ -1389,10 +1316,6 @@ def test_the_export_does_not_create_a_missing_artifacts_directory(homes, tmp_pat
     reason="needs POSIX permission bits that bind this process (not root)",
 )
 def test_a_read_only_package_with_a_legacy_meta_is_carried(homes, tmp_path):
-    import stat
-
-    from portability_bot_helpers import export_archive
-
     homes.use("a")
     _atlas, applied = _atlas_on_its_template()
     _edit_meta(applied.package, {}, drop=_LEGACY_DROP)
@@ -1409,129 +1332,63 @@ def test_a_read_only_package_with_a_legacy_meta_is_carried(homes, tmp_path):
     assert _bot_artifacts(archive) == {applied.package}
 
 
-def test_a_live_pointer_package_names_no_binding_for_a_template_bot(homes, tmp_path):
-    # The store's own live-pointer rule, as scan_bound_dashboards and the import read it:
-    # a live pointer's bytes are another file's, so it is no Bot's package to carry.
-    from portability_bot_helpers import export_archive
+#: Raw ``meta.json`` edits the staged gate's metadata rule refuses, each with whether
+#: ``scan_bound_dashboards`` still binds the package to Atlas (``None``: not asked).
+#: ``decode_meta`` raises TypeError for the ``version_*`` rows and reads each
+#: ``copy_only_*`` value as False, so only the raw document tells those apart.
+_REFUSED_META: dict[str, tuple[dict, bool | None]] = {
+    "version_null": ({"version": None}, None),
+    "version_list": ({"version": []}, None),
+    "version_object": ({"version": {}}, None),
+    "copy_only_zero": ({"source_copy_only": 0}, None),
+    "copy_only_null": ({"source_copy_only": None}, None),
+    "copy_only_empty_str": ({"source_copy_only": ""}, None),
+    "copy_only_empty_list": ({"source_copy_only": []}, None),
+    "copy_only_alone": ({"source_copy_only": True}, None),
+    # The gate compares the record's slug with the name of the folder it is in.
+    "slug_differs": ({"slug": "other-board"}, None),
+    "source_root": ({"source_root": "/"}, None),
+    # A live pointer's bytes are another file's, so it is no Bot's package to carry.
+    "live_pointer": ({"source_path": "elsewhere.html", "source_copy_only": False}, None),
+    # The scan lists only kind="dashboard" records, so this one binds no Bot there.
+    "kind_widget": ({"kind": "widget"}, False),
+    # Still bound to Atlas by the scan's rules: only the gate's meta rule refuses these.
+    "version_kinds": ({"version_kinds": {"1": "widget"}}, True),
+    # Its ``source_path`` is set, which a carried package never sets.
+    "provenance_copy": ({"source_path": "elsewhere.html", "source_copy_only": True}, True),
+}
 
-    homes.use("a")
-    _atlas, applied = _atlas_on_its_template()
-    gone = tmp_path / "moved-away.html"
-    _edit_meta(applied.package, {"source_path": str(gone), "source_copy_only": False})
 
-    archive = export_archive(tmp_path / "a.zip")
-
-    assert _bot_artifacts(archive) == set()
+def _placed(change: dict, tmp_path: Path) -> dict:
+    """*change* with its ``source_path``, when it has one, made a path under *tmp_path*."""
+    if "source_path" not in change:
+        return change
+    return {**change, "source_path": str(tmp_path / change["source_path"])}
 
 
-def test_a_package_of_another_kind_names_no_binding_for_a_template_bot(homes, tmp_path):
-    # scan_bound_dashboards lists only kind="dashboard" records, so a record of another
-    # kind whose page is a bound envelope binds no Bot there, and the export carries none.
-    from portability_bot_helpers import archive_members, export_archive
-
+@pytest.mark.parametrize("case", list(_REFUSED_META))
+def test_a_template_bot_does_not_carry_a_package_whose_meta_the_gate_refuses(homes, tmp_path, case):
     from kiro_crew.artifact_store.dashboard_package import scan_bound_dashboards
-    from kiro_crew.artifacts import ArtifactStore
-    from kiro_crew.config.paths import data_home
 
+    change, bound = _REFUSED_META[case]
     homes.use("a")
     atlas, applied = _atlas_on_its_template()
-    _edit_meta(applied.package, {"kind": "widget"})
-    assert scan_bound_dashboards(ArtifactStore(data_home() / "artifacts")).bound == {}
+    _edit_meta(applied.package, _placed(change, tmp_path))
+    if bound is not None:
+        scan = scan_bound_dashboards(ArtifactStore(data_home() / "artifacts")).bound
+        assert scan == ({f"crewmate:{atlas.slug}": [applied.package]} if bound else {})
 
     archive = export_archive(tmp_path / "a.zip")
 
     assert _bot_artifacts(archive) == set()
-    assert f"bot-members/{atlas.slug}/dashboard/instance.json" in archive_members(archive)
-
-
-#: Package metadata the import's staged-bytes gate always refuses, so the export must not
-#: carry it: a retained version of another kind, and a copy with provenance (its
-#: ``source_path`` is set, which a carried package never sets).
-_REFUSED_BY_THE_GATE = {
-    "version_kinds": {"version_kinds": {"1": "widget"}},
-    "provenance_copy": {"source_path": "elsewhere.html", "source_copy_only": True},
-}
-
-
-@pytest.mark.parametrize(
-    "change", list(_REFUSED_BY_THE_GATE.values()), ids=list(_REFUSED_BY_THE_GATE)
-)
-def test_a_template_bot_does_not_carry_a_package_the_import_would_refuse(homes, tmp_path, change):
-    from portability_bot_helpers import archive_members, export_archive
-
-    from kiro_crew.artifact_store.dashboard_package import scan_bound_dashboards
-    from kiro_crew.artifacts import ArtifactStore
-    from kiro_crew.config.paths import data_home
-
-    homes.use("a")
-    atlas, applied = _atlas_on_its_template()
-    if "source_path" in change:
-        change = {**change, "source_path": str(tmp_path / change["source_path"])}
-    _edit_meta(applied.package, change)
-    # Still bound to Atlas by the scan's rules: only the gate's meta rule refuses it.
-    assert scan_bound_dashboards(ArtifactStore(data_home() / "artifacts")).bound == {
-        f"crewmate:{atlas.slug}": [applied.package]
-    }
-
-    archive = export_archive(tmp_path / "a.zip")
-
-    assert _bot_artifacts(archive) == set()
-    members = archive_members(archive)
-    assert f"bot-members/{atlas.slug}/dashboard/instance.json" in members
-    assert f"bot-members/{atlas.slug}/dashboard/versions/2.json" in members
-
-
-#: Raw ``meta.json`` edits the gate refuses on the document itself, though each decodes
-#: to empty fields: ``records.decode_meta`` reads ``0``, ``null``, ``""`` and ``[]`` as
-#: ``source_copy_only`` False, and the gate compares the record's ``slug`` with the
-#: package's directory name.
-_REFUSED_ON_THE_RAW_DOCUMENT = {
-    "copy_only_zero": {"source_copy_only": 0},
-    "copy_only_null": {"source_copy_only": None},
-    "copy_only_empty_str": {"source_copy_only": ""},
-    "copy_only_empty_list": {"source_copy_only": []},
-    "slug_differs": {"slug": "other-board"},
-}
-
-
-@pytest.mark.parametrize(
-    "change",
-    list(_REFUSED_ON_THE_RAW_DOCUMENT.values()),
-    ids=list(_REFUSED_ON_THE_RAW_DOCUMENT),
-)
-def test_a_template_bot_does_not_carry_a_package_whose_raw_meta_the_gate_refuses(
-    homes, tmp_path, change
-):
-    from portability_bot_helpers import archive_members, export_archive
-
-    homes.use("a")
-    atlas, applied = _atlas_on_its_template()
-    _edit_meta(applied.package, change)
-
-    archive = export_archive(tmp_path / "a.zip")
-
-    assert _bot_artifacts(archive) == set()
-    members = archive_members(archive)
-    assert f"bot-members/{atlas.slug}/dashboard/versions/2.json" in members
-
-
-#: One raw ``meta.json`` edit per meta rule of the staged gate, the clean record first.
-_META_RULE_TABLE = {
-    "clean": {},
-    **_REFUSED_ON_THE_RAW_DOCUMENT,
-    "kind_widget": {"kind": "widget"},
-    "version_kinds_widget": {"version_kinds": {"1": "widget"}},
-    "provenance_copy": {"source_path": "elsewhere.html", "source_copy_only": True},
-    "live_pointer": {"source_path": "elsewhere.html", "source_copy_only": False},
-    "source_root": {"source_root": "/"},
-    "copy_only_alone": {"source_copy_only": True},
-}
+    dashboard = f"bot-members/{atlas.slug}/dashboard"
+    carried = archive_members(archive).keys()
+    assert {f"{dashboard}/instance.json", f"{dashboard}/versions/2.json"} <= carried
 
 
 def test_the_export_carries_exactly_what_the_gates_meta_rule_admits(homes, tmp_path) -> None:
     # The export's carry decision and the staged gate both call admitted_package_meta on
     # the same raw document, so for every meta rule the three answers agree.
-    from kiro_crew.config.paths import data_home
     from kiro_crew.portability_bot_stores import _check_staged_artifact, admitted_package_meta
 
     homes.use("a")
@@ -1539,11 +1396,10 @@ def test_the_export_carries_exactly_what_the_gates_meta_rule_admits(homes, tmp_p
     meta_path = _package_meta(applied.package)
     clean = meta_path.read_text(encoding="utf-8")
     binding = f"crewmate:{atlas.slug}"
+    changes = {"clean": {}, **{name: change for name, (change, _) in _REFUSED_META.items()}}
     answers: dict[str, tuple[bool, bool, bool]] = {}
-    for name, change in _META_RULE_TABLE.items():
-        if "source_path" in change:
-            change = {**change, "source_path": str(tmp_path / change["source_path"])}
-        raw = {**json.loads(clean), **change}
+    for name, change in changes.items():
+        raw = {**json.loads(clean), **_placed(change, tmp_path)}
         meta_path.write_text(json.dumps(raw), encoding="utf-8")
         staged = tmp_path / "stage" / name / applied.package
         shutil.copytree(meta_path.parent, staged)
@@ -1558,7 +1414,7 @@ def test_the_export_carries_exactly_what_the_gates_meta_rule_admits(homes, tmp_p
         meta_path.write_text(clean, encoding="utf-8")
 
     assert answers == {
-        name: (name == "clean",) * 3 for name in _META_RULE_TABLE
+        name: (name == "clean",) * 3 for name in changes
     }, "admitted, carried, gate-passed per raw document"
 
 
@@ -1570,8 +1426,6 @@ class _DupFailsWhileArmed:
 
     def dup(self, fd: int) -> int:
         if self.armed:
-            import errno
-
             raise OSError(errno.EMFILE, "Too many open files")
         return os.dup(fd)
 
@@ -1584,15 +1438,6 @@ def test_a_newest_version_the_export_cannot_hold_carries_no_template_package(
 ):
     # The import parses every archived version file, so a pin chosen from the rest
     # could name a package the import never uses: the export carries none instead.
-    from portability_bot_helpers import (
-        apply_dashboard,
-        archive_members,
-        create_bot,
-        export_archive,
-    )
-
-    from kiro_crew.dashboard_templates import instance
-
     homes.use("a")
     atlas = create_bot("Atlas")
     older = apply_dashboard(atlas, '<p data-dashboard-field="goal">older</p>')

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
 from portability_bot_helpers import (
     AppliedDashboard,
     Homes,
@@ -36,7 +37,6 @@ from portability_bot_helpers import (
     create_bot,
     export_archive,
     get_dashboard,
-    install_fixture_catalog,
     open_thread,
     remove_when_free,
     rewrite_archive,
@@ -64,12 +64,6 @@ from kiro_crew.portability_bot_types import NOT_WHOLE_STATUSES, is_minimal_crewm
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ATLAS_PAGE = '<p data-dashboard-field="goal">atlas</p>'
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 async def _source(homes: Homes, tmp_path: Path) -> tuple[MadeBot, AppliedDashboard, Path]:
@@ -716,24 +710,12 @@ def test_a_crew_that_ran_on_a_user_level_agent_keeps_the_template_warning(
     archive = _crew_on_user_agent(homes, tmp_path)
     homes.use("b")
 
-    summary = apply_import_zip(archive, mode=mode)
+    # The first import writes the stand-in file, a repeat import keeps it: both warn.
+    for status in ("written", "kept"):
+        summary = apply_import_zip(archive, mode=mode)
 
-    assert _row(summary, "Legacy")["crewmate_file"] == "written"
-    assert "Legacy" in _template_crews(summary)
-
-
-@pytest.mark.parametrize("mode", ["replace", "merge"])
-def test_a_repeat_import_keeps_the_template_warning_for_the_kept_file(
-    homes, tmp_path, mode
-) -> None:
-    archive = _crew_on_user_agent(homes, tmp_path)
-    homes.use("b")
-    apply_import_zip(archive, mode=mode)
-
-    summary = apply_import_zip(archive, mode=mode)
-
-    assert _row(summary, "Legacy")["crewmate_file"] == "kept"
-    assert "Legacy" in _template_crews(summary)
+        assert _row(summary, "Legacy")["crewmate_file"] == status
+        assert "Legacy" in _template_crews(summary), status
 
 
 def test_a_crew_whose_file_stem_is_not_its_name_keeps_the_template_warning(homes, tmp_path) -> None:
@@ -772,17 +754,20 @@ def _manifest_with(fields: dict[str, Any]) -> Any:
 
 
 @pytest.mark.parametrize(
-    "fields",
+    ("fields", "warned"),
     [
-        {},
-        {"bots_on_user_agents": {}},
-        {"bots_on_user_agents": ["Other", 1]},
-        {"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 1},
-        {"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 0},
+        ({}, True),
+        ({"bots_on_user_agents": {}}, True),
+        ({"bots_on_user_agents": ["Other", 1]}, True),
+        ({"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 1}, True),
+        ({"bots_on_user_agents": ["Other"], "bots_on_user_agents_more": 0}, True),
+        ({"bots_on_user_agents": ["Other"]}, False),
     ],
-    ids=["key-absent", "key-a-dict", "non-string-member", "more-one", "more-zero"],
+    ids=["key-absent", "key-a-dict", "non-string-member", "more-one", "more-zero", "proof"],
 )
-def test_a_manifest_that_proves_nothing_keeps_the_template_warning(homes, tmp_path, fields) -> None:
+def test_only_a_whole_list_without_the_bot_proves_its_own_file(
+    homes, tmp_path, fields, warned
+) -> None:
     homes.use("a")
     create_bot("Atlas")
     archive = export_archive(tmp_path / "a.zip")
@@ -793,23 +778,7 @@ def test_a_manifest_that_proves_nothing_keeps_the_template_warning(homes, tmp_pa
 
     summary = apply_import_zip(edited, mode="replace")
 
-    assert "Atlas" in _template_crews(summary)
-
-
-def test_a_list_without_the_bot_proves_its_own_file(homes, tmp_path) -> None:
-    homes.use("a")
-    create_bot("Atlas")
-    archive = export_archive(tmp_path / "a.zip")
-    edited = rewrite_archive(
-        archive,
-        tmp_path / "edited.zip",
-        edit={"MANIFEST.json": _manifest_with({"bots_on_user_agents": ["Other"]})},
-    )
-    homes.use("b")
-
-    summary = apply_import_zip(edited, mode="replace")
-
-    assert "Atlas" not in _template_crews(summary)
+    assert ("Atlas" in _template_crews(summary)) is warned
 
 
 def test_an_export_whose_scan_fails_writes_no_proof(homes, tmp_path, monkeypatch) -> None:
@@ -831,13 +800,22 @@ def test_an_export_whose_scan_fails_writes_no_proof(homes, tmp_path, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["replace", "merge"])
-async def test_a_fresh_install_gets_the_default_agents_dm_chat_as_the_base_does(
-    homes, tmp_path, mode
+@pytest.mark.parametrize(
+    ("mode", "doc"),
+    [
+        ("replace", None),
+        ("merge", None),
+        ("replace", {"agents": {"Local": {"kiro_agent": "local-agent"}}}),
+        ("replace", {"agents": {"x": 5}}),
+    ],
+    ids=["replace-no-config", "merge-no-config", "agents-without-default", "degraded-agents"],
+)
+async def test_the_default_agents_dm_chat_is_installed_where_no_config_names_default(
+    homes, tmp_path, mode, doc
 ) -> None:
-    # A home with no config.json still has the loader's ``default`` agent, so its
-    # slug is reserved: the default agent's DM chat is installed like any chat,
-    # never withheld or listed as orphaned.
+    # The loader always gives an install a ``default`` agent, so its slug is reserved even
+    # when the destination has no config.json or one that names none: the default agent's
+    # DM chat is installed like any chat, never withheld or listed as orphaned.
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.history import ConversationLog
     from kiro_crew.members import member_slug, member_thread_session_alias
@@ -859,51 +837,11 @@ async def test_a_fresh_install_gets_the_default_agents_dm_chat_as_the_base_does(
     archive = export_archive(tmp_path / "a.zip")
     mc = homes.use("b")
     assert not (mc / "config.json").exists()
+    if doc is not None:
+        mc.mkdir(parents=True, exist_ok=True)
+        (mc / "config.json").write_text(json.dumps(doc), encoding="utf-8")
 
     summary = await asyncio.to_thread(apply_import_zip, archive, mode=mode)
-
-    assert not summary.get("sessions_member_withheld"), summary["items"]
-    assert not [o for o in summary.get("bot_transcripts_orphaned", []) if o["slug"] == slug]
-    for name, data in source.items():
-        assert (mc / "sessions" / name).read_bytes() == data
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "doc",
-    [{"agents": {"Local": {"kiro_agent": "local-agent"}}}, {"agents": {"x": 5}}],
-    ids=["agents-without-default", "degraded-agents"],
-)
-async def test_a_replace_onto_a_config_without_default_installs_its_dm_chat(
-    homes, tmp_path, doc
-) -> None:
-    # The loader always gives the install a ``default`` agent, so its slug is reserved
-    # even when the destination's own document names none: the archive's default-agent
-    # DM chat is installed like any chat, as the base does.
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.history import ConversationLog
-    from kiro_crew.members import member_slug, member_thread_session_alias
-
-    homes.use("a")
-    create_bot("Atlas")
-    slug = member_slug("default", KiroCrewConfig.load())
-    status, body, _messages = await open_thread(slug)
-    assert status == 200, body
-    ConversationLog(base_dir=data_home() / "sessions").append(
-        member_thread_session_alias(slug, ""), "user", "hello default"
-    )
-    source = {
-        p.name: p.read_bytes()
-        for p in (data_home() / "sessions").iterdir()
-        if p.name.startswith(f"dashboard_member-{slug}") and p.name.endswith(".jsonl")
-    }
-    assert source
-    archive = export_archive(tmp_path / "a.zip")
-    mc = homes.use("b")
-    mc.mkdir(parents=True, exist_ok=True)
-    (mc / "config.json").write_text(json.dumps(doc), encoding="utf-8")
-
-    summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
 
     assert not summary.get("sessions_member_withheld"), summary["items"]
     assert not [o for o in summary.get("bot_transcripts_orphaned", []) if o["slug"] == slug]

@@ -15,7 +15,8 @@ import os
 from pathlib import Path
 
 import pytest
-from portability_bot_helpers import Homes, create_bot, export_archive, install_fixture_catalog
+from portability_bot_helpers import homes_fixture  # noqa: F401 - requested by name
+from portability_bot_helpers import Homes, create_bot, export_archive
 
 from kiro_crew import mate_config, mate_worker
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
@@ -116,12 +117,6 @@ _CASES = [
     for state in states
     for landing in landings
 ]
-
-
-@pytest.fixture
-def homes(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> Homes:
-    install_fixture_catalog(tmp_path / "catalog", _floor_monkeypatch)
-    return Homes(tmp_path / "homes", _floor_monkeypatch)
 
 
 def _owners_path() -> Path:

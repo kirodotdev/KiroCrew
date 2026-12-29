@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import crew_teams
+from kiro_crew import portability_bot_crewmates as crewmates
 from kiro_crew import portability_bot_roster as roster
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache, update_config_locked
 from kiro_crew.config.paths import config_dir
@@ -101,6 +102,25 @@ def _reasons(result: roster.RosterMerge) -> dict[str, str]:
     return {row.bot: row.reason for row in result.skipped}
 
 
+#: Bots of an archive, each with its store entry. Atlas is the same Bot as the one here.
+ATLAS = (_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas"))
+NOVA = (_bot("nova", "nova-mem", "member-nova"), _store("nova"))
+VEGA = (_bot("vega", "vega-mem", "member-vega"), _store("vega"))
+
+
+def _merge(home: Path, *, teams_installed: bool = False, **bots) -> roster.RosterMerge:
+    """Merge an archive of *bots*, whose stores were all carried but the one that is here."""
+    stores = [entry["memory_store"] for entry, _ in bots.values()]
+    added = _carry(home, *(store for store in stores if store != "atlas-mem"))
+    return roster.merge_roster(
+        _archive(**bots), home, stores_added=added, teams_installed=teams_installed
+    )
+
+
+def _nova_merge(home: Path, **kw) -> roster.RosterMerge:
+    return _merge(home, Nova=NOVA, **kw)
+
+
 def _assert_destination_unchanged(before: dict, after: dict) -> None:
     for section in ("agents", "memory_stores", "workspaces"):
         for key, value in before[section].items():
@@ -118,9 +138,7 @@ def test_free_bot_is_added_with_its_store_and_workspace(home, monkeypatch):
     entry = _bot("nova", "nova-mem", "member-nova", description="hi")
     before = _read(home)
 
-    result = roster.merge_roster(
-        _archive(Nova=(entry, _store("nova"))), home, stores_added=_carry(home, "nova-mem")
-    )
+    result = _merge(home, Nova=(entry, _store("nova")))
 
     assert result.added == ["Nova"] and result.skipped == []
     assert released == ["Nova"]
@@ -419,24 +437,17 @@ def test_a_member_id_owning_a_destination_store_is_taken(home):
         mutate=lambda d: {**d, "memory_stores": {**d["memory_stores"], "orphan": _store("vega")}},
     )
 
-    result = roster.merge_roster(
-        _archive(Vega=(_bot("vega", "vega-mem", "member-v"), _store("vega"))),
-        home,
-        stores_added=_carry(home, "vega-mem"),
-    )
+    result = _merge(home, Vega=VEGA)
 
     assert _reasons(result) == {"Vega": "member_id_taken"}
 
 
 def test_two_archive_bots_that_collide_with_each_other(home):
-    archive = _archive(
-        Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
+    result = _merge(
+        home,
+        Nova=NOVA,
         nova=(_bot("nova2", "nova2-mem", "member-nova2"), _store("nova2")),
         Lyra=(_bot("lyra", "lyra-mem", "member-nova"), _store("lyra")),
-    )
-
-    result = roster.merge_roster(
-        archive, home, stores_added=_carry(home, "nova-mem", "nova2-mem", "lyra-mem")
     )
 
     assert result.added == ["Nova"]
@@ -467,23 +478,10 @@ def test_a_concurrent_create_under_the_lock_wins(home, monkeypatch):
         return real_update(path, mutate=raced, **kw)
 
     monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", racing_update)
-    result = roster.merge_roster(
-        _archive(Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova"))),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    result = _nova_merge(home)
     assert result.added == []
     assert _reasons(result) == {"Nova": "name_taken"}
     assert "Nova" not in _read(home)["agents"]
-
-
-def _nova_merge(home: Path, **kw) -> roster.RosterMerge:
-    return roster.merge_roster(
-        _archive(Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova"))),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-        **kw,
-    )
 
 
 def test_teams_are_released_inside_the_locked_mutation(home, monkeypatch):
@@ -596,7 +594,6 @@ def test_a_minimal_file_another_data_home_owns_skips_the_bot_up_front(home, monk
     # the Bot is never added onto it (A29), and the file is never scanned again inside
     # the mutation (A31).
     from kiro_crew import mate_config
-    from kiro_crew import portability_bot_crewmates as crewmates
 
     path = mate_config.mate_config_path("Nova")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -674,14 +671,8 @@ def test_a_write_that_fails_after_the_mutation_leaves_its_empty_workspace(home, 
     monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", run_then_fail)
     (home / "workspace-member-kept").mkdir()
     (home / "workspace-member-kept" / "notes.md").write_text("mine", encoding="utf-8")
-    result = roster.merge_roster(
-        _archive(
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-            Kept=(_bot("kept", "kept-mem", "member-kept"), _store("kept")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem", "kept-mem"),
-    )
+    kept = (_bot("kept", "kept-mem", "member-kept"), _store("kept"))
+    result = _merge(home, Nova=NOVA, Kept=kept)
 
     assert result.added == []
     assert _reasons(result) == {"Nova": "write_failed", "Kept": "workspace_taken"}
@@ -716,15 +707,8 @@ def test_a_write_refused_before_the_mutation_keeps_no_bot(home, monkeypatch, err
     monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", refuse)
     before = (home / "config.json").read_bytes()
 
-    result = roster.merge_roster(
-        _archive(
-            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
-            ATLAS=(_bot("atlas3", "atlas3-mem", "member-atlas3"), _store("atlas3")),
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem", "atlas3-mem"),
-    )
+    taken = (_bot("atlas3", "atlas3-mem", "member-atlas3"), _store("atlas3"))
+    result = _merge(home, Atlas=ATLAS, ATLAS=taken, Nova=NOVA)
 
     # The same Bot, a Bot whose name is taken and a free Bot: the mutation judged none.
     assert (result.kept, result.added) == ([], [])
@@ -745,14 +729,7 @@ def test_a_config_the_mutation_cannot_use_keeps_no_bot(home, damage):
         target.write_text(json.dumps(doc), encoding="utf-8")
     before = target.read_bytes() if target.exists() else None
 
-    result = roster.merge_roster(
-        _archive(
-            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    result = _merge(home, Atlas=ATLAS, Nova=NOVA)
 
     assert (result.kept, result.added) == ([], [])
     assert _reasons(result) == {"Atlas": "config_rejected", "Nova": "config_rejected"}
@@ -767,14 +744,7 @@ def test_a_null_section_reads_as_empty_and_the_bots_are_judged(home, monkeypatch
     doc[section] = None
     target.write_text(json.dumps(doc), encoding="utf-8")
 
-    result = roster.merge_roster(
-        _archive(
-            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    result = _merge(home, Atlas=ATLAS, Nova=NOVA)
 
     # A null section is not a value that is not an object: it reads as empty, as an absent one does.
     assert (result.kept, result.added, result.skipped) == (["Atlas"], ["Nova"], [])
@@ -791,11 +761,7 @@ def test_a_kept_bot_whose_store_does_not_resolve_is_not_reported_kept(home):
     target.write_text(json.dumps(doc), encoding="utf-8")
     _invalidate_config_cache()
 
-    merged = roster.merge_roster(
-        _archive(Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas"))),
-        home,
-        stores_added=set(),
-    )
+    merged = _merge(home, Atlas=ATLAS)
     assert merged.kept == ["Atlas"]
 
     step = portability_bots.RosterStep(names=list(merged.kept), kept=list(merged.kept))
@@ -816,14 +782,7 @@ def test_a_write_that_lands_and_then_raises_reports_the_bots_that_landed(home, m
     monkeypatch.setattr("kiro_crew.config.loader.update_config_locked", land_then_fail)
     monkeypatch.setattr(crew_teams, "release_for_create", lambda _name: None)
 
-    result = roster.merge_roster(
-        _archive(
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-            Atlas=(_bot("atlas", "atlas-mem", "member-atlas"), _store("atlas")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    result = _merge(home, Nova=NOVA, Atlas=ATLAS)
 
     # Nova's entries are in the config the raised write left: it is added, and its
     # workspace directory stays; the kept Bot is still kept.
@@ -846,63 +805,38 @@ def test_a_raised_write_whose_config_cannot_be_read_again_adds_nothing(home, mon
     monkeypatch.setattr(crew_teams, "release_for_create", lambda _name: None)
     monkeypatch.setattr(export_mod, "read_config_document", lambda _mc: None)
 
-    result = roster.merge_roster(
-        _archive(Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova"))),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    result = _nova_merge(home)
 
     assert result.added == []
     assert _reasons(result) == {"Nova": "config_rejected"}
 
 
-def test_a_crewmate_pre_scan_that_raises_refuses_only_that_bot(home, monkeypatch):
-    from kiro_crew import portability_bot_crewmates as crewmates
+@pytest.mark.parametrize(
+    ("module", "check", "error"),
+    [
+        # The crewmate-file scan before the config lock, and the roster checks under it.
+        (crewmates, "crewmate_name_held", RuntimeError),
+        (roster, "_candidate_reason", RecursionError),
+    ],
+    ids=["file-scan", "roster-checks"],
+)
+def test_a_check_that_raises_for_one_bot_refuses_only_that_bot(
+    home, monkeypatch, module, check, error
+):
+    real = getattr(module, check)
 
-    real = crewmates.crewmate_name_held
-
-    def scan(name, **kw):
+    def judge(name, *a, **kw):
         if name == "Nova":
-            raise RuntimeError("owner record unreadable")
-        return real(name, **kw)
+            raise error("this one cannot be judged")
+        return real(name, *a, **kw)
 
-    monkeypatch.setattr(crewmates, "crewmate_name_held", scan)
+    monkeypatch.setattr(module, check, judge)
 
-    result = roster.merge_roster(
-        _archive(
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-            Vega=(_bot("vega", "vega-mem", "member-vega"), _store("vega")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem", "vega-mem"),
-    )
+    result = _merge(home, Nova=NOVA, Vega=VEGA)
 
     assert result.added == ["Vega"]
     assert _reasons(result) == {"Nova": "config_rejected"}
     assert "Nova" not in _read(home)["agents"]
-
-
-def test_a_check_that_raises_for_one_bot_refuses_only_that_bot(home, monkeypatch):
-    real = roster._candidate_reason
-
-    def judge(name, *a, **kw):
-        if name == "Nova":
-            raise RecursionError("archive entry too deep")
-        return real(name, *a, **kw)
-
-    monkeypatch.setattr(roster, "_candidate_reason", judge)
-
-    result = roster.merge_roster(
-        _archive(
-            Nova=(_bot("nova", "nova-mem", "member-nova"), _store("nova")),
-            Vega=(_bot("vega", "vega-mem", "member-vega"), _store("vega")),
-        ),
-        home,
-        stores_added=_carry(home, "nova-mem", "vega-mem"),
-    )
-
-    assert result.added == ["Vega"]
-    assert _reasons(result) == {"Nova": "config_rejected"}
 
 
 def test_an_empty_archive_roster_writes_nothing(home):
@@ -912,11 +846,7 @@ def test_an_empty_archive_roster_writes_nothing(home):
 
 
 def test_imported_bots_slot_equals_the_thread_rule(home):
-    roster.merge_roster(
-        _archive(Nova=(_bot("nova", "nova-mem", "member-nova", kiro_agent="Nova"), _store("nova"))),
-        home,
-        stores_added=_carry(home, "nova-mem"),
-    )
+    _nova_merge(home)
 
     bots, outcomes = roster.imported_bots(home, ["Nova", "Atlas"])
 
@@ -941,20 +871,9 @@ def test_imported_bots_v1_bot_gets_the_slug_slot(home):
     assert bots[0].member_id == "" and bots[0].generation == ""
 
 
-def test_imported_bots_store_not_owned_and_unreadable(home, monkeypatch):
-    update_config_locked(
-        home / "config.json",
-        mutate=lambda d: {
-            **d,
-            "agents": {
-                **d["agents"],
-                # A V2 identity whose store declares another owner.
-                "Thief": _bot("thief", "t-mem", "member-t"),
-            },
-            "memory_stores": {**d["memory_stores"], "t-mem": _store("someone")},
-        },
-    )
-    _invalidate_config_cache()
+def test_imported_bots_store_not_owned_and_unreadable(home):
+    # A V2 identity whose store declares another owner.
+    _declare(home, "Thief", "thief", "t-mem", owner="someone")
 
     bots, outcomes = roster.imported_bots(home, ["Thief", "Ghost", "Atlas"])
 
@@ -1030,14 +949,14 @@ def test_a_version_1_bot_already_here_is_kept_and_nothing_is_written(home):
     assert (home / "config.json").read_bytes() == before
 
 
-def _declare(home: Path, name: str, member_id: str, store: str) -> None:
-    """Add a valid version-2 Bot declaration to the installed config; nothing on disk."""
+def _declare(home: Path, name: str, member_id: str, store: str, owner: str = "") -> None:
+    """Declare a version-2 Bot in the installed config, *owner* (or it) owning its store."""
     update_config_locked(
         home / "config.json",
         mutate=lambda d: {
             **d,
             "agents": {**d["agents"], name: _bot(member_id, store, f"member-{member_id}")},
-            "memory_stores": {**d["memory_stores"], store: _store(member_id)},
+            "memory_stores": {**d["memory_stores"], store: _store(owner or member_id)},
             "workspaces": {
                 **d["workspaces"],
                 f"member-{member_id}": {"dir": f"workspace-{member_id}"},
@@ -1096,11 +1015,8 @@ def test_imported_bots_a_v2_bot_with_its_own_database_and_a_v1_bot_are_imported(
 
 def test_a_store_whose_database_names_another_bot_is_not_added(home):
     _database(home, "nova-mem", "someone-else")
-    entry = _bot("nova", "nova-mem", "member-nova")
 
-    result = roster.merge_roster(
-        _archive(Nova=(entry, _store("nova"))), home, stores_added={"nova-mem"}
-    )
+    result = _nova_merge(home)
 
     assert (result.added, _reasons(result)) == ([], {"Nova": "store_not_owned"})
     after = _read(home)

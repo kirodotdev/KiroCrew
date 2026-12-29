@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -211,61 +212,25 @@ def _as_crlf(content: str) -> bytes:
     return content.encode("utf-8").replace(b"\n", b"\r\n")
 
 
-def test_an_owner_that_would_pass_the_limit_is_refused_and_nothing_changes(
-    kiro: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # No writer publishes an owner record that its reader refuses: the write that
-    # would take the record past MAX_OWNERS_BYTES is refused before any file changes.
-    mate_config.write_mate_config("Ana")
-    record = mate_config._owners_path()
-    owners, before = mate_config._read_owners(), record.read_bytes()
-    grown = _stored({**owners, "New": mate_config._this_home()})
-    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(grown) - 1)
-    with pytest.raises(mate_config.MateConfigError):
-        mate_config.write_mate_config("New")
-    assert not os.path.lexists(mate_config.mate_config_path("New"))
-    assert record.read_bytes() == before
-    assert mate_config._read_owners() == owners
-
-
+@pytest.mark.parametrize("as_stored", [text_bytes, _as_crlf], ids=["as-here", "as-crlf"])
 def test_the_writers_bound_is_the_readers_bound(
-    kiro: Path, monkeypatch: pytest.MonkeyPatch
+    kiro: Path, monkeypatch: pytest.MonkeyPatch, as_stored: Callable[[str], bytes]
 ) -> None:
-    # A record whose stored bytes are exactly the limit is written and read; one byte
-    # more is refused. Sized with text_bytes, so it holds where text mode writes CRLF.
-    mate_config.write_mate_config("Ana")
-    record = mate_config._owners_path()
-    owners, home = mate_config._read_owners(), mate_config._this_home()
-    exact = _stored({**owners, "Bea": home})
-    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(exact))
-    mate_config.write_mate_config("Bea")
-    assert record.read_bytes() == exact
-    assert mate_config._read_owners() == {**owners, "Bea": home}
-    over = _stored({**owners, "Bea": home, "Cy": home})
-    monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(over) - 1)
-    with pytest.raises(mate_config.MateConfigError):
-        mate_config.write_mate_config("Cy")
-    assert not os.path.lexists(mate_config.mate_config_path("Cy"))
-    assert record.read_bytes() == exact
-    assert mate_config._read_owners() == {**owners, "Bea": home}
-
-
-def test_the_bound_counts_the_stored_bytes_not_the_text(
-    kiro: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The reader bounds the stored file. Where text mode writes CRLF the stored record
-    # is one byte longer per line than its text, so the writer measures the bytes it
-    # stores. The line endings are planted here, so every platform runs the CRLF case.
-    monkeypatch.setattr(mate_config, "text_bytes", _as_crlf)
+    # No writer publishes an owner record that its reader refuses. The reader bounds the
+    # stored file, and where text mode writes CRLF that is one byte longer per line than
+    # its text, so the writer measures the bytes it stores. The line endings are planted,
+    # so every platform runs the CRLF case.
+    monkeypatch.setattr(mate_config, "text_bytes", as_stored)
     mate_config.write_mate_config("Ana")
     record = mate_config._owners_path()
     owners, before = mate_config._read_owners(), record.read_bytes()
-    home = mate_config._this_home()
-    text = json.dumps({**owners, "New": home}, indent=2, sort_keys=True) + "\n"
-    stored = _as_crlf(text)
-    # Under the limit as text, one byte over it as stored: refused, nothing changes.
+    grown = {**owners, "New": mate_config._this_home()}
+    text = json.dumps(grown, indent=2, sort_keys=True) + "\n"
+    stored = as_stored(text)
+    # One byte over the limit as stored (under it as text, for CRLF): refused before any
+    # file changes.
     monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(stored) - 1)
-    assert len(text.encode("utf-8")) < len(stored) - 1
+    assert as_stored is text_bytes or len(text.encode("utf-8")) < len(stored) - 1
     with pytest.raises(mate_config.MateConfigError):
         mate_config.write_mate_config("New")
     assert not os.path.lexists(mate_config.mate_config_path("New"))
@@ -275,7 +240,7 @@ def test_the_bound_counts_the_stored_bytes_not_the_text(
     monkeypatch.setattr(mate_config, "MAX_OWNERS_BYTES", len(stored))
     mate_config.write_mate_config("New")
     assert record.read_bytes() == stored
-    assert mate_config._read_owners() == {**owners, "New": home}
+    assert mate_config._read_owners() == grown
 
 
 def test_a_write_that_adds_no_owner_is_not_refused_at_the_limit(

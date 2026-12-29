@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from portability_bot_helpers import imported_bot, version_1_bot
 
 from conftest import make_dir_link
 from kiro_crew import members, platform_compat
@@ -27,24 +28,8 @@ from kiro_crew.staging import staging_dir
 STORE = "atlas-mem"
 SLOT = f"member-atlas.memory-{STORE}"
 STEM = f"dashboard_{SLOT}"
-ATLAS = ImportedBot(
-    name="Atlas",
-    slug="atlas",
-    member_id="atlas",
-    memory_store=STORE,
-    generation=STORE,
-    slot_key=SLOT,
-    kiro_agent="Atlas",
-)
-OLD = ImportedBot(
-    name="Old",
-    slug="old",
-    member_id="",
-    memory_store="default",
-    generation="",
-    slot_key="member-old",
-    kiro_agent="Old",
-)
+ATLAS = imported_bot("Atlas", memory_store=STORE)
+OLD = version_1_bot("Old", "old")
 
 
 def _write_config(agents: dict | None = None) -> None:
@@ -658,20 +643,8 @@ _PAGE = "crew-panels/x.dashboard-page." + "0" * 32 + ".json"
         ("artifacts/x-dashboard/current.html", False),
     ],
 )
-def test_sensitive_path_answers_at_the_data_home(rel, sensitive):
+def test_sensitive_path_answers_at_the_data_home_and_the_staging_path(rel, sensitive):
     assert is_sensitive_path(str(config_dir() / rel)) is sensitive
-
-
-@pytest.mark.parametrize(
-    "rel",
-    [
-        "member-records/member-bindings/x.json",
-        _PAGE,
-        "members/x/dashboard/instance.json",
-        "artifacts/x-dashboard/current.html",
-    ],
-)
-def test_sensitive_path_answers_under_the_neutral_staging_path(rel):
     # The replace strip judges extracted files at ``staging_dir() / snap.name``.
     # The member-records and crew-panels fences are data-home leaves, so none of
     # these is flagged there: the import keeps those archive trees out by never

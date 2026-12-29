@@ -23,7 +23,15 @@ from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
-from portability_bot_helpers import NO_PUBLISH, without_a_publish
+from portability_bot_helpers import (
+    NO_PUBLISH,
+    dashboard_package,
+    imported_bot,
+    install_fixture_catalog,
+    put_in_force,
+    save_package,
+    without_a_publish,
+)
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import atomic_write, pinned_fs, platform_compat
@@ -34,57 +42,20 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import catalog, instance
-from kiro_crew.portability_bot_types import BOT_ARTIFACTS_DIR, ImportedBot, PartOutcome
+from kiro_crew.portability_bot_types import BOT_ARTIFACTS_DIR, PartOutcome
 
 SLUG = "atlas"
-BOT = ImportedBot(
-    name="Atlas",
-    slug=SLUG,
-    member_id=SLUG,
-    memory_store="atlas-store",
-    generation="1",
-    slot_key="dashboard:member:atlas",
-    kiro_agent="Atlas",
-)
-PAGE = '<div><b data-dashboard-field="credits"></b></div>'
+BOT = imported_bot("Atlas")
 PACKAGE_HTML = '<p data-dashboard-field="goal"></p>'
 
 
 @pytest.fixture(autouse=True)
 def _catalog(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    manifest = {
-        "id": "fixture-board",
-        "version": 1,
-        "title": "Fixture board",
-        "description": "A template these tests own.",
-        "source": "builtin",
-        "fields": {"credits": {"type": "number", "source": {"fold": "usage", "path": "credits"}}},
-    }
-    builtin = tmp_path / "builtin" / "fixture-board"
-    builtin.mkdir(parents=True)
-    (builtin / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (builtin / "template.html").write_text(PAGE, encoding="utf-8")
-    _floor_monkeypatch.setattr(catalog, "builtin_dir", lambda: builtin.parent)
+    install_fixture_catalog(tmp_path, _floor_monkeypatch)
 
 
 def _package(bound_to: str = f"crewmate:{SLUG}", html: str = PACKAGE_HTML) -> dict[str, Any]:
-    return dp.validate_package(
-        {
-            "kind": "dashboard",
-            "bound_to": bound_to,
-            "model": {
-                "types": {
-                    "goal": {
-                        "type": "text",
-                        "label": "Goal",
-                        "source": {"fold": "work", "path": "conductor.goal"},
-                    }
-                }
-            },
-            "view": {"html": html},
-            "theme": {"tokens": {}},
-        }
-    )
+    return dashboard_package(bound_to.removeprefix("crewmate:"), html)
 
 
 class _Source:
@@ -93,22 +64,10 @@ class _Source:
     def __init__(self, home: Path, mp: pytest.MonkeyPatch, board: str = "atlas board") -> None:
         mp.setenv("KIROCREW_HOME", str(home))
         self.home = data_home()
-        store = ArtifactStore(self.home / "artifacts")
-        art = store.create(
-            name=board,
-            content=dp.dump_package(_package()),
-            kind=dp.DASHBOARD_KIND,
-            source="dashboard",
-        )
-        loaded = store.get(art.slug)
-        content = dp.canonical_package_content(loaded.content or "")
+        self.package = save_package(board, _package())
         instance.adopt(SLUG, "fixture-board")
-        record = instance.apply_package(
-            SLUG, package_slug=art.slug, package_version=int(loaded.version), content=content
-        )
-        self.package = art.slug
-        self.version = int(loaded.version)
-        self.digest = record.package_digest
+        record = put_in_force(SLUG, self.package)
+        self.version, self.digest = record.package_version, record.package_digest
         member = self.home / "members" / SLUG
         (member / "briefing.md").write_text("# Atlas briefing\n", encoding="utf-8")
         (member / "welcome_claimed.json").write_text("{}", encoding="utf-8")
@@ -338,23 +297,6 @@ def test_an_unpinned_template_record_this_install_does_not_serve_is_not_whole(
         BOT.name, "dashboard", "page_not_rebuilt", "artifact_missing"
     )
     assert (data_home() / "members" / SLUG / "dashboard" / "instance.json").is_file()
-
-
-def test_existing_artifact_is_not_overwritten(world: tuple[_Source, _Import]) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    live = dst.mc / "artifacts" / src.package
-    live.mkdir(parents=True)
-    (live / "marker").write_bytes(b"live artifact")
-    rows = _run(snap, dst.mc)
-    assert sorted(p.name for p in live.iterdir()) == ["marker"]
-    assert (live / "marker").read_bytes() == b"live artifact"
-    # The artifact here cannot be read, so whose it is is unknown: the record pinning
-    # it is not published either (A37), and the reason says it was unreadable (A44).
-    assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "not_restored", "unreadable_record"
-    )
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
 
 
 def test_existing_briefing_is_kept(world: tuple[_Source, _Import]) -> None:
@@ -660,24 +602,6 @@ def _save_other_package(mc: Path, bound_to: str) -> str:
     ).slug
 
 
-def test_an_artifact_here_under_the_pinned_name_bound_elsewhere_holds_the_record(
-    world: tuple[_Source, _Import],
-) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    other = dst.mc / "artifacts" / src.package
-    shutil.copytree(snap / BOT_ARTIFACTS_DIR / src.package, other)
-    # Rebind every version here to another Bot: this Bot's own slug, but not its page.
-    for page in [other / "current.html", *(other / "versions").iterdir()]:
-        page.write_text(dp.dump_package(_package(bound_to="crewmate:other")), encoding="utf-8")
-    before = _tree(other)
-    rows = _run(snap, dst.mc, owned_slugs=frozenset({SLUG}))
-    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", HELD)
-    assert _tree(other) == before
-    assert not os.path.lexists(dst.mc / "members" / SLUG / "dashboard")
-    assert _page_snapshots() == []
-
-
 def test_a_second_package_bound_to_the_bot_is_never_published(
     world: tuple[_Source, _Import],
 ) -> None:
@@ -829,16 +753,8 @@ def test_the_bound_dashboards_are_listed_once_and_again_behind_a_publish(
         return real_list(self, *args, **kwargs)
 
     _floor_monkeypatch.setattr(ArtifactStore, "list", counting)
-    bea = ImportedBot(
-        name="Bea",
-        slug="bea",
-        member_id="bea",
-        memory_store="bea-store",
-        generation="1",
-        slot_key="dashboard:member:bea",
-        kiro_agent="Bea",
-    )
-    rows = stores.install_bot_stores(snap, dst.mc, [BOT, bea], allow_unpinned=UNPINNED_OK)
+    bots = [BOT, imported_bot("Bea")]
+    rows = stores.install_bot_stores(snap, dst.mc, bots, allow_unpinned=UNPINNED_OK)
     assert [r.part for r in rows].count("dashboard") == 2
     assert listed == [dp.DASHBOARD_KIND] * 2
 
@@ -873,17 +789,6 @@ def test_a_record_publish_that_fails_keeps_its_package(
     assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "not_restored", "write_failed")
     assert (dst.mc / "artifacts" / src.package / "meta.json").is_file()
     assert _names(dst.mc / "members" / SLUG / "dashboard") <= _LOCKS
-
-
-def test_existing_artifact_of_this_bot_is_rebuilt_into_a_page(
-    world: tuple[_Source, _Import],
-) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    shutil.copytree(snap / BOT_ARTIFACTS_DIR / src.package, dst.mc / "artifacts" / src.package)
-    rows = _run(snap, dst.mc, owned_slugs=frozenset({SLUG}))
-    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
-    assert _page_snapshots() == [f"{SLUG}.dashboard-page.{src.digest}.json"]
 
 
 def _no_atomic_rename(*_args: Any, **_kwargs: Any) -> None:
@@ -1045,33 +950,6 @@ def test_each_stage_is_created_owner_only_under_a_random_name(
         assert stat.S_IMODE(os.stat(stage).st_mode) == 0o700
 
 
-@pytest.mark.parametrize(
-    "field, value",
-    [
-        ("source_path", "victim-notes.txt"),
-        ("source_root", "/"),
-        ("source_copy_only", True),
-    ],
-)
-def test_a_live_pointer_in_meta_refuses_the_artifact_before_publish(
-    world: tuple[_Source, _Import], field: str, value: Any
-) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    if field == "source_path":
-        victim = dst.mc / "victim-notes.txt"
-        victim.parent.mkdir(parents=True, exist_ok=True)
-        victim.write_text("private", encoding="utf-8")
-        value = str(victim)
-    _edit_meta(snap, src, {field: value})
-    rows = _run(snap, dst.mc)
-    assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "page_not_rebuilt", "artifact_rejected"
-    )
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
-    assert _page_snapshots() == []
-
-
 def test_every_refused_and_stripped_field_is_an_artifact_field() -> None:
     from kiro_crew.artifact_store.model import Artifact
 
@@ -1117,60 +995,6 @@ def test_a_published_package_restores_and_its_page_serves(
     pinned = instance.pinned_package(instance.read(SLUG))
     assert pinned is not None and pinned.slug == src.package
     assert ArtifactStore(dst.mc / "artifacts").get(src.package).publication is None
-
-
-def test_a_remote_tie_next_to_a_source_path_is_still_refused(
-    world: tuple[_Source, _Import],
-) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    _edit_meta(
-        snap,
-        src,
-        {"publication": REMOTE_TIES["publication"], "source_path": str(dst.mc / "config.json")},
-    )
-    rows = _run(snap, dst.mc)
-    assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "page_not_rebuilt", "artifact_rejected"
-    )
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
-    assert _page_snapshots() == []
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"slug": "another-package"},
-        {"kind": "html"},
-        {"version_kinds": {"1": "html"}},
-        {"version": 0},
-    ],
-    ids=["slug", "kind", "version-kind", "version-range"],
-)
-def test_a_meta_that_is_not_this_dashboard_package_is_not_published(
-    world: tuple[_Source, _Import], change: dict[str, Any]
-) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    if "version_kinds" in change:
-        change = {"version_kinds": {str(src.version): "html"}}
-    _edit_meta(snap, src, change)
-    rows = _run(snap, dst.mc)
-    assert rows["dashboard"].status == "page_not_rebuilt"
-    assert rows["dashboard"].reason in ("artifact_rejected", "artifact_missing")
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
-    assert _page_snapshots() == []
-
-
-def test_an_unreadable_meta_is_not_published(world: tuple[_Source, _Import]) -> None:
-    src, dst = world
-    snap = dst.snap_from(src)
-    (snap / BOT_ARTIFACTS_DIR / src.package / "meta.json").write_bytes(b"[1, 2]")
-    rows = _run(snap, dst.mc)
-    assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "page_not_rebuilt", "artifact_rejected"
-    )
-    assert not os.path.lexists(dst.mc / "artifacts" / src.package)
 
 
 def test_a_kept_record_brings_back_its_deleted_artifact(world: tuple[_Source, _Import]) -> None:
@@ -1323,35 +1147,55 @@ def _art_dir(snap: Path, src: _Source) -> Path:
 
 
 def _assert_refused_and_only_the_record_installed(
-    rows: dict[str, PartOutcome], dst: _Import, src: _Source
+    rows: dict[str, PartOutcome], dst: _Import, src: _Source, reason: str = "artifact_rejected"
 ) -> None:
-    assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "page_not_rebuilt", "artifact_rejected"
-    )
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "page_not_rebuilt", reason)
     assert not os.path.lexists(dst.mc / "artifacts" / src.package)
     assert _page_snapshots() == []
     assert (dst.mc / "members" / SLUG / "dashboard" / "instance.json").is_file()
 
 
-FALSY_VALUES: list[Any] = [0, False, [], {}, None, "", 0.0]
+#: Every ``meta.json`` edit that refuses the package, each alone enough. ``records.decode_meta``
+#: stringifies any present path value: ``"source_path": 0`` reads as ``"0"``, a live pointer.
+REFUSED_META: list[dict[str, Any]] = [
+    {"source_path": "victim-notes.txt"},
+    {"source_root": "/"},
+    {"source_copy_only": True},
+    # A remote tie alone is stripped; it does not excuse the pointer next to it.
+    {"publication": REMOTE_TIES["publication"], "source_path": "config.json"},
+    {"slug": "another-package"},
+    {"kind": "html"},
+    {"version_kinds": {"1": "html"}},
+    *(
+        {field: value}
+        for field, empty in stores.REFUSED_META_EMPTY.items()
+        for value in (0, False, [], {}, None, "", 0.0)
+        if type(value) is not type(empty)
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    "field, value",
-    [
-        (field, value)
-        for field in stores.REFUSED_META_FIELDS
-        for value in FALSY_VALUES
-        if not (type(value) is type(stores.REFUSED_META_EMPTY[field]))
-    ],
-)
-def test_a_refused_field_holding_any_falsy_non_empty_value_refuses_the_artifact(
-    world: tuple[_Source, _Import], field: str, value: Any
+@pytest.mark.parametrize("change", REFUSED_META, ids=repr)
+def test_a_meta_the_gate_does_not_admit_refuses_the_artifact_before_publish(
+    world: tuple[_Source, _Import], change: dict[str, Any]
 ) -> None:
-    # records.decode_meta stringifies any present value: "source_path": 0 reads as "0".
     src, dst = world
     snap = dst.snap_from(src)
-    _edit_meta(snap, src, {field: value})
+    _edit_meta(snap, src, change)
+    _assert_refused_and_only_the_record_installed(_run(snap, dst.mc), dst, src)
+
+
+def test_a_pin_past_the_carried_packages_version_is_missing(world: tuple[_Source, _Import]) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    _edit_meta(snap, src, {"version": 0})
+    _assert_refused_and_only_the_record_installed(_run(snap, dst.mc), dst, src, "artifact_missing")
+
+
+def test_an_unreadable_meta_is_not_published(world: tuple[_Source, _Import]) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    (snap / BOT_ARTIFACTS_DIR / src.package / "meta.json").write_bytes(b"[1, 2]")
     _assert_refused_and_only_the_record_installed(_run(snap, dst.mc), dst, src)
 
 
@@ -1495,13 +1339,7 @@ def test_a_multi_version_dashboard_of_this_bot_restores(
     )
     assert int(updated.version) == 2
     if pin == "latest":
-        loaded = store.get(src.package)
-        record = instance.apply_package(
-            SLUG,
-            package_slug=src.package,
-            package_version=2,
-            content=dp.canonical_package_content(loaded.content or ""),
-        )
+        record = put_in_force(SLUG, src.package)
         src.version, src.digest = 2, record.package_digest
     snap = dst.snap_from(src)
     rows = _run(snap, dst.mc)
@@ -1597,14 +1435,12 @@ def _rebind_and_apply(src: _Source) -> str:
             content=dp.dump_package(_package(bound_to=bound_to, html="<p>a later page</p>")),
             expected_token=store.get(src.package).content_token,
         )
-    loaded = store.get(src.package)
-    assert int(loaded.version) == 2, "a rebind takes no version"
+    record = put_in_force(SLUG, src.package)
+    assert record.package_version == 2, "a rebind takes no version"
     saved = (src.home / "artifacts" / src.package / "versions" / "v2.html").read_text("utf-8")
     assert dp.live_binding_of(saved) == "crewmate:vega"
-    live = dp.canonical_package_content(loaded.content or "")
-    record = instance.apply_package(SLUG, package_slug=src.package, package_version=2, content=live)
     src.version, src.digest = 2, record.package_digest
-    return live
+    return dp.canonical_package_content(store.get(src.package).content or "")
 
 
 def test_a_dashboard_applied_after_a_rebind_restores(world: tuple[_Source, _Import]) -> None:
@@ -1847,26 +1683,6 @@ def test_a_file_the_import_removes_is_waited_for_while_another_program_holds_it(
     assert max(tried.values()) == atomic_write._REPLACE_MAX_ATTEMPTS
 
 
-def _windows_dir_rename(mp: pytest.MonkeyPatch, sharing_violations: int) -> list[str]:
-    """Windows' directory rename on this host: ``os.rename`` refuses an existing name, and the
-    first *sharing_violations* calls fail as a sharing violation (``PermissionError``)."""
-    calls: list[str] = []
-    real_rename = os.rename
-
-    def rename(src: object, dst: object, *a: object, **k: object) -> None:
-        calls.append(str(dst))
-        if len(calls) <= sharing_violations:
-            raise PermissionError(13, "The process cannot access the file: it is in use")
-        if os.path.lexists(str(dst)):
-            raise FileExistsError(17, "Cannot create a file when that file already exists")
-        real_rename(src, dst, *a, **k)
-
-    mp.setattr(platform_compat, "IS_WINDOWS", True)
-    mp.setattr(os, "rename", rename)
-    mp.setattr(stores, "_pinned_dir", _unpinned)
-    return calls
-
-
 def _staged_store(tmp_path: Path) -> tuple[Path, Path]:
     stage = tmp_path / "stage"
     (stage / SLUG).mkdir(parents=True)
@@ -1879,29 +1695,31 @@ def _staged_store(tmp_path: Path) -> tuple[Path, Path]:
 def test_an_unpinnable_store_publish_retries_a_sharing_violation(
     tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _windows_dir_rename(_floor_monkeypatch, sharing_violations=2)
     stage, root = _staged_store(tmp_path)
+    target = root / "members" / SLUG
+    tried = hold_files(_floor_monkeypatch, times=2)
 
     stores._rename_noreplace(stage, (SLUG,), root, ("members", SLUG))
 
-    assert (root / "members" / SLUG / "briefing.md").read_bytes() == b"ours"
-    assert calls == [str(root / "members" / SLUG)] * 3
+    assert (target / "briefing.md").read_bytes() == b"ours"
+    assert tried == {("rename", str(target)): 3}
 
 
 def test_an_unpinnable_store_publish_never_replaces_an_existing_store(
     tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _windows_dir_rename(_floor_monkeypatch, sharing_violations=1)
     stage, root = _staged_store(tmp_path)
-    (root / "members" / SLUG).mkdir()
-    (root / "members" / SLUG / "briefing.md").write_bytes(b"theirs")
+    target = root / "members" / SLUG
+    target.mkdir()
+    (target / "briefing.md").write_bytes(b"theirs")
+    tried = hold_files(_floor_monkeypatch, times=1)
 
     with pytest.raises(FileExistsError):
         stores._rename_noreplace(stage, (SLUG,), root, ("members", SLUG))
 
-    assert (root / "members" / SLUG / "briefing.md").read_bytes() == b"theirs"
+    assert (target / "briefing.md").read_bytes() == b"theirs"
     assert (stage / SLUG / "briefing.md").read_bytes() == b"ours"
-    assert len(calls) == 2
+    assert tried == {("rename", str(target)): 2}
 
 
 #: The files a lock leaves in a dashboard folder.
