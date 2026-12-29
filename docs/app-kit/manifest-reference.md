@@ -2753,11 +2753,11 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   a file loses that file's lines not counted yet; none is ever counted twice. It counts
   only lines whose `epoch` is the current one. When the person changes anything about
   usage data (turns it off, lets it leave the machine), the epoch changes, and lines
-  written under the old one are deleted unread. Each gateway start issues a new epoch
-  too, so lines queued before a restart are deleted unread. The epoch also changes when
+  written under the old one are read, parsed and discarded without counting. Each gateway start issues a new epoch
+  too, so lines queued before a restart are read and discarded without counting. The epoch also changes when
   an app the gateway already named loses or changes its public name (dev mode, an
   uninstall), and when your app is updated or reinstalled or its `telemetry` block
-  changes: lines queued before that are deleted unread,
+  changes: lines queued before that are read and discarded without counting,
   never counted under the new version: re-read `consent.json` before every publish. A
   store app may read `recording: false` until the gateway has read its update (its inbox is
   kept meanwhile); stop writing until you read a new epoch. While
@@ -2775,7 +2775,8 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   and an amount over 1,000,000 adds nothing, as does any amount past 1,000,000 in all
   for one app in one pass. A file the gateway cannot read or delete is kept and tried
   again on later passes, up to 30, then no more than once every 10 passes. Slow retries
-  follow newer files and use only remaining line capacity. The gateway log names what each cap dropped once
+  normally follow newer files. A readable retry deferred for line capacity goes first on
+  the next pass; only failed attempts reset the cooldown. The gateway log names what each cap dropped once
   per app per pass. A value you did not declare is counted as `other`, an attribute you
   declared but did not send is `other` too, and one you did not declare is dropped.
 - Only an app with a public id (a store or registry install) that the recorder preserves

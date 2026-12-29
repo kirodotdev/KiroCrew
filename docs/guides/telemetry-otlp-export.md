@@ -592,7 +592,7 @@ that may not see an app's name (a `<namespace>.<name>` it does not list) receive
 no point of either for it, rather than one labelled `private`. Nothing is recorded while recording is off: the gateway then
 deletes what an app published to its inbox without reading it. Each line carries the
 consent epoch the app was told, and a line written under an earlier consent (before
-recording or export changed, or before the gateway last started) is deleted unread too.
+recording or export changed, or before the gateway last started) is read, parsed and discarded without counting or exporting it.
 
 `kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
 It counts each first-run step a person finished: `Feature` = `onboarding`,

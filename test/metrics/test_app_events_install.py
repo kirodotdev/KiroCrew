@@ -223,7 +223,7 @@ def test_a_record_the_published_version_does_not_come_from_is_no_pending_update(
             "kiro_crew.apps.store_origin._shipped_builtin_ids", lambda: (("app-a", "1.0.0"),)
         )
     # In dev mode the app is private once a scan reads it; until then, it waits.
-    assert ae._install_of("app-a") == (None if why == "dev" else ("1.0.0", "9.9.9", "t1"))
+    assert ae._install_of("app-a") == (None if why == "dev" else ("1.0.0", "9.9.9", "t1", "", ""))
 
 
 def test_dev_mode_turned_on_mid_pass_stops_the_file_and_keeps_its_rows(

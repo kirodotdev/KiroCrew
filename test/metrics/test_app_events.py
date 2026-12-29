@@ -105,6 +105,8 @@ def _fresh_drain_state(_floor_monkeypatch):
     _floor_monkeypatch.setattr(fu, "_public_app_ids", fu._public_app_ids)
     _floor_monkeypatch.setattr(ae, "_ATTEMPTS", {})
     _floor_monkeypatch.setattr(ae, "_GAVE_UP", {})
+    _floor_monkeypatch.setattr(ae, "_DEFERRED", {})
+    ae._safe_label.cache_clear()
     _floor_monkeypatch.setattr(ae, "_STRAYS", {})
 
 

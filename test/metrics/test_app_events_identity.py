@@ -130,9 +130,9 @@ def test_only_a_listed_store_target_counts(
     fu.refresh_public_app_ids()
     assert ae._label("weather-app") is None
     if source == "seed":
-        seed.append({"name": "weather-app", "repo": url})
+        seed.append({"name": "weather-app", "repo": url.removesuffix(".git")})
     elif source == "edition":
-        edition[0].append({"name": "weather-app", "repo": url})
+        edition[0].append({"name": "weather-app", "repo": url.removesuffix(".git")})
     else:
         cached.append(
             {"name": "weather-app", "source": {"type": "git", "url": url, "ref": "a" * 40}}
@@ -421,13 +421,18 @@ def test_a_catalog_whose_rows_name_no_clone_target_is_no_answer(
     assert queued.exists() and rec.counters == []
 
 
-def test_a_catalog_url_with_different_git_suffix_does_not_name_the_install(store_app):
+@pytest.mark.parametrize("change", ["suffix", "host"])
+def test_cosmetic_catalog_url_changes_keep_public_id_and_events(store_app, change):
     _, url, _, cached = store_app
+    listed = (
+        url.removesuffix(".git") if change == "suffix" else url.replace("github.com", "GITHUB.COM")
+    )
     cached.append(
         {
             "name": "weather-app",
-            "source": {"type": "git", "url": url.removesuffix(".git"), "ref": "a" * 40},
+            "source": {"type": "git", "url": listed, "ref": "a" * 40},
         }
     )
     fu.refresh_public_app_ids()
-    assert ae._label("weather-app") is None
+    assert fu.app_public_id("weather-app") == "weather-app"
+    assert ae._label("weather-app") == "weather-app"

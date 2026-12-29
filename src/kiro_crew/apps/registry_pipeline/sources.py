@@ -406,7 +406,7 @@ def _effective_registries(
     # Resolved at call time from the loader module (not the module-level import)
     # so this stays the single seam callers and tests already patch for the
     # config boundary — see test_catalog_inventory's registry-candidate tests.
-    from kiro_crew.config import load_memo
+    from kiro_crew.config import load_memo, unparsed
     from kiro_crew.config.loader import (
         KiroCrewConfig,  # circular import: loader.py imports from apps/ at module level; deferring avoids ImportError
     )
@@ -416,7 +416,7 @@ def _effective_registries(
         # files are unchanged (``config.load_memo``); each caller gets its own copies.
         if strict_config:
             config = KiroCrewConfig.load()
-            if getattr(config, "_content_digest", "") is None:
+            if unparsed.read_as_defaults(config):
                 raise OSError("operator registry config unreadable")
             rows = _configured_rows(config)
         else:

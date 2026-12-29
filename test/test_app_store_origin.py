@@ -888,7 +888,7 @@ def test_an_unread_operator_registry_config_leaves_namespace_unknown(
         if failure == "raises":
             raise OSError("operator config unreadable")
         config = KiroCrewConfig()
-        config._content_digest = None
+        config._base_unreadable = True
         return config
 
     monkeypatch.setattr(KiroCrewConfig, "load", unread)
@@ -900,8 +900,51 @@ def test_an_unread_operator_registry_config_leaves_namespace_unknown(
     assert registry._effective_registries()
 
 
-def test_namespace_attribution_requires_the_recorded_url_text(tmp_path, labels):
-    _edition([_row()], url=STORE_URL.removesuffix(".git"))
+@pytest.mark.parametrize(
+    "listing", [STORE_URL.removesuffix(".git"), STORE_URL.replace("github.com", "GITHUB.COM")]
+)
+def test_cosmetic_registry_url_changes_keep_public_id_and_events(tmp_path, labels, listing):
+    from kiro_crew.metrics import app_events
+
+    _edition([_row()], url=listing)
     _install(tmp_path, "weather-app", registry_id="acme-index")
     labels()
-    assert fu.app_public_id("weather-app") == "private"
+    assert fu.app_public_id("weather-app") == "acme.weather-app"
+    assert app_events._label("weather-app") == "acme.weather-app"
+
+
+@pytest.mark.parametrize(
+    "layer", ["_base_unreadable", "_overlay_unreadable", "_config_layer_unread"]
+)
+def test_unparsed_registry_config_is_unknown_even_with_a_digest(
+    tmp_path, labels, monkeypatch, layer
+):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    _edition([_row()])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    config = KiroCrewConfig()
+    config._content_digest = "digest-of-malformed-document"
+    setattr(config, layer, True)
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: config)
+    ids = labels()
+    assert "weather-app" in ids.unread
+    assert "weather-app" not in ids.names
+
+
+def test_no_declared_namespace_never_reads_operator_config(tmp_path, labels, monkeypatch):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    _edition([_row(namespace=None)])
+    _install(tmp_path, "weather-app", registry_id="acme-index")
+    calls = []
+
+    def unread():
+        calls.append(True)
+        raise OSError("operator config unreadable")
+
+    monkeypatch.setattr(KiroCrewConfig, "load", unread)
+    assert store_origin._registry_namespaces() == {}
+    assert calls == []
+    ids = labels()
+    assert "weather-app" not in ids.unread

@@ -169,15 +169,7 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     # as a list, since a one-shot iterable is walked twice below.
     rows = list(rows)
     materialised = reg_mod._pinned_registries(rows)
-    served = {
-        reg_mod._registry_identity_key(r.name or r.repo)
-        for r in reg_mod._effective_registries(materialised, strict_config=True)
-    }
-    pinned = {
-        key: reg
-        for reg in materialised
-        if (key := reg_mod._registry_identity_key(reg.name or reg.repo)) in served
-    }
+    pinned = {reg_mod._registry_identity_key(reg.name or reg.repo): reg for reg in materialised}
     # Each row's namespace binds to the pinned row it materialised into: same identity
     # (``name or repo``) AND the same repository and branch, read the way
     # ``_pinned_registries`` reads them. A row it rejected (a plaintext repo) names
@@ -206,8 +198,14 @@ def _registry_namespaces() -> dict[str, _NamedRegistry]:
     declared = {key: got[0] for key, got in found.items() if len(got) == 1}
     if not declared:
         return {}
+    served = {
+        reg_mod._registry_identity_key(r.name or r.repo)
+        for r in reg_mod._effective_registries(materialised, strict_config=True)
+    }
     out: dict[str, _NamedRegistry] = {}
     for key, namespace in declared.items():
+        if key not in served:
+            continue
         reg = pinned[key]
         cached = _read_external_registry_cache(
             _external_registry_cache_identity(reg), ignore_ttl=True
@@ -235,7 +233,7 @@ def _namespaced_id(
     registry of the same name names another repository, and stays private.
     """
     from kiro_crew.apps import registry as reg_mod
-    from kiro_crew.apps.registry_pipeline.git_targets import _same_git_url_text
+    from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
     from kiro_crew.metrics.personal_app_ids import PERSONAL_NAMESPACE
 
     named = namespaces.get(reg_mod._registry_identity_key(registry_id))
@@ -245,7 +243,7 @@ def _namespaced_id(
     if named.namespace.split(".", 1)[0] == PERSONAL_NAMESPACE:
         return None
     if not any(
-        name == app and _same_git_url_text(target, url) for name, target in named.listed or ()
+        name == app and _same_git_target(target, url) for name, target in named.listed or ()
     ):
         return None
     public = f"{named.namespace}.{app}"
@@ -391,7 +389,7 @@ def public_app_ids() -> PublicAppIds:
         _read_installed,
         apps_dir,
     )
-    from kiro_crew.apps.registry_pipeline.git_targets import _entry_git_url, _same_git_url_text
+    from kiro_crew.apps.registry_pipeline.git_targets import _entry_git_url, _same_git_target
     from kiro_crew.apps.update_status import _recorded_source
 
     ids = dict(_shipped_builtin_ids())
@@ -447,8 +445,7 @@ def public_app_ids() -> PublicAppIds:
                     event_listing = ([], None)
             rows, stamp = event_listing
             if any(
-                row.get("name") == entry.name
-                and _same_git_url_text(_entry_git_url(row), recorded[0])
+                row.get("name") == entry.name and _same_git_target(_entry_git_url(row), recorded[0])
                 for row in rows
             ):
                 event_private.discard(entry.name)  # listed: its own provenance names it

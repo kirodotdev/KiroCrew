@@ -20575,7 +20575,8 @@ sets are reserved. An event name or value the recorder's attribute guard would r
 (`metrics.schema.validate_attrs`) is refused, so two names cannot collapse into one `[REDACTED]`
 series. A block that breaks a rule is refused whole. Diagnostics identify the path and
 zero-based declaration/list index, never the rejected value. An explicit `unit` must
-name a supported unit; an empty string is not an omitted unit.
+name a supported unit; an empty string is not an omitted unit. Redaction verdicts
+are cached per parse, and exceeding the total-value cap ends validation immediately.
 
 **Two generic names.** `metrics/app_events.py` records `kirocrew.app.event` (one per event)
 and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavioral
@@ -20583,7 +20584,8 @@ and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavi
 `other`, a declared key the app did not send is `other`, an undeclared key is dropped, an
 undeclared event is dropped. A private app records nothing, and v1 counts no personal
 (local-install) app: an app with no public id, or an id the recorder would rewrite,
-is private for its events and receives no consent token. A destination that
+is private for its events and receives no consent token. Label redaction verdicts
+use a bounded cache, so repeated checks under the epoch lock do no guard work. A destination that
 hides an app's name drops the point instead of sending it as `private`
 (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
 The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
@@ -20608,8 +20610,10 @@ removed when a second pass sees it (`_STRAYS`), so a temp file an app is still w
 inbox is not deleted under it (a pass looks at most at `MAX_NAMES_SCANNED` names); a file that would cross the pass's line cap waits whole, unless it is the pass's
 first. Nothing reads a file's time, so order is the sequence and the retry bound is a
 count. A file that still does not read enters a `SLOW_RETRY_PASSES` cooldown (10 passes),
-never deleted unread. At most one due retry follows the normal file budget, using only
-remaining line capacity; the longest-waiting due file goes first. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`) holds only
+never deleted unread. At most one due retry normally follows the normal file budget;
+the longest-waiting due file goes first. Only failed attempts reset the cooldown.
+A readable retry deferred for line capacity stays due in `_DEFERRED` and goes first
+on the next pass, so the first-file exception prevents starvation. What the drain keeps in memory per app (`_ATTEMPTS`, `_GAVE_UP`, `_DEFERRED`) holds only
 files still in the inbox and is dropped once the app is no longer drained (`_prune`, each
 `drain_once`). Every read refuses a link at its name (`O_NOFOLLOW`, non-blocking,
 regular files only) and is size-bounded; a pass reads at most `MAX_FILES_PER_PASS` files
@@ -20630,7 +20634,9 @@ deleted unread, as is a disabled app's (`app_events.stop_app`) while recording i
 one the fleet's app policy no longer admits while recording is off. While recording is
 on, disabled/refused apps retain their queues. `app_events._admitted` uses the strict
 boot verdict (`apps.verdict.app_refusal`), including the governance `apps` scope, on
-the same manifest read the declaration is taken from; an unread verdict holds files. `drain_once` reads each listed
+the same manifest read the declaration is taken from; an unread verdict holds files
+while consent is on or unknown. Known recording-off consent reaches each declaring
+app before identity or admission checks: it is told false and its inbox is wiped unread. `drain_once` reads each listed
 name once, from its own folder (its record, its enabled flag, its `app.json`), so a record
 elsewhere that names the app adds a listing but never its declaration or a skip. A
 `"telemetry": null` declares nothing. An app that declares nothing is not touched
@@ -20643,9 +20649,12 @@ uninstall writes `false` only into a consent file of the gateway's shape
 (`_gateway_told`); an app whose admission cannot be read keeps its files under the queue
 cap (`_hold`); a name that turns unknown just before a private wipe keeps its files.
 Namespace attribution reads operator config strictly: a failed read leaves registry
-apps unknown, never treating a contested registry name as edition-owned.
+apps unknown, never treating a contested registry name as edition-owned. The public
+`config.unparsed.read_as_defaults` signal also rejects malformed snapshots that kept
+a digest. When no valid build row declares a namespace, no operator config is read.
 For app events alone, a store install must also be listed at its recorded clone target
-using the installed-source resolver's exact URL-text comparison (credentials excluded),
+using `_same_git_target` for both core metric ids and declared-event eligibility:
+it normalizes scheme/host case, a trailing slash and `.git`, but keeps path case,
 in the bundled seed or cached official catalog (no network; a cached document the store's
 own envelope rules refuse is no answer, `cached_entries(checked=True)`). Under a shipped
 built-in's name only a built-in-owned install keeps the shipped event identity; any other
@@ -20686,8 +20695,8 @@ bind the token to its `app.json` version before draining it). Each app
 is told its own token (`app_events._app_epoch`): the consent epoch bound to its exported
 name, to how often that name moved, to its parsed `telemetry` block (`_spec_key`: a
 same-version update or an edit of `app.json` that changes it voids the old rows) and to its
-version and install time
-(`app_events._install_of`), so lines queued before an update or a reinstall are dropped as
+version, install time, update time and recorded source commit
+(`app_events._install_of`: `installedAt`, `updatedAt`, `sourceCommit`), so lines queued before an update or a reinstall are dropped as
 `old_epoch`, never counted under the new version; a row is counted only while the version
 its token names is the published one. `feature_usage.refresh_public_app_ids` publishes new
 names under the epoch lock (`app_consent.publishing`), which counts a move for each app
@@ -20730,8 +20739,8 @@ make it stale; a failed build, like one that returned before reading destination
 (no metrics SDK), carries `exports=None`: its attached destinations are unknown.
 Nothing counts and the epoch is kept until a successful build establishes the snapshot. A detach's cleared endpoint key is no
 endpoint move; the rebuild's own export key says where points go. The next pass
-issues a new epoch for the live recorder's snapshot (`refresh`) and deletes lines of any other
-epoch unread. So an off or an export opt-in, however briefly and
+issues a new epoch for the live recorder's snapshot (`refresh`) and reads, parses and discards lines of any other
+epoch without counting. So an off or an export opt-in, however briefly and
 however many changes came between two passes, starts a new epoch once the watcher or the
 consent worker sees it (`shortcut:` an off and on again inside one 2 s watcher poll leaves
 the same document, so neither sees a change and the epoch stays; a watcher that kept every

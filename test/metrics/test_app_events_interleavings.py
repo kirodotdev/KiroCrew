@@ -314,6 +314,7 @@ class _World:
         app_consent.reset_for_testing()  # a new process: the epoch was in memory only
         ae._ATTEMPTS.clear()
         ae._GAVE_UP.clear()
+        ae._DEFERRED.clear()
         ae._STRAYS.clear()
         ae._SHAPES.clear()
         fu._public_app_ids = {}  # a new process has read no install record yet
@@ -538,7 +539,7 @@ class _World:
         keys = {ae.inbox_key(d) for d in self.apps.values()}
         ae._prune(keys, keys)
         ae._forget_removed(lambda app: self.root / app)
-        kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._STRAYS)
+        kept = set(ae._ATTEMPTS) | set(ae._GAVE_UP) | set(ae._DEFERRED) | set(ae._STRAYS)
         if kept - {ae.inbox_key(d) for d in self.apps.values()}:
             self.flag("I4", "drain state kept for an uninstalled app")
         removed = (set(app_consent._named) | set(app_consent._moves)) - set(self.apps)
@@ -838,6 +839,7 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
         patch.object(fu, "_personal_ids_ever_wanted", False),
         patch.object(ae, "_ATTEMPTS", {}),
         patch.object(ae, "_GAVE_UP", {}),
+        patch.object(ae, "_DEFERRED", {}),
         patch.object(ae, "_STRAYS", {}),
         patch.object(ae, "_read", read),
         patch.object(ae._Folder, "rename", rename),

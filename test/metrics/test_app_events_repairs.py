@@ -196,3 +196,172 @@ def test_slow_retries_are_fair_when_the_oldest_files_stay_unreadable(
         ae.drain_app("experiment-loop", tmp_path, spec)
     assert set(attempts) == {file.name for file in files}
     assert len(attempts) <= 40  # at most one slow retry each pass
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("batch_size", [2, 3])
+def test_recovered_slow_batch_gets_first_slot_after_budget_deferral(
+    tmp_path, monkeypatch, spec, rec, batch_size  # noqa: F811 -- imported fixtures
+):
+    monkeypatch.setattr(ae, "MAX_LINES_PER_PASS", 2)
+    monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 1)
+    monkeypatch.setattr(ae, "SLOW_RETRY_PASSES", 2)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    batch = _publish(tmp_path, *[_line("el.run_started")] * batch_size, seq=1)
+    read = ae._read
+
+    def fail_batch(folder, name, *args):
+        if name == batch.name:
+            raise OSError(errno.EIO, "injected")
+        return read(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", fail_batch)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    monkeypatch.setattr(ae, "_read", read)
+    for seq in (2, 3):
+        _publish(tmp_path, _line("el.run_started"), seq=seq)
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
+    assert batch.exists()  # due retry was readable, but only one line slot remained
+    key = ae.inbox_key(tmp_path)
+    assert ae._DEFERRED[key] == batch.name
+    _publish(tmp_path, _line("el.run_started"), seq=4)
+    assert ae.drain_app("experiment-loop", tmp_path, spec) == 2
+    assert not batch.exists()  # first-file exception also handles an oversized batch
+    assert key not in ae._DEFERRED
+    ae._DEFERRED[key] = "gone.jsonl"
+    ae._prune(set(), set())
+    assert ae._DEFERRED == {}
+
+
+@pytest.mark.usefixtures("public")
+def test_failed_slow_retry_keeps_its_cooldown(tmp_path, monkeypatch, spec, rec):  # noqa: F811
+    monkeypatch.setattr(ae, "MAX_FILE_ATTEMPTS", 1)
+    monkeypatch.setattr(ae, "SLOW_RETRY_PASSES", 3)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    batch = _publish(tmp_path, _line("el.run_started"))
+    read = ae._read
+    tried = []
+
+    def fail_batch(folder, name, *args):
+        if name == batch.name:
+            tried.append(name)
+            raise OSError(errno.EIO, "injected")
+        return read(folder, name, *args)
+
+    monkeypatch.setattr(ae, "_read", fail_batch)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    for _ in range(2):
+        ae.drain_app("experiment-loop", tmp_path, spec)
+    assert len(tried) == 1
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert len(tried) == 2
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert len(tried) == 2
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("gate", ["admission", "identity"])
+def test_known_opt_out_wipes_before_unknown_gates(tmp_path, monkeypatch, rec, gate):  # noqa: F811
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    ae.drain_once()
+    queued = _publish(data, _line("el.run_started"))
+    if gate == "admission":
+        monkeypatch.setattr(ae, "_admitted", lambda *args: None)
+    else:
+        monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: None)
+    monkeypatch.setattr(ae, "_recording_state", lambda: (False, "", 0, rec))
+    ae.drain_once()
+    assert _told(data) == {"v": 2, "recording": False}
+    assert not queued.exists() and rec.counters == []
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("field", ["sourceCommit", "updatedAt"])
+def test_same_version_update_revision_voids_queued_rows(
+    tmp_path, monkeypatch, spec, rec, caplog, field  # noqa: F811
+):
+    from types import SimpleNamespace
+
+    meta = SimpleNamespace(
+        name="experiment-loop",
+        origin="registry",
+        enabled=True,
+        version="0.47.0",
+        installedAt="2026-01-01T00:00:00Z",
+        updatedAt="2026-01-01T00:00:00Z",
+        sourceCommit="a" * 40,
+    )
+    monkeypatch.setattr(manager, "_read_installed", lambda *args, **kwargs: meta)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    old = _told(tmp_path)["epoch"]
+    _publish(tmp_path, _line("el.run_started"))
+    setattr(meta, field, "b" * 40 if field == "sourceCommit" else "2026-01-02T00:00:00Z")
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert _told(tmp_path)["epoch"] != old and rec.counters == []
+    assert "old_epoch=1" in caplog.text
+
+
+def test_rewrite_verdicts_are_reused_within_one_parse_only(monkeypatch):
+    from kiro_crew.metrics import schema
+
+    guard = schema.validate_attrs
+    checked = []
+
+    def counted(attrs, *args, **kwargs):
+        checked.extend(attrs.values())
+        return guard(attrs, *args, **kwargs)
+
+    monkeypatch.setattr(schema, "validate_attrs", counted)
+    block = {"events": {"e": {"attributes": {"a": ["same"], "b": ["same"]}}}}
+    assert telemetry_block.parse(block)[1] == []
+    assert checked.count("same") == 1
+    assert telemetry_block.parse(block)[1] == []
+    assert checked.count("same") == 2
+
+
+def test_oversized_telemetry_stops_before_reading_later_attributes(monkeypatch):
+    monkeypatch.setattr(telemetry_block, "MAX_TOTAL_VALUES", 1)
+    block = {"events": {"e": {"attributes": {"a": ["x", "y"], "b": ["BAD VALUE"]}}}}
+    parsed, errors = telemetry_block.parse(block)
+    assert parsed is None
+    assert errors == ["telemetry: more than 1 values in all"]
+
+
+def test_public_label_redaction_is_cached_per_label(monkeypatch):
+    from kiro_crew.metrics import schema
+
+    checked = []
+    guard = schema.validate_attrs
+
+    def counted(attrs, *args, **kwargs):
+        checked.extend(attrs.values())
+        return guard(attrs, *args, **kwargs)
+
+    monkeypatch.setattr(schema, "validate_attrs", counted)
+    monkeypatch.setattr(fu, "_public_app_ids", {"r2-cache-probe": "1.0.0"})
+    for _ in range(5):
+        assert ae._label("r2-cache-probe") == "r2-cache-probe"
+    assert checked.count("r2-cache-probe") == 1
+
+
+def test_stale_epoch_documentation_describes_read_and_discard():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    for relative in (
+        "docs/app-kit/manifest-reference.md",
+        "docs/guides/telemetry-otlp-export.md",
+        "docs/system-specs/modules/app-kit-platform.md",
+        "docs/system-specs/modules/metrics.md",
+    ):
+        text = " ".join((root / relative).read_text().split())
+        for stale in (
+            "old one are deleted unread",
+            "restart are deleted unread",
+            "any other epoch are deleted unread",
+            "is deleted unread too",
+            "deletes lines of any other epoch unread",
+        ):
+            assert stale not in text, relative

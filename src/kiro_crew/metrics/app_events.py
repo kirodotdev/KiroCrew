@@ -49,7 +49,7 @@ until a scan reads it.
 off. Every line carries the epoch its writer read (:mod:`kiro_crew.metrics.app_consent`):
 a token for one consent snapshot (recording, export) that any change
 of them, however brief, replaces. A pass counts only lines of the current epoch and
-deletes the others unread, so a line written while recording was off, while it could
+reads and discards the others without counting, so a line written while recording was off, while it could
 not be exported, or while its app was sent as ``private``, is never counted under a
 later consent. The check and the counter writes run under the epoch's lock, which the
 provider takes to install or detach a recorder, so no withdrawal lands between them; a
@@ -76,7 +76,8 @@ warning naming each cap and how much it dropped.
 are recorded, and deleted after: one that cannot be taken is kept and counted by a later
 pass, so no line is counted twice, and a taken file a pass left behind is never counted. Any read or take error keeps the file for the next
 pass, up to :data:`MAX_FILE_ATTEMPTS` passes, then at most once per
-:data:`SLOW_RETRY_PASSES` passes, after newer files get their budget; a link, a FIFO or a device at a published
+:data:`SLOW_RETRY_PASSES` passes after failed attempts. A readable retry deferred for line
+capacity goes first next pass; otherwise newer files get their budget first; a link, a FIFO or a device at a published
 name is removed at once, and any other name once a second pass sees it. A file that would cross the pass's line cap waits for the next
 pass whole, unless it is the pass's first. Nothing here reads a file's time: order is
 the published sequence, and the retry bound is a count of passes. What the drain keeps
@@ -92,6 +93,7 @@ import asyncio
 import collections
 import contextlib
 import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -104,7 +106,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
-from kiro_crew.metrics import feature_usage, known_read
+from kiro_crew.metrics import feature_usage, known_read, schema
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +173,8 @@ _TASK: "asyncio.Task[None] | None" = None  # process-cache-ok: only keeps the ta
 _ATTEMPTS: dict[str, dict[str, int]] = {}  # process-cache-ok: pruned each pass and per app
 #: Repeatedly unread files, by inbox; retried slowly. Pruned the same way.
 _GAVE_UP: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
+#: One due retry deferred by line capacity; it goes first next pass.
+_DEFERRED: dict[str, str] = {}  # process-cache-ok: pruned per inbox and per app
 #: Names no app publishes, by inbox, seen by the last pass; deleted when the next sees them.
 _STRAYS: dict[str, set[str]] = {}  # process-cache-ok: pruned each pass and per app
 #: The shapes recorded per app, by inbox: at most :data:`MAX_SERIES_PER_APP` each.
@@ -196,7 +200,7 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str], spec: Any) -> str:
+def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, ...], spec: Any) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
     name its points go out under, to how often that name moved (``app_consent``), to the
     install that is told it (*install*, :func:`_install_of`) and to the declaration its rows
@@ -204,8 +208,7 @@ def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str]
     an update, a reinstall or a changed ``telemetry`` block (a same-version
     update, an edit of ``app.json``) changes this app's token alone, so only its queued
     lines stop counting (``old_epoch``) and every other app's still do."""
-    exported, version, installed_at = install
-    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}"
+    text = "\0".join((epoch, label, str(moves), *install))
     return hashlib.sha256(f"{text}\0{_spec_key(spec)}".encode()).hexdigest()[:16]
 
 
@@ -226,13 +229,13 @@ def _spec_key(spec: Any) -> str:
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-_UPDATING: tuple[str, str, str] = ("", "", "")
+_UPDATING: tuple[str, ...] = ("",) * 5
 
 
-def _install_of(app: str) -> tuple[str, str, str] | None:
+def _install_of(app: str) -> tuple[str, ...] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
     counted under), its installed version as recorded (a pre-release app's update moves it
-    too) and its ``installedAt``. Reads the record from disk, without the consent check.
+    too), its ``installedAt``, ``updatedAt`` and recorded ``sourceCommit``. Reads the record from disk, without the consent check.
     ``None`` while a record is there and does not read, is disabled, or is in dev mode under
     a published public version (private once a scan reads it): which install it is cannot be
     told, so the caller leaves the files and the last token alone. With no record at all the
@@ -260,7 +263,12 @@ def _install_of(app: str) -> tuple[str, str, str] | None:
             # Updated on disk since the last scan published its version: the new install
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
-        return (exported, version, installed_at if isinstance(installed_at, str) else "")
+        # shortcut: a same-commit update within one timestamp second is indistinguishable;
+        # use a persisted install generation if that must void queued rows too.
+        revision = (getattr(meta, "updatedAt", ""), getattr(meta, "sourceCommit", ""))
+        return (exported, version) + tuple(
+            value if isinstance(value, str) else "" for value in (installed_at, *revision)
+        )
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)
         return None
@@ -303,10 +311,13 @@ def _label(app: object) -> str | None:
     # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
     # metrics that is no clash: a private app or a non-string one records no point, so an
     # ``Entity`` of ``private`` or ``other`` there is always the store app so named.
-    from kiro_crew.metrics.schema import validate_attrs
+    return _safe_label(feature_usage.app_public_id(app, ids))
 
-    label = feature_usage.app_public_id(app, ids)
-    return label if validate_attrs({"app": label})["app"] == label else None
+
+@functools.lru_cache(maxsize=1024)
+def _safe_label(label: str) -> str | None:
+    """Bounded pure verdict cache: repeated labels need no guard work under the epoch lock."""
+    return label if schema.validate_attrs({"app": label})["app"] == label else None
 
 
 def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, str]:
@@ -616,13 +627,17 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
                     run.dropped["inbox_full"] += 1
     out = [name for _, name in queued[:MAX_QUEUED_FILES] if name not in gave_up]
     out = out[:MAX_FILES_PER_PASS]
-    # New files get their entire budget first. One due slow retry can use only
-    # leftover line capacity, and never displaces a new file from this selection.
+    # Normally newer files get their budget first. A due retry deferred for line
+    # capacity goes first next pass, so a recovered batch can use the first-file exception.
     due = [name for _, name in queued[:MAX_QUEUED_FILES] if name in gave_up and tries[name] >= 0]
+    deferred = _DEFERRED.get(key)
+    if deferred not in due:
+        _DEFERRED.pop(key, None)
     if due:
-        name = max(due, key=lambda candidate: tries[candidate])  # longest waiting first
-        out.append(name)
-        tries[name] = -SLOW_RETRY_PASSES
+        if deferred is not None and deferred in due:
+            out.insert(0, deferred)
+        else:
+            out.append(max(due, key=lambda candidate: tries[candidate]))
     if strays or still_strays:
         _STRAYS[key] = still_strays
     if gave_up:
@@ -680,6 +695,7 @@ def _failed(app_key: str, name: str, run: _Pass) -> None:
     Negative attempt counts are cooldowns in passes, never deletion deadlines.
     """
     tries = _ATTEMPTS.setdefault(app_key, {})
+    _DEFERRED.pop(app_key, None)
     if name in _GAVE_UP.get(app_key, ()):
         tries[name] = -SLOW_RETRY_PASSES
         return
@@ -743,7 +759,7 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
-    install: tuple[str, str, str],
+    install: tuple[str, ...],
     token: str,
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
@@ -771,6 +787,7 @@ def _drain_file(
                 run.dropped["not_a_file"] += 1
             elif removed is False:
                 _GAVE_UP.setdefault(inbox.key, set()).add(name)  # slow retry; holds its place
+                _failed(inbox.key, name, run)
         else:
             _failed(inbox.key, name, run)  # kept: a read error that may pass
         return 0
@@ -788,6 +805,8 @@ def _drain_file(
         return 0
     _ATTEMPTS.get(inbox.key, {}).pop(name, None)
     _GAVE_UP.get(inbox.key, set()).discard(name)
+    if _DEFERRED.get(inbox.key) == name:
+        _DEFERRED.pop(inbox.key, None)
     # The install record is read again once each file is taken, outside the epoch lock: an
     # update or reinstall since the token was told voids the rows (old_epoch); a record that
     # does not read now, or an owner's disable, puts the file back and ends the pass (it waits).
@@ -1072,7 +1091,8 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
     _write_consent_quietly(telemetry, told)
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
-    for name in _published(inbox, run):
+    published = _published(inbox, run)
+    for name in published:
         if run.read >= MAX_LINES_PER_PASS:
             break  # what is left waits for the next pass
         try:
@@ -1082,6 +1102,9 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         except _Moved as moved:
             recorded += moved.recorded
             break
+    for name in published:
+        if name in _GAVE_UP.get(inbox.key, ()) and _ATTEMPTS.get(inbox.key, {}).get(name, -1) >= 0:
+            _DEFERRED[inbox.key] = name  # selected, but line capacity deferred its take
     return recorded
 
 
@@ -1115,7 +1138,7 @@ def _prune(drained: set[str], listed: set[str]) -> None:
     a ``telemetry`` block, enabled or not), or while its folder still holds an install: the
     instruments keep them too, and a record that did not read for one listing must not
     start the app's series limit again."""
-    for kept in (_ATTEMPTS, _GAVE_UP, _STRAYS):
+    for kept in (_ATTEMPTS, _GAVE_UP, _DEFERRED, _STRAYS):
         for key in [k for k in kept if k not in drained]:
             del kept[key]
     for key in [k for k in _SHAPES if k not in listed and not _installed_at(Path(k))]:
@@ -1380,6 +1403,13 @@ def drain_once() -> int:
         if block is None:
             # Declares nothing, ``null`` included. shortcut: a block an update removed leaves
             # its queued files on disk, never counted; the app's own folder holds them.
+            continue
+        if off is None:
+            off = _recording_off()
+        if off:
+            listed.add(key)
+            drained.add(key)
+            stop_app(root / "data", root, off=True)  # rechecks consent before the wipe
             continue
         if not scanned:
             # The app labels, read before the first app whose own app.json declares (not a

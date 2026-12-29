@@ -39,9 +39,10 @@ Diagnostics identify declaration positions, never echo rejected content.
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 #: The ``kirocrew.app.amount`` units an amount event may declare.
 UNITS: tuple[str, ...] = ("credit", "minute", "second", "count")
@@ -86,7 +87,11 @@ class TelemetrySpec:
 
 
 def _values(
-    where: str, raw: Any, lists: dict[str, tuple[str, ...]], errors: list[str]
+    where: str,
+    raw: Any,
+    lists: dict[str, tuple[str, ...]],
+    errors: list[str],
+    rewritten: Callable[[str], str | None],
 ) -> tuple[str, ...]:
     if isinstance(raw, str):
         if raw == BOOL_LIST:
@@ -112,7 +117,7 @@ def _values(
         if value in out:
             errors.append(f"{where}[{index}]: is listed twice")
             return ()
-        if reason := _rewritten(value):
+        if reason := rewritten(value):
             errors.append(f"{where}[{index}]: {reason}")
             return ()
         out.append(value)
@@ -127,6 +132,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
     if block is None:
         return None, []
     errors: list[str] = []
+    rewritten = functools.cache(_rewritten)  # one bounded declaration, never a process cache
     if not isinstance(block, dict):
         return None, ["telemetry: must be an object"]
     unknown = sorted(set(block) - {"lists", "events"})
@@ -144,7 +150,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         if not isinstance(name, str) or not KEY_RE.fullmatch(name) or name == BOOL_LIST:
             errors.append(f"telemetry.lists[{index}]: is not a list name")
             continue
-        lists[name] = _values(f"telemetry.lists[{index}]", raw, {}, errors)
+        lists[name] = _values(f"telemetry.lists[{index}]", raw, {}, errors, rewritten)
     raw_events = block.get("events")
     if not isinstance(raw_events, dict) or not raw_events:
         errors.append("telemetry.events: must be a non-empty object")
@@ -159,7 +165,7 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
         if not isinstance(name, str) or not EVENT_NAME_RE.fullmatch(name):
             errors.append(f"{where}: is not an event name")
             continue
-        if reason := _rewritten(name):
+        if reason := rewritten(name):
             errors.append(f"{where}: {reason}")
             continue
         if not isinstance(raw, dict):
@@ -187,12 +193,12 @@ def parse(block: Any) -> tuple[TelemetrySpec | None, list[str]]:
             if key in RESERVED_KEYS:
                 errors.append(f"{where}.attributes[{attr_index}]: is set by Kiro Crew")
                 continue
-            values = _values(f"{where}.attributes[{attr_index}]", spec, lists, errors)
+            values = _values(f"{where}.attributes[{attr_index}]", spec, lists, errors, rewritten)
             total += len(values)
+            if total > MAX_TOTAL_VALUES:
+                return None, errors + [f"telemetry: more than {MAX_TOTAL_VALUES} values in all"]
             attrs[key] = frozenset(values) | {OTHER}
         events[name] = EventSpec(unit=str(unit), attributes=attrs)
-    if total > MAX_TOTAL_VALUES:
-        errors.append(f"telemetry: more than {MAX_TOTAL_VALUES} values in all")
     if errors:
         return None, errors
     return TelemetrySpec(events=events), []
