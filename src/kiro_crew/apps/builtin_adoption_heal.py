@@ -92,8 +92,9 @@ def _recorded_elsewhere(pin: AdoptionPin) -> bool:
     from kiro_crew.apps.execution import _trust_settings
     from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
 
-    current = _trust_settings()["repositories"].get(pin.name)
-    return bool(current) and not _same_git_target(current, pin.repository)
+    repositories = _trust_settings()["repositories"]
+    current = repositories.get(pin.name) if isinstance(repositories, dict) else None
+    return bool(current) and not _same_git_target(str(current), pin.repository)
 
 
 def _backup_path(name: str) -> Path:
