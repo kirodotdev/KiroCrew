@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -29,7 +31,7 @@ from kiro_crew.auth.login.endpoints import (
     oidc_url,
     social_service_url,
 )
-from kiro_crew.auth.login.external_idp import granted_scope
+from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
@@ -96,11 +98,30 @@ _AMZ_HEADERS = {"Content-Type": "application/x-amz-json-1.1", "User-Agent": USER
 
 
 class RefreshError(Exception):
-    """A token could not be refreshed."""
+    """A token could not be refreshed.
+
+    *status* is the issuer's HTTP status when it answered with one, else None
+    (a local precondition, a network failure, a malformed 200). *codes* are the
+    error names that answer carried (:func:`_error_codes`), empty when it named none.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status: int | None = None,
+        codes: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.codes = codes
 
 
 class RefreshRejected(RefreshError):
-    """The issuer REFUSED the refresh grant (HTTP 400/401/403).
+    """The issuer REFUSED the refresh grant.
+
+    For SSO-OIDC and an external IdP that is a 4xx naming a dead grant
+    (:data:`_REFUSAL_ERROR_CODES`); for the social service, any 400/401/403.
 
     Distinct from every other refresh failure because it is not transient: an
     unreachable or erroring issuer may honour the same refresh token a minute
@@ -126,12 +147,27 @@ class RefreshBlocked(RefreshError):
     """
 
 
-# The issuer statuses that mean "this grant is refused" rather than "try later".
+# The social service's statuses that mean "this grant is refused" rather than
+# "try later". It sends no OAuth error code, so the status is all there is.
 _REJECTED_STATUSES = frozenset({400, 401, 403})
 
 # OAuth error codes an issuer sends with a 400 that mean "try later", not "refused"
 # (RFC 8628 3.5 ``slow_down``, RFC 6749 4.1.2.1 ``temporarily_unavailable``).
 _TRANSIENT_ERROR_CODES = frozenset({"slow_down", "temporarily_unavailable"})
+
+# The OAuth errors that mean the grant itself is dead, for an issuer that names
+# its error (SSO-OIDC, an external IdP): the same five kiro-cli treats as a
+# refused login. Any other 4xx -- a proxy's 403, ``invalid_request``,
+# ``invalid_scope`` -- leaves the login in place. SSO-OIDC names them as
+# ``AccessDeniedException`` (header or ``__type``) or as the snake-case ``error``.
+_REFUSAL_ERROR_CODES = frozenset(
+    {"access_denied", "unauthorized_client", "expired_token", "invalid_grant", "invalid_client"}
+)
+
+
+# The answers that asking with another scope cannot change: a request to wait, and a
+# sign-in that has run out.
+_SCOPE_BLIND_ERROR_CODES = _TRANSIENT_ERROR_CODES | {"expired_token"}
 
 
 def _oauth_error_code(body: str) -> str:
@@ -144,12 +180,102 @@ def _oauth_error_code(body: str) -> str:
     return code if isinstance(code, str) else ""
 
 
-def _http_failure(what: str, status: int, body: str) -> RefreshError:
-    """Build the right RefreshError subclass for a non-200 issuer answer."""
-    message = f"{what} refresh failed: HTTP {status} {body}"
-    if status in _REJECTED_STATUSES and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES:
-        return RefreshRejected(message)
-    return RefreshError(message)
+def _snake_error_name(name: str) -> str:
+    """``com.amazon#InvalidGrantException:http://...`` -> ``invalid_grant``."""
+    name = name.split(":", 1)[0].rsplit("#", 1)[-1].strip()
+    if name.endswith("Exception"):
+        name = name[: -len("Exception")]
+    return "".join(f"_{c.lower()}" if c.isupper() else c for c in name).lstrip("_")
+
+
+def _error_codes(body: str | None, error_type: str) -> set[str]:
+    """Every error name the answer carries: the ``x-amzn-ErrorType`` header, the
+    body's ``__type`` and its OAuth ``error``, all in snake case."""
+    codes = {_snake_error_name(error_type)} if error_type else set()
+    if body is None:
+        return codes
+    codes.add(_oauth_error_code(body))
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("__type"), str):
+        codes.add(_snake_error_name(parsed["__type"]))
+    codes.discard("")
+    return codes
+
+
+def _http_failure(
+    what: str,
+    status: int,
+    body: str | None,
+    *,
+    named_refusals: bool = False,
+    error_type: str = "",
+) -> RefreshError:
+    """Build the right RefreshError subclass for a non-200 issuer answer.
+
+    With *named_refusals* only a 4xx naming one of :data:`_REFUSAL_ERROR_CODES`
+    is a refusal; without it (the social service) any of
+    :data:`_REJECTED_STATUSES` is, unless the body is unreadable or asks the client to wait.
+    """
+    message = f"{what} refresh failed: HTTP {status} {body if body is not None else '<unread>'}"
+    codes = frozenset(_error_codes(body, error_type))
+    if named_refusals:
+        # 429 is a throttle whatever its body says: it always means "try later".
+        refused = 400 <= status < 500 and status != 429 and bool(codes & _REFUSAL_ERROR_CODES)
+    else:
+        refused = (
+            body is not None
+            and status in _REJECTED_STATUSES
+            and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES
+        )
+    if refused:
+        return RefreshRejected(message, status=status, codes=codes)
+    return RefreshError(message, status=status, codes=codes)
+
+
+async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
+    """Return None for an unreadable body, distinct from an empty response."""
+    try:
+        return await resp.text()
+    except (UnicodeDecodeError, aiohttp.ClientPayloadError):
+        return None
+
+
+#: How long a 4xx that kept the login is answered from memory: the KAS engine
+#: asks about twice a second while it has no token, and asking the issuer again
+#: within this window gets the same answer.
+KEPT_FAILURE_HOLD_SECS = 30.0
+
+# identity -> (refresh-token digest, when, HTTP status). Only the status is kept,
+# never the exception (its traceback holds the request and its credentials), and
+# one entry per identity, so a new failure replaces the last. Keyed on the refresh
+# token, so a new sign-in is never answered with an older login's failure.
+_held_failures: dict[str, tuple[str, float, int]] = {}
+
+
+def _refresh_digest(token: KasToken) -> str:
+    return hashlib.sha256((token.refresh_token or "").encode("utf-8")).hexdigest()
+
+
+def _hold_failure(token: KasToken, status: int) -> None:
+    _held_failures[token.identity] = (_refresh_digest(token), time.monotonic(), status)
+
+
+def _held_failure(token: KasToken) -> RefreshError | None:
+    held = _held_failures.get(token.identity)
+    if held is None or held[0] != _refresh_digest(token):
+        return None
+    if time.monotonic() - held[1] >= KEPT_FAILURE_HOLD_SECS:
+        _held_failures.pop(token.identity, None)
+        return None
+    return RefreshError(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
+
+
+def _is_kept_status(status: int | None) -> bool:
+    """A 4xx that is not a throttle: asking again soon gets the same answer."""
+    return status is not None and 400 <= status < 500 and status != 429
 
 
 class IdentitySignedOut(RefreshError):
@@ -242,6 +368,9 @@ async def ensure_fresh(
                     raise RefreshRejected(
                         f"{current.identity} refresh token was already refused by the issuer"
                     )
+                held = _held_failure(current)
+                if held is not None:
+                    raise held
                 try:
                     refreshed = await _refresh(current, session=session)
                 except RefreshRejected:
@@ -253,6 +382,12 @@ async def ensure_fresh(
                     await asyncio.to_thread(
                         store.mark_refresh_rejected, token.identity, current.refresh_token
                     )
+                    raise
+                except RefreshError as exc:
+                    if exc.status is not None and _is_kept_status(exc.status):
+                        _hold_failure(current, exc.status)
+                        # A stale marker would let the next sign-in delete this kept slot.
+                        await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
                     raise
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.
                 # This coroutine already holds the identity's refresh lock on `fd`;
@@ -275,11 +410,18 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
     blocker = token.refresh_blocker()
     if blocker:
         raise RefreshBlocked(blocker)
-    if token.identity == "social":
-        return await _refresh_social(token, session=session)
-    if token.identity == "external_idp":
-        return await _refresh_external_idp(token, session=session)
-    return await _refresh_sso_oidc(token, session=session)
+    try:
+        if token.identity == "social":
+            return await _refresh_social(token, session=session)
+        if token.identity == "external_idp":
+            return await _refresh_work_account(token, session=session)
+        return await _refresh_sso_oidc(token, session=session)
+    except aiohttp.ClientHttpProxyError as exc:
+        # The proxy answered, not the issuer: its status says whether to try
+        # again, never that the grant is dead.
+        raise RefreshError(
+            f"{token.identity} refresh failed: proxy answered HTTP {exc.status}", status=exc.status
+        ) from exc
 
 
 async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
@@ -291,7 +433,7 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
         proxy=resolve_proxy(url),
     ) as resp:
         if resp.status != 200:
-            body = await resp.text()
+            body = await _error_body(resp)
             raise _http_failure("social", resp.status, body)
         data = await resp.json()
     profile_arn = data.get("profileArn") or token.profile_arn
@@ -322,8 +464,14 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
         url, json=payload, headers=_AMZ_HEADERS, proxy=resolve_proxy(url)
     ) as resp:
         if resp.status != 200:
-            body = await resp.text()
-            raise _http_failure("SSO-OIDC", resp.status, body)
+            body = await _error_body(resp)
+            raise _http_failure(
+                "SSO-OIDC",
+                resp.status,
+                body,
+                named_refusals=True,
+                error_type=resp.headers.get("x-amzn-ErrorType", ""),
+            )
         data = await resp.json()
     return KasToken(
         access_token=data["accessToken"],
@@ -340,7 +488,29 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
     )
 
 
-async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
+async def _refresh_work_account(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
+    # Every Work account sign-in asks for offline_access, but a provider may leave it out
+    # of the scope it names. A renewal asks for it still: without it a provider may send no
+    # new refresh token, and the sign-in then ends early.
+    named = token.scopes or ""
+    asked = with_offline_access(named) if named else ""
+    try:
+        return await _refresh_external_idp(token, scope=asked, session=session)
+    except RefreshError as exc:
+        if (
+            asked == named
+            or not _is_kept_status(exc.status)
+            or exc.codes & _SCOPE_BLIND_ERROR_CODES
+        ):
+            raise
+    # A provider may refuse a scope it did not name: ask for exactly what it did. Inside
+    # `_refresh`, so `ensure_fresh` records and holds only this second answer.
+    return await _refresh_external_idp(token, scope=named, session=session)
+
+
+async def _refresh_external_idp(
+    token: KasToken, *, scope: str, session: aiohttp.ClientSession
+) -> KasToken:
     # Bound for the type checker, which cannot see that `refresh_blocker()` in `_refresh`
     # already required it. Not a second precondition: the reason string lives there.
     endpoint = token.token_endpoint
@@ -351,8 +521,8 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
     }
     if token.client_id:
         form["client_id"] = token.client_id
-    if token.scopes:
-        form["scope"] = token.scopes
+    if scope:
+        form["scope"] = scope
     if token.audience:
         form["audience"] = token.audience
     async with session.post(
@@ -362,8 +532,14 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
         proxy=resolve_proxy(endpoint),
     ) as resp:
         if resp.status != 200:
-            body = await resp.text()
-            raise _http_failure("external IdP", resp.status, body)
+            body = await _error_body(resp)
+            raise _http_failure(
+                "external IdP",
+                resp.status,
+                body,
+                named_refusals=True,
+                error_type=resp.headers.get("x-amzn-ErrorType", ""),
+            )
         data = await resp.json()
     return KasToken(
         access_token=data["access_token"],
@@ -376,7 +552,7 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
         auth_method="external_idp",
         client_id=token.client_id,
         token_endpoint=token.token_endpoint,
-        scopes=granted_scope(data, token.scopes or ""),
+        scopes=granted_scope(data, scope),
         audience=token.audience,
         extra=dict(token.extra),
     )

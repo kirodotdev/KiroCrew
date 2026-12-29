@@ -570,6 +570,7 @@ async def wait_mcp_ready(
                     f"KAS managed MCP initialization failed: {failure}"
                     + _missing_cwd_hint(self, failure)
                     + _spawn_ebadf_hint(failure, heavy)
+                    + await asyncio.to_thread(_policy_refusal_hint, failure)
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
@@ -707,6 +708,25 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
         f" (the session cwd {cwd} does not exist; a spawn reports a missing cwd"
         " as ENOENT on the command, so the named binary may be present)"
     )
+
+
+def _policy_refusal_hint(failure: str) -> str:
+    """Name the security policy file that ends each of Crew's own MCP servers at its start.
+
+    Such a server exits before it answers, so the host reports only a closed
+    connection. When the policy in the data home is refused now, say so; otherwise add
+    nothing. Blocking file I/O; never raises.
+    """
+    if "kirocrew-" not in failure:
+        return ""
+    from kiro_crew.platform import governance
+
+    try:
+        refusal = governance.home_policy_refusal(judge_content=True)
+    except Exception:  # noqa: BLE001 - a hint must not replace the failure it explains
+        logger.debug("could not check the home policy file", exc_info=True)
+        return ""
+    return f". Kiro Crew's own tool servers do not start: {refusal}" if refusal else ""
 
 
 def _is_spawn_ebadf(failure: str) -> bool:

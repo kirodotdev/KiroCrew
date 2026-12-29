@@ -54,6 +54,7 @@ from typing import (
 from kiro_crew import edition
 from kiro_crew.config.paths import config_dir  # noqa: F401 - re-export
 from kiro_crew.constants import ENV_TRUTHY  # noqa: F401 - re-export
+from kiro_crew.home_policy_placeholder import PLACEHOLDER, is_placeholder  # noqa: F401 - re-export
 from kiro_crew.mcp_provenance import is_marked
 from kiro_crew.platform.admission import (  # noqa: F401 - re-export
     canonical_signing_bytes,
@@ -1628,6 +1629,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         bundled_tier_loaded,
         compose_installed_ceiling,
         compose_tier_ladder,
+        home_policy_refusal,
         last_composed_ceiling,
         load_security_policy,
         record_composed_ceiling,

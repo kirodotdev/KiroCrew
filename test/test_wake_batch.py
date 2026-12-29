@@ -8,6 +8,7 @@ inbox store, the cron engine and the signatures are real.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1056,3 +1057,47 @@ async def test_pages_of_unknown_resource_wakes_do_not_hide_a_job_behind_them(
     wakes = [_resource(f"rsub_{n}", 1) for n in range(7)] + [_wake("sch_j_60")]
     taken, left = await _taken_ids(home, chat, subs, _Subs({}, unreadable=True), wakes)
     assert taken == ["sch_j_60"] and left == (7, 0)
+
+
+def test_a_listed_senders_wakes_share_no_turn_with_the_chats_own(key: None) -> None:
+    """Three trust classes: the chat's own, a listed sender's and the untrusted. No class
+    joins or replaces another's row, and the untrusted go last."""
+    own = _ev("evt_a_1", own=True, coalesce="k")
+    listed = [_ev("evt_a_2", own=True, coalesce="k"), _ev("evt_b_1", own=True)]
+    rows = [
+        _row(_ev("u1"), signed=False),
+        _row(own),
+        *(replace(_row(event, signed=False), listed=True) for event in listed),
+    ]
+    got = plan(rows, NOW)
+    assert got.replaced == []
+    assert [[r.id for r in turn] for turn in got.turns] == [
+        ["evt_a_1"],
+        ["evt_a_2", "evt_b_1"],
+        ["u1"],
+    ]
+    assert len({turn[0].kind for turn in got.turns}) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_listed_senders_waiting_wakes_come_as_one_listed_turn(
+    key: None, home: Path, chat: Chat
+) -> None:
+    store, address = _store(home)
+    for n in (1, 2):
+        event = wake_rights.signed_event(
+            CHAT.inbox,
+            f"evt_rs{n}_1",
+            NOW,
+            f"file {n} changed",
+            follows=wake_rights.LISTED,
+            kind=MATCH,
+            own=True,
+        )
+        store.send(address=address, event=event)
+    wakes = await _run(_orch(), chat, 1)
+    try:
+        assert chat.taken[0]["delivery_id"] == "evt_rs1_1\nevt_rs2_1"
+        assert (chat.taken[0]["crew"], chat.taken[0]["listed"]) == (False, True)
+    finally:
+        await wakes.stop()

@@ -65,6 +65,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.remote_turn import is_one_turn
 from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
@@ -511,6 +512,17 @@ async def get_or_create(
         # permit and must not be swallowed as the old one's.
         self._owner.adopt_turn(reserved_key)
         return result
+
+
+def _start_failed(exc: BaseException, speculative: bool) -> bool:
+    """Whether *exc* says that the agent could not start.
+
+    A start ahead of a message that found nothing to load, or that the next click or
+    message cancelled, did not fail: the chat starts with its message.
+    """
+    if isinstance(exc, SpeculativeResumeRefused):
+        return False
+    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _remember_capability_failure(
@@ -1003,6 +1015,9 @@ async def _get_or_create_impl(
         # A pooled child listed its tools with no session key, so it holds none of the
         # desktop agent's session tools, and a client reads that list once.
         pool_decision = "bypass_desktop_agent"
+    elif is_one_turn(key):
+        # Same list: a pooled child has no ``submit_result`` for this turn's ``json_schema``.
+        pool_decision = "bypass_one_turn"
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
@@ -1589,7 +1604,7 @@ async def _get_or_create_impl(
                     else:
                         break
             except (asyncio.CancelledError, Exception) as exc:
-                if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
+                if preparation.revision and _start_failed(exc, speculative):
                     self._remember_capability_failure(key, preparation)
                 # A start cancelled or failed after it took a shared-runtime lease
                 # (e.g. in the post-handoff zero-tool check) must return that lease
@@ -1889,7 +1904,7 @@ async def _get_or_create_impl(
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException as exc:
-        if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
+        if preparation.revision and _start_failed(exc, speculative):
             self._remember_capability_failure(key, preparation)
         # The ONE of these cleanup paths that can be past registration: this
         # handler spans the lock section that registers the session, so a
