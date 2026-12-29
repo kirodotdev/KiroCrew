@@ -322,8 +322,9 @@ def custom_model_file(value: object) -> Path:
     same reason: there is no home directory in this check, only the models folder.
 
     Raises :class:`CustomModelPathError` with a code of ``custom_model_path_empty``,
-    ``custom_model_path_outside``, ``custom_model_path_missing`` or
-    ``custom_model_path_not_file``.
+    ``custom_model_path_outside``, ``custom_model_path_missing``,
+    ``custom_model_path_not_file``, ``custom_model_path_reserved``,
+    ``custom_model_unreadable`` or ``custom_model_not_a_model``.
     """
     raw = valid_custom_path(value)
     if not raw:
@@ -383,6 +384,21 @@ def custom_model_file(value: object) -> Path:
             "custom_model_path_reserved",
             "That file name belongs to a built-in model. Rename your file, "
             "for example to ggml-custom.bin.",
+        )
+    # whisper.cpp can end the process on a file that is no Whisper model. Each of those
+    # starts with this magic and the size of its vocabulary, 51,864 or a little more.
+    # whisper.cpp's other models share the magic: Parakeet has 8,192 there.
+    try:
+        with real.open("rb") as held:
+            head = held.read(8)
+    except OSError:
+        raise CustomModelPathError(
+            "custom_model_unreadable", "The model file could not be read."
+        ) from None
+    vocabulary = int.from_bytes(head[4:], "little")
+    if len(head) < 8 or head[:4] != b"lmgg" or not 50_000 < vocabulary < 1_000_000:
+        raise CustomModelPathError(
+            "custom_model_not_a_model", "That file is not a Whisper model in whisper.cpp's format."
         )
     return real
 

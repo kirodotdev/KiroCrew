@@ -31,15 +31,15 @@ from kiro_crew.config.strands_providers import (
 )
 from kiro_crew.config.superseded_defaults import ack_explicit_write_tree
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.dashboard.handlers.config_all_settings import generic_value_error
-from kiro_crew.dashboard.handlers.core_config_models import (
+from kiro_crew.dashboard.config_all_settings import generic_value_error
+from kiro_crew.dashboard.core_config_models import (
     _active_provider_and_pin_backend,
     _active_provider_name,
     _revalidate_role_pin_evidence,
     _validate_role_model,
 )
-from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+from kiro_crew.dashboard.core_config_schema import _MOVED_CONFIG_FIELDS, _editable_config_spec
+from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.core_config_view import (
     _config_body,
     _hot_apply_after_write,
@@ -65,19 +65,6 @@ def _str_list_problem(value: object, spec: dict) -> str:
     if item_pattern and any(not re.fullmatch(item_pattern, item) for item in value):
         return "an item has the wrong shape"
     return ""
-
-
-# Keys a caller may reasonably try to PATCH that have a dedicated endpoint whose
-# side effects the generic config write cannot reproduce. Naming the endpoint turns
-# a dead end ("field not editable") into a next step.
-_MOVED_CONFIG_FIELDS: dict[str, str] = {
-    "agent.apps_allow_third_party": (
-        "agent.apps_allow_third_party is not editable here because turning it off "
-        "must also stop the third-party app code it was admitting. Use "
-        "PUT /api/security/trusted-apps/allow-all, which runs that teardown and "
-        "reports anything it could not stop."
-    ),
-}
 
 
 def _acp_backend_sandbox_refusal(stored: str) -> str:

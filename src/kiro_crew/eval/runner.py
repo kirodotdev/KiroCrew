@@ -1070,7 +1070,12 @@ def not_evaluated_note(results: list[ScenarioResult]) -> str:
 
 def format_results(results: list[ScenarioResult]) -> str:
     """Format results as a human-readable report."""
-    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+    from kiro_crew.security import (
+        CREDENTIAL_REDACTION_TAGS,
+        REDACTED_CREDENTIAL_TAG,
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
 
     lines = ["# Eval Results", ""]
     total_pass = sum(1 for r in results if r.passed)
@@ -1133,6 +1138,18 @@ def format_results(results: list[ScenarioResult]) -> str:
                     snippet = tr.agent_response[:200].replace("\n", " ")
                     snippet, _ = redact_exfiltration_urls(snippet)
                     snippet, _ = redact_credentials(snippet)
+                    # The line ends in the tag where the response read as one line first
+                    # differs from the cut line, so a credential the cut split prints none
+                    # of itself. No text from past the cut moves in when a tag is shorter
+                    # than what it hides, which ``redact_and_truncate`` (redact, cut) lets in.
+                    whole = _redacted(tr.agent_response.replace("\n", " "))
+                    kept = len(os.path.commonprefix([snippet, whole]))
+                    if kept < len(snippet):
+                        tag = next(
+                            (t for t in CREDENTIAL_REDACTION_TAGS if whole.startswith(t, kept)),
+                            REDACTED_CREDENTIAL_TAG,
+                        )
+                        snippet = snippet[:kept] + tag
                     lines.append(f"     Response: {snippet}")
             lines.append("")
 

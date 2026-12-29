@@ -580,7 +580,7 @@ async def finish_writes_before_exit(state: Any, wait_secs: float | None, occasio
 #: instance and time. The tool, its input, its purpose and the session are left out:
 #: the approval row already carries them (``tool``, ``arguments``, ``reason``,
 #: ``conversation``). ``person_only`` and ``yolo_answers`` are left out too: only a trust
-#: grant's sweep reads them.
+#: grant's sweep reads them. So is ``job_id``: ``requester`` names the job.
 BACKGROUND_REQUEST_FIELDS = (
     "id",
     "instance",
@@ -907,6 +907,7 @@ async def stop_turn_refusing_its_approvals(
     slot_key: str,
     stop: Callable[[], Awaitable[Any]],
     refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,
+    still: Callable[[], bool] | None = None,
 ) -> None:
     """Refuse every tool prompt the turn in the session *slot_key* waits on, then run
     *stop*: how the cancel route stops a turn.
@@ -927,10 +928,16 @@ async def stop_turn_refusing_its_approvals(
 
     When the record file cannot be read nothing is refused here, and *stop* ends
     the requests as it does for any other caller.
+
+    *still* says whether what was to be stopped still runs. It is asked once the file
+    is read, in the step that refuses and stops; ``False`` does neither.
     """
     index = gateway_approval_index(state)
     ended = False
-    if await _file_step(index.load, "read"):
+    loaded = await _file_step(index.load, "read")
+    if still is not None and not still():
+        return
+    if loaded:
         _, records = _records(state)
         for record in list(records.values()):
             if (

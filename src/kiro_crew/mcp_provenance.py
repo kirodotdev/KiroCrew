@@ -130,6 +130,42 @@ MISSING_KEY = "x-kirocrew-missing"
 # grant alone, and removing the server removes the stamp with it.
 MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
 
+# An EIGHTH reserved key, beside the stamp above on an entry in the MCP page's store:
+# the tools a person set to Ask on a server they added there. The stamp withholds the
+# whole-server grant, and with this list the rebuild grants each other known tool by
+# name. Read from that store and only beside the stamp, so a build without this key
+# asks for every tool of the server and never runs one of these unasked.
+ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
+
+
+def ask_tools(entry: Any) -> list[str] | None:
+    """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""
+    if not isinstance(entry, dict) or entry.get(MOUNT_ONLY_KEY) is not True:
+        return None
+    listed = entry.get(ASK_TOOLS_KEY)
+    if not isinstance(listed, list) or not all(isinstance(t, str) for t in listed):
+        return None
+    return listed
+
+
+def asked_by_mount(
+    store: Mapping[str, Any], mounts: Mapping[str, str], mount_only: frozenset[str]
+) -> dict[str, set[str]]:
+    """The tools set to Ask on each mount the page's *store* keeps such a list for.
+
+    *mounts* maps each server name to its mount. Names that share one share its lists,
+    and one of them in *mount_only* with no list leaves the mount out: that one takes no
+    grant at all.
+    """
+    asked: dict[str, set[str]] = {}
+    for name, mount in mounts.items():
+        if (listed := ask_tools(store.get(name))) is not None:
+            asked.setdefault(mount, set()).update(listed)
+    for name, mount in mounts.items():
+        if name in mount_only and ask_tools(store.get(name)) is None:
+            asked.pop(mount, None)
+    return asked
+
 
 def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
     """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp.

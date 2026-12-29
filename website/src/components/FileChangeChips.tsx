@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, FileDiff, ChevronDown, ChevronUp, ChevronRight, Columns2 } from 'lucide-react'
 import type { FileChipStyle } from '../pages/chat/ChatSettings'
 import { useRowDisclosure } from '../pages/chat/rowDisclosure'
@@ -11,6 +11,8 @@ import {
   ROW_CSS_OPEN,
 } from './fileChangeChipsCss'
 import ErrorNotice from './ErrorNotice'
+import FileChangeAppActions, { FileChangeRowItems, fileChangeOnDisk } from './FileChangeAppActions'
+import type { ContributedFileMenuItem } from '../apps/fileMenuContributions'
 import TruncatedText from './TruncatedText'
 import { countLines } from '../utils/diffLineCounts'
 import { normalizeWindowsPath } from '../utils/fileTokens'
@@ -36,6 +38,9 @@ export interface FileChangeEntry {
    *  write failed and the file before it is unknown, so no diff is proven.
    *  Absent: the turn budget. */
   omitted_reason?: string
+  /** Whether the turn-end read found the file (`file_changes.py`): false for
+   *  a deleted or unreadable one. Absent on older messages. */
+  after_read?: boolean
 }
 
 const LEGACY_SNAPSHOT_LIMIT_CHARS = 200_000
@@ -263,13 +268,14 @@ function RowMetadata({ added, removed, isArtifact }: {
   )
 }
 
-function CollapsedRowHeader({ fc, added, removed, isArtifact, onFileOpen, onToggle }: {
+function CollapsedRowHeader({ fc, added, removed, isArtifact, onFileOpen, onToggle, appActions }: {
   fc: FileChangeEntry
   added: number
   removed: number
   isArtifact?: boolean
   onFileOpen?: (path: string) => void
   onToggle: () => void
+  appActions?: ReactNode
 }) {
   const name = basename(fc.path)
   return (
@@ -306,6 +312,7 @@ function CollapsedRowHeader({ fc, added, removed, isArtifact, onFileOpen, onTogg
         <TruncatedText full={fc.path} className="min-w-0" data-fcc-filename>{name}</TruncatedText>
       )}
       <RowMetadata added={added} removed={removed} isArtifact={isArtifact} />
+      {appActions}
       {/* `min-w-[8ch]` replaces flex's `min-width:auto`, so without `shrink-0`
           a count wider than 8ch ("-965 +1032") was squeezed to 8ch and, being
           `justify-end`, spilled LEFT under the diffstat cells (#14557). The
@@ -317,15 +324,18 @@ function CollapsedRowHeader({ fc, added, removed, isArtifact, onFileOpen, onTogg
   )
 }
 
-function TruncatedRow({ fc, isArtifact, onFileOpen }: {
+function TruncatedRow({ fc, isArtifact, onFileOpen, appActions }: {
   fc: FileChangeEntry
   isArtifact?: boolean
   onFileOpen?: (path: string) => void
+  appActions?: ReactNode
 }) {
   const name = basename(fc.path)
   return (
     <div data-testid={`fcc-row-${fc.path}`} className="fcc-row group/fcrow pierre-surface" title={fc.path}>
-      <div data-fcc-header className="flex items-center gap-2 min-h-[36px] px-[10px] py-1.5 bg-[color-mix(in_srgb,var(--bg-elevated)_50%,var(--bg))] font-mono text-[12px] leading-[18px] text-muted">
+      {/* `flex-wrap`: a long snapshot notice must not push app actions past the
+          card's clipped edge on a narrow screen. */}
+      <div data-fcc-header className="flex flex-wrap items-center gap-2 min-h-[36px] px-[10px] py-1.5 bg-[color-mix(in_srgb,var(--bg-elevated)_50%,var(--bg))] font-mono text-[12px] leading-[18px] text-muted">
         <FileDiff size={13} className="shrink-0 text-muted" aria-hidden />
         {onFileOpen ? (
           <button type="button" data-fcc-filename className="min-w-0 truncate text-left text-muted hover:text-accent cursor-pointer bg-transparent border-none p-0 font-mono text-[12px]" onClick={() => onFileOpen(fc.path)} title={fc.path} aria-label={i18nT('components.fileChangeChips.open_in_side_panel', { path: fc.path })}>{name}</button>
@@ -334,6 +344,7 @@ function TruncatedRow({ fc, isArtifact, onFileOpen }: {
         )}
         {isArtifact && <span data-fcc-artifact-badge className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded-full border border-border text-muted font-medium">{i18nT('components.fileChangeChips.artifact')}</span>}
         <span className="ml-auto shrink-0">{fc.content_omitted ? <DemotedTag fc={fc} /> : <TruncatedNotice fc={fc} />}</span>
+        {appActions}
       </div>
     </div>
   )
@@ -342,8 +353,9 @@ function TruncatedRow({ fc, isArtifact, onFileOpen }: {
 const ROW_WARM_FALLBACK_MAX_CHARS = 8_000
 const ROW_WARM_FALLBACK_ELLIPSIS = String.fromCodePoint(0x2026)
 
-function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey, sideBySide }: {
+function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey, sideBySide, appActions }: {
   fc: FileChangeEntry
+  appActions?: ReactNode
   added: number
   removed: number
   isArtifact?: boolean
@@ -509,6 +521,7 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
         </span>
       )}
       <DiffStatBar added={added} removed={removed} />
+      {appActions}
     </span>
   )
   return (
@@ -561,6 +574,7 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
           isArtifact={isArtifact}
           onFileOpen={onFileOpen}
           onToggle={toggle}
+          appActions={appActions}
         />
       )}
     </div>
@@ -578,8 +592,12 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
  *   shows the true total + aggregate stats while collapsed).                */
 const COLLAPSED_COUNT = 8
 
-function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, disclosureKey }: {
+function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, disclosureKey, appItems, slotKey }: {
   fileChanges: FileChangeEntry[]
+  /** Rows apps contribute to the `file-change-row` surface. */
+  appItems: readonly ContributedFileMenuItem[]
+  /** The chat whose transcript holds this card; app rows dispatch as it. */
+  slotKey?: string
   /** Already validated by `omittedFilesOf`; 0 renders no notice. */
   omittedFiles: number
   onFileOpen?: (path: string) => void
@@ -591,6 +609,16 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
   // surfaces (#6024). One toggle on the card, not per row, so it flips the
   // layout of every file in the card together.
   const [sideBySide, setSideBySide] = useDiffSplit()
+  // A contributed row's dispatch failure, said once under the header.
+  const [appError, setAppError] = useState<string | null>(null)
+  const clearAppError = useCallback(() => setAppError(null), [])
+  // Only a file the turn left on disk gets app rows: a deleted one has
+  // nothing for an app to act on. With no owning chat known, no row: the
+  // app would be told the wrong session.
+  const appActionsFor = (fc: FileChangeEntry) =>
+    slotKey && appItems.length > 0 && fileChangeOnDisk(fc)
+      ? <FileChangeAppActions path={fc.path} items={appItems} ownerSlot={slotKey} onError={setAppError} onStart={clearAppError} />
+      : undefined
   const n = fileChanges.length
   // Count once per file: reused by each row AND the header roll-up.
   const stats = fileChanges.map(fc => fc.truncated ? { added: 0, removed: 0 } : countLines(fc.before, fc.after))
@@ -638,6 +666,11 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
         <TurnBudgetNotice key={fc.omitted_reason ?? 'budget'} fc={fc} canOpen={!!onFileOpen && i === demoted.length - 1} className={NOTICE_ROW_CLASS} />
       ))}
       {omittedFiles > 0 && <OmittedFilesNotice count={omittedFiles} className={NOTICE_ROW_CLASS} />}
+      {appError && (
+        <div className="px-[10px] py-1.5 border-b border-border">
+          <ErrorNotice variant="inline" className="whitespace-normal" message={appError} askAgent onDismiss={() => setAppError(null)} testId="fcc-app-action-error" />
+        </div>
+      )}
       <div className="flex flex-col">
         {fileChanges.slice(0, visibleCount).map((fc, i) => (
           fc.truncated ? (
@@ -646,6 +679,7 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
               fc={fc}
               isArtifact={artifactPaths?.has(fc.path)}
               onFileOpen={onFileOpen}
+              appActions={appActionsFor(fc)}
             />
           ) : (
             <ExpandedRow
@@ -656,6 +690,7 @@ function ExpandedList({ fileChanges, omittedFiles, onFileOpen, artifactPaths, di
               isArtifact={artifactPaths?.has(fc.path)}
               onFileOpen={onFileOpen}
               sideBySide={sideBySide}
+              appActions={appActionsFor(fc)}
               // Per-file key so each row's open/closed state survives a
               // re-render (and a scroll-out remount) independently.
               disclosureKey={disclosureKey ? `${disclosureKey}-${fc.path}` : undefined}
@@ -743,7 +778,7 @@ function MinimalChip({ fc, named, onClick }: { fc: FileChangeEntry; named: boole
  * attaches the count only alongside a non-empty list, and the budget always
  * retains at least one entry, so a notice with no rows has no producer.
  */
-const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFiles, onOpenDiff, onFileOpen, style = 'expanded', artifactPaths, disclosureKey }: {
+const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFiles, onOpenDiff, onFileOpen, style = 'expanded', artifactPaths, disclosureKey, slotKey }: {
   fileChanges: FileChangeEntry[]
   /** `meta.file_changes_omitted_files` as the gateway sent it; absent is 0. */
   omittedFiles?: unknown
@@ -756,6 +791,8 @@ const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFile
    *  card so generated docs read distinctly from source-file edits. */
   artifactPaths?: Set<string>
   disclosureKey?: string
+  /** The chat whose transcript holds the card. Absent: no app rows. */
+  slotKey?: string
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   if (!fileChanges?.length) return null
@@ -783,7 +820,11 @@ const FileChangeChips = memo(function FileChangeChips({ fileChanges, omittedFile
       </div>
     )
   }
-  return <ExpandedList fileChanges={fileChanges} omittedFiles={omitted} onFileOpen={onFileOpen} artifactPaths={artifactPaths} disclosureKey={disclosureKey} />
+  return (
+    <FileChangeRowItems>
+      {appItems => <ExpandedList fileChanges={fileChanges} omittedFiles={omitted} onFileOpen={onFileOpen} artifactPaths={artifactPaths} disclosureKey={disclosureKey} appItems={appItems} slotKey={slotKey} />}
+    </FileChangeRowItems>
+  )
 })
 
 export default FileChangeChips

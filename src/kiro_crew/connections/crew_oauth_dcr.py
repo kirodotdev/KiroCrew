@@ -67,31 +67,37 @@ _MAX_ANSWER_BYTES = 64 * 1024
 _AUTH_METHODS = ("none", "client_secret_basic", "client_secret_post")
 
 
-def _public_origin() -> str:
-    """The gateway's configured public HTTPS origin, or ``""``. Blocking.
+def _public_base() -> str:
+    """The gateway's configured public HTTPS origin and sub-path, or ``""``. Blocking.
 
     ``dashboard.url`` only. Never the request's ``Host``: a redirect a caller
-    could steer would hand the code to its host.
+    could steer would hand the code to its host. The sub-path is the prefix a
+    proxy publishes the dashboard under and strips before forwarding
+    (``dashboard_path_prefix``), so the vendor's redirect reaches the gateway.
     """
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.urls import dashboard_origin, is_loopback
+    from kiro_crew.dashboard.urls import dashboard_origin, dashboard_path_prefix, is_loopback
 
     try:
         configured = KiroCrewConfig.load().dashboard.url
     except Exception:  # noqa: BLE001 -- an unreadable config keeps the loopback
         return ""
-    origin = dashboard_origin(configured) if isinstance(configured, str) else ""
+    if not isinstance(configured, str):
+        return ""
+    origin = dashboard_origin(configured)
     host = urllib.parse.urlsplit(origin).hostname or ""
-    return origin if origin.startswith("https://") and host and not is_loopback(host) else ""
+    if not (origin.startswith("https://") and host and not is_loopback(host)):
+        return ""
+    return origin + dashboard_path_prefix(configured)
 
 
 def redirect_uri() -> str:
     """The redirect DCR registers: the gateway's public route, else the loopback. Blocking."""
     from kiro_crew.dashboard.token_auth_paths import CREW_OAUTH_CALLBACK_PATH
 
-    origin = _public_origin()
-    if origin:
-        return origin + CREW_OAUTH_CALLBACK_PATH
+    base = _public_base()
+    if base:
+        return base + CREW_OAUTH_CALLBACK_PATH
     return f"http://127.0.0.1:{DCR_CALLBACK_PORT}{CALLBACK_PATH}"
 
 

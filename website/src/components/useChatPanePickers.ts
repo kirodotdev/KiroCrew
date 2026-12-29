@@ -98,7 +98,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
-    queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slotKey, signal),
     enabled: !!paneSlot && typeof api.chatSlotSelectionCapabilities === 'function',
     // A failure is a standing "could not verify" notice, so a gateway restart or a
     // dropped link is ridden out first (see `retryThroughRestart`).

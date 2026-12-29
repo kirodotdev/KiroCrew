@@ -61,7 +61,7 @@ def vendor(tmp_path, monkeypatch):
     monkeypatch.setattr(disc, "_fetch_json", v.fetch)
     monkeypatch.setattr(crew_oauth_dcr, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(crew_oauth, "_audit", lambda *a, **k: None)
-    monkeypatch.setattr(crew_oauth_dcr, "_public_origin", lambda: "")
+    monkeypatch.setattr(crew_oauth_dcr, "_public_base", lambda: "")
     return v
 
 

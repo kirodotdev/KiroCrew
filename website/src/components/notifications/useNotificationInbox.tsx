@@ -14,16 +14,17 @@ import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState }
 import type { ChatSlot, Notification } from '../../types'
 import { buildInboxItems, type InboxItem } from './notificationInboxModel'
 import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inboxBriefModel'
-import { mergeRemote, remoteRemovable, type RemoteInboxItem } from './remoteInboxModel'
+import { inboxWire } from './remoteInboxWire'
+import { mergeRemote, remoteRemovable, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
 import { remoteInboxKey, settleRemote, useRemoteInbox } from './useRemoteInbox'
 
 /** Take one crew's waits off its own list. The ones it had no room to remember stay. */
-async function dismissWaits(crewId: string, waits: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
+async function dismissWaits(crew: RemoteCrew, waits: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
   // Each wait names at most two ids (`dismissIds`).
   const step = DISMISS_BATCH / 2
   for (let at = 0; at < waits.length; at += step) {
     const batch = waits.slice(at, at + step)
-    const { dismissed } = await api.crewPeerPost(crewId, 'api/notifications/inbox/dismiss', { ids: batch.flatMap(item => item.remote.dismissIds) }) as { dismissed?: unknown }
+    const { dismissed } = await inboxWire(crew).post('api/notifications/inbox/dismiss', { ids: batch.flatMap(item => item.remote.dismissIds) }) as { dismissed?: unknown }
     const took = Array.isArray(dismissed) ? batch.filter(item => dismissed.includes(item.remote.dismissId)) : batch
     settleRemote(took.map(item => item.id))
     if (took.length < batch.length) return { full: true }
@@ -35,11 +36,12 @@ async function dismissWaits(crewId: string, waits: readonly RemoteInboxItem[]): 
 async function dismissRemote(items: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
   const byCrew = new Map<string, RemoteInboxItem[]>()
   for (const item of items) byCrew.set(item.crew.id, [...byCrew.get(item.crew.id) ?? [], item])
-  const done = await Promise.allSettled([...byCrew].flatMap(([crewId, own]) => {
+  const done = await Promise.allSettled([...byCrew.values()].flatMap(own => {
+    const { crew } = own[0]
     const notes = own.filter(item => item.remote.note)
     return [
-      dismissWaits(crewId, own.filter(item => item.remote.what !== 'note')),
-      ...notes.map(item => api.crewPeerDelete(crewId, 'api/notifications', { ts: item.remote.note!.ts }).then(() => { settleRemote([item.id]); return { full: false } })),
+      dismissWaits(crew, own.filter(item => item.remote.what !== 'note')),
+      ...notes.map(item => inboxWire(crew).del('api/notifications', { ts: item.remote.note!.ts }).then(() => { settleRemote([item.id]); return { full: false } })),
     ]
   }))
   const failed = done.find(result => result.status === 'rejected')

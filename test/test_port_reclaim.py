@@ -46,6 +46,24 @@ async def test_lsof_unavailable_returns_unavailable() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("windows", "tool"), [(True, "netstat"), (False, "lsof")])
+async def test_unavailable_warning_names_this_platforms_lookup_tool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, windows: bool, tool: str
+) -> None:
+    """Windows looks the holder up with netstat, so its warning must not say lsof."""
+    # Through the facade: it carries the flag to ``platform_compat_ports``, whose
+    # ``listening_pid_tool`` names the tool.
+    monkeypatch.setattr(pr.platform_compat, "IS_WINDOWS", windows)
+    with caplog.at_level("WARNING", logger=pr.logger.name):
+        await pr.reclaim_stale_gateway_port(
+            5476, list_listeners=lambda _p: None, probe_healthy=_unhealthy
+        )
+    assert f"({tool} unavailable)" in caplog.text
+    other = "lsof" if windows else "netstat"
+    assert other not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_no_listeners_returns_no_holder() -> None:
     outcome = await pr.reclaim_stale_gateway_port(
         5476, list_listeners=lambda _p: [], probe_healthy=_unhealthy

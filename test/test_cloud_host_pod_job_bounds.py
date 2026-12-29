@@ -97,8 +97,12 @@ def _serve(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, secret: str, mint: An
         made.append(socket.socket(*args))
         return made[-1]
 
-    spelled = {n: getattr(socket, n) for n in ("AF_INET", "SOCK_STREAM", "timeout")}
-    monkeypatch.setattr(job_token, "socket", SimpleNamespace(socket=make, **spelled))
+    names = ("AF_INET", "SOCK_STREAM", "SOL_SOCKET", "SO_REUSEADDR", "timeout")
+    spelled = {n: getattr(socket, n) for n in names}
+    fake = SimpleNamespace(socket=make, **spelled)
+    # ``loopback_socket`` builds the listener from the job's ``socket``.
+    monkeypatch.setattr(job_token, "socket", fake)
+    monkeypatch.setattr(job_mod, "socket", fake)
     out: dict[str, Any] = {"timeouts": timeouts}
     digest = hashlib.sha256(secret.encode()).hexdigest()
 

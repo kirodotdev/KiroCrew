@@ -81,7 +81,8 @@ def _crew_home() -> Path:
     """
     home = os.environ.get("KIROCREW_HOME")
     if home:
-        return Path(home)
+        # os.path's, not Path's: it leaves the "~" in place where Path's raises.
+        return Path(os.path.expanduser(home))
     try:
         base = Path.home()
     except RuntimeError:

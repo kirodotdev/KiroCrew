@@ -1308,9 +1308,10 @@ def test_the_kiro_family_passes_the_requested_mcp_array_through(backend):
 
     This is what keeps their session/new byte-identical to a request built before
     the seam existed. Identity, not equality: an equal copy would also pass a
-    byte compare today and would hide a host that started rebuilding the list.
+    byte compare today and would hide a host that started rebuilding the list. KAS
+    adds one environment value to Crew's own servers (``test_mcp_reply_limit.py``).
     """
-    requested = [{"name": "kirocrew-core", "command": "x"}]
+    requested = [{"name": "files", "command": "x"}]
     out = harness_for(backend).session_mcp_servers(requested, agent_capabilities={})
     assert out is requested
 

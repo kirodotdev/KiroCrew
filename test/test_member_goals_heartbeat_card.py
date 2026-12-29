@@ -87,8 +87,8 @@ def test_a_checked_goal_card_sets_the_goal_and_turns_the_heartbeat_on(
     assert after["heartbeat_offer"] == "accepted"
     assert len(_schedules(state, slug, "heartbeat")) == 1
 
-    # Undo: the Heartbeat off first, while the goal it needs is still there.
-    beat_undo, goal_undo = stored["plan"]["undo"]
+    # Undo: the goal first, the one step an edit can refuse, then the Heartbeat off.
+    goal_undo, beat_undo = stored["plan"]["undo"]
     assert beat_undo["body"] == {
         "member": ORDINARY,
         "heartbeat": False,

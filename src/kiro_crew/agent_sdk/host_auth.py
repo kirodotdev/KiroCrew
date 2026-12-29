@@ -535,7 +535,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         signed_out_message=(
             "Codex is not signed in. In a terminal on the gateway host, complete "
             "Codex's own sign-in, or name a model provider in ~/.codex/config.toml "
-            "(CODEX_HOME moves that folder), then start a new chat. "
+            "(CODEX_HOME moves that folder), then resume this chat. If that file "
+            "already names Amazon Bedrock, check its AWS credentials instead. "
             f"{HOST_TERMINAL_NOTE}"
         ),
         # Excluded deliberately: it signs in through its own credentials file, so
@@ -543,6 +544,10 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # is still authenticated.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
+        # codex-acp with no sign-in and no model provider answers ``session/new``
+        # with -32000 ``Authentication required``, and gives the same answer when
+        # its AWS credentials do not load, so the message above names both.
+        signed_out_signature="Authentication required",
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_CLAUDE,

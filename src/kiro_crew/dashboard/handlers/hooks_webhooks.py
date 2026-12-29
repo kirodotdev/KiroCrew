@@ -96,7 +96,9 @@ def _hook_slots_in_use() -> int:
 
 def _webhook_endpoint_url(request: web.Request) -> str:
     """Public URL an external system should POST to, as this client sees us."""
-    return f"{request.url.origin()}/api/hooks/agent"
+    from kiro_crew.dashboard.origin import caller_origin
+
+    return f"{caller_origin(request)}/api/hooks/agent"
 
 
 def _list_hook_contexts(now: float | None = None) -> list[dict]:

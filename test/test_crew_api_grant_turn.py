@@ -92,7 +92,9 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"]
+    store = Mock(spec=[*names, "_working_grant"])
+    store._working_grant.return_value = {"kind": "local", "status": "active"}
     store.verify.side_effect = _verify
     store.holds_scope.return_value = True
     store.grant.return_value = {"status": "active"}

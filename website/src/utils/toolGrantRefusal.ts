@@ -7,6 +7,7 @@ const REFUSAL_KEYS: Record<string, string> = {
   asks_every_time: 'pages.overview.mcpTab.always_allow_refused_asks_every_time',
   set_elsewhere: 'pages.overview.mcpTab.always_allow_refused_set_elsewhere',
   crew_owned: 'pages.overview.mcpTab.always_allow_refused_crew_owned',
+  allowed_elsewhere: 'pages.overview.mcpTab.ask_refused_allowed_elsewhere',
 }
 
 export function refusalText(code: string | undefined): string {

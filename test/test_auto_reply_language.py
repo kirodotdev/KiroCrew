@@ -9,6 +9,7 @@ stays as it was and clears the stored value.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,9 +31,16 @@ from kiro_crew.memory import MemoryStore
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
 from kiro_crew.skills import SkillsLoader
 
+_DICTATION_NOTE = (
+    "[This message was dictated. It may contain transcription errors, odd typos, "
+    "misplaced words, or punctuation.]"
+)
 _NAMED_LINE = (
     "Reply in Chinese, in the script the user writes (Simplified or Traditional). "
     "If the user writes in, or asks for, a different language, follow the user."
+)
+_ENGLISH_LINE = (
+    "Reply in English. If the user writes in, or asks for, a different language, follow the user."
 )
 _GENERIC_LINE = (
     "Reply in the language of the user's latest request, unless the user asked for another "
@@ -166,6 +174,16 @@ class TestRules:
     def test_auto_unnamed_refresh_is_the_generic_line(self, stored):
         block = reply_language_refresh(_cfg(), stored)
         assert _GENERIC_LINE in block and "Reply in Chinese" not in block
+
+    def test_a_typed_request_starts_from_english_and_gives_way(self):
+        code = reply_language.OWN_REQUEST
+        for block in (
+            reply_language_refresh(_cfg(), code),
+            _build_response_preferences_section(_cfg(), auto_language=code),
+        ):
+            assert _ENGLISH_LINE in " ".join(block.split())
+            assert block.count("## Reply language") == 1 and _GENERIC_LINE not in block
+        assert reply_language.stored_code(code) == ""
 
     @pytest.mark.parametrize("stored", ["", "zh", reply_language.FOLLOW_USER])
     def test_a_fixed_setting_is_byte_identical(self, stored):
@@ -305,9 +323,26 @@ class TestEveryTurnCarriesIt:
 
 
 def _turn(
-    text, *, user: bool = True, actor: str = "", injected: bool = False, stored: str = ""
+    text,
+    *,
+    user: bool = True,
+    actor: str = "",
+    injected: bool = False,
+    stored: str = "",
+    meta: dict | None = None,
+    **over,
 ) -> SimpleNamespace:
+    composer = {
+        "_from_composer": True,
+        "_message_is_typed": True,
+        "_card_origin": False,
+        "_expansions_off": False,
+        "_mention_typed_words": None,
+        "prompt_expanded": False,
+        "_current_replay_message": {"role": "user", "content": str(text), "meta": meta},
+    }
     return SimpleNamespace(
+        **{**composer, **over},
         slot=SimpleNamespace(reply_language=stored),
         _directive_user_origin=user,
         _turn_actor=actor,
@@ -339,8 +374,75 @@ class TestTurnHook:
             ]
         )
         turn = _turn(text)
-        await _turn_reply_language(turn, False)
+        assert await _turn_reply_language(turn, False) == reply_language.OWN_REQUEST
         assert turn.slot.reply_language == reply_language.FOLLOW_USER
+
+    @pytest.mark.asyncio
+    async def test_a_wake_between_two_requests_keeps_the_generic_line(self, auto):
+        turn = _turn("Lies die Datei und sag mir, was darin steht")
+        said = [await _turn_reply_language(turn, synthetic) for synthetic in (False, True, False)]
+        own = reply_language.OWN_REQUEST
+        assert said == [own, reply_language.FOLLOW_USER, own]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("text", "over"),
+        [
+            # What the composer adds to the text it sends.
+            ("[attached_file 1] /tmp/My first report.pdf\n[attached_file 2] /tmp/b.pdf", {}),
+            ("Prüfe [attached_dir 1] /tmp/all the reports", {}),
+            ("![image](</tmp/Screen Shot of today.png>)\n\nund das?", {}),
+            ("Weiter\n\n[How the build works now](http://127.0.0.1:5476/chat?session=a)", {}),
+            (f"OK\n\n{_DICTATION_NOTE}", {}),
+            (
+                "> The build failed on main\n> \u2014 quoting an earlier message from the user\n\nWarum?",
+                {},
+            ),
+            ("The build failed on main", {"meta": {"pastes": [{"content": "The build failed"}]}}),
+            ("Was here before\nWarum?", {"meta": {"knowledge": {"items": 1}}}),
+            ("Was here before\nWarum?", {"meta": {"knowledgeEnvelope": {"len": 15}}}),
+            # Code alone, a fence inside a longer fence: known by where its lines start.
+            ("````md\n```sh\nnpm run build\n```\n````", {}),
+            # The name of a prompt or a skill, with and without words beside it.
+            ("@pack:write-a-short-report", {"_mention_typed_words": "", "prompt_expanded": True}),
+            ("@write-a-short-report", {"prompt_expanded": True}),
+            ("@write-a-short-report bitte", {}),
+            ("$write-a-short-report bitte", {}),
+            # Words that did not come from the person's keyboard, or may not have.
+            ("Merge it right now", {"_from_composer": False}),
+            ("Merge it right now", {"_from_composer": False, "_expansions_off": True}),
+            ("Merge it right now", {"_expansions_off": True}),
+            ("Merge it right now", {"_card_origin": True}),
+            ("Merge it right now", {"_message_is_typed": False}),
+            ("Merge it right now", {"_current_replay_message": None}),
+        ],
+    )
+    async def test_words_of_others_never_choose_the_english_line(self, auto, text, over):
+        # In a German chat, which stores that it follows the user.
+        turn = _turn(text, stored=reply_language.FOLLOW_USER, **over)
+        assert await _turn_reply_language(turn, False) == reply_language.FOLLOW_USER
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("text", "over"),
+        [
+            (
+                "What does this say?\n[attached_file 1] /tmp/a.pdf",
+                {"meta": {"files": ["/tmp/a.pdf"]}},
+            ),
+            (f"What does the report say\n\n{_DICTATION_NOTE}", {}),
+            ("@pack:report", {"_mention_typed_words": "about the last build"}),
+        ],
+    )
+    async def test_the_persons_words_beside_them_do(self, auto, text, over):
+        turn = _turn(text, stored=reply_language.FOLLOW_USER, **over)
+        assert await _turn_reply_language(turn, False) == reply_language.OWN_REQUEST
+
+    def test_the_dictation_note_has_the_bracket_it_is_known_by(self):
+        source = (
+            Path(__file__).parents[1] / "website/src/chat-core/composer/dictationNote.prompt.ts"
+        )
+        assert _DICTATION_NOTE in source.read_text(encoding="utf-8")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

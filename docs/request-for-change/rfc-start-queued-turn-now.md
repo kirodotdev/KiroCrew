@@ -1,12 +1,12 @@
 ---
 title: Start now — the owner starts one queued chat turn ahead of fair admission
-status: partial
+status: implemented
 author: rnoack1
 created: 2026-12-18
-last-audited: 2026-12-26
-audited-at: fbec7b04a6e
+last-audited: 2026-12-28
+audited-at: e7fa7fcfab
 doc-pr: 55507
-implementation-prs: [57218, 60040, 60185]
+implementation-prs: [57218, 60040, 60042, 60185, 61013]
 tracking-issues: [55496]
 supersedes: []
 superseded-by: []
@@ -19,7 +19,8 @@ superseded-by: []
 (see section 11). Phase 1 shipped in
 [#57218](https://github.com/kirodotdev/KiroCrew/pull/57218) and Phase 3 (App SDK,
 `ChatSlotSDK.start_now` at level 116) in
-[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040); Phase 2 is open.
+[#60040](https://github.com/kirodotdev/KiroCrew/pull/60040), and Phase 2 (dashboard UI) in
+[#60042](https://github.com/kirodotdev/KiroCrew/pull/60042).
 Phase 1 differs from this text in the places the 2026-12-26 notes in sections 5.2, 5.5,
 5.6 and 5.7 name. It answers
 [#55496](https://github.com/kirodotdev/KiroCrew/issues/55496). Every claim about the code

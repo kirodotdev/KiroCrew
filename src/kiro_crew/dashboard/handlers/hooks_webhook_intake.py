@@ -266,11 +266,16 @@ def _verify_hook_token(request: web.Request) -> str | None:
     )
 
 
-def _verify_hook_signature(request: web.Request, token_id: str, raw_body: bytes) -> str | None:
-    """Verify the request signature for *token_id*. ``None`` means accepted.
+def _verify_hook_signature(
+    request: web.Request, token_id: str, raw_body: bytes
+) -> tuple[str | None, str]:
+    """Verify the request signature for *token_id*: ``(refusal, recorded)``.
 
-    Any other return value is the ``SIG_ERR_*`` string naming the cause, used
-    verbatim as the 401 ``error`` and in the recorded run detail. Tokens without
+    A ``None`` refusal means accepted. Any other refusal is the ``SIG_ERR_*``
+    string naming the cause, used verbatim as the 401 ``error`` and in the
+    recorded run detail. *recorded* is the signature header this call's own
+    verification entered in the replay set, or ``""`` when it entered none
+    (refused, or accepted on the bearer alone). Tokens without
     ``require_signature`` (including the legacy config scalar, which has no
     secret to verify against) are accepted on the bearer alone.
 
@@ -280,14 +285,15 @@ def _verify_hook_signature(request: web.Request, token_id: str, raw_body: bytes)
     bearer-only.
     """
     if token_id == webhooks.LEGACY_TOKEN_ID:
-        return None
+        return None, ""
     entry = webhooks.token_store().entry_for(token_id)
     if entry is None:
         # A concurrent revocation between bearer lookup and this read must fail
         # closed rather than silently downgrading the vanished token to bearer-only.
-        return webhooks.SIG_ERR_NO_SECRET
+        return webhooks.SIG_ERR_NO_SECRET, ""
     if not entry.get("require_signature"):
-        return None
+        return None, ""
+    signature = request.headers.get(webhooks.SIGNATURE_HEADER)
     refusal: str | None = webhooks.SIG_ERR_NO_SECRET
     # The second one is the secret a rotation replaced, while its overlap lasts. Only
     # an accepted signature enters the replay set, so trying both spends nothing.
@@ -295,12 +301,12 @@ def _verify_hook_signature(request: web.Request, token_id: str, raw_body: bytes)
         refusal = webhooks.verify_signature(
             secret=secret,
             timestamp=request.headers.get(webhooks.TIMESTAMP_HEADER),
-            signature=request.headers.get(webhooks.SIGNATURE_HEADER),
+            signature=signature,
             body=raw_body,
         )
         if refusal != webhooks.SIG_ERR_MISMATCH:
             break
-    return refusal
+    return refusal, (signature or "") if refusal is None else ""
 
 
 def _legacy_hook_token() -> str:

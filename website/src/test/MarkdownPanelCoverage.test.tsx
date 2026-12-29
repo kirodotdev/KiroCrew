@@ -1752,7 +1752,7 @@ describe('MarkdownPanel — view options', () => {
   const checkbox = (name: RegExp) => screen.getByRole('menuitemcheckbox', { name })
 
   it('persists each view toggle so it survives a remount', () => {
-    const { unmount } = mountPanel()
+    const { unmount } = mountPanel({ filePath: '/tmp/app.py' })
     openPanelMenu()
     const wrap = checkbox(/Word wrap/)
     const nums = checkbox(/Line numbers/)
@@ -1772,7 +1772,7 @@ describe('MarkdownPanel — view options', () => {
     expect(localStorage.getItem('mc-file-collapse-unchanged')).toBe('1')
     unmount()
 
-    mountPanel()
+    mountPanel({ filePath: '/tmp/app.py' })
     openPanelMenu()
     expect(checkbox(/Word wrap/)).toHaveAttribute('aria-checked', 'false')
     expect(checkbox(/Line numbers/)).toHaveAttribute('aria-checked', 'false')
@@ -1780,7 +1780,7 @@ describe('MarkdownPanel — view options', () => {
   })
 
   it('keeps the menu open across a toggle, so several can be set in one visit', () => {
-    mountPanel()
+    mountPanel({ filePath: '/tmp/app.py' })
     openPanelMenu()
     fireEvent.click(checkbox(/Word wrap/))
     expect(screen.getByRole('menu')).toBeInTheDocument()

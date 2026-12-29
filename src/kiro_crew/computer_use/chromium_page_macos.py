@@ -15,6 +15,9 @@ never the write's answer, which is an error although it works, but the live elem
   Electron, also on a page that names none.
 * In Chrome a control lists ``AXPress`` in the complete mode only. Electron lists it in both.
 
+A page that is not drawn, as on another Space, keeps its basic tree although the mode is on,
+until it was on the screen once. A wait there is for nothing (:func:`switch_on`).
+
 The mode stays on until the app quits. Switching it back would cost the wait at each press,
 and could take it from a screen reader that asked for it too. While it is on, the app keeps
 the tree of each open page up to date, which costs it some work.
@@ -111,6 +114,13 @@ def needs_switch(app: AppRef, element: Any) -> bool:
     return not _process_of(app).unconfirmed or not _reads_on(app)
 
 
+def switch_on(app: AppRef) -> None:
+    """Write the switch, without a wait. It holds seconds later, for the pages then drawn."""
+    with macos_ffi.ax_application(app.pid) as app_elem:
+        if app_elem:
+            macos_ffi.ax_set_true(app_elem, snapshot_macos.AX_ENHANCED_USER_INTERFACE)
+
+
 def ready(app: AppRef, element: Any) -> None:
     """Wait until *app*'s pages take a press, for a page *element* of it, if they do not yet.
 
@@ -123,10 +133,7 @@ def ready(app: AppRef, element: Any) -> None:
         if not needs_switch(app, element):
             return
         process.unconfirmed = False
-        with macos_ffi.ax_application(app.pid) as app_elem:
-            if not app_elem:
-                return
-            macos_ffi.ax_set_true(app_elem, snapshot_macos.AX_ENHANCED_USER_INTERFACE)
+        switch_on(app)
         ends = time.monotonic() + SWITCH_SECS
         while time.monotonic() < ends:
             time.sleep(_POLL_SECS)
@@ -152,5 +159,6 @@ __all__ = [
     "lists_press",
     "needs_switch",
     "ready",
+    "switch_on",
     "takes_presses",
 ]

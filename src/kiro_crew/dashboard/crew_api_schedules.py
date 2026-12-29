@@ -24,8 +24,9 @@ Who may call:
   an app can start unattended while per-grant quota is not built. The owner has none.
 
 ``POST`` of a schedule and of a run honour ``Idempotency-Key``
-(``crew_api_idempotency``). A revoke of the grant deletes its schedules
-(:func:`remove_grant_schedules`).
+(``crew_api_idempotency``). A run's key is on disk before the run is claimed
+(``keep_first``), so one key starts at most one run, a restart included. A revoke of the
+grant deletes its schedules (:func:`remove_grant_schedules`).
 """
 
 from __future__ import annotations
@@ -67,7 +68,13 @@ from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import MAX_REQUEST_BYTES, request_bytes
 from kiro_crew.dashboard.crew_api_responses import Refusal, parse_request
-from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag, readable_run, runs_of
+from kiro_crew.dashboard.crew_api_schedule_runs import (
+    ScheduleRuns,
+    new_response_id,
+    owner_tag,
+    readable_run,
+    runs_of,
+)
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.crew_api_stream_pool import stream_ask
 from kiro_crew.host_timezone import is_local_timezone
@@ -744,10 +751,48 @@ async def _run(request: web.Request) -> web.StreamResponse:
     # run for a run about to start, so a keyed retry of an accepted run replays even
     # after the schedule is deleted.
     schedule = {"schedule": request.match_info["schedule_id"]}
-    return await idempotency.run_once(request, schedule, lambda: _run_now(request, who))
+    return await idempotency.run_once(
+        request,
+        schedule,
+        lambda: _run_now(request, who),
+        replay=lambda again, response_id, _stream: _run_before(again, who, response_id),
+    )
 
 
-async def _run_now(request: web.Request, who: _Who) -> web.Response:
+async def _run_before(request: web.Request, who: _Who, response_id: str) -> web.Response | None:
+    """The answer to a retry whose first request kept none: the run it started, or ``None``
+    when this gateway holds neither that run nor its Response. Starts nothing."""
+    runs = runs_of(request.app["state"])
+    if runs is None:
+        raise idempotency.ResultUnreadable
+    # Asked before the disk is: a run leaves ``accepted`` once its Response is kept.
+    if response_id not in runs.accepted:
+        try:
+            kept = await stream_ask(
+                request,
+                runs.conversations.kept_turn,
+                runs.store,
+                response_id,
+                Caller(who.grant_id),
+            )
+        except OSError as exc:  # StreamBusy is one
+            raise idempotency.ResultUnreadable from exc
+        if kept is None:
+            return None
+    # That read was a wait: an app must still be let in, as for any read.
+    denied = await idempotency.refused_now(request)
+    return _run_answer(request, response_id) if denied is None else denied
+
+
+def _run_answer(request: web.Request, response_id: str) -> web.Response:
+    # The path's id is the schedule's: ``_own`` found the job by it.
+    schedule_id = request.match_info["schedule_id"]
+    return web.json_response({"schedule": schedule_id, "response": response_id}, status=202)
+
+
+async def _runnable(request: web.Request, who: _Who) -> tuple[Any, ScheduleRuns] | web.Response:
+    """The job the path names and the gateway's runs, when *who* may run it now and no run
+    of it is in flight; else the refusal. Nothing is awaited after the last in-memory check."""
     op = RUN_OPERATION
     try:
         job = await _own(request, who)
@@ -765,40 +810,74 @@ async def _run_now(request: web.Request, who: _Who) -> web.Response:
         refusal = await _bot_refusal(request, op, who, job.agent_id)
         if refusal is not None:
             return refusal
-    # Admitted under the caller who asked for it, as their own turns are.
-    initiator = await run_initiator(request)
-    job_id = job.id
     runs = runs_of(request.app["state"])
     crons = _crons(request)
     if runs is None or crons.claims_held():
         return await _unavailable(request, op)
+    # A run whose task has ended is over, as ``trigger_run`` reads it.
+    crons.discard_finished_run(job.id)
     # A promise not yet taken is a run that has not reached its turn: it is running.
-    response_id = runs.expect(job_id)
-    if response_id is None:
-        return await _refused(
-            request, op, 409, "schedule_running", "this schedule is already running"
-        )
-    promised = response_id
+    if job.id in runs.promised or crons.is_running(job.id):
+        return await _running(request)
+    return job, runs
+
+
+def _running(request: web.Request) -> Any:
+    return _refused(
+        request, RUN_OPERATION, 409, "schedule_running", "this schedule is already running"
+    )
+
+
+async def _run_now(request: web.Request, who: _Who) -> web.Response:
+    op = RUN_OPERATION
+    # Admitted under the caller who asked for it, as their own turns are.
+    initiator = await run_initiator(request)
+    # Asked first too, so a run refused at once writes no key.
+    found = await _runnable(request, who)
+    if isinstance(found, web.Response):
+        return found
+    response_id = new_response_id()
+    if idempotency.HEADER in request.headers:
+        try:
+            # On disk before the run is claimed: a key never starts the schedule twice.
+            await idempotency.keep_first(request, response_id)
+        except Exception as exc:  # noqa: BLE001 - the 503 frees the key: nothing started
+            logger.warning("Crew API schedule run: the key was not kept: %s", type(exc).__name__)
+            return await _refused(
+                request, op, 503, "instance_unavailable", "the schedule run did not start"
+            )
+        # Access, the schedule or its run may have changed during that write. A refusal
+        # from here on removes the key's record.
+        refused = await idempotency.refused_now(request)
+        if refused is not None:
+            return refused
+        found = await _runnable(request, who)
+        if isinstance(found, web.Response):
+            return found
+    job, runs = found
+    job_id = job.id
+    # Nothing is awaited from the checks in _runnable to the claim below.
+    if runs.expect(job_id, response_id) is None:
+        return await _running(request)
+    crons = _crons(request)
     caller = Caller(who.grant_id)
     started = crons.trigger_run(
         job_id,
         expected_owner=who.tag,
         on_done=lambda: runs.settle(
-            job_id, promised, caller, job.agent_id, job.message, readable_run(job)
+            job_id, response_id, caller, job.agent_id, job.message, readable_run(job)
         ),
         initiator=initiator,
     )
     if not started:
         runs.forget(job_id, response_id)
-        return await _refused(
-            request, op, 409, "schedule_running", "this schedule is already running"
-        )
+        return await _running(request)
     await _audit(
         request,
         op,
         f"grant={who.grant_id or '-'} schedule={ID_PREFIX}{job_id} response={response_id}",
     )
-    return web.json_response({"schedule": ID_PREFIX + job_id, "response": response_id}, status=202)
+    return _run_answer(request, response_id)
 
 
 async def remove_grant_schedules(state: Any, grant_id: str) -> int:

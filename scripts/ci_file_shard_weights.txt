@@ -1039,7 +1039,6 @@
 0.246 test/test_approval_decide_owner_bound.py
 1.066 test/test_approval_early_press.py
 1.460 test/test_approval_inheritance.py
-4.008 test/test_approval_mode_note.py
 2.302 test/test_approval_mode_turn_counter.py
 1.583 test/test_approval_modes_enforcement.py
 0.292 test/test_approval_modes_governance.py

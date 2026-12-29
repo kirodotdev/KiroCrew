@@ -44,7 +44,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# The backend bytecode steps (bytecode_coverage_gate, precompile_macos_backend).
+# The backend bytecode steps (bytecode_coverage_gate, precompile_macos_backend,
+# build_boot_image).
 . "$ROOT/packaging/desktop-bytecode.sh"
 # The electron-builder call and its transient-failure retry
 # (run_electron_builder_with_retry).
@@ -745,6 +746,9 @@ LAUNCH
       || echo "    compileall reported errors (unimportable vendored samples are expected)"
     bytecode_coverage_gate "$out" "$out/lib" ""
   fi
+  # About 28 MiB of a zip per tree, and the universal macOS zip carries two trees
+  # (MAC_ZIP_MAX_MIB).
+  build_boot_image "$out/bin/python3.12"
 
   echo "    $(basename "$out") size: $(du -sh "$out" 2>/dev/null | cut -f1)"
 }
@@ -893,6 +897,7 @@ build_backend_windows() {
   env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
     "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
     --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
+  build_boot_image "$out/python.exe"
 
   # An update moves every installed file into %TEMP% first, and a file whose
   # moved path passes MAX_PATH abandons the update (the script states the
@@ -1206,10 +1211,10 @@ bundle_layout_gate() {
 # Node builds into one Mach-O at the record's node_bin path, probing each slice
 # through `arch`, then trims the tree to what runs (trim_for_shipping): Node's
 # binary and license, the engine minus its C sources, headers, source maps and
-# web-tree-sitter's debug build. A Windows build is trimmed too: an
-# update moves every installed file into %TEMP% first, and the deepest files of
-# Node's distribution (npm's own node_modules) are too deep to move, so the
-# Windows stage is also measured against the update path budget. Any other
+# web-tree-sitter's debug build. A Windows build is trimmed too: an update is
+# unpacked into a folder inside the install, and the deepest files of Node's
+# distribution (npm's own node_modules) are too deep for that, so the Windows
+# stage is also measured against the update path budget. Any other
 # single-arch build stages the tree as `kirocrew kas install` lays it down,
 # untrimmed. The universal staged tree
 # holds only regular files and directories -- no symlink, no hardlink (the
@@ -1415,8 +1420,9 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       #
       # The update path is safe on its own: nsis.allowToChangeInstallationDirectory
       # is false, so that define is never emitted, setIsTryToKeepShortcuts always
-      # yields "true", and the old uninstaller runs with --keep-shortcuts, which
-      # skips the deregistration. A real UNINSTALL does not. Uninstall one
+      # yields "true", and an update keeps both shortcuts and runs no uninstaller
+      # (an earlier installer ran it with --keep-shortcuts, which skips the
+      # deregistration). A real UNINSTALL does not. Uninstall one
       # channel and WinShell::UninstAppUserModelId runs against the id BOTH
       # channels share, deregistering the AppUserModelID the surviving channel's
       # shortcuts still carry -- its desktop shortcut then resolves to a dead

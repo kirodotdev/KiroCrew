@@ -649,6 +649,12 @@ class SessionHealthMonitor:
             return 0.0
         return max(0.0, mono_now - prev[1])
 
+    def progress_age(self, key: str, mono_now: float) -> float | None:
+        """Seconds since *key*'s progress marker last moved. A scheduled retry wait does
+        not shorten it, as it does the age a stall is judged on."""
+        prev = self._progress.get(key)
+        return None if prev is None else max(0.0, mono_now - prev[1])
+
     def classify_slot(
         self, snap: SlotSnapshot, *, mono_now: float, log_hit: Mapping[str, Any] | None = None
     ) -> SlotHealth | None:

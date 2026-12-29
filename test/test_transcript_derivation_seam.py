@@ -73,8 +73,6 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/apps/chat_slot_sdk.py", "_read_messages_with_rotated_head"),
         # An inbox delivery's receipt: a yes/no search for one delivery id, no row leaves it.
         ("kiro_crew/channel_host/deliver.py", "read_newest_first"),
-        # Channel file migration: moves rows between stems, derives nothing.
-        ("kiro_crew/channel_transcript_migration.py", "read_messages"),
         # `kirocrew consolidate`: a yes/no sensitive-session check on a tail
         # consolidate_now left, to report the skip; no rows leave.
         ("kiro_crew/cli_knowledge.py", "_read_messages"),

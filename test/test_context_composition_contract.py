@@ -107,11 +107,11 @@ _STABLE_TEXT = {
 }
 
 _STABLE_TEXT_SHA256 = {
-    "aws_access_note": "189244be19e4725542affc8f910d5d9648c2649ca725e8cedff87f4309730039",
+    "aws_access_note": "a342b99777020b89559e505f535e9f91a322042ae62f662846f754ea8107412e",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
-    "critical_rules": "c6526dcb29b64493744efd578ab84bc4ad8efb0e53baac28f36124d1be6fbe49",
-    "critical_rules_channel": "5406caca329f90dd80acd89ef32ced375d290558adb84bd3bbc616ad44ae214c",
-    "critical_rules_subagent": "a2bb1cd7f406687b0b6909cff4df8b34db14bdd9aff5b7d54a010f5a16d5d56f",
+    "critical_rules": "ee0d128d977fdd9ac63771ed832cb247efca942fb9348ee300e17bd996ac932c",
+    "critical_rules_channel": "d8f5c88f082ee470867d1704809c4b6463f55a42e07046f2830c75214a1c922e",
+    "critical_rules_subagent": "4dd98b7480e3b2675e7bbd8ab583860db2279a0864292c87cb8e8971d138beb6",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
     "member_how_you_work": "f0e7cb96c704aca40a3b4a7c386d65591698eb48fa718563bbd16c77a2d7d227",
     "member_how_you_work_unavailable": "238b04903bf3021556dea3ea0af603d2e4e97eaabb49475a357402258d8165ca",
@@ -708,7 +708,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "8120c77fe8d8aa60911f92692f6efcde07f8420ed164e16444c00dbcc369ae2b",
+        "1d46b3da8656bd30bb3af3191165002ccd3121f8929c4c76769cfb3723f6a123",
         [
             ("date", 67),
             ("reply_format_rules", 1389),
@@ -851,7 +851,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "subagent_scope": (
-        "c7cc411d6711c5181e4583ac18b639cb24d01e06a33f144750a13026cad55316",
+        "2946b083c294f39f085abf7153b5b724cde3b36e9661731a99e35d32356ef301",
         [
             ("agent_instructions", 145),
             ("session_wrapper", 297),
@@ -862,7 +862,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
             ("docs_pointer", 235),
             ("unclassified", 26),
             ("working_folder", 251),
-            ("aws_access", 793),
+            ("aws_access", 716),
             ("request_header", 50),
         ],
     ),
@@ -914,7 +914,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "user_range_with_prefix": (
-        "d0c47bcb34cf41d4286af611c6a779b4b7d564e17bf75627d4780b2c2ceee840",
+        "8d6eb8146ab4769269df385f4b0c6a15eb1a1b57d0c53e1b070015056bb881a0",
         [
             ("date", 67),
             ("reply_format_rules", 1389),

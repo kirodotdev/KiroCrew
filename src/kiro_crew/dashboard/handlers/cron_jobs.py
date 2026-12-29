@@ -393,7 +393,11 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             store_refusal = f"Error: {exc}"
 
+    started = False
+
     def dispatch(refusal: str = "") -> str:
+        nonlocal started
+        started = True
         # A tool that calls back into the gateway (cron_add creating a missing
         # folder through POST /api/cron-folders) must name the same session
         # behind an attestation, or that route answers it as a caller it cannot
@@ -445,18 +449,22 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     try:
         result = await run_cron_tool_call(dispatch)
     except Exception as exc:
+        not_run = ""
         if isinstance(exc, CronQueueTimeout):
-            # The call never started, so record it here as this caller's failed
-            # invocation, off the loop because the audit row is a write.
             not_run = (
                 f"Error: the cron tool got no worker within {exc.waited:.0f}s and was not run."
             )
+        else:
+            logger.exception("Cron tool dispatch failed")
+            if not started:  # the host refused the pool's threads, say
+                not_run = "Error: the cron tool could not be given to a worker and was not run."
+        if not_run:
+            # The call never started, so record it here as this caller's failed
+            # invocation, off the loop because the audit row is a write.
             try:
                 await asyncio.to_thread(dispatch, not_run)
             except Exception:
                 logger.exception("Recording a cron tool call that was not run failed")
-        else:
-            logger.exception("Cron tool dispatch failed")
         return web.json_response(
             {
                 "error": "The cron tool did not finish. Check cron_list before retrying a mutation.",
@@ -848,7 +856,10 @@ async def _resolve_target_session(
         )
     # Body-scope: keeps ``_held_by_another`` out of this module's names (the cron.py facade).
     from kiro_crew.dashboard.cron_inject import _held_by_another, shows_own_dashboard_session
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
 
+    if (held := await hold_for_chats(request, key)) is not None:
+        return "", held
     slot = state.get_slot(key.removeprefix("dashboard:"))
     # Judged as delivery judges it: a chat an app or a script cron holds never receives the result,
     # and an unbound channel tab's transcript is the channel's, not this key's.

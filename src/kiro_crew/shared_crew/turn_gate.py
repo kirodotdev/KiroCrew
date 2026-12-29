@@ -53,6 +53,10 @@ _IN_CHANNEL_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _QUEUED_WORK: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "shared_crew_queued_work", default=()
 )
+#: The queue ids of the drained entries, so the transcript can find their rows.
+_QUEUED_ENTRY_IDS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "shared_crew_queued_entry_ids", default=()
+)
 #: The drained entries were all people's own sends (none restored), so a turn
 #: admitted afresh for them waits while its chat is open, as their parked work did.
 _QUEUED_BY_PERSON: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -140,6 +144,7 @@ def independent_turn() -> Iterator[None]:
     admitted = _ADMITTED_WORK.set("")
     initiator = _INITIATOR.set("")
     queued = _QUEUED_WORK.set(())
+    entry_ids = _QUEUED_ENTRY_IDS.set(())
     by_person = _QUEUED_BY_PERSON.set(False)
     channel = _IN_CHANNEL_TURN.set(False)
     try:
@@ -147,6 +152,7 @@ def independent_turn() -> Iterator[None]:
     finally:
         _IN_CHANNEL_TURN.reset(channel)
         _QUEUED_BY_PERSON.reset(by_person)
+        _QUEUED_ENTRY_IDS.reset(entry_ids)
         _QUEUED_WORK.reset(queued)
         _INITIATOR.reset(initiator)
         _ADMITTED_WORK.reset(admitted)
@@ -175,11 +181,15 @@ def queued_work(entries: Iterable[Mapping[str, Any]]) -> Iterator[None]:
     # Their entries left the queue for this turn, not for a cancel: keep the work.
     _parked.note_handed_off(_gate.installed_service(), work_ids)
     token = _QUEUED_WORK.set(tuple(work_ids))
+    ids = _QUEUED_ENTRY_IDS.set(
+        tuple(e["id"] for e in entries if isinstance(e.get("id"), str) and e["id"])
+    )
     person = _QUEUED_BY_PERSON.set(bool(_queued_people(entries)))
     try:
         yield
     finally:
         _QUEUED_BY_PERSON.reset(person)
+        _QUEUED_ENTRY_IDS.reset(ids)
         _QUEUED_WORK.reset(token)
 
 
@@ -310,13 +320,13 @@ def _judge_turn(
             service.note_failure(work_id, detail)
 
 
-def _note_not_started(slot: Any, reason: ReasonCode | None) -> None:
+def _note_not_started(slot: Any, reason: ReasonCode | None) -> str:
+    note = "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT)
     try:
-        slot.append(
-            "error", "⚠ " + capacity_note(reason or ReasonCode.CREW_ACTIVE_LIMIT), _ERROR_CLS
-        )
+        slot.append("error", note, _ERROR_CLS)
     except Exception:  # noqa: BLE001 -- the note is best effort
         logger.debug("shared crew: could not note an unstarted turn", exc_info=True)
+    return note
 
 
 def note_admission_ended(slot: Any, admission: _gate.Admission) -> None:
@@ -396,10 +406,12 @@ async def gate_turn(
     admitted = _ADMITTED_WORK.get()
     initiator = _INITIATOR.get()
     parked = list(_QUEUED_WORK.get())
+    queue_ids = _QUEUED_ENTRY_IDS.get()
     by_person = _QUEUED_BY_PERSON.get()
     _ADMITTED_WORK.set("")
     _INITIATOR.set("")
     _QUEUED_WORK.set(())
+    _QUEUED_ENTRY_IDS.set(())
     _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
     if admitted or nested:
@@ -408,8 +420,13 @@ async def gate_turn(
         if not nested:
             _judge_turn(slot, admitted, start_total, stop_reason)
         return
+    from kiro_crew.dashboard import turn_credit_cap
     from kiro_crew.dashboard.chat_slack import slot_is_live
     from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    def _refused(reason: ReasonCode | None) -> None:
+        # A capped request whose own turn never runs answers with why.
+        turn_credit_cap.note_not_started(slot, kwargs, _note_not_started(slot, reason))
 
     budget = turn_budget(kwargs, initiator)
     text = message if isinstance(message, str) else ""
@@ -428,20 +445,20 @@ async def gate_turn(
 
         if access_set.principal_removed(budget):
             # Removed while this turn waited (a queued follow-up being drained).
-            _note_not_started(slot, ReasonCode.ACCESS_REMOVED)
+            _refused(ReasonCode.ACCESS_REMOVED)
             return
         with _running_unadmitted(slot.key, budget):
             await run()
         return
     if admission.rejected:
-        _note_not_started(slot, admission.reason)
+        _refused(admission.reason)
         return
 
     def _ended() -> None:
         work = admission.work
         reason = work.reason if work is not None else None
         if reason is not ReasonCode.CANCELLED_BY_USER:
-            _note_not_started(slot, reason)
+            _refused(reason)
         state.push_slots_update()
 
     async def _judged() -> None:
@@ -460,6 +477,7 @@ async def gate_turn(
         stop_count=(
             None if kwargs.get("_agent_started") is True else session_stop_count(state, slot)
         ),
+        queue_ids=queue_ids,
     )
 
 

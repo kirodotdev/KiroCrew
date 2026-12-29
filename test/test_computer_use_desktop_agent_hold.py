@@ -96,6 +96,8 @@ class Front:
     def __call__(self, pid: int) -> "bool | None":
         if isinstance(self.answer, Exception):
             raise self.answer
+        if isinstance(self.answer, set):  # the pids in front
+            return pid in self.answer
         return self.answer
 
 
@@ -160,7 +162,8 @@ def _post(clock: Clock, idle: Idle, *event_types: int) -> None:
 
 def test_a_fresh_hold_is_idle_and_refuses_every_mutating_tool_and_no_read(held: Hold) -> None:
     """No ask started a run: a desktop session acting now has no Stop and no takeover."""
-    assert held.snapshot().as_payload() == {"state": RUN_IDLE, "reason": "", "target_app": ""}
+    idle = {"state": RUN_IDLE, "reason": "", "target_app": "", "stops": 0}
+    assert held.snapshot().as_payload() == idle
     for tool in MUTATING_TOOLS:
         assert held.refusal_for(tool, DESK) == REFUSAL_NOT_RUNNING
     for tool in (*READ_ONLY_TOOLS, TOOL_END_TURN):
@@ -275,15 +278,24 @@ def test_a_run_whose_turn_ended_refuses_every_mutating_tool(held: Hold) -> None:
     assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
 
 
+def test_a_pause_since_the_ask_arrived_is_not_undone_by_it(held: Hold) -> None:
+    """The takeover poll is a thread of its own: it can pause right before the ask joins."""
+    held.start_run(DESK)
+    held.turn_left_helpers(held.snapshot().run_id)
+    seen = (held.snapshot().stops, held.snapshot().pauses)
+    paused = held.pause(REASON_TAKEOVER)
+    assert held.start_run(DESK, seen=seen) == paused == held.snapshot()
+
+
 def test_a_stop_since_the_ask_arrived_keeps_the_run_from_starting(held: Hold) -> None:
-    seen = held.snapshot().stops
+    seen = (held.snapshot().stops, held.snapshot().pauses)
     held.stop()
-    run = held.start_run(DESK, stops_seen=seen)
+    run = held.start_run(DESK, seen=seen)
     assert (run.state, run.session_key, run.generation) == (RUN_STOPPED, "", 0)
     # No run was started for any chat, so no caller belongs to the stopped latch.
     assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
     # An ask that saw the stop starts the run, and keeps the count.
-    run = held.start_run(DESK, stops_seen=held.snapshot().stops)
+    run = held.start_run(DESK, seen=(held.snapshot().stops, held.snapshot().pauses))
     assert (run.state, run.stops) == (RUN_RUNNING, 1)
 
 
@@ -293,12 +305,14 @@ def test_every_stop_counts_and_nothing_else_does(held: Hold) -> None:
     held.resume()
     held.turn_ended(DESK)
     assert held.snapshot().stops == 0
+    held.pause()  # with no run it still counts for an ask that waits
+    assert held.snapshot().pauses == 2
     held.stop()
     held.start_run(DESK)
     held.computer_use_off()
     assert held.snapshot().stops == 2
     held.computer_use_off()
-    assert held.snapshot().stops == 2, "an off with no run going stops nothing"
+    assert held.snapshot().stops == 3, "an ask whose run has not started is stopped too"
 
 
 def test_an_ask_starts_a_running_run_for_its_session(held: Hold, parts) -> None:
@@ -411,12 +425,14 @@ def test_the_listener_hears_each_change_once_and_cannot_break_a_move(held: Hold)
     assert held.stop().state == RUN_STOPPED
 
 
-def test_the_run_payload_carries_three_fields(held: Hold) -> None:
+def test_the_run_payload_says_what_the_run_does_and_counts_the_stops(held: Hold) -> None:
+    held.stop()
     _running_on_target(held)
     assert held.snapshot().as_payload() == {
         "state": RUN_RUNNING,
         "reason": "",
         "target_app": "Calculator",
+        "stops": 1,
     }
 
 
@@ -468,7 +484,7 @@ def test_input_from_before_the_target_was_named_never_pauses(held: Hold, parts) 
     idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
     _later(clock, idle, 4.9)
     held.note_target("Calculator", 501)
-    assert held.snapshot().target_named_at == clock.now
+    assert [app.named_at for app in held.snapshot().driven] == [clock.now]
     assert held.poll_once() is False and not _noticed(held)
     _later(clock, idle, SETTLE)
     assert held.poll_once() is False
@@ -488,14 +504,16 @@ def test_input_after_the_target_was_named_pauses(held: Hold, parts) -> None:
 
 
 def test_a_changed_target_re_arms_from_its_own_naming(held: Hold, parts) -> None:
-    clock, idle, _ = parts
+    clock, idle, front = parts
+    front.answer = {502}
     _running_on_target(held)
     clock.now += 1
     idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
     _later(clock, idle, 0.5)
     held.note_target("TextEdit", 502)
-    # The key down came before TextEdit was named: it is not TextEdit taken back.
-    assert held.poll_once() is False and not _noticed(held)
+    # The key down came before TextEdit was named: it is not TextEdit taken back, and
+    # Calculator, which the run drove already, is not in front.
+    assert held.poll_once() is False and _noticed(held)
     _later(clock, idle, SETTLE)
     assert held.poll_once() is False
     assert held.snapshot().state == RUN_RUNNING
@@ -510,16 +528,154 @@ def test_naming_the_same_target_again_keeps_input_that_is_settling(held: Hold, p
     # forget a click on it that the poll has noticed but not decided yet.
     clock, idle, _ = parts
     _running_on_target(held)
-    named = held.snapshot().target_named_at
+    driven = held.snapshot().driven
     clock.now += 1
     idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.05
     assert held.poll_once() is False and _noticed(held)
     _later(clock, idle, 0.1)
     held.note_target("Calculator", 501)
-    assert held.snapshot().target_named_at == named
+    assert held.snapshot().driven == driven
     _later(clock, idle, SETTLE)
     assert held.poll_once() is True
     assert held.snapshot().reason == REASON_TAKEOVER
+
+
+def test_taking_any_app_the_run_drove_back_pauses_it(held: Hold, parts) -> None:
+    clock, idle, front = parts
+    _running_on_target(held)
+    clock.now += 1
+    held.note_target("TextEdit", 502)
+    # The person types in a third app: nothing of the run's.
+    front.answer = {700}
+    clock.now += 1
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    assert _decide(held, clock, idle) is False
+    # Then in the app of the earlier target, while the newer one is the target.
+    front.answer = {501}
+    clock.now += 1
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    assert _decide(held, clock, idle) is True
+    run = held.snapshot()
+    assert (run.state, run.reason, run.target_app) == (RUN_PAUSED, REASON_TAKEOVER, "Calculator")
+
+
+def test_two_workers_taking_turns_never_re_arm_an_app(held: Hold, parts) -> None:
+    clock, idle, front = parts
+    front.answer = {501}
+    _running_on_target(held)
+    held.note_target("TextEdit", 502)
+    clock.now += 1
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    assert held.poll_once() is False and _noticed(held)
+    for app in (("Calculator", 501), ("TextEdit", 502)):
+        held.note_target(*app)
+    _later(clock, idle, SETTLE)
+    assert held.poll_once() is True
+
+
+def test_an_app_that_quit_is_in_front_of_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its frontmost read answers unknown for good, which would pause on every key press."""
+    from kiro_crew.computer_use import apps_macos
+
+    monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: None)
+    gone: list[int] = []
+    monkeypatch.setattr(hold_mod.platform_compat, "pid_exists", lambda pid: pid not in gone)
+    assert hold_mod._probe_frontmost(501) is None
+    gone.append(501)
+    assert hold_mod._probe_frontmost(501) is False
+
+
+def test_a_run_goes_on_with_its_helpers_after_its_turn(held: Hold) -> None:
+    _running_on_target(held)
+    heard: list[Any] = []
+    held.set_listener(lambda run: heard.append(run.as_payload()))
+    mine = held.snapshot().run_id
+    assert held.turn_left_helpers(mine + 1).helpers is False
+    run = held.turn_left_helpers(mine)
+    assert (run.state, run.turn_open, run.helpers) == (RUN_RUNNING, True, True)
+    assert heard[-1]["helpers"] is True
+    assert held.refusal_for(CLICK, DESK) is None
+    over = held.turn_ended(DESK, reason=hold_mod.REASON_UNREADABLE)
+    assert (over.state, over.reason, over.helpers) == (RUN_IDLE, hold_mod.REASON_UNREADABLE, False)
+    assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
+    # An ended run is not brought back by a late word of its helpers.
+    assert held.turn_left_helpers(mine).helpers is False
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_an_ask_on_the_same_chat_joins_the_run_its_helpers_keep(
+    held: Hold, parts, paused: bool
+) -> None:
+    clock, idle, front = parts
+    front.answer = {501}
+    _running_on_target(held)
+    first = held.turn_left_helpers(held.snapshot().run_id)
+    if paused:
+        held.pause(REASON_TAKEOVER)
+    clock.now += 5
+    run = held.start_run(DESK)
+    assert (run.state, run.helpers, run.target_app) == (RUN_RUNNING, True, "")
+    assert run.run_id == first.run_id
+    assert [app.app for app in run.driven] == ["Calculator"]
+    # The app only a helper drove is still watched.
+    clock.now += 1
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    assert _decide(held, clock, idle) is True
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+def test_a_run_that_is_not_over_is_not_taken_from_its_helpers(held: Hold, stopping: bool) -> None:
+    """Another chat's ask while they work, and any ask while a Stop still ends them."""
+    held.start_run(DESK)
+    held.turn_left_helpers(held.snapshot().run_id)
+    if stopping:
+        held.stop(ending=True)
+    before = held.snapshot()
+    assert held.start_run(DESK if stopping else OTHER) == before == held.snapshot()
+
+
+def test_a_stop_and_what_ends_it_belong_to_one_run(held: Hold) -> None:
+    _running_on_target(held)
+    stopped = held.stop(ending=True)
+    assert stopped.helpers and held.stop_done(stopped.run_id - 1).helpers
+    assert held.turn_ended(DESK).helpers
+    assert not held.stop_done(stopped.run_id).helpers
+    held.start_run(DESK)
+    newer = held.turn_left_helpers(held.snapshot().run_id)
+    assert newer.run_id == stopped.run_id + 1
+    # What is left over from the stopped run moves nothing of this one.
+    held.stop_done(stopped.run_id)
+    held.turn_ended(DESK, run_id=stopped.run_id)
+    assert held.snapshot() == newer
+
+
+def test_the_app_known_to_be_in_front_is_the_one_a_pause_names(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    _running_on_target(held)
+    held.note_target("TextEdit", 502)
+    held.note_target("Mail", 503)
+    asked: list[int] = []
+
+    def front(pid: int) -> "bool | None":
+        asked.append(pid)
+        return True if pid == 502 else None
+
+    held._frontmost = front
+    clock.now += 1
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    assert _decide(held, clock, idle) is True
+    assert held.snapshot().target_app == "TextEdit"
+    assert asked == [501, 502]  # an app that takes long to answer is not asked after the yes
+
+
+@pytest.mark.parametrize("how", ["stopped", "ended", "another chat"])
+def test_no_other_ask_joins(held: Hold, how: str) -> None:
+    _running_on_target(held)
+    if how == "stopped":
+        held.stop()
+    elif how == "ended":
+        held.turn_ended(DESK)
+    assert held.start_run(OTHER if how == "another chat" else DESK).driven == ()
 
 
 @pytest.mark.parametrize("event_type", TAKEOVER_EVENT_TYPES)

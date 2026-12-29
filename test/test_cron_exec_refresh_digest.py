@@ -2,17 +2,21 @@
 
 ``cron_exec._cron_run_script`` passes ``page_refresh.expected_digest(job)`` as
 ``expected_sha256``, so the launcher runs only the bytes the job's file name hashes
-(``cron_script_verified``). Any other script job is launched as before.
+(``cron_script_verified``). Any other script job is launched as before. Every launch
+also carries the run's claim reader (``run_cancelled``): None outside a run, and inside
+one a reader that follows the run claim's ``cancelled`` flag.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from slack_gateway_cron_exec_coverage_helpers import _cron_cb, _job, _make_orchestrator
 
+from kiro_crew.cron_service.claims import RUN_CLAIM
 from kiro_crew.dashboard import page_refresh
 from kiro_crew.slack import gateway as gw
 
@@ -44,12 +48,34 @@ async def test_a_refresh_job_is_launched_with_its_digest() -> None:
         script=f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh",
         managed_by=page_refresh.managed_key("ada", "ci"),
     )
-    assert await _launch(job) == [{"expected_sha256": _DIGEST}]
+    assert await _launch(job) == [{"expected_sha256": _DIGEST, "run_cancelled": None}]
 
 
 @pytest.mark.asyncio
 async def test_another_script_job_is_launched_as_before() -> None:
-    assert await _launch(_job(script="probes.py:check")) == [{}]
+    assert await _launch(_job(script="probes.py:check")) == [{"run_cancelled": None}]
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_job_s_launch_carries_its_run_s_claim_reader() -> None:
+    """Inside a run (``RUN_CLAIM`` set, as ``_execute`` sets it around the callback) the
+    digest call site hands the launcher a reader of that run's claim, not None."""
+    job = _job(
+        script=f"/crons/dashboard-refresh/ada/ci_{_DIGEST}.py:refresh",
+        managed_by=page_refresh.managed_key("ada", "ci"),
+    )
+    claim = SimpleNamespace(cancelled=False, stopped=False, withdraw=None)
+    previous = RUN_CLAIM.get()
+    RUN_CLAIM.set((job.id, claim))
+    try:
+        seen = await _launch(job)
+    finally:
+        RUN_CLAIM.set(previous)
+    assert seen[0]["expected_sha256"] == _DIGEST
+    reader = seen[0]["run_cancelled"]
+    assert reader is not None and reader() is False
+    claim.cancelled = True
+    assert reader() is True
 
 
 @pytest.mark.asyncio

@@ -196,6 +196,28 @@ def session_agent_spec_path(name: str, *, agents_dir: Path | None = None) -> Pat
     return _resolve_spec_path(name, agents_dir, follow_pin=True)
 
 
+def claimed_agent_names(agents_dir: Path) -> frozenset[str]:
+    """Every name :func:`agent_spec_path` can find a spec for in *agents_dir*.
+
+    Each spec's filename stem and the name it declares, from one read of the folder. For
+    a caller that asks about many names: one that is missing here has no spec, and one
+    that is here still needs the lookup, which decides between two claimants and refuses
+    an unsafe file. The files are screened as the lookup screens them.
+    """
+    names: set[str] = set()
+    for spec_path in iter_agent_spec_files(agents_dir) if agents_dir.is_dir() else ():
+        names.add(spec_path.stem)
+        if not _spec_path_is_safe(spec_path, agents_dir):
+            continue
+        try:
+            scanned = _scanned_name(spec_path)
+        except (OSError, ValueError):
+            continue
+        if scanned is not None and scanned[0]:
+            names.add(scanned[0])
+    return frozenset(names)
+
+
 def _resolve_spec_path(name: str, agents_dir: Path | None, *, follow_pin: bool) -> Path | None:
     """The one body of :func:`agent_spec_path` and :func:`session_agent_spec_path`."""
     if not is_registered_agent_name(name):

@@ -99,10 +99,10 @@ class _State:
     async def _rewrite_notifications_async(self) -> None:
         pass
 
-    async def ack_notification(self, ts: str) -> bool:
+    async def ack_notification(self, ts: str, *, fields: dict | None = None) -> bool:
         for note in self._notification_log:
             if note.get("ts") == ts:
-                note["acked"] = True
+                note.update({**(fields or {}), "acked": True})
         return True
 
     def broadcast_ws_owners(self, msg_type: str, data: dict) -> None:

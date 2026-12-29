@@ -131,6 +131,7 @@ import { slotRowByKey } from '../store/slotIndex'
 import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
+import { useFirstChatShown } from '../lib/firstScreen'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
@@ -432,8 +433,9 @@ export default function ChatPane({
   // row, so the working indicator holds still while steps come and go.
   const crewmateLive = running || !!paneSlot?.running
   // The typing bubble shows from the person's Send, not only once the turn
-  // that answers is live (useCrewmateAwaitingReply).
-  const { awaitingReply, markSent: markCrewmateSent } = useCrewmateAwaitingReply(!!crewmate, slotKey, allMessages, crewmateLive, paneSlot)
+  // that answers is live (useCrewmateAwaitingReply). A paused Bot answers nothing
+  // until Resume, so a send there waits with no bubble and no Stop.
+  const { awaitingReply, markSent: markCrewmateSent } = useCrewmateAwaitingReply(!!crewmate && !crewmate.paused, slotKey, allMessages, crewmateLive, paneSlot)
   // The gateway is preparing a message for this slot outside any turn (a
   // background reply such as the warm task brief). It shows a pending reply
   // bubble holding the caption, but is not a turn: the composer stays idle.
@@ -764,7 +766,7 @@ export default function ChatPane({
   const heldWarm = useHeldWindowWarm(slotKey, paneIsActive)
   const { data: slotDetail, isLoading: slotDetailLoading, isError: slotDetailQueryFailed, refetch: refetchSlotDetailQuery } = useQuery({
     queryKey: slotMessagesQueryKey(slotKey, hydrateLimit),
-    queryFn: () => api.chatSlotDetail(slotKey, hydrateLimit),
+    queryFn: ({ signal }) => api.chatSlotDetail(slotKey, hydrateLimit, undefined, signal),
     staleTime: Infinity,
     enabled: !heldWarm.warm,
   })
@@ -795,6 +797,7 @@ export default function ChatPane({
   // transcript, so the watch does not drop when the active slot moves away.
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
+  useFirstChatShown(transcriptLoaded)
   // A page that landed by another read (the reconnect or return catch-up warms every
   // mounted pane) answers the failed hydrate, as it clears the chat page's own load notice.
   // On the warm path the warm stands in for the hydrate read: its failure shows the same notice.

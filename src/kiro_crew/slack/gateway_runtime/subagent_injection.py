@@ -458,8 +458,12 @@ async def _route_completion(
     Tab open: that tab (a channel-born tab mirrors on to its channel), ``"tab"``.
     Channel or session parent with no tab: its own session and channel,
     ``"channel"``. Cron parent or none: the cron session and the bell, ``"cron"``.
+    So does a run beside its job's chat: that tab is another agent's.
     """
-    if slot_name and self.dashboard_state:
+    from kiro_crew.cron_service.identity import cron_run_principal
+
+    beside_tab = cron_run_principal(getattr(self, "cron_svc", None), parent_key) != parent_key
+    if slot_name and self.dashboard_state and not beside_tab:
         # A cron parent's completion, fresh or a parked one already counted,
         # is held and settled by the one cron wrapper.
         tab_kwargs: dict[str, Any] = {}
@@ -734,7 +738,18 @@ async def _route_subagent_to_tab(
         # arrives while the tab's turn is still running, so a busy
         # tab is waited on first and asked again -- see the second
         # check after the busy-wait below.
+        def _stopped() -> bool:
+            """Its parent's work was stopped, before this came or while it waited here:
+            nothing of it reaches the tab, and its own arm goes too."""
+            _mgr = self.subagent_mgr
+            if _mgr is None or _mgr.suppress_retired_delivery(info, carried) is not True:
+                return False
+            _skip_inline_collected(_injection_slot, info.id)
+            return True
+
         def _skip_collected(when: str) -> bool:
+            if _stopped():
+                return True
             _verdict, _holding = _inline_verdict(self.subagent_mgr, self.sessions, carried)
             if _verdict == INLINE_PENDING:
                 # Returned to the turn still holding the session: parked until its
@@ -885,6 +900,8 @@ async def _route_subagent_to_tab(
             _started_consumption: dict[str, list[bool]] = {}
             _queue_id = ""
             async with _injection_slot._lock:
+                if _stopped():
+                    return
                 if _injection_slot.is_closing or (
                     self.dashboard_state.get_slot(_injection_slot.key) is not _injection_slot
                 ):

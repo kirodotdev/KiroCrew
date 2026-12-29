@@ -361,11 +361,14 @@ def _add_sessions(
 
     A ``<stem>.attachments`` folder is carried (*attachments*) only for a transcript this
     walk archived and whose header may travel, so the pictures go with exactly the
-    sessions whose transcript went; every other one is left out and counted.
+    sessions whose transcript went; every other one is left out and counted. The turn
+    state beside the transcripts says only what this gateway is running now, so it is
+    not part of a copy.
     """
     from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX  # noqa: PLC0415
+    from kiro_crew.history_turn_state import TURN_STATE_DIR  # noqa: PLC0415
 
-    names = _listed(root_fd, counts) or []
+    names = [name for name in _listed(root_fd, counts) or [] if name != TURN_STATE_DIR]
     folders = [name for name in names if name.endswith(ATTACHMENTS_DIR_SUFFIX)]
     for name in names:
         if not name.endswith(ATTACHMENTS_DIR_SUFFIX):

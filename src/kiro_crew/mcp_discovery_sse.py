@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import json
+import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -34,6 +35,10 @@ SSE_FALLBACK_STATUSES = frozenset({400, 404, 405})
 ENDPOINT_WAIT_SECS = 5.0
 #: The most one stream may send before the probe gives up on it.
 MAX_STREAM_CHARS = 8_000_000
+#: The most a compressed answer grows by before its size is looked at again.
+_INFLATE_STEP_BYTES = 1_000_000
+#: Tells zlib to read the gzip or the zlib header, whichever the answer has.
+_ANY_ZLIB_HEADER = zlib.MAX_WBITS | 32
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -81,11 +86,40 @@ def message_url(stream_url: str, endpoint: str) -> str:
     return url
 
 
+async def answer_chunks(resp: aiohttp.ClientResponse) -> AsyncIterator[bytes]:
+    """The answer's bytes, uncompressed, at most a bounded piece at a time.
+
+    The probe's sessions leave a body compressed (``auto_decompress=False``): aiohttp
+    may expand a whole network read at once, a thousand times its size, before a
+    reader can count it. The probe asks for no compression, so this is for a server
+    that compresses anyway.
+    """
+    coding = resp.headers.get("Content-Encoding", "").strip().lower()
+    if coding in ("", "identity"):
+        async for chunk in resp.content.iter_any():
+            yield chunk
+        return
+    if coding not in ("gzip", "x-gzip", "deflate"):
+        raise SseStreamError("the server compressed its answer in a way that was not asked for")
+    inflate = zlib.decompressobj(wbits=_ANY_ZLIB_HEADER)
+    async for chunk in resp.content.iter_any():
+        while chunk:
+            if inflate.eof:
+                # A decoder keeps whatever follows its end. A gzip answer may go on with
+                # another member, which gets its own; anything after deflate is not data.
+                if coding == "deflate":
+                    return
+                inflate = zlib.decompressobj(wbits=_ANY_ZLIB_HEADER)
+            yield inflate.decompress(chunk, _INFLATE_STEP_BYTES)
+            chunk = inflate.unused_data if inflate.eof else inflate.unconsumed_tail
+    yield inflate.flush()
+
+
 async def _events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple[str, str]]:
     """Each ``(event, data)`` of the stream, in order."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buffer, size, event, data = "", 0, "message", []  # type: str, int, str, list[str]
-    async for chunk in resp.content.iter_any():
+    async for chunk in answer_chunks(resp):
         text = decoder.decode(chunk)
         size += len(text)
         if size > MAX_STREAM_CHARS:

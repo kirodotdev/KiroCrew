@@ -489,6 +489,8 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
             continue
         try:
             row = json.loads(line)
+        except RecursionError:  # nested past the decoder: its raw text stands in for the row
+            row = {"rule": line if _helpers._contains_injection(line) else _Undecoded(line)}
         except json.JSONDecodeError:
             continue
         if not isinstance(row, dict):
@@ -497,7 +499,8 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
             (
                 value
                 for value in (row.get("rule"), row.get("negative"))
-                if isinstance(value, str) and _helpers._contains_injection(value)
+                if isinstance(value, _Undecoded)
+                or (isinstance(value, str) and _helpers._contains_injection(value))
             ),
             None,
         )
@@ -510,7 +513,7 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
                 # text is the poisoned content itself, so it is the ``value``.
                 "key": f"{path.name}:{lineno}",
                 "value": matched[:_MEMORY_AUDIT_VALUE_CHARS],
-                "warning": "Injection pattern detected",
+                "warning": _audit_warning([matched]),
                 "store": store_name,
             }
         )

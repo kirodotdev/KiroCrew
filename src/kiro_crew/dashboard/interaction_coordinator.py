@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
+from kiro_crew.cron_service.claims import RUN_CLAIM
 from kiro_crew.dashboard.crew_api_question_index import (
     card_ended,
     card_opened,
@@ -214,6 +215,9 @@ class ApprovalCoordinator:
         if requester:
             one_line = " ".join("".join(c if c.isprintable() else " " for c in requester).split())
             record["requester"] = _bounded_purpose(_redact(one_line, redact_url, redact_secret))
+        # The job whose run asks, so the Schedule page can say that it waits.
+        if source == "cron" and (run := RUN_CLAIM.get()) is not None:
+            record["job_id"] = run[0]
         if person_only:
             record["person_only"] = True
             if yolo_answers:

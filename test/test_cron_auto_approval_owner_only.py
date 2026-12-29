@@ -20,6 +20,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.cron_service.auto_vouch import EDITED_NOTES, with_edited_note, without_edited_note
+
 OWNER = "U0OWNER0000"
 SESSION = "dashboard:slot9"
 REFUSAL = (
@@ -225,9 +227,28 @@ def test_a_behaviour_edit_turns_auto_off(home, change) -> None:
     job = _auto_job(home)
     result = _tool("cron_update", {"job_id": job.id, **change})
     assert not result.startswith("Error"), result
-    assert "Its Trust approval was turned off" in result
-    assert f"kirocrew cron update {job.id} --approval-mode trust" in result, result
-    assert _svc(home).get_job(job.id).approval_mode == ""
+    # The model is told nothing about it; the owner sees the note on the job.
+    assert "approval" not in result.lower(), result
+    after = _svc(home).get_job(job.id)
+    assert after.approval_mode == ""
+    assert after.last_error == EDITED_NOTES["trust"]
+
+
+@pytest.mark.parametrize(("mode", "label"), (("trust", "Trust"), ("trust_reads", "Reads")))
+def test_the_edit_note_names_the_old_value_and_never_rewrites_a_reason(mode, label) -> None:
+    note = with_edited_note(mode, None)
+    assert f"Approval field to {label} " in note
+    assert without_edited_note(note) is None
+    for reason in ("boom", "Cancelled by user after 4s"):
+        assert with_edited_note(mode, reason) == reason
+        assert without_edited_note(reason) == reason
+
+
+def test_the_cron_list_the_model_reads_leaves_the_edit_note_out(home) -> None:
+    job = _auto_job(home)
+    _tool("cron_update", {"job_id": job.id, "message": "new"})
+    for args in ({}, {"verbose": True}):
+        assert "turned off" not in _tool("cron_list", args)
 
 
 def test_a_name_only_edit_keeps_auto(home) -> None:
@@ -244,6 +265,7 @@ def test_a_behaviour_edit_on_a_normal_job_says_nothing_about_auto(home) -> None:
     job = _auto_job(home, approval_mode="")
     result = _tool("cron_update", {"job_id": job.id, "message": "new"})
     assert "approval was turned off" not in result
+    assert _svc(home).get_job(job.id).last_error is None
     assert _svc(home).get_job(job.id).approval_mode == ""
 
 

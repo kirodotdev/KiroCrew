@@ -368,7 +368,7 @@ describe('MembersPage roster', () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await screen.findByTestId('member-threads-error-row', undefined, PANE_READY)
   })
 
@@ -397,7 +397,7 @@ describe('MembersPage roster', () => {
     // Retry re-reads; a config that now says on turns the feature on in place.
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { crewmate_threads: true } })
     fireEvent.click(screen.getByTestId('member-threads-flag-retry'))
-    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall'))
+    await waitFor(() => expect(threadsSummary).toHaveBeenCalledWith('member-oncall', expect.any(AbortSignal)))
     await waitFor(() => expect(screen.queryByTestId('member-threads-flag-error-row')).toBeNull())
   })
 

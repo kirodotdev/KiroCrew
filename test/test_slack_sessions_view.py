@@ -1352,7 +1352,8 @@ class TestBoundedTranscriptReads:
         for i in range(count):
             p = sess_dir / f"{prefix}{i}.jsonl"
             _write_jsonl(p, title=f"session {i}", messages=[("user", f"msg {i}")])
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
     def test_reads_only_the_limit_newest_transcripts(self, sess_dir):
         self._seed_many(sess_dir, 30)
@@ -1398,7 +1399,8 @@ class TestBoundedTranscriptReads:
         for i in (10, 11):
             p = sess_dir / f"dashboard_chat-{i}.jsonl"
             p.write_text("", encoding="utf-8")
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
         rows = _collect_recent_sessions(None, limit=10)
 

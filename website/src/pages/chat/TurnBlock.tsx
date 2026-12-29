@@ -145,6 +145,10 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
  * so it is never folded with the steps.
  * section_marker: a boundary between units of work; folded away, it marks nothing.
+ * background_job_stop: Kiro Crew stopped a background job, could not stop it, or lost
+ * it. The turn the job's end starts would fold it once the agent replied. Its other
+ * background-job rows (`background_tasks`) fold. memory_guard is the same stop made by
+ * the host memory guard: that row's kind is `compaction`, so its notice id is read.
  */
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
@@ -155,6 +159,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
   it.msg.meta?.kind === 'tools_withheld' ||
+  it.msg.meta?.kind === 'background_job_stop' || it.msg.meta?.notice === 'memory_guard' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && (it.msg.meta?.injectKind === 'mcp_app' || it.msg.meta?.injectKind === 'webhook'))
 )

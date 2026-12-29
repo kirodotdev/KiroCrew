@@ -510,8 +510,9 @@ def _covered_credential_asks(client: object, surviving: Collection[str]) -> froz
 
 def _cut_ask_sets(client: object, surviving: Collection[str]) -> _OwnAsks:
     """:func:`_own_ask_sets`, with the covered credential asks counted with the repeats."""
-    credential, write, respelled = _own_ask_sets(client)
-    return credential, write, frozenset(respelled) | _covered_credential_asks(client, surviving)
+    credential, write, respelled, first = _own_ask_sets(client)
+    covered = _covered_credential_asks(client, surviving)
+    return credential, write, frozenset(respelled) | covered, first
 
 
 def _credential_asks_over_argv_budget(

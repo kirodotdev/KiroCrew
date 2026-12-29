@@ -917,14 +917,32 @@ def _probe_run(deadline: float) -> Any:
 def _size_limit(limit: int) -> tuple:
     """An argv prefix that runs a command with no file it writes over *limit* bytes, or ``()``.
 
-    POSIX ``sh``'s ``ulimit -f`` counts 512-byte blocks, and the kernel refuses a write
-    past it, so the bound holds for the command and every child it starts (``git fetch``'s
-    ``index-pack``). There is none where no trusted ``sh`` is.
+    The trusted ``sh`` sets it with ``ulimit -f``, and the kernel refuses a write past it, so
+    the bound holds for the command and every child it starts (``git fetch``'s
+    ``index-pack``). Its block is not the same in every ``sh``: 512 bytes in POSIX, but 1024
+    in the bash 3.2 that is macOS's ``sh``, which doubled the cap there
+    (:data:`_SIZE_LIMIT_SH`). There is none where no trusted ``sh`` is.
     """
     sh = platform_compat.trusted_system_bin("sh") if os.name == "posix" else None
     if not sh:
         return ()
-    return (sh, "-c", 'ulimit -f "$1" || exit 125; shift; exec "$@"', "sh", str(limit // 512))
+    return (sh, "-c", _SIZE_LIMIT_SH, "sh", str(limit))
+
+
+#: Sets the file size limit to ``$1`` bytes, then execs the rest; exit 125 when it cannot.
+#: ``ulimit -f`` counts 1024-byte blocks in a bash before 4.0, and in a later bash out of
+#: POSIX mode, which is set here; dash, ksh, and zsh count 512-byte blocks.
+_SIZE_LIMIT_SH = """\
+block=512
+case "${BASH_VERSION-}" in
+'') ;;
+[123].*) block=1024 ;;
+*) set -o posix || exit 125 ;;
+esac
+ulimit -f "$(($1 / block))" || exit 125
+shift
+exec "$@"
+"""
 
 
 def fill_missing(checkout: str, missing: list, url: str) -> str:

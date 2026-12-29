@@ -56,6 +56,7 @@ from kiro_crew.dashboard.kiro_readiness import (
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.queue_removal import save_removal, unsaved_removal_warning
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
 from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
@@ -608,6 +609,17 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         if not_author is not None:
             return not_author
 
+        # A background job of this conversation ends with it, on the swap path too. Only a
+        # turn starts one, and none runs here.
+        if state.sessions is not None:
+            from kiro_crew.dashboard.chat_handlers import _background_jobs_response
+
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
+
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
         # copy shares the hold and its note dicts, so a flush there would retire
@@ -1058,6 +1070,8 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 )
                 return slot_not_found()
 
+            removal: asyncio.Task[bool] | None = None
+
             def _commit_live_state() -> None:
                 """Adopt the prepared state on the live slot (synchronous).
 
@@ -1109,6 +1123,8 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                nonlocal removal
+                removal = save_removal(state, slot, removed_queue)
                 # A discarded webhook message the webhook inbox keeps never runs again from
                 # this process, and the drop is written to disk at once (``webhook_inbox``).
                 from sys import modules as _loaded
@@ -1517,4 +1533,5 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             dispatch_ready.set()
 
     state.push_slots_update()
-    return web.json_response({"ok": True, "at_message_index": index + disk_older})
+    unsaved = await unsaved_removal_warning(state, slot, removal)
+    return web.json_response({"ok": True, "at_message_index": index + disk_older, **unsaved})

@@ -23,8 +23,35 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 from typing import Any
+
+
+def loopback_socket(j: Any) -> socket.socket:
+    """A TCP socket for the job's listeners on the loopback, and for :func:`port_free`.
+
+    A listener this job closed leaves its port in ``TIME_WAIT`` for a minute, and a later
+    read or send may draw that port again. On Linux ``SO_REUSEADDR`` lets the bind take such
+    a port and binds no socket beside one that listens. Elsewhere (macOS) it would also bind
+    ``127.0.0.1`` beside another program's wildcard listener, so it is not set there, and a
+    port in ``TIME_WAIT`` reads ``port_busy`` and is drawn again.
+    """
+    sock = j.socket.socket(j.socket.AF_INET, j.socket.SOCK_STREAM)
+    if sys.platform.startswith("linux"):
+        sock.setsockopt(j.socket.SOL_SOCKET, j.socket.SO_REUSEADDR, 1)
+    return sock
+
+
+def port_free(j: Any, port: int) -> None:
+    """The job's ``port_free``: refuse ``port_busy`` when *port* on the loopback is taken."""
+    probe = loopback_socket(j)
+    try:
+        probe.bind(("127.0.0.1", port))
+    except OSError:
+        raise j.JobError("port_busy", str(port)) from None
+    finally:
+        probe.close()
 
 
 def handout(j: Any, name: str, port: str, digest: str) -> dict:
@@ -162,13 +189,13 @@ def serve(j: Any, name: str, port: int, digest: str, *asked: str) -> dict:
     connection that proves it holds the secret."""
     marker = _marker(j, name, asked[0] if asked else "", port)
     deadline = time.monotonic() + j.HANDOUT_SECS
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv = loopback_socket(j)
     try:
         try:
             srv.bind(("127.0.0.1", port))
+            srv.listen(4)
         except OSError:
             raise j.JobError("port_busy", str(port)) from None
-        srv.listen(4)
         j.write_json(marker, {"phase": "listening"})
         while time.monotonic() < deadline:
             srv.settimeout(max(0.1, deadline - time.monotonic()))
@@ -222,13 +249,13 @@ def receive_upstream(j: Any, name: str, port: int, size: int, digest: str, ref: 
     is 0): ``(path or "", url)``. The URL is never in the script or the job's arguments."""
     target = os.path.join(j.pod_dir(name), "in.bundle")
     deadline = time.monotonic() + j.RECEIVE_SECS
-    srv = j.socket.socket(j.socket.AF_INET, j.socket.SOCK_STREAM)
+    srv = loopback_socket(j)
     try:
         try:
             srv.bind(("127.0.0.1", port))
+            srv.listen(4)
         except OSError as exc:
             raise j.JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
-        srv.listen(4)
         j.write_state(name, phase="receiving")
         while time.monotonic() < deadline:
             srv.settimeout(max(0.1, deadline - time.monotonic()))

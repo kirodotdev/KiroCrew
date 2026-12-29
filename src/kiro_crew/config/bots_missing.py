@@ -383,11 +383,15 @@ def keep(at: str, version: str) -> bool:
 def put_back(found: Loss, replaced: str | None, now: str) -> bool:
     """The owner put the earlier settings back for *found*: version *now* is in effect.
 
-    *replaced* is the version that was, ``None`` when none was. True when it was kept, so
-    that it can be brought back. Blocks on the disk.
+    *replaced* is the version that was, ``None`` when none was. True when it was kept and
+    the config writer takes it, so that it can be brought back. Blocks on the disk.
     """
+    from kiro_crew.config.loader import config_path
+    from kiro_crew.config.loader_document import content_refusal
+
     global _undo
-    kept = replaced is not None and kept_version(replaced) is not None
+    held = kept_version(replaced) if replaced is not None else None
+    kept = held is not None and content_refusal(held[1], config_path()) is None
     with _lock:
         _undo = (found, replaced, now) if kept and replaced is not None else None
     answered(found.at)

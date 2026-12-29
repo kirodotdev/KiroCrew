@@ -15,6 +15,7 @@
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
  * ?suggestions=en|de  with `page` or `german`: Crew serves a stand-in set written for that language (`en` also chooses English).
+ * ?gateway=away  with `discover` or `schedule`: the gateway is disconnected.
  * ?theme=dark|light
  */
 import { configureStore } from '@reduxjs/toolkit'
@@ -27,7 +28,7 @@ import { initI18n } from '../src/i18n/all'
 import { LanguageContext, type LanguageContextValue } from '../src/i18n/LanguageProvider'
 import { store, type RootState } from '../src/store'
 import chatReducer from '../src/store/chatSlice'
-import dashboardReducer, { sseConnected } from '../src/store/dashboardSlice'
+import dashboardReducer, { sseConnected, sseDisconnected } from '../src/store/dashboardSlice'
 import notificationsReducer from '../src/store/notificationsSlice'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import { api } from '../src/api/client'
@@ -108,15 +109,19 @@ const pageStore = configureStore({
 })
 
 if (scene === 'discover') {
-  // A guide closed in an earlier capture must not change this one.
-  for (const which of ['discover', 'all']) localStorage.removeItem(`kirocrew:page-intro-dismissed:${which}`)
   const apps = [
     { name: 'research-lab', displayName: 'Research Lab', description: 'Research a topic in depth and get a report.', tags: ['research'] },
     { name: 'task-queue', displayName: 'Task Queue', description: 'Queue tasks and let Crew work through them.', tags: ['productivity'] },
     { name: 'team-notes', displayName: 'Team Notes', description: 'Keep your project notes in one place.', tags: ['writing'] },
   ].map(a => ({ ...a, version: '1.0.0', author: 'Example team', installed: false, provenance: 'official' }))
   Object.assign(api, { listApps: async () => [], listRegistry: async () => ({ apps }), listRegistries: async () => ({ pinned: [], registries: [] }) })
-  store.dispatch(sseConnected())
+}
+if (scene === 'discover' || scene === 'schedule') {
+  // A guide closed before reads as open in this document alone: the stored answers are the dashboard's too, so they stay.
+  const stored = Storage.prototype.getItem
+  Storage.prototype.getItem = function (this: Storage, key: string) { return key.startsWith('kirocrew:page-intro-dismissed:') ? null : stored.call(this, key) }
+  // Both guides' first button is off without the gateway.
+  store.dispatch(params.get('gateway') === 'away' ? sseDisconnected() : sseConnected())
 }
 
 createRoot(document.getElementById('root')!).render(

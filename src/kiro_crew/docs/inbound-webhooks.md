@@ -336,14 +336,25 @@ plain text: neither is loaded.
 `202` with `{"ok": true, "status": "started"}` or `"status": "queued"`. It means
 the chat has the message, not that the agent has finished. A queued message is
 held in memory: if Kiro Crew restarts before its turn starts, it is lost, so send
-again anything that must arrive. To keep it across a restart, turn on
-`channel_servers.webhook_inbox` in `config.json` and restart Kiro Crew: a message
-answered `queued` is then written to disk first, and runs after the restart. The
-chat shows one waiting webhook message at a time; the others wait on disk, in order.
-Cancelling the card, or a hard Stop of the chat, drops them for good. A message is
-also dropped when its connection is removed, paused or expired before its turn, or
-when you turn webhooks off. If the webhook settings cannot be read at that moment, it
-waits, the chat says so, and it runs once they can be read.
+again anything that must arrive. To keep it across a restart, turn on the webhook
+inbox and restart Kiro Crew:
+
+```bash
+kirocrew config set channel_servers.webhook_inbox true
+```
+
+Use the command: an edit you make to `config.json` yourself is held for review and does
+nothing until you apply it (`kirocrew config pending`). An LTS build has no webhook
+inbox: there, send a queued message again after a restart. With the inbox on, a message
+answered `queued` is then written to disk first, and runs after the restart. If Kiro
+Crew is killed just as such a message's turn starts, the chat shows that turn as
+interrupted and does not run the message again. The chat shows one waiting webhook
+message at a time; the others wait on disk, in order. Cancelling the card, or a hard
+Stop of the chat, drops them for good. Closing the chat puts the whole text of each
+waiting message in the notification bell, and none of them runs. A message is also dropped when its connection is
+removed, paused or expired before its turn, or when you turn webhooks off. If the
+webhook settings cannot be read at that moment, it waits, the chat says so, and it runs
+once they can be read.
 
 ### Errors and what to do
 
@@ -466,6 +477,10 @@ the specific cause:
    the signed string keyed with that token's signing secret.
 5. The exact signature must not have been seen before inside the window. A
    captured request cannot be replayed even while its timestamp is still valid.
+   A call on `/api/hooks/agent` refused with 409 `session_busy`, 429 capacity or
+   503 `memory_unavailable` started nothing, so its signature does not count as
+   seen: the same signed request can be sent again unchanged once the reason is
+   gone, while its timestamp is still inside the window.
 
 The seen-signature set is held **in memory, per gateway process**, so its scope
 is worth stating exactly: within the life of the process that accepted a request,
@@ -561,8 +576,10 @@ until you stop it there.
 
 ### Manage connections over HTTP
 
-The Settings page makes these calls. They need your dashboard sign-in and
-are owner-only: any other session gets `403` with `code: "owner_only"`.
+The Settings page makes these calls. They need a dashboard sign-in, and the calls that
+change something are for the owner of this Kiro Crew alone. On a shared Crew a teammate
+can read the list (`GET /api/webhooks`), which never holds a whole token. Any other call
+gets `403` with `code: "owner_only"`.
 
 ```text
 GET    /api/webhooks                          switch, tokens, limits, recent calls
@@ -728,9 +745,10 @@ you chose for it.
   authentication but before the request body is read. Other sources and the
   global switch are unaffected.
 
-Management uses the dashboard-authenticated API. Every route below that changes
-something — and each `/api/hooks*` create, update, toggle and test route — is
-owner-only: any other dashboard session gets `403` with `code: "owner_only"`.
+Management uses the dashboard-authenticated API. Every route below, and each
+`/api/hooks*` create, update, toggle and test route, needs the owner's sign-in. On a
+shared Crew a teammate can use them too, except for the `/api/webhooks/tokens` calls and
+the switch. Any other dashboard session gets `403` with `code: "owner_only"`.
 The inbound `POST /api/hooks/agent` is not a management route and keeps its own
 bearer authentication.
 
@@ -840,9 +858,9 @@ as the rest of the gateway reads a bearer; the token itself must match exactly.
 | `403` | `{"code": "token_has_a_target", …}` | The token is a connection's: call `/api/hooks/send`. |
 | `409` | `{"code": "agent_conflict", …}` | The request body names an agent different from the source's operator-owned destination. |
 | `409` | `{"code": "destination_agent_unavailable", …}` | The mapped destination agent is no longer installed. |
-| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. |
+| `409` | `{"code": "session_busy", …}` | A turn with the same `sessionKey` is still running. The same signed request can be resent unchanged once it ends. |
 | `413` | `{"error": "request body exceeds 262144 bytes"}` | The raw request body is larger than the endpoint-local 256 KiB limit. Fixed-length and chunked bodies are both bounded before JSON parsing. |
-| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff. |
+| `429` | `{"error": "hook capacity reached (6)"}` | All six concurrent slots are in use. Retry with backoff; the same signed request can be resent unchanged inside its timestamp window. |
 | `429` | `{"error": "too many failed attempts"}` | This source sent 10 failed authentications — bad tokens or bad signatures — within a minute, and is blocked for five. |
 | `503` | `{"error": "inbound webhooks are disabled"}` | The global kill switch is off. Returned before the token is checked. |
 | `503` | `{"code": "source_disabled", …}` | This authenticated source is paused. Returned before its body is read. |

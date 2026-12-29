@@ -890,3 +890,22 @@ def test_an_unnamed_scope_reads_no_entry_for_a_call(
     read = MagicMock(side_effect=AssertionError("read an entry"))
     monkeypatch.setattr(mcp_server_policy, "_entry_behind", read)
     assert _call("docs") is None
+
+
+def test_a_shared_server_is_judged_under_the_policy_gatewayd_composes_without_boot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gatewayd runs no boot: on an edition profile the bare context refuses, so the
+    judgement must run inside the composed policy scope."""
+    from kiro_crew.platform import bootstrap
+
+    policy = ctx_mod.current_context()
+    monkeypatch.setattr(bootstrap, "compose_policy_context_unbooted", lambda: policy)
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        mcp_server_policy,
+        "_judged_items",
+        lambda *a: seen.append(ctx_mod._SCOPED.get()) or (),
+    )
+    mcp_server_policy.shared_server("docs", "npx", ["-y", "@acme/files@1.0.0"], {})
+    assert seen and seen[0] is not None and seen[0].ctx is policy

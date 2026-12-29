@@ -188,6 +188,9 @@ type SubscribeCheckResult =
 export function checkSubscribeAllowed(event: string, allowed: string[]): SubscribeCheckResult {
   if (WS_TIER0_EVENTS.has(event)) return { level: 'ok' }
   if (allowed.includes('*')) return { level: 'ok' }
+  // Declared by this very name, so the app's own backend may publish it, also when the
+  // dashboard has an event of that name. A slot-scoped one still gets its hint below.
+  if (allowed.includes(event) && !WS_SLOT_SCOPED_EVENTS.has(event)) return { level: 'ok' }
 
   // Slot-scoped: own slots are always visible, so only hint when the author
   // likely wants wider visibility.
@@ -780,6 +783,10 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 export { useKeepAlive } from './keepAlive'
 export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
+
+// What a chat the app's declaration covers is doing (level 125).
+export { useChatActivity } from './chatActivity'
+export type { ChatActivity } from './chatActivity'
 
 export { useClaimChatLinks } from './chatLinkClaims'
 export type { ChatLinkClaim } from './chatLinkClaims'

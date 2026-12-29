@@ -179,15 +179,25 @@ def resolve_signed_in(store: TokenStore) -> KasToken | None:
     """
     try:
         token = store.resolve()
-        if token is None or not token.is_usable():
-            return None
-        # Strict, the reading the LTS gate uses: a marker that exists but is
-        # empty or malformed still records a refusal, so `kas login` goes on to a
-        # fresh sign-in instead of "already signed in" over a gate that stays closed.
-        if store.refused_in_process(token):
-            return None
-        if store.refresh_rejected_strict(token.identity) is not None:
+        if token is None or not is_signed_in(store, token):
             return None
     except Exception:  # noqa: BLE001 - a status read never raises
         return None
     return token
+
+
+def is_signed_in(store: TokenStore, token: KasToken) -> bool:
+    """Whether the stored *token* still counts as signed in (see :func:`resolve_signed_in`).
+
+    RAISES when its refresh-rejected marker exists but cannot be read, so a caller
+    that would act on a False (the login service dropping a dead slot) can keep the
+    slot instead of guessing.
+    """
+    if not token.is_usable():
+        return False
+    # Strict, the reading the LTS gate uses: a marker that exists but is
+    # empty or malformed still records a refusal, so `kas login` goes on to a
+    # fresh sign-in instead of "already signed in" over a gate that stays closed.
+    if store.refused_in_process(token):
+        return False
+    return store.refresh_rejected_strict(token.identity) is None

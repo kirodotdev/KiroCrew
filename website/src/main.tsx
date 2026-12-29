@@ -24,6 +24,7 @@ import { Provider } from 'react-redux'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { store } from './store'
+import { pageDrawn } from './lib/pageDrawn'
 import { BrandingProvider } from './hooks/useBranding'
 import { ProviderProvider } from './providers'
 import { ThemeProvider } from './hooks/useTheme'
@@ -33,6 +34,8 @@ import { NavigationLeaveGuardProvider, NavigationBackGuard } from './components/
 import { RouteHistoryTracker } from './components/NavHistoryArrows'
 import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
+import { openChatAtRoot } from './lib/chatLanding'
+import { beginFirstScreen } from './lib/firstScreen'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
 import { installPaneLeaseAnswer } from './lib/paneLeaseAnswer'
@@ -201,7 +204,9 @@ if (import.meta.env.DEV) {
 const idle: (cb: () => void) => void =
   typeof requestIdleCallback === 'function' ? cb => requestIdleCallback(cb) : cb => setTimeout(cb, 2000)
 if (!isEmbeddedPane()) {
-  idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
+  // After the sessions are on screen: the pool's workers would take the cores from the
+  // first render, and from the gateway a desktop launch starts beside this page.
+  void pageDrawn.then(() => idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) }))
 }
 
 markSideInsetRail()
@@ -223,6 +228,9 @@ installCommitProfilerConsoleApi()
 // showed instead (#29497). Before the router mounts, so it reads the new URL.
 // A browser tab is left alone. See lib/standaloneLastRoute.ts.
 restoreStandaloneLastRoute()
+openChatAtRoot()
+// Until the session list and the open chat are on screen nothing else is asked for.
+beginFirstScreen()
 
 const appTree = (
   <StrictMode>

@@ -72,7 +72,9 @@ from kiro_crew.usage_rows import (
     _parse_row_day,
     _parse_row_ts,
     _usage_number,
+    first_shard_day,
     shards_in_window,
+    usage_zone,
 )
 
 #: The ``surface`` a sub-agent's usage row carries.
@@ -207,8 +209,10 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     ``ts`` names no local day are skipped, as the usage series reader skips them.
     """
     oldest, last_day = first_day(days, today), today.isoformat()
+    zone = usage_zone()
+    shards_from = first_shard_day(oldest)
     rows: list[dict[str, Any]] = []
-    for path in sorted(p for p in shards_in_window(days) if p.stem >= oldest):
+    for path in sorted(p for p in shards_in_window(days) if p.stem >= shards_from):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):
@@ -220,7 +224,7 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
                         isinstance(obj, dict)
                         and obj.get("_type") == "tokens"
                         and obj.get("surface") == SUBAGENT_SURFACE
-                        and oldest <= (_parse_row_day(obj.get("ts")) or "") <= last_day
+                        and oldest <= (_parse_row_day(obj.get("ts"), zone) or "") <= last_day
                     ):
                         rows.append(obj)
         except (OSError, UnicodeDecodeError):

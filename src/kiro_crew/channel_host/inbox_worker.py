@@ -106,6 +106,7 @@ async def _receive(
     message: Message,
     *,
     own_text: str | None = None,
+    row_meta: dict[str, Any] | None = None,
     signed: bool = False,
     crew: bool = False,
     tab: str = "",
@@ -116,7 +117,7 @@ async def _receive(
     """Start a turn with *message* in *session_key*, or say why it must wait.
 
     *audited* keeps this inbox's last audited policy answer between messages. *own_text*
-    is the line of a wake; with *signed* the chat set it itself, so no outside server's
+    is the line of a wake, and *row_meta* what its row says of it; with *signed* the chat set it itself, so no outside server's
     policy is asked.
     *crew* starts its turn as the chat's own background turn, else it is untrusted. *tab*
     is the one tab that may take it, whatever its session is, while *is_for* says yes to it.
@@ -174,6 +175,7 @@ async def _receive(
             crew=crew,
             tab=tab,
             turn_ids=turn_ids,
+            row_meta=row_meta,
         ):
             return None
     except (OSError, sqlite3.Error) as exc:

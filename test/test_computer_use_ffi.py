@@ -55,7 +55,10 @@ from computer_use_point_guard_helpers import FakeHitTest
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi, snapshot_macos
-from kiro_crew.computer_use.types import ComputerUseUnsupported, SnapshotRequest
+from kiro_crew.computer_use.types import (
+    ComputerUseUnsupported,
+    SnapshotRequest,
+)
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -85,6 +88,7 @@ _TID_NUMBER = 22
 _TID_BOOL = 21
 _TID_DATA = 20
 _TID_ELEMENT = 400
+_TID_URL = 29
 # ``AXValue`` — DISTINCT from ``_TID_ELEMENT`` on purpose. Handing an AXValue to a
 # call expecting an element (or the reverse) is a segfault in production, so the
 # fake must be able to tell them apart or the guard against it is untested.
@@ -257,8 +261,12 @@ class _FakeCF:
         self.CFNumberCreate = _FakeFn(self._number_create)
         self.CFNumberGetValue = _FakeFn(self._number_get)
         self.CFBooleanGetTypeID = _FakeFn(lambda: _TID_BOOL)
+        self.CFURLGetTypeID = _FakeFn(lambda: _TID_URL)
+        # The URL's own string, not a new reference.
+        self.CFURLGetString = _FakeFn(self.heap.payload)
         self.CFBooleanGetValue = _FakeFn(lambda ref: bool(heap.payload(ref)))
         self.CFDataGetTypeID = _FakeFn(lambda: _TID_DATA)
+        self.CFDataCreate = _FakeFn(self._data_from)
         self.CFDataCreateMutable = _FakeFn(self._data_create)
         self.CFDataGetLength = _FakeFn(self._data_length)
         self.CFDataGetBytePtr = _FakeFn(self._data_bytes)
@@ -380,6 +388,11 @@ class _FakeCF:
         return True
 
     # ── data ──
+
+    def _data_from(self, alloc, raw, length):
+        handle = self.heap.new(0, raw)
+        self._data_buffers[handle] = bytes(raw[: _num(length)])
+        return handle
 
     def _data_create(self, alloc, capacity):
         handle = self.heap.new(0, b"")
@@ -823,6 +836,9 @@ class _Fakes:
 
     def new_string(self, text: str) -> int:
         return self.heap.new(_TID_STRING, text)
+
+    def new_url(self, text: str) -> int:
+        return self.heap.new(_TID_URL, self.new_string(text))
 
     def new_array(self, items: list) -> int:
         return self.heap.new(_TID_ARRAY, list(items))
@@ -1337,6 +1353,15 @@ def test_manual_accessibility_sets_the_boolean_true(fakes: _Fakes):
     ]
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_a_boolean_attribute_is_written_as_the_boolean_asked_for(fakes: _Fakes, value):
+    sent: list[int] = []
+    fakes.cf.kCFBooleanFalse = _H_BOOL + 1
+    fakes.ax.AXUIElementSetAttributeValue = _FakeFn(lambda _e, _k, v: sent.append(_addr(v)) or 0)
+    assert macos_ffi.ax_set_bool(fakes.new_element(), "AXHidden", value) == 0
+    assert sent == [_H_BOOL if value else _H_BOOL + 1]
+
+
 def test_cannot_complete_triggers_the_opt_in_and_exactly_one_retry(fakes: _Fakes):
     """``-25204`` -> set ``AXManualAccessibility`` -> retry ONCE.
 
@@ -1433,6 +1458,26 @@ def test_window_list_parses_entries_and_releases_the_array(fakes: _Fakes):
     assert windows[0].title == "KiroCrew — GitHub"
     assert windows[0].layer == 0
     assert array in fakes.heap.released
+
+
+def test_a_title_too_long_to_read_is_no_missing_one(fakes: _Fakes):
+    """It raises, and the limit knows of it also where a reader took the error for an answer."""
+    entry = {
+        macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(2),
+        macos_ffi.CG_WINDOW_OWNER_PID: fakes.new_number(637),
+        macos_ffi.CG_WINDOW_OWNER_NAME: fakes.new_string("Safari"),
+        macos_ffi.CG_WINDOW_NAME: fakes.new_string("t" * 50 + " payroll"),
+        macos_ffi.CG_WINDOW_LAYER: fakes.new_number(0),
+    }
+    fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+    with macos_ffi.TextLimit(20) as limit:
+        assert limit.over is False
+        with pytest.raises(macos_ffi.TextTooLong):
+            macos_ffi.window_list()
+        with macos_ffi.TextLimit(100) as inner:
+            fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(entry)])
+            assert macos_ffi.window_list()[0].title == "t" * 50 + " payroll"
+    assert (limit.over, inner.over) == (True, False)
 
 
 def test_window_list_uses_on_screen_and_exclude_desktop_options(fakes: _Fakes):

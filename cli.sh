@@ -627,11 +627,13 @@ fi
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # ── Free space ───────────────────────────────────────────────────────────────
-# Stop before the first download when a disk cannot hold the least an install
-# writes: the venv (~350 MiB) and the managed Python (~110 MiB) beside the data
-# home, uv and the wheel in the temp directory. A directory df cannot report on
-# is not checked. _free_mb DIR prints the free MiB on DIR's filesystem, or
-# nothing; _require_free_mb DIR MB HINT stops when that is under MB.
+# Stop before the first download when a disk cannot hold what an install writes:
+# the venv with the engine in it (~1100 MiB), the managed Python and pip's cache
+# (~110 MiB each) in the home folder, and uv, the wheel and pip's downloads
+# (~400 MiB) in the temp directory. Both are often on one disk, so the first
+# number has room for the two together. A directory df cannot report on is not
+# checked. _free_mb DIR prints the free MiB on DIR's filesystem, or nothing;
+# _require_free_mb DIR MB HINT stops when that is under MB.
 _free_mb() {
   df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'
 }
@@ -645,8 +647,8 @@ _require_free_mb() {
 _SPACE_DIR="${KIROCREW_HOME:-$HOME/.kiro/crew}"
 _SPACE_DIR="${KIROCREW_VENV:-${_SPACE_DIR%/}-venv}"
 until [ -d "$_SPACE_DIR" ]; do _SPACE_DIR="$(dirname -- "$_SPACE_DIR")"; done
-_require_free_mb "$_SPACE_DIR" 500 ""
-_require_free_mb "${TMP%/*}" 100 " (or point TMPDIR at a disk with room)"
+_require_free_mb "$_SPACE_DIR" 1800 ""
+_require_free_mb "${TMP%/*}" 400 " (or point TMPDIR at a disk with room)"
 
 # Kiro Crew needs Python >=3.12 at runtime -- that is what every release
 # artifact bundles and the only version CI tests, and older published wheels'

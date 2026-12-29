@@ -564,7 +564,7 @@ def test_the_prompt_points_monitoring_at_the_babysit_skill() -> None:
         r"read the `kirocrew-dev/babysit` skill first, every time",
         r"required even when you are only asked to plan, describe or propose the call",
         r"Never choose a driver or write its arguments from memory",
-        r"`wait`, `monitor_watch`, `monitor_start`, `cron_add`, `register_hook`",
+        r"`wait`, `schedule`, `monitor_watch`, `monitor_start`, `cron_add`, `register_hook`",
     )
     assert (BABYSIT_SKILL_DIR / "SKILL.md").is_file()
     for restated in ("**Using monitor_start:**", "**Legacy timer:**", "gate=false", "max_cycles"):
@@ -694,7 +694,7 @@ def test_the_browser_section_indexes_every_op_with_the_args_a_cut_description_lo
         r"`js \{expression, target_id\?\}`",
         r"`iframe_target \{url_substr\}` \(a cross-site frame's `target_id`, for `js`\)",
         r"`http_get \{url\}` \(no cookies\)",
-        r"`upload \{ref, path, via\?\}`.*asks on a card unless Trust, YOLO or a grant",
+        r"`upload \{ref, path, via\?\}` \(local files into a file field, a chooser or a drop zone\)",
     )
 
 

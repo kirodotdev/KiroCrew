@@ -57,9 +57,10 @@ where a sandbox backend applies, which does not bound the in-process modules.
     window. It reports what it could not stop rather than claiming success, and
     `agent.apps_allow_third_party` is excluded from the generic settings PATCH so
     no caller reaches the setting without that sequencing.
-  - `start_enabled_app_backends` revokes at boot: an app the ceiling does not
-    admit has its agents, skills, and MCP entries deregistered and its backend
-    is not spawned. A policy tightened while the gateway was down therefore does
+  - `vet_enabled_apps` revokes at boot, before anything that can reach an app is
+    answered (app-kit-platform.md §7.5): an
+    app the ceiling does not admit has its agents, skills, and MCP entries
+    deregistered and its backend is not spawned. A policy tightened while the gateway was down therefore does
     not survive the restart.
   - the per-backend liveness watch re-reads the ceiling each sweep and stops a
     backend the ceiling does not admit. This is what closes the CLI and the

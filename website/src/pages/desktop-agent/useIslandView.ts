@@ -157,14 +157,14 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   }
 
   // A summons is for input: the pill, whatever the mark was showing, or, while
-  // an ending is unread, the ended run opened with its field. It is taken in
+  // a run is live or an ending unread, that run opened with its field. It is taken in
   // the render it arrives in, so the face and its field are what that render
   // commits and a focus asked for with the summons lands on that field. The
   // ending is read once that run shows (above), which a card can hold off.
   const [summonsSeen, setSummonsSeen] = useState(summons)
   if (summonsSeen !== summons) {
     setSummonsSeen(summons)
-    setExpanded(!live && unread !== null)
+    setExpanded(live || unread !== null)
     if (unread === null) setEnding(null)
   }
 
@@ -221,8 +221,9 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   const collapse = useCallback(() => setExpanded(false), [])
   // Words from before a step that failed say nothing of it: its own do.
   const failedStep = steps.at(-1)?.failed ? steps.at(-1) : undefined
-  /** How the run that ended says it: its reply, or the step that failed. */
-  const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : stripMd(reply)
+  /** How the run that ended says it: its reply, or the step that failed. A reply from before
+   *  its helpers were lost sight of says no longer how it is. */
+  const caption = live || !ending ? '' : failedStep && !(reply && replyLast) ? stepLabel(failedStep) : reason === 'activity_unreadable' ? '' : stripMd(reply)
 
   return { view, expanded: view === 'island', ending: live ? null : ending, unread, caption, stale, inView, shown, show, expand, collapse }
 }

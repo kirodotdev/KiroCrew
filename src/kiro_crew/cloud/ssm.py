@@ -47,6 +47,7 @@ from kiro_crew.cloud.ssm_task_exec import (  # noqa: F401 - re-exported
     TaskExecReadiness,
     task_exec_readiness,
 )
+from kiro_crew.dashboard.urls import SSM_PORT_FORWARD_DOC
 from kiro_crew.deploy.engine import (
     AwsToolLeftOff,
     aws_spawn_env,
@@ -80,7 +81,6 @@ _GROUP_EMPTY_POLL_SECS = 0.05
 _sleep = time.sleep
 _monotonic = time.monotonic
 
-_PORT_FORWARD_DOC = "AWS-StartPortForwardingSession"
 _SESSION_MANAGER_PLUGIN = "session-manager-plugin"
 _SESSION_MANAGER_PLUGIN_DOC_URL = (
     "https://docs.aws.amazon.com/systems-manager/latest/userguide/"
@@ -255,7 +255,7 @@ def build_port_forward_argv(
         "--target",
         target,
         "--document-name",
-        document or _PORT_FORWARD_DOC,
+        document or SSM_PORT_FORWARD_DOC,
         "--parameters",
         (
             f"localPortNumber={local_port}"
@@ -1411,6 +1411,13 @@ def resolve_ssm_target(kind: str, name: str, profile: str = "", region: str = ""
 # --- small helpers ---------------------------------------------------------
 
 
+#: A wrapped line longer than this carries the script gzipped. SSM refuses a
+#: ``send-command`` whose parameters and document together pass 97 KB
+#: (``MaxDocumentSizeExceeded``), and a pod verb's script, which carries the host job,
+#: is longer than that as plain Base64.
+PLAIN_WRAP_MAX = 64 * 1024
+
+
 def _wrap_remote_command(command: str, run_as: str) -> str:
     """Wrap a (possibly multi-line) script for reliable execution over SSM.
 
@@ -1418,12 +1425,20 @@ def _wrap_remote_command(command: str, run_as: str) -> str:
     the newlines, gluing statements together — ``set +eKIRO=...`` — which breaks
     any real script). To be newline- and quoting-proof we base64-encode the
     whole script and decode+run it on the box under ``sudo -u <run_as> -i bash``.
+    A line longer than :data:`PLAIN_WRAP_MAX` gzips the script first and the box
+    ``gunzip``\\ s it.
     """
     import base64
+    import gzip
 
-    b64 = base64.b64encode(command.encode("utf-8")).decode("ascii")
+    data = command.encode("utf-8")
+    b64 = base64.b64encode(data).decode("ascii")
+    unpack = "base64 -d"
+    if len(b64) > PLAIN_WRAP_MAX:
+        b64 = base64.b64encode(gzip.compress(data, mtime=0)).decode("ascii")
+        unpack = "base64 -d | gunzip"
     # Single-line, no embedded newlines: SSM can't mangle it.
-    return f"echo {b64} | base64 -d | sudo -u {run_as} -i bash"
+    return f"echo {b64} | {unpack} | sudo -u {run_as} -i bash"
 
 
 def _session_manager_plugin_install_plan(

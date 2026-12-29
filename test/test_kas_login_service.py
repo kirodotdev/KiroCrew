@@ -864,6 +864,33 @@ async def test_begin_idc_sends_an_instance_named_portal_with_no_path(tmp_path, m
 
 
 @pytest.mark.parametrize(
+    "typed, region, used",
+    [
+        ("ssoins-0123456789abcdef.us-gov-west-1.portal.amazonaws.com", "", "us-gov-west-1"),
+        ("https://ssoins-0123456789abcdef.portal.us-gov-east-1.app.aws/", "", "us-gov-east-1"),
+        ("https://ssoins-0123456789abcdef.eu-west-1.portal.amazonaws.com", "", "eu-west-1"),
+        ("https://start.us-gov-east-1.us-gov-home.awsapps.com/directory/x", "", "us-gov-east-1"),
+        ("https://start.us-gov-home.awsapps.com/directory/x", "", "us-gov-west-1"),
+        ("https://start.us-gov-home.awsapps.com/directory/x", "us-gov-east-1", "us-gov-east-1"),
+        ("https://example.com/start.us-gov-home.awsapps.com", "", "us-east-1"),
+        # A Region the person typed wins, and any other host names none.
+        ("ssoins-0123456789abcdef.us-gov-west-1.portal.amazonaws.com", "us-east-1", "us-east-1"),
+        ("https://acme.awsapps.com/start", "", "us-east-1"),
+        ("https://ssoins-0123456789abcdef.nowhere.portal.amazonaws.com", "", "us-east-1"),
+        ("https://us-gov-west-1.portal.amazonaws.com.example.com", "", "us-east-1"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_begin_idc_with_no_region_uses_the_one_the_portal_host_names(
+    tmp_path, monkeypatch, typed, region, used
+):
+    service, _ = _service(tmp_path)
+    result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed, region=region)
+    assert result["_seen"]["region"] == used
+    assert service._pending[result["login_id"]].region == used
+
+
+@pytest.mark.parametrize(
     "typed, reason",
     [
         ("http://acme.awsapps.com/start", "not_https"),

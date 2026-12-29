@@ -17,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_ASK_KIRO_CREW, PREVIEW_AUTOMATIONS, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WIDGETS, readPreviewFlag, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -107,6 +107,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_FOLDER_CONDUCTOR: return i18nT('pages.developer.featurePreviewsTab.folder_conductor')
     case PREVIEW_BRIDGE_APPROVALS: return i18nT('pages.developer.featurePreviewsTab.bridge_approvals')
     case PREVIEW_SLACK_V2: return i18nT('pages.developer.featurePreviewsTab.slack_v2')
+    case PREVIEW_WECOM_V2: return i18nT('pages.developer.featurePreviewsTab.wecom_v2')
     case PREVIEW_MCP_EVENTS: return i18nT('pages.developer.featurePreviewsTab.mcp_events')
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
@@ -228,11 +229,16 @@ export function FeaturePreviewsSection() {
   const slackV2Saved = usePreviewFlag(PREVIEW_SLACK_V2)
   const slackV2Missing = previewMissing(PREVIEW_SLACK_V2, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
   const slackV2 = slackV2Saved && slackV2Missing.length === 0
+  // WeCom v2 likewise needs MCP events, and is read only at gateway start: a flip
+  // since this page opened waits for a restart.
+  const wecomV2Saved = usePreviewFlag(PREVIEW_WECOM_V2)
+  const wecomV2Missing = previewMissing(PREVIEW_WECOM_V2, f => (f === PREVIEW_MCP_EVENTS ? mcpEvents : readPreviewFlag(f)))
+  const wecomV2 = wecomV2Saved && wecomV2Missing.length === 0
   // The gateway reads this switch only at start, so a saved flip it has not applied
   // still needs a restart after a reload; the baseline is what it started with.
   const slackV2StatusQuery = useQuery({
     queryKey: ['slack-v2-at-start'],
-    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown },
+    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown; wecom_v2_at_start?: unknown },
     // Re-read on a timer too: a restart from outside this row keeps the page, and
     // the new gateway's start value replaces the baseline.
     staleTime: 30_000,
@@ -253,6 +259,10 @@ export function FeaturePreviewsSection() {
     mcpEventsAtLoad = mcpEventsAtStart
   }
   if (mcpEventsAtLoad === undefined) mcpEventsAtLoad = mcpEvents
+  // WeCom v2 likewise: the baseline is the gateway's start value, so a reload after
+  // an unapplied flip still shows the restart badge. Unknown reads as no change.
+  const wecomV2AtStart = slackV2Status?.wecom_v2_at_start
+  const wecomV2NeedsRestart = typeof wecomV2AtStart === 'boolean' && wecomV2 !== wecomV2AtStart
   // MCP events is read at start like Slack v2: a flip waits for a restart.
   const mcpEventsNeedsRestart = mcpEvents !== mcpEventsAtLoad
   const slackV2NeedsRestart = slackV2 !== slackV2AtLoad
@@ -625,6 +635,23 @@ export function FeaturePreviewsSection() {
             {restartRow === 'slack' && slackV2RestartFailed && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_failed')} testId="slack-v2-restart-error" />}
             {restartRow === 'slack' && slackV2RestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_unanswered')} testId="slack-v2-restart-unanswered" />}
           </div>
+        )}
+        {/* WeCom v2 (`wecom_v2`): each Bot's own WeCom Bot ID as a channel server,
+            read once at gateway start (`channel_host/app_previews.py`), in force only
+            while MCP events is on. Set up on a Bot's Profile card > Channels. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.wecom_v2')}
+            hint={i18nT('pages.developer.featurePreviewsTab.wecom_v2_desc')}
+            descriptionBadge={wecomV2NeedsRestart ? restartBadge : undefined}
+            checked={wecomV2}
+            disabled={wecomV2Missing.length > 0}
+            onChange={v => setPreviewFlag(PREVIEW_WECOM_V2, v)}
+          />
+        )}
+        {!previewsOff && wecomV2Missing.length > 0 && (
+          <NeedsMcpEvents saved={wecomV2Saved} testId="wecom-v2-needs-mcp-events" />
         )}
         {/* Bot messaging (`bot_messaging`): a gateway switch read once at start
             (`channel_host/bot_messaging_boot.py`). It needs no other preview: its own

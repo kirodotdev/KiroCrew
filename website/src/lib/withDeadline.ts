@@ -29,6 +29,17 @@ function timeoutReason(): Error {
   return e
 }
 
+/** What stops and starts a running deadline, by the signal it aborts. */
+const deadlines = new WeakMap<AbortSignal, { stop: () => void; start: () => void }>()
+
+/** Stop the deadline behind *signal*, if there is one, for a read that is kept back
+ *  (`api/readGate`): a deadline measures a request that is out. The answer starts it, whole. */
+export function holdDeadline(signal: AbortSignal | null | undefined): () => void {
+  const deadline = signal ? deadlines.get(signal) : undefined
+  deadline?.stop()
+  return () => deadline?.start()
+}
+
 /** What a bound may keep of the attempt's own rejection. */
 export interface DeadlineOptions {
   /** A non-2xx the server already answered stays that refusal (an `ApiError`) when
@@ -56,12 +67,17 @@ export function withDeadline<T>(
   // rejects with a plain AbortError and drops the reason, which a caller would
   // read as a cancellation.
   let expired: Error | null = null
-  const timer = setTimeout(() => {
-    // A request the caller already cancelled stays a cancellation.
-    if (ac.signal.aborted) return
-    expired = timeoutReason()
-    ac.abort(expired)
-  }, ms)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const start = () => {
+    timer = setTimeout(() => {
+      // A request the caller already cancelled stays a cancellation.
+      if (ac.signal.aborted) return
+      expired = timeoutReason()
+      ac.abort(expired)
+    }, ms)
+  }
+  start()
+  deadlines.set(ac.signal, { stop: () => clearTimeout(timer), start })
   const relay = () => ac.abort(outer?.reason)
   // A listener added to an already-aborted signal never fires, so we would
   // otherwise sit out the full deadline on an abandoned request.

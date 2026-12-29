@@ -135,6 +135,21 @@ async def test_a_document_is_credential_masked_and_an_oversized_one_refused(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("ctype", "want"), [("text/plain", 502), ("image/png", 206)])
+async def test_a_document_range_is_refused_when_scanned(tmp_path, monkeypatch, ctype, want):
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    # Half a token: the pass changes nothing, yet the next slice holds the rest.
+    half = github_classic()[:20].encode()
+    upstream = _FakeUpstream(status=206, headers={"Content-Type": ctype}, chunks=(half,))
+    app, cap, _mgr, _store = _doc_app(tmp_path, monkeypatch, upstream=upstream)
+    async with TestClient(TestServer(app)) as client:
+        _resp, location = await _doc_location(client, cap)
+        doc = await client.get(location)
+        assert doc.status == want
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("other", ["api/artifacts/x", "api/ws", "sandbox-doc/d2/t2", ""])
 async def test_a_doc_capability_reaches_nothing_but_its_document(tmp_path, monkeypatch, other):
     app, cap, mgr, _store = _doc_app(tmp_path, monkeypatch)
@@ -650,18 +665,18 @@ def test_a_relayed_request_never_takes_the_owner_redaction_bypass(monkeypatch):
     # file read stays credential-redacted even with the owner's switch off.
     from aiohttp.test_utils import make_mocked_request
 
-    from kiro_crew.dashboard.handlers import source_providers
+    from kiro_crew.dashboard import owner_identity
     from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
     from kiro_crew.dashboard.instance_pane_relay_route import _relay_forwarded_header
     from kiro_crew.instances.ssh_tunnel_manager_peer import _CALLER_FORWARDABLE_HEADERS
 
     assert _relay_forwarded_header()[PANE_RELAY_MARKER]
     assert PANE_RELAY_MARKER.lower() in _CALLER_FORWARDABLE_HEADERS
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda request: True)
+    monkeypatch.setattr(owner_identity, "is_host_owner_dashboard_request", lambda request: True)
     owner = make_mocked_request("GET", "/api/file-read")
     relayed = make_mocked_request("GET", "/api/file-read", headers={PANE_RELAY_MARKER: "1"})
-    assert source_providers.owner_view_for_request(owner) is True
-    assert source_providers.owner_view_for_request(relayed) is False
+    assert owner_identity.owner_view_for_request(owner) is True
+    assert owner_identity.owner_view_for_request(relayed) is False
 
 
 def test_every_unredacted_disclosure_site_reads_a_relayed_request_as_no_owner(monkeypatch):
@@ -671,12 +686,11 @@ def test_every_unredacted_disclosure_site_reads_a_relayed_request_as_no_owner(mo
     from aiohttp.test_utils import make_mocked_request
 
     from kiro_crew import redaction_seams
-    from kiro_crew.dashboard import redaction_audience
+    from kiro_crew.dashboard import owner_identity, redaction_audience
     from kiro_crew.dashboard.file_api import outbox
-    from kiro_crew.dashboard.handlers import source_providers
     from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda request: True)
+    monkeypatch.setattr(owner_identity, "is_host_owner_dashboard_request", lambda request: True)
     owner = make_mocked_request("GET", "/api/outbox/x")
     relayed = make_mocked_request("GET", "/api/outbox/x", headers={PANE_RELAY_MARKER: "1"})
     assert redaction_audience.request_audience(owner) == redaction_seams.OWNER_DASHBOARD

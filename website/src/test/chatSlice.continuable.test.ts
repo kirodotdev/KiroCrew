@@ -664,3 +664,29 @@ describe('selectTurnInterrupted on a model the backend refused', () => {
     expect(selectTurnInterrupted(state({ messages: [msg('user'), row] }))).toBe(true)
   })
 })
+
+describe('selectTurnInterrupted below a sub-agent card under the assistant role', () => {
+  // The card of a run a restart cut lands after the parent turn's interruption
+  // row. Mirrors the cases in `test/test_interrupted_under_subagent_cards.py`.
+  const content = '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart\nTask: count'
+  const cards: [string, ChatMessage][] = [
+    ['with its facts', msg('assistant', content, { subagentCompletion: { kind: 'single', agentId: '7c2e91ab', outcome: 'failed' } })],
+    ['by its header', msg('assistant', content)],
+  ]
+  const cut = msg('error', 'This turn was interrupted when the app restarted.')
+
+  it.each(cards)('keeps Resume on the turn the restart cut (%s)', (_label, card) => {
+    const s = state({ messages: [msg('user'), msg('tool'), cut, card, card] })
+    expect(selectTurnInterrupted(s)).toBe(true)
+    expect(selectContinuable(s)).toBe(true)
+  })
+
+  it.each(cards)('offers no Resume below a finished or stopped turn (%s)', (_label, card) => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'Started both.'), card] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('system', 'Stopped', { kind: 'stop_event' }), card] }))).toBe(false)
+  })
+
+  it('reads a reply that only mentions the header as a reply', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', '[Subagent completion event] is how a run reports back.')] }))).toBe(false)
+  })
+})

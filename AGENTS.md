@@ -63,7 +63,7 @@ in the **same commit** when you change what it documents.
 | `stt/`, `transcribe.py` and its `transcribe_*.py` owners, `voice_reply.py`, the mic, dictation, TTS | [stt-streaming](docs/system-specs/modules/stt-streaming.md) + [voice-streaming](docs/system-specs/modules/voice-streaming.md) |
 | cron, learn, dashboard handlers | [learn-cron-dashboard](docs/system-specs/modules/learn-cron-dashboard.md) |
 | Slack, Discord, any channel, messaging, approvals | [messaging](docs/system-specs/modules/messaging.md) + [slack-gateway](docs/system-specs/modules/slack-gateway.md) |
-| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
+| `channel_host/`, `kirocrew_channel_kit/`, `kirocrew_channel_slack/`, `kirocrew_channel_wecom/`, a chat app served as a channel MCP server | [channel-host](docs/system-specs/modules/channel-host.md) |
 | subagents, spawn, orphan recovery | [subagent](docs/system-specs/modules/subagent.md) |
 | crews, `select_crew`, crew bindings, conductor mode slots | [crew-mode](docs/system-specs/modules/crew-mode.md) |
 | the pipeline conductor agent or its skill | [pipeline-conductor](docs/system-specs/modules/pipeline-conductor.md) |
@@ -245,6 +245,11 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   one-to-one direct message, a Bot that lists no conversation; a message not proven
   live, an MCP event wake, every Slack turn under the `--approval yolo` launch
   grant), is still a defect.
+  One reply asks nobody in every mode: a text reply into the conversation a
+  message from someone the Bot listens to came from
+  ([2026-12-26](docs/decisions/2026-12-26-a-text-reply-where-a-message-came-from-needs-no-approval.md)).
+  `channel_host.reply_grant` is its one grant; widening what it covers needs a new
+  decision entry.
   Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **A teammate has the owner's rights, and one table holds the exceptions.** On a
   Shared Crew a new feature is open to a teammate. It is the owner's alone only when

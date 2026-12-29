@@ -387,6 +387,7 @@ const ROWS = [
     phase: { download: "running", quitClaim: "claimed", quitPath: "installing" },
     drive: async (h) => {
       stage(h, null);
+      await flush(); // nothing to unpack beside the install, so the update is offered
       void h.u.check();
       await flush();
       h.answerCheck("update-available", { version: "1.2.0" });
@@ -395,7 +396,7 @@ const ROWS = [
       await flush();
       h.release("stop");
     },
-    states: ["downloaded", "checking", "found", "downloading", "installing", "installing", "installing"],
+    states: ["downloading", "downloaded", "checking", "found", "downloading", "installing", "installing", "installing"],
   },
 ];
 

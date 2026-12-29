@@ -68,7 +68,7 @@ describe('DashboardPreviewPanel', () => {
     const members = roster([])
     const read = vi.spyOn(api, 'sessionDashboard').mockResolvedValue(staged())
     renderWithProviders(<DashboardPreviewPanel target={{ kind: 'session', slot: 'chat-7' }} />)
-    await waitFor(() => expect(read).toHaveBeenCalledWith('chat-7', 'en', true), LAZY)
+    await waitFor(() => expect(read).toHaveBeenCalledWith('chat-7', 'en', true, expect.any(AbortSignal)), LAZY)
     expect(await screen.findByTestId('crew-dashboard-frame', undefined, LAZY)).toBeInTheDocument()
     expect(screen.getByTestId('dashboard-preview-badge')).toHaveTextContent('Preview, not applied')
     expect(members).not.toHaveBeenCalled()

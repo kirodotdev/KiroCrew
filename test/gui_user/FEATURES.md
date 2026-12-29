@@ -133,7 +133,7 @@ Priorities: P0 10 · P1 37 · P2 151 · P3 54. Deduped from 387 raw records.
 | P2 | `capabilities-pin-tab-to-rail` | As a daily user of one capability tab, I want to pin it as its own rail row (up to NAV_PINNED_LIMIT), so that it is one click away instead of two. | `/capabilities` | minimal | nightly | 3 |
 | P2 | `redirect-agents` | As a user with an old bookmark, I want /agents and /mc-agents to land on Customize, so that deep links keep working. | `/agents` | minimal | nightly | 1 |
 | P2 | `redirect-artifacts-deploy` | As a user with an old bookmark, I want /artifacts/deploy to land on /deploy, so that deep links keep working. | `/artifacts/deploy` | minimal | nightly | 1 |
-| P2 | `redirect-connections` | As a user with an old bookmark, I want /connections to land on the Connections tab, so that deep links keep working. | `/connections` | minimal | nightly | 1 |
+| P2 | `redirect-connections` | As a user with an old bookmark, I want /connections to land on the Connections page in Settings, so that deep links keep working. | `/connections` | minimal | nightly | 1 |
 | P2 | `redirect-instances` | As a user with an old bookmark, I want /instances to land on Settings Instances, so that deep links keep working. | `/instances` | minimal | nightly | 1 |
 | P2 | `redirect-knowledge` | As a user with an old bookmark, I want /knowledge to land on the Knowledge tab, so that deep links keep working. | `/knowledge` | minimal | nightly | 1 |
 | P2 | `redirect-overview` | As a user with an old bookmark, I want /overview to land on Settings Overview, so that deep links keep working. | `/overview` | minimal | nightly | 1 |

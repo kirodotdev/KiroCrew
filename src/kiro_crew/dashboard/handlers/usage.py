@@ -49,6 +49,8 @@ from kiro_crew.dashboard.handlers.usage_store import (  # noqa: F401 - sibling h
     _shard_path_for,
     _shards_in_window,
     _usage_number,
+    usage_day,
+    usage_zone,
 )
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.metrics.harness import HARNESS_UNKNOWN, harness_of
@@ -941,9 +943,9 @@ async def api_kiro_usage(request: web.Request) -> web.Response:
             # Every turn's tokens and dollar cost from the usage shards: what a
             # harness that bills in dollars has instead of a credit plan.
             "tokens": await asyncio.to_thread(_parse_token_history),
-            # The gateway's local calendar day, the key its usage rows file days
-            # under, so a browser in another zone picks today's bucket by it.
-            "local_day": datetime.now().strftime("%Y-%m-%d"),
+            # The usage day the rows file days under (the configured zone's), so a
+            # browser in another zone picks today's bucket by it.
+            "local_day": usage_day(datetime.now(), usage_zone()).isoformat(),
             "refreshing": refreshing,
         }
 

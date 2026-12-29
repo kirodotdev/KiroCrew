@@ -22,6 +22,7 @@ import {
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { SETUP_COMPLETE_KEY, rememberedSetupComplete } from '../utils/setupComplete'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -45,6 +46,7 @@ import {
   AgentStatusBadge,
   CopyCommand,
   WorkloadPodSandboxHint,
+  agentInstalledLine,
   localizedServerCopy,
   type AgentNotReadyReason,
 } from './agentHarness'
@@ -186,15 +188,10 @@ function PolicyDeniedSetup({ refusal, retrying, onRetry }: {
 // without — a successful status response. The gateway remains the authority:
 // this only ever suppresses first-run setup chrome for someone the gateway
 // already confirmed had completed setup, and it never grants session
-// readiness (that stays server-driven via `ready`).
-const SETUP_COMPLETE_KEY = 'kirocrew:kiro-setup-complete'
+// readiness (that stays server-driven via `ready`). See `utils/setupComplete`.
 // Set once a status names an LTS build, so a later load whose status read fails
 // still offers no Kiro CLI: the edition is known only from a status.
 const LTS_EDITION_KEY = 'kirocrew:lts-edition'
-
-function rememberedSetupComplete(): boolean {
-  return safeGetItem(SETUP_COMPLETE_KEY) === '1'
-}
 
 // The status read was refused for a lapsed dashboard sign-in, not by a proxy.
 // `isAuthExpiredError` inline: the gate's suites mock api/client wholesale.
@@ -1109,7 +1106,7 @@ function OtherCodingAgents({
                             <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} sandboxFixCommand={status.sandbox_fix_command} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
-                              {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
+                              {agentInstalledLine(name, shown)}
                             </p>
                           )}
                           {/* Server-owned sentence, rendered like Settings → Agent Harness does: it

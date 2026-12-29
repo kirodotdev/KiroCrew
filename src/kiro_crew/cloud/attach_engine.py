@@ -154,8 +154,9 @@ class _OwnerChecked:
     def run(self, script: str, *, timeout_secs: float) -> Any:
         check = self._check
         if self._resumed and script == CLEAN_SCRIPT:
-            # No folder left names no owner: the clean then only takes its unit files.
-            check = f'if [ -e "$HOME/kirocrew-host-pods" ]; then\n{check}fi\n'
+            # No folder left names no owner: the clean then only takes its unit files, and
+            # one made meanwhile is another attachment's (``-`` is nobody's name).
+            check = f'if [ -e "$HOME/kirocrew-host-pods" ]; then\n{check}else\nkchp_me=-\nfi\n'
         return self._inner.run(check + script, timeout_secs=timeout_secs)
 
     def __getattr__(self, name: str) -> Any:

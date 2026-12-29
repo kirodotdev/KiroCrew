@@ -34,6 +34,8 @@ const MAX_START_RETRIES = 2;
 // starts and About says the update did not install. A cache hit takes seconds.
 const RETRY_DEADLINE_MS = 3 * 60 * 1000;
 const DOWNLOAD_POLL_MS = 500;
+// win32: by then an installer has ended, one that waits for its unpacking included.
+const INSTALLER_LIMIT_MS = 10 * 60 * 1000;
 
 function readRecord(store) {
   let rec = null;
@@ -45,19 +47,21 @@ function readRecord(store) {
 /**
  * Record the install the feed lane is about to hand to Squirrel. A record for
  * the same from/to keeps its retry count, so a retry that is itself cut short
- * still counts toward the cap. An overnight (unattended) install records
+ * still counts toward the cap. It keeps `asked` too: the person chose this build,
+ * the overnight switch did not. An overnight (unattended) install records
  * nothing and drops any earlier record: the overnight scheduler owns its own
  * retry, and an old record must not open the install window at night.
  */
-function noteInstall(store, { from, to, file = null, unattended = false }) {
+function noteInstall(store, { from, to, file = null, unattended = false, asked = false }, now = Date.now()) {
   if (unattended === true) {
     store.set(RECORD_KEY, null);
     return;
   }
   if (typeof from !== "string" || !from || typeof to !== "string" || !to || from === to) return;
-  const prev = readRecord(store);
-  const tries = prev && prev.from === from && prev.to === to && Number.isInteger(prev.tries) ? prev.tries : 0;
-  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries });
+  const last = readRecord(store);
+  const prev = last && last.from === from && last.to === to ? last : {};
+  const tries = Number.isInteger(prev.tries) ? prev.tries : 0;
+  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries, at: now, asked: asked === true || prev.asked === true });
   store.set(FAILED_KEY, null);
 }
 
@@ -168,11 +172,46 @@ async function retryAtStart({
   }
 }
 
-/** The version a start-time retry gave up on, while the app still runs the version it left. */
-function failedTarget(store, currentVersion) {
+/**
+ * At start: forget the last install, unless it failed or waits.
+ *
+ * One that came in leaves no record, so a person who puts the older version back is
+ * not told that it failed. On Windows a person can also open the app while the
+ * installer still unpacks. It does not end that app, and leaves the update for the
+ * next quit (build/installer-switch.nsh, KiroLeave), so nothing has failed: one the
+ * person chose waits, and the lane stages it again (waitsForQuit). The same goes for one
+ * that could not go in at a plain quit, however late the app is opened after it (`at` tells
+ * the first start since): the installer itself has said that (KiroSayWhy).
+ * When a restart's could not go in, the installer starts the app itself, with --updated,
+ * and every start on this version tells so from then on.
+ */
+function forgetSettled(store, currentVersion, { osPlatform = process.platform, argv = process.argv, now = Date.now() } = {}) {
+  const rec = readRecord(store);
+  if (!rec) return;
+  const failed = argv.includes("--updated");
+  const waits = osPlatform === "win32" && !failed && (rec.at > 0 && rec.asked || now - (rec.at || 0) < INSTALLER_LIMIT_MS);
+  if (rec.from !== currentVersion || (waits && !rec.asked)) store.set(RECORD_KEY, null);
+  else if (waits || failed) store.set(RECORD_KEY, { ...rec, at: 0, waits });
+}
+
+/** win32: whether `version` is the update that a person chose and that waits for their next quit. */
+function waitsForQuit(store, currentVersion, version) {
+  const rec = readRecord(store);
+  return !!rec && rec.waits === true && rec.from === currentVersion && rec.to === version;
+}
+
+/**
+ * The version that did not install, while the app still runs the version it left.
+ *
+ * On Windows nothing that failed is tried again at start, so the record itself answers: the
+ * installer has ended by then, it puts the old version back when it cannot replace
+ * it, and what stopped it (a file held open, no disk space) is most likely still
+ * there. Its own account is %LOCALAPPDATA%\kirocrew-desktop-updater\install.log.
+ */
+function failedTarget(store, currentVersion, osPlatform = process.platform) {
   let rec = null;
-  try { rec = store.get(FAILED_KEY, null); } catch { rec = null; }
-  if (!rec || typeof rec !== "object" || rec.from !== currentVersion || typeof rec.to !== "string") return "";
+  try { rec = store.get(osPlatform === "win32" ? RECORD_KEY : FAILED_KEY, null); } catch { rec = null; }
+  if (!rec || typeof rec !== "object" || rec.from !== currentVersion || typeof rec.to !== "string" || rec.waits === true) return "";
   return rec.to;
 }
 
@@ -185,4 +224,6 @@ module.exports = {
   planAtStart,
   retryAtStart,
   failedTarget,
+  forgetSettled,
+  waitsForQuit,
 };
