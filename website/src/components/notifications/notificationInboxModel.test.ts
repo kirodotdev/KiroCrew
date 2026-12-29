@@ -228,6 +228,15 @@ describe("fleetSources: a Bot's sessions in the bell's inbox", () => {
     expect(item.bot).toEqual({ slug: 'scout', name: 'Scout' })
   })
 
+  it('lists each open approval of a session, and dismissing the first leaves the second', () => {
+    const request = (n: number) => ({ origin: 'native' as const, request_id: `r${n}`, request_mid: `m${n}`, tool: 'shell', tool_input: `echo ${n}`, tool_kind: 'execute' })
+    const slots = [slot('w', { pending_approval: true, pending_approval_info: { ...request(1), more: [request(2)] } })]
+    const attention = fleet(slots, true).attention
+    expect(attention.map(a => [a.id, a.approval?.request_mid, a.approval?.tool_input])).toEqual([
+      ['native-approval:w:r1:m1', 'm1', 'echo 1'], ['native-approval:w:r2:m2', 'm2', 'echo 2']])
+    expect(build({ attention, slots, dismissed: ['native:w:r1:m1'] }).map(i => i.id)).toEqual(['native-approval:w:r2:m2'])
+  })
+
   it("lists a Bot session's question card", () => {
     const slots = [thread, slot('w', { created_by: 'member-scout', mate_root: 'member-scout', needs_input: true })]
     const questions = [{ slot: 'w', ask_id: 'q1', questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }]

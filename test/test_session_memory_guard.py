@@ -580,8 +580,14 @@ class FakeManager:
     def _in_flight_pids(self) -> set[int]:
         return set()
 
+    #: ``(runtime, pid)`` of each live companion.
+    companions: list[tuple[Any, int]] = []
+
+    def _companion_runtimes(self) -> list[tuple[Any, int]]:
+        return self.companions
+
     def _companion_runtime_pids(self) -> set[int]:
-        return set()
+        return {pid for _runtime, pid in self.companions}
 
 
 @pytest.fixture

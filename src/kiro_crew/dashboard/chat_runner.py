@@ -504,6 +504,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    TURN_OPENING_INJECT_KINDS,
     DashboardState,
     _ChatSlot,
     _ConsumedMergeCard,
@@ -745,12 +746,17 @@ _MAX_TURN_FULL_CONTENT_CHARS = 2 * _MAX_RECONSTRUCT_BYTES
 # Model-authored output is the boundary: a group's text/reasoning is streamed
 # BEFORE its tool_use blocks, so neither of these events ever falls between two
 # members of one group, while a revised retry necessarily follows fresh model
-# output. Deliberately NOT included is ``EVENT_TOOL_RESULT`` — the denied call's
-# own result can arrive as one, which would end the group the user just refused.
+# output. A steer the backend reports READ is the same boundary: it enters at the
+# next inference, after the whole group settled, so it counts only once no call is
+# open (a sub-agent reads steers too, while the group still runs). The model can
+# answer it with a tool call and no text first, so without it the call a person
+# corrected by typing over the card is refused with no card. Deliberately NOT included is
+# ``EVENT_TOOL_RESULT`` — the denied call's own result can arrive as one, which
+# would end the group the user just refused.
 #
 # Clearing only ever restores the interactive prompt; it never auto-approves. A
 # denial still denies, and only its blast radius changes.
-_BATCH_REJECT_CLEARED_BY = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK})
+_BATCH_REJECT_CLEARED_BY = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_STEER_CONSUMED})
 
 
 #: Refusal grounds already reported for a conversation in this process, so the
@@ -1580,13 +1586,18 @@ async def _run_chat(
             if event.kind != EVENT_THINKING_CHUNK:
                 _flush_thinking_stream(turn)
 
-            # The model produced new output, so the tool group the user denied is
-            # over: end the batch-rejection suppression instead of letting it run
+            # The model produced new output or read a steer, so the tool group the user
+            # denied is over: end the batch-rejection suppression instead of letting it run
             # to the end of the turn and swallow a revised call the user never
             # saw. See _BATCH_REJECT_CLEARED_BY.
-            if event.kind in _BATCH_REJECT_CLEARED_BY:
+            group_over = event.kind in _BATCH_REJECT_CLEARED_BY
+            if event.kind == EVENT_STEER_CONSUMED:
+                # Not while a call is open: a sub-agent of the group can be who read it. Nor
+                # when it names no session: it may be another chat's on the same engine.
+                group_over = not (turn._pending_tools or event.runtime_global)
+            if group_over:
                 turn._tool_group = object()
-            if event.kind in _BATCH_REJECT_CLEARED_BY and getattr(slot, "_batch_rejected", False):
+            if group_over and getattr(slot, "_batch_rejected", False):
                 slot._batch_rejected = False
                 slot._batch_rejected_cause = ""
                 logger.info(

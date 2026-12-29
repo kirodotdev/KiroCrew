@@ -1283,6 +1283,13 @@
       "owned_by": "Alcuni file di {{productName}} in {{home}} appartengono a {{owner}}, quindi {{productName}} non riesce a leggerli.",
       "unusable": "Alcuni file di {{productName}} in {{home}} non sono utilizzabili da questo account, quindi {{productName}} non riesce a leggerli."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco pieno: i nuovi messaggi non vengono salvati",
+      "title_quota": "Quota del disco raggiunta: i nuovi messaggi non vengono salvati",
+      "title_read_only": "La cartella dei dati è di sola lettura: i nuovi messaggi non vengono salvati",
+      "message_free_space": "Libera spazio sul disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta.",
+      "message_read_only": "Rendi di nuovo scrivibile il disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta."
+    },
     "mateWorkers": {
       "approvals_label": "Approvazioni degli strumenti dalle sessioni di questo Bot: {{n}}",
       "trust": "Fidati di questa sessione",
@@ -1827,7 +1834,7 @@
       "yolo_approves_everything": "YOLO approva senza scheda, compresa la maggior parte delle regole di blocco che hai attivato.",
       "normal_line": "Chiede prima di fare modifiche.",
       "reads_line": "Cerca anche nella memoria e nelle chat passate.",
-      "approve_for_me_line": "Approva le azioni di routine. Chiede se ha dubbi.",
+      "approve_for_me_line": "Approva le azioni di routine. In caso di dubbio chiede o rifiuta.",
       "trust_line": "Chiede solo per le azioni rischiose.",
       "yolo_line": "Approva tutto tranne i limiti fissi e le regole con stop YOLO.",
       "how_approvals_work_link": "Vedi i dettagli delle modalità",
@@ -3900,6 +3907,7 @@
       "agent_restart_required_detail": "{{name}} è installato sull’host del gateway. Premi Controlla di nuovo per rilevarlo. Se questa riga resta, riavvia {{productName}} su quell’host.",
       "agent_unverified_detail": "{{productName}} non è riuscito a confermare che {{name}} sia installato. Premi Controlla di nuovo per verificare l’installazione prima di usare questo agente. La configurazione resta aperta finché l’agente scelto non è pronto. Puoi cambiare agente qui, oppure più tardi in Impostazioni > Harness dell’agente.",
       "agent_ready_to_use": "{{name}} è installato e pronto all’uso.",
+      "agent_version_unreadable_detail": "{{name}} è installato, ma {{productName}} non riesce a leggerne la versione qui. {{productName}} funziona solo con la versione {{version}}. Con un’altra, il primo messaggio viene rifiutato.",
       "sandbox_blocked_agent_detail": "{{productName}} esegue {{name}} in una sandbox che tiene le tue credenziali fuori dalla sua portata. Questo host al momento non può fornire quella sandbox, quindi {{name}} resta non disponibile finché non potrà.",
       "sandbox_windows_agent_detail": "{{productName}} esegue {{name}} in una sandbox che tiene le tue credenziali fuori dalla sua portata. {{productName}} non può creare quella sandbox per {{name}} su Windows nativo, quindi {{name}} non funziona qui. Scegli qui un agente che funziona su Windows, oppure esegui {{productName}} in WSL, su Linux o su macOS per usare {{name}}.",
       "workload_pod_no_sandbox": "Questo host non può creare una sandbox, come in un pod Kubernetes Restricted. Perché il container sia l'unico confine, imposta questo e riavvia {{productName}}.",
@@ -4396,7 +4404,13 @@
         "cron_deny_refused_body": "La regola {{rule}} ha rifiutato: {{command}}. Questa regola non può essere consentita per un job.",
         "cron_deny_refused_body_about": "La regola {{rule}} ha rifiutato: {{command}}. Su questa regola: {{about}}. Questa regola non può essere consentita per un job.",
         "cron_deny_allow_once_action": "Consenti una volta e riesegui ora",
-        "cron_deny_review_action": "Rivedi nel job"
+        "cron_deny_review_action": "Rivedi nel job",
+        "wake_waits_title": "Un risveglio attende in una chat chiusa",
+        "wake_waits_named_title": "Un risveglio attende in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_waits_event_body": "Era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_chat_deleted_title": "Risveglio di una chat eliminata",
+        "wake_chat_deleted_body": "“{{text}}” era previsto per {{due}}. La chat è stata eliminata, quindi non può arrivare."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
@@ -5131,7 +5145,8 @@
       "run": "Esegui",
       "run_anyway": "Esegui comunque",
       "title": "Esegui nel terminale",
-      "title_copy": "Copia nel terminale"
+      "title_copy": "Copia nel terminale",
+      "written_for_linux_or_macos": "Questo blocco è scritto per Linux o macOS. Un terminale Windows potrebbe eseguirlo in modo diverso."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Parti da una pianificazione predefinita — la esamini e la salvi prima che venga eseguito qualcosa.",
@@ -5939,7 +5954,8 @@
       "update_available": "Aggiornamento disponibile",
       "update_ready": "Aggiornamento pronto",
       "update_when_i_restart": "Aggiorna al riavvio",
-      "installing": "Installazione dell'aggiornamento…"
+      "installing": "Installazione dell'aggiornamento…",
+      "did_not_install": "L'aggiornamento non si è installato"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc per annullare, clicca sul microfono per terminare",
@@ -7376,7 +7392,7 @@
       "addition_from_registry": "Viene installato dal registro MCP ({{id}}) solo per {{name}}.",
       "addition_from_source": "Viene installato da {{source}} ({{id}}) solo per {{name}}.",
       "addition_from_card": "Viene configurato su questa scheda solo per {{name}}.",
-      "addition_runs_unasked": "Si avvia senza chiederti: {{tools}}.",
+      "addition_runs_unasked": "Si avvia senza chiederti: {{tools}}. Gli altri strumenti seguono le tue impostazioni di approvazione attuali.",
       "addition_no_new_grants": "Non aggiunge alcun nuovo permesso per eseguire uno strumento senza chiedere; le tue impostazioni di approvazione attuali restano valide.",
       "addition_runs_all_unasked": "Ogni strumento viene eseguito senza chiederti.",
       "addition_skill": "Dai la competenza {{skill}} al worker di {{name}}.",
@@ -8736,7 +8752,7 @@
       "close": "Chiudi",
       "confirm_uninstall": "Conferma la disinstallazione",
       "copy_command": "Copia comando",
-      "cron_yes": "Cron: sì",
+      "cron_yes": "Eseguire a orari programmati",
       "desktop_app_hint": "L'attivazione funziona da qui, ma la finestra dell'app richiede l'app desktop di {{productName}}.",
       "details": "Dettagli",
       "disable": "Disattiva",
@@ -8783,7 +8799,7 @@
       "memory_value": "Memoria: {{value}}",
       "memory_yes": "Memoria: sì",
       "min_product_version": "{{productName}} minimo: v{{version}}",
-      "network_yes": "Rete: sì",
+      "network_yes": "Usare la rete",
       "hidden_sessions_desc": "Le chat che crea come proprie chat private restano fuori dalla barra laterale e dall'elenco delle sessioni; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",
       "next": "Avanti",
       "once_launched_the_app_will_automatically_connect": "Una volta avviata, l'app si connetterà automaticamente a questa istanza di {{productName}} e apparirà in App.",
@@ -8812,7 +8828,7 @@
       "screenshots": "Screenshot",
       "self_managed": "Autogestito",
       "starting_install": "Avvio dell'installazione…",
-      "storage_yes": "Archiviazione: sì",
+      "storage_yes": "Conservare dati propri",
       "sync": "Sincronizza",
       "sync_app_from_its_source_directory": "Sincronizza l'app dalla sua directory di origine",
       "trust_repository_and_update": "Autorizza il repository e aggiorna",
@@ -10257,7 +10273,8 @@
         "tool_call_blocked": "Chiamata allo strumento bloccata",
         "tool_stopped_responding": "Lo strumento ha smesso di rispondere",
         "turn_interrupted": "Turno interrotto",
-        "turn_stalled": "Turno in stallo"
+        "turn_stalled": "Turno in stallo",
+        "wake_up": "Risveglio programmato"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Cambia la tua palette di colori nelle impostazioni di visualizzazione",
@@ -11693,7 +11710,7 @@
         "stopped_session_close": "Fermata alla chiusura della sessione della chat",
         "stopped_shutdown": "Fermata allo spegnimento di Kiro",
         "stopped_memory": "Fermata perché usava troppa memoria",
-        "stopped_trust_expired": "Fermata perché la concessione di fiducia che la permetteva è scaduta",
+        "stopped_trust_expired": "Fermata perché la modalità YOLO che la permetteva è terminata",
         "stopped_time_limit": "Fermata perché ha raggiunto il limite di 2 ore",
         "stopped_run_deadline": "Fermata perché l’esecuzione è terminata o ha raggiunto un limite",
         "waiting_for_approval": "In attesa della tua approvazione",
@@ -19160,9 +19177,9 @@
           "turn_all_off": "Disattiva tutti",
           "turn_all_on": "Attiva tutti",
           "all_off_title": "Disattivare tutti i comandi cloud irreversibili?",
-          "all_off_body": "Questi {{number}} comandi verranno quindi eseguiti senza scheda in tutte le chat, anche nelle modalità Normale e Fiducia. Puoi riattivare le righe qui una alla volta, o tutte insieme con Attiva tutti.",
+          "all_off_body": "I comandi di queste {{number}} righe seguiranno quindi le tue impostazioni di approvazione, come ogni altro comando. Puoi riattivare le righe qui una alla volta, o tutte insieme con Attiva tutti.",
           "cancel": "Annulla",
-          "all_off_notice": "Tutti disattivati: questi comandi vengono eseguiti senza scheda. Riattiva una riga qui sotto o usa Attiva tutti.",
+          "all_off_notice": "Tutti disattivati: un comando segue le tue impostazioni di approvazione, come gli altri, finché non riattivi la sua riga qui sotto o usi Attiva tutti.",
           "switch_label": "Chiedi prima",
           "allows_title": "Consentiti da te",
           "allow_exact": "Questo comando esatto",
@@ -21533,7 +21550,7 @@
       "fresh_start": "Ricomincia da capo",
       "fresh_start_failed": "Non è stato possibile ricominciare da capo. La conversazione è rimasta.",
       "fresh_start_confirm_title": "Far ricominciare questo Bot da capo?",
-      "fresh_start_confirm_body": "Quello che sta facendo si ferma e dimentica questa conversazione. I messaggi restano qui, ripiegati.",
+      "fresh_start_confirm_body": "La risposta in corso e i suoi processi in background si fermano, e dimentica questa conversazione. I worker che ha avviato continuano. I messaggi restano qui, ripiegati.",
       "fresh_start_confirm_action": "Ricomincia da capo",
       "fresh_start_failed_queued": "Ci sono ancora messaggi in coda. Aspetta che finiscano, poi riprova Ricomincia da capo.",
       "fresh_start_failed_busy": "Il Bot sta ancora lavorando e non si è fermato. Fermalo prima, poi riprova.",
@@ -22294,6 +22311,7 @@
       "staged_many": "{{count}} modifiche non ancora applicate",
       "staged_other": "{{count}} modifiche non ancora applicate",
       "saved_not_in_chats": "Salvato. Le nuove chat ce l’hanno. Una chat aperta potrebbe aver bisogno di un riavvio.",
+      "change_restarts_chats": "Se aggiungi, rimuovi, attivi o disattivi un server, le tue chat aperte possono riavviarsi. Una chat che sta rispondendo si riavvia quando finisce la risposta, ma le sue chiamate in corso ai server condivisi possono non riuscire.",
       "later": "Più tardi",
       "restart_hint": "Hai modificato tu un file di config? Riavvia le chat aperte per usarlo.",
       "remove_title": "Rimuovere {{name}}?",
@@ -24239,6 +24257,7 @@
       "state_failed": "Impossibile raggiungere {{productName}}",
       "allow_mic": "Consenti il microfono in Impostazioni",
       "busy": "Sta ancora lavorando alla richiesta precedente",
+      "start_helper": "Avviare un assistente: {{task}}?",
       "not_taken": "Aspetta che questa chat sia libera, poi invia di nuovo.",
       "not_taken_editor": "Finisci di modificare il messaggio in attesa nella chat, poi invia di nuovo.",
       "not_taken_stopping": "Aspetta un momento, poi invia di nuovo.",

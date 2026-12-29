@@ -30,9 +30,9 @@ def _vouched_creator_of(target: str, slots: Mapping[str, Any]) -> str:
     from kiro_crew import crew_mode
 
     if crew_mode.lineage_is_settled():
-        tracked = crew_mode.persisted_tree_slots()
-        if tracked is not None and target in tracked:
-            return crew_mode.persisted_parents().get(target, "")
+        creator = crew_mode.persisted_parent(target)
+        if creator is not None:
+            return creator
     child = slots.get(target)
     if child is None or not bool(getattr(child, "_lineage_minted", False)):
         return ""
