@@ -1242,9 +1242,12 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   own `owner_id` is a well-formed member id is the owner's own Slack, so the record
   is read against the workspace that entry's server proved; a connected built-in
   Slack keeps its own workspace. Such a sender reads `member` or `guest` with the name the
-  owner gave. Every other sender reads as a guest with no name, and the record is
-  not read: one heard only through `*`, a reaction, a button press or an app's post,
-  a message the server did not mark live or no longer vouches for, a test entry,
+  owner gave. A message the server did not mark live or no longer vouches for (one
+  read back after a restart), a reaction and a button press read `[role not checked]`:
+  the owner may have sent it, so the line claims no role for its sender. Its header
+  stays `untrusted` and its turn keeps its cards. Every other sender reads as a guest
+  with no name, and the record is
+  not read: one heard only through `*`, an app's post, a test entry,
   an entry bound to a `"session"` key by hand, a
   message from another workspace (or one the server proved none for), and every
   sender while the built-in Slack is not connected or is being validated again. So

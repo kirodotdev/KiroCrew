@@ -1830,7 +1830,7 @@ export const getWorkflowRun = <ThrowOnError extends boolean = false>(options: Op
 /**
  * Cancel a workflow run
  *
- * Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+ * Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is the run as it reads then; a run that had ended answers unchanged. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: An app that may no longer read the run gets its id and status, without its result and error text. Idempotency-Key is accepted and not used.
  */
 export const cancelWorkflowRun = <ThrowOnError extends boolean = false>(options: Options<CancelWorkflowRunData, ThrowOnError>): RequestResult<CancelWorkflowRunResponses, CancelWorkflowRunErrors, ThrowOnError> => (options.client ?? client).post<CancelWorkflowRunResponses, CancelWorkflowRunErrors, ThrowOnError>({
     security: [{

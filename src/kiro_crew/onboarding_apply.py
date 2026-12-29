@@ -38,7 +38,7 @@ from typing import Any, Iterator
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan, platform_compat
-from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
+from kiro_crew.atomic_write import atomic_write, on_event_loop, retry_read_sharing_window
 from kiro_crew.config import write_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -139,7 +139,12 @@ def _write_json(path: Path, data: Any) -> None:
     # recorded for the launcher's pin like the MCP page's own saves
     # (``config.write_provenance``); the hook is ``None`` for any other path.
     on_staged = write_provenance.staging_hook(path) if os.name == "posix" else None
-    atomic_write(path, json.dumps(data, indent=2, sort_keys=True) + "\n", on_staged=on_staged)
+    atomic_write(
+        path,
+        json.dumps(data, indent=2, sort_keys=True) + "\n",
+        fsync=not on_event_loop(),
+        on_staged=on_staged,
+    )
 
 
 def _load_ledger(path: Path) -> dict[str, Any]:
