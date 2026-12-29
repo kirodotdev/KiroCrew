@@ -468,8 +468,11 @@ install, not a second path:
 
 Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/boot`, which `dashboard/routes/realtime.py` registers. The validation/parsing core lives in
 `dashboard/theme_validate.py` (constants, CSS tokenizer, `_validate_*`,
-`_theme_asset_descriptor`, path/slug helpers); the HTTP handlers below live in
-`dashboard/handlers/themes.py`:
+`_theme_asset_descriptor`, path/slug helpers); the HTTP handlers below are reached
+through `dashboard/handlers/themes.py`, a facade over its owners: `themes_gates.py`
+(the owner write gate, who sees a recorded source, install admission),
+`themes_recovery.py` (the per-slug lock and promotion recovery), `themes_install.py`
+(`_do_install`) and `themes_refresh.py` (the refresh route and a Delete's removal):
 
 | Method | Route | Purpose |
 |---|---|---|

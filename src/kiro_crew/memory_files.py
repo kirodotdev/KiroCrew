@@ -489,7 +489,7 @@ class LocalMemoryFiles:
         # setups like a symlinked /home, those components are not
         # agent-writable, and stat-ing through a symlink is harmless there --
         # the same Windows-only rationale as the themes wiring
-        # (dashboard/handlers/themes.py::_resolve_local_source). The walk
+        # (dashboard/handlers/themes_install.py::_resolve_local_source). The walk
         # assumes the operator-configured workspace is absolute (every
         # in-tree constructor passes one); a relative workspace would walk
         # only the components the path itself names.
