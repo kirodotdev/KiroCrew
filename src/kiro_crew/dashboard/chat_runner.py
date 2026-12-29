@@ -169,6 +169,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
     _close_event_stream,
+    _note_kas_wake,
     _send_owed_agent_cancel,
     agent_origin_meta,
     is_agent_started_row,
@@ -1960,42 +1961,6 @@ def _note_kas_typed_turn(turn: Any, slot: Any, client: Any) -> None:
     from kiro_crew.dashboard import background_tasks as _bg_dash
 
     _bg_dash.note_typed_turn(turn, slot, client)
-
-
-def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
-    """Mark an agent-started turn KAS began for a background job, and hold it to the cap.
-
-    Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
-    the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
-    turn is stopped at its first event as a Stop pressed during its preparation
-    is (``turn._agent_cancel_owed``), and the model is told that no person did it.
-    """
-    from kiro_crew.agent_sdk import background_tasks as _bg
-    from kiro_crew.dashboard import background_tasks as _bg_dash
-
-    try:
-        session_id, backend = _bg.provider_session(client)
-        # The session's own start decided it, not the config now.
-        if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
-            return
-        turn._kas_wake = True
-        slot._turn_kas_wake_sid = session_id
-        # This turn reads the oldest wake queued on the session; its rows name that one.
-        if _bg.STORE.take_wake(session_id):
-            _bg_dash.wake_origin_lost(state, slot.key)
-        if not _bg_dash.wake_allowed(state, slot.key):
-            turn._agent_cancel_owed = True
-            _bg_dash.stop_notices.wake_turn_cut(
-                state,
-                slot.key,
-                client,
-                session_id,
-                lambda: turn._stop_reason == "cancelled" and not _stop_pressed(turn),
-            )
-        else:
-            _bg_dash.wake_turn_started(state, slot.key, session_id)
-    except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
-        logger.debug("KAS wake turn not marked", exc_info=True)
 
 
 def _person_pending_steers(slot):
