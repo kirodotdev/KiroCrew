@@ -18770,7 +18770,7 @@
         "unavailable_openai_failed": "音声サーバーに接続できないか、リクエストが受け付けられませんでした。OPENAI_STT_BASE_URL と、サーバーが音声の文字起こしに対応しているかを確認してください。",
         "retention_openai": "音声は、シークレットとして保存したアドレスの音声サーバーに送信されます。",
         "retention_openai_detail": "{{productName}} はリアルタイム音声入力の音声を保存しません。サーバーが何をどれだけの期間保持するかは、そのサーバー自身のポリシーによります。アドレスと API キーは設定ファイルではなくシークレット保管庫に保存されるため、エージェントが音声の送信先を変えることはできません。",
-        "openai_model": "モデル",
+        "openai_model": "音声モデル",
         "openai_model_desc": "サーバーが提供する音声モデル（例: whisper-1）。リアルタイム音声とファイルの両方に使います。既定値はありません。入力するまで音声入力はオフのままです。",
         "openai_secrets_note": "サーバーのアドレス: {{baseUrl}}（OpenAI の場合は省略）。API キー: {{apiKey}}。",
         "openai_secrets_link": "両方を 設定 › Secrets に保存",

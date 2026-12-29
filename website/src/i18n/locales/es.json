@@ -19694,7 +19694,7 @@
         "unavailable_openai_failed": "No se pudo conectar con el servidor de voz o no aceptó la solicitud. Revisa OPENAI_STT_BASE_URL y que el servidor admita transcripción de voz.",
         "retention_openai": "El audio se envía al servidor de voz cuya dirección guardaste como secreto.",
         "retention_openai_detail": "{{productName}} no guarda el audio del dictado en directo. Lo que guarda el servidor, y durante cuánto tiempo, depende de su propia política. La dirección y la clave de API se guardan en el almacén de secretos, no en el archivo de configuración, para que un agente no pueda desviar tu audio.",
-        "openai_model": "Modelo",
+        "openai_model": "Modelo de voz",
         "openai_model_desc": "El modelo de voz que ofrece tu servidor, por ejemplo whisper-1, para audio en directo y para archivos. No hay ninguno por defecto: el dictado sigue desactivado hasta que escribas uno.",
         "openai_secrets_note": "Dirección del servidor: {{baseUrl}} (omítela para OpenAI). Clave de API: {{apiKey}}.",
         "openai_secrets_link": "Guarda ambas en Ajustes › Secrets",

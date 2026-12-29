@@ -4795,21 +4795,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
   {
     "id": "voice.model",
     "label": "Model",
-    "labelKey": "pages.settings.sttSettings.openai_model",
-    "hint": "The speech model your server serves, for example whisper-1, for live audio and for files. Nothing is set by default: dictation stays off until you enter one.",
-    "tab": "voice",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "stt.openai_model"
-  },
-  {
-    "id": "voice.model-2",
-    "label": "Model",
     "labelKey": "pages.settings.sttSettings.model",
     "hint": "Models download on demand. Select one and click Download now; the desktop app already includes every other runtime dependency.",
     "tab": "voice",
     "type": "select",
-    "occurrence": 2,
+    "occurrence": 1,
     "configKey": "stt.model"
   },
   {
@@ -4859,6 +4849,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "stt.slide_to_send"
+  },
+  {
+    "id": "voice.speech-model",
+    "label": "Speech model",
+    "labelKey": "pages.settings.sttSettings.openai_model",
+    "hint": "The speech model your server serves, for example whisper-1, for live audio and for files. Nothing is set by default: dictation stays off until you enter one.",
+    "tab": "voice",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "stt.openai_model"
   },
   {
     "id": "voice.speed",

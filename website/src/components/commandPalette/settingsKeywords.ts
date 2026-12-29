@@ -510,6 +510,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'voice.microphone': ['mic', 'input device', 'pick a microphone', 'headset mic', 'microphone permission'],
   'voice.mixed-languages': ['code switching', 'two languages in one sentence', 'bilingual dictation'],
   'voice.model': ['speech recognition model', 'whisper model', 'dictation model'],
+  'voice.speech-model': ['openai compatible model', 'transcription model', 'whisper-1'],
   'voice.provider': ['dictation provider', 'speech to text service', 'amazon transcribe', 'local whisper'],
   'voice.provider-2': ['text to speech provider', 'amazon polly', 'tts provider', 'built-in voice'],
   'voice.send-when-i-stop-recording': ['send when recording stops', 'auto send voice message'],

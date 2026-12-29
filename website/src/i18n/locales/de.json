@@ -19232,7 +19232,7 @@
         "unavailable_openai_failed": "Der Sprachserver war nicht erreichbar oder hat die Anfrage nicht angenommen. Prüfe OPENAI_STT_BASE_URL und ob der Server Spracherkennung unterstützt.",
         "retention_openai": "Audio geht an den Sprachserver, dessen Adresse du als Secret gespeichert hast.",
         "retention_openai_detail": "{{productName}} speichert kein Audio von Live-Diktaten. Was der Server speichert und wie lange, bestimmt dessen eigene Richtlinie. Adresse und API-Schlüssel liegen im Secrets-Tresor, nicht in der Konfigurationsdatei, damit ein Agent dein Audio nicht umleiten kann.",
-        "openai_model": "Modell",
+        "openai_model": "Sprachmodell",
         "openai_model_desc": "Das Sprachmodell, das dein Server anbietet, zum Beispiel whisper-1, für Live-Audio und für Dateien. Standardmäßig ist keins gesetzt: Diktieren bleibt aus, bis du eins einträgst.",
         "openai_secrets_note": "Serveradresse: {{baseUrl}} (für OpenAI weglassen). API-Schlüssel: {{apiKey}}.",
         "openai_secrets_link": "Beides unter Einstellungen › Secrets speichern",
