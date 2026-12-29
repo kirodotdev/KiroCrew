@@ -3654,6 +3654,8 @@
       "sso_start_url_or_region_invalid": "कंपनी की साइन-इन URL और AWS रीजन जाँचो।",
       "sso_region_not_a_name": "यह मान्य AWS रीजन नाम नहीं है।",
       "sso_region_not_served": "इस AWS रीजन में Kiro उपलब्ध नहीं है।",
+      "sso_start_url_region_not_served": "इस URL के AWS रीजन में Kiro उपलब्ध नहीं है।",
+      "sso_region_not_served_title": "कोई दूसरा AWS रीजन डालो, या फ़ील्ड खाली करो।",
       "sso_refused_in_region": "AWS को इस रीजन में इस URL के लिए कोई Identity Center नहीं मिला। जाँचो कि URL में कोई टाइपो तो नहीं है; अगर URL सही है, तो रीजन में वह रीजन डालो जिसमें तुम्हारी कंपनी का Identity Center है।",
       "sso_start_url_characters": "URL में कोई स्पेस या ऐसा चिह्न है जिसकी अनुमति नहीं है। अपनी कंपनी की AWS एक्सेस पोर्टल URL इस्तेमाल करो, जो https://your-company.awsapps.com/start जैसी दिखती है।",
       "sso_start_url_not_a_url": "यह वेब पता जैसा नहीं दिखता। अपनी कंपनी की AWS एक्सेस पोर्टल URL इस्तेमाल करो, जो https://your-company.awsapps.com/start जैसी दिखती है।",

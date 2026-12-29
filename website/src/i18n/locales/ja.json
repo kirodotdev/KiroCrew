@@ -3582,6 +3582,8 @@
       "sso_start_url_or_region_invalid": "会社のサインイン URL と AWS リージョンを確認してください。",
       "sso_region_not_a_name": "有効な AWS リージョン名ではありません。",
       "sso_region_not_served": "この AWS リージョンでは Kiro を利用できません。",
+      "sso_start_url_region_not_served": "この URL の AWS リージョンでは Kiro を利用できません。",
+      "sso_region_not_served_title": "別の AWS リージョンを入力するか、欄を空にしてください。",
       "sso_refused_in_region": "AWS は、このリージョンでこの URL の Identity Center を見つけられませんでした。URL に入力ミスがないか確認してください。正しい場合は、リージョンに会社の Identity Center があるリージョンを設定してください。",
       "sso_start_url_characters": "URL にスペースか、使用できない記号が含まれています。会社の AWS アクセスポータルの URL を使ってください。https://your-company.awsapps.com/start のような形式です。",
       "sso_start_url_not_a_url": "Web アドレスの形式になっていません。会社の AWS アクセスポータルの URL を使ってください。https://your-company.awsapps.com/start のような形式です。",

@@ -767,11 +767,13 @@ function Chooser({
         title={
           eitherBad
             ? i18nT('components.kasLogin.sso_start_url_or_region_invalid')
-            : regionBad
-              ? i18nT('components.kasLogin.sso_region_invalid')
-              : startUrlBad
-                ? i18nT('components.kasLogin.sso_start_url_invalid')
-                : i18nT('components.kasLogin.could_not_start_sign_in')
+            : beginErrorCode === 'region_not_served'
+              ? i18nT('components.kasLogin.sso_region_not_served_title')
+              : regionBad
+                ? i18nT('components.kasLogin.sso_region_invalid')
+                : startUrlBad
+                  ? i18nT('components.kasLogin.sso_start_url_invalid')
+                  : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
         report={beginErrorReport}

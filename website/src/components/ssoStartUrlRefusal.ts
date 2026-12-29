@@ -21,7 +21,7 @@ export function ssoStartUrlRefusalText(reason: string | null): string {
     case 'aws_rejected':
       return i18nT('components.kasLogin.sso_start_url_aws_rejected')
     case 'region_not_served':
-      return i18nT('components.kasLogin.sso_region_not_served')
+      return i18nT('components.kasLogin.sso_start_url_region_not_served')
     default:
       return ''
   }
