@@ -3633,7 +3633,7 @@
       "s_run_script": "Run script {{name}}",
       "s_inline": "Run the code written in the command",
       "s_as_admin": "Run with administrator rights",
-      "s_from_input": "Act on what the step before lists",
+      "s_from_find": "Uses the files found by find",
       "s_path_changed": "Changes {{name}}, so later program names may mean other programs",
       "s_delete_server": "Permanently delete server {{path}}",
       "s_delete_firewall_group": "Permanently delete firewall group {{path}}",

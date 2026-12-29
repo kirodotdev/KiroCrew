@@ -203,7 +203,7 @@ export const MESSAGE_KEYS: Readonly<Record<string, string>> = {
   's.run_script': 'components.approvalReading.s_run_script',
   's.inline': 'components.approvalReading.s_inline',
   's.as_admin': 'components.approvalReading.s_as_admin',
-  's.from_input': 'components.approvalReading.s_from_input',
+  's.from_find': 'components.approvalReading.s_from_find',
   's.path_changed': 'components.approvalReading.s_path_changed',
   's.delete.server': 'components.approvalReading.s_delete_server',
   's.delete.firewall_group': 'components.approvalReading.s_delete_firewall_group',

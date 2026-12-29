@@ -8390,7 +8390,7 @@
       "s_run_script": "Skript {{name}} ausführen",
       "s_inline": "Den im Befehl geschriebenen Code ausführen",
       "s_as_admin": "Mit Administratorrechten ausführen",
-      "s_from_input": "Auf das anwenden, was der Schritt davor auflistet",
+      "s_from_find": "Verwendet die von find gefundenen Dateien",
       "s_path_changed": "Ändert {{name}}; spätere Programmnamen können andere Programme meinen",
       "s_delete_server": "Server {{path}} endgültig löschen",
       "s_delete_firewall_group": "Firewall-Gruppe {{path}} endgültig löschen",

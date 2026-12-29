@@ -78,6 +78,10 @@ _FIND_OPERANDS = frozenset(
     {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-lname", "-ilname"}
 )
 _FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
+#: With one of these, ``find`` may print something other than the files it finds.
+_FIND_NOT_LISTING = _FIND_OUTPUTS | (_FIND_ACTIONS - {"-delete"}) | frozenset(
+    {"-printf", "-ls", "-help", "--help", "-version", "--version", "-files0-from"}
+)
 #: Programs that leave every file's content as it was. After any other one, a
 #: script's text on disk may not be what will run.
 _KEEPS_FILES = frozenset(
@@ -459,6 +463,8 @@ class _Shell:
         self.moves: dict[tuple[int, int], int] = {}
         self.bodies: list[tuple[int, int]] = []
         self.skip: list[tuple[int, int]] = []
+        #: Where each command ends that ``find`` pipes its list into.
+        self.found: set[int] = set()
         self.plain = False
         #: The text of a script file that runs on this host.
         self.local = False
@@ -498,6 +504,11 @@ class _Shell:
             # Part of the text belongs to no command read here: show it all, claim nothing.
             raise _Too
         self.skip = shell_comments(self.source, top)
+        self.found = {
+            after.steps[-1].end
+            for before, after in zip(top, top[1:])
+            if before.separator == "|" and after.steps and _lists_files(before)
+        }
         if self.depth == 0:
             self.reading.values = _plain_values(self.source, top)
         # A script file defines its functions the way the command does.
@@ -891,8 +902,8 @@ class _Shell:
                 break
         if wrapper == "sudo":
             step.say("s.as_admin", _PROGRAM, "warn")
-        if wrapper == "xargs":
-            step.say("s.from_input", _PROGRAM)
+        if wrapper == "xargs" and self._takes_found(command):
+            step.say("s.from_find", _PROGRAM)
         if index < len(args):
             self._program(command, args[index:], step, wrapped=True)
             if wrapper == "xargs":
@@ -903,6 +914,18 @@ class _Shell:
         ):
             # With no program named, sudo starts a shell that runs what it is fed.
             reading.unread(step, "u.from_input", name="sudo")
+
+    def _takes_found(self, command: ShellCommand) -> bool:
+        """Whether *command* surely reads the file list that ``find`` printed."""
+        reading = self.reading
+        return (
+            command.steps[-1].end in self.found
+            and "find" not in reading.functions | reading.aliases
+            and not reading.path_changed
+            # Another input, or ``-a list``, is read in place of the pipe.
+            and not any("<" in op.raw for op, _ in command.redirects)
+            and not any(w.raw.startswith(("-a", "--arg-file")) for w in command.argv)
+        )
 
     def _known(
         self,
@@ -1537,6 +1560,23 @@ def _tar_mode(values: list[str]) -> str:
     if creates == extracts:
         return "tar"
     return "tar_create" if creates else "tar_extract"
+
+
+def _lists_files(command: ShellCommand) -> bool:
+    """Whether *command* is a ``find`` that prints only the files it finds."""
+    argv = list(command.argv)
+    while argv and argv[0].raw in _KEYWORDS:
+        argv.pop(0)
+    if not argv or _value(argv[0]) not in ("find", "/usr/bin/find"):
+        return False
+    # A word not known here could be an option that prints something else.
+    values = [_value(word) for word in argv[1:]]
+    if any(v is None or v in _FIND_NOT_LISTING for v in values):
+        return False
+    return all(
+        f"{op.raw}{target.raw if target else ''}" == "2>/dev/null"
+        for op, target in command.redirects
+    )
 
 
 def raw_view(command: str) -> str:

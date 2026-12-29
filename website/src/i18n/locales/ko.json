@@ -8233,7 +8233,7 @@
       "s_run_script": "스크립트 {{name}} 실행",
       "s_inline": "명령에 적힌 코드 실행",
       "s_as_admin": "관리자 권한으로 실행",
-      "s_from_input": "이전 단계가 나열한 항목에 적용",
+      "s_from_find": "find가 찾은 파일을 사용",
       "s_path_changed": "{{name}}을(를) 바꾸므로 이후 프로그램 이름은 다른 프로그램일 수 있습니다",
       "s_delete_server": "서버 {{path}} 영구 삭제",
       "s_delete_firewall_group": "방화벽 그룹 {{path}} 영구 삭제",

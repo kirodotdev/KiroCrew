@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { Btn } from '../ui'
@@ -47,6 +47,22 @@ export function placeTip(row: HTMLElement, part: HTMLElement, tip: HTMLElement) 
   const above = last.bottom + GAP + size.height > bottom && first.top - GAP - size.height >= top
   tip.style.left = `${Math.max(0, Math.min(last.left - frame.left, frame.width - size.width))}px`
   tip.style.top = `${above ? first.top - frame.top - GAP - size.height : last.bottom - frame.top + GAP}px`
+}
+
+/** The longest piece held on one line: it fits the narrowest card. */
+const WHOLE_MAX = 28
+
+/** *text* with each flag or name that holds a ``-`` kept on one line where the
+ *  card is narrow: a flag cut after its hyphen reads as two. A path breaks after a
+ *  ``/``, and a piece too long for a line still wraps. No box is added, so a
+ *  part's outline is drawn as before. */
+function whole(text: string): ReactNode {
+  return showInvisible(text).split(/(\s+|(?<=\/))/).map((piece, i) => (
+    <Fragment key={i}>
+      {piece.includes('-') && piece.length <= WHOLE_MAX ? <span className="whitespace-nowrap @[34rem]:whitespace-pre-wrap">{piece}</span> : piece}
+      {piece.endsWith('/') && <wbr className="@[34rem]:hidden" />}
+    </Fragment>
+  ))
 }
 
 /** One line of code. A part with a meaning is outlined; hover, focus or a tap
@@ -118,10 +134,10 @@ function CodeLine({ line }: { line: ReadingLine }) {
                 else setPinned(v => (v === i ? null : i))
               }}
             >
-              {showInvisible(seg.t)}
+              {whole(seg.t)}
             </span>
           ) : (
-            <span key={i} className={SEGMENT_CLASS[seg.c ?? '']}>{showInvisible(seg.t)}</span>
+            <span key={i} className={SEGMENT_CLASS[seg.c ?? '']}>{whole(seg.t)}</span>
           )
         })}
       </span>

@@ -8233,7 +8233,7 @@
       "s_run_script": "运行脚本 {{name}}",
       "s_inline": "运行命令里直接写的代码",
       "s_as_admin": "以管理员权限运行",
-      "s_from_input": "对上一步列出的内容执行操作",
+      "s_from_find": "使用 find 找到的文件",
       "s_path_changed": "改变 {{name}}，之后的程序名称可能指向其他程序",
       "s_delete_server": "永久删除服务器 {{path}}",
       "s_delete_firewall_group": "永久删除防火墙组 {{path}}",

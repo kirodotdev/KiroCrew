@@ -74,6 +74,32 @@ def test_irreversible_steps_are_named_with_their_count(command: str, noun: str, 
 
 
 @pytest.mark.parametrize(
+    ("command", "said"),
+    [
+        ("find . -name '*.log' | xargs rm", True),
+        ("find . -print0 2>/dev/null | xargs -0 tar -czf a.tgz", True),
+        ("find . | sudo xargs rm", True),
+        ("cat list | xargs rm", False),
+        ("xargs rm < list", False),
+        ("find . | xargs rm < list", False),
+        ("find . | xargs -a list rm", False),
+        ("find . -printf '%f' | xargs rm", False),
+        ("find . -exec cat {} + | xargs rm", False),
+        ("find . $MORE | xargs rm", False),
+        ("find . 2>&1 | xargs rm", False),
+        ("find . | sort | xargs rm", False),
+        ("find . ; xargs rm", False),
+        ("./find . | xargs rm", False),
+        ("find() { echo /etc; }; find . | xargs rm", False),
+    ],
+)
+def test_xargs_names_find_only_when_find_feeds_it(command: str, said: bool) -> None:
+    reading = analyzer.analyze(command)
+
+    assert ("s.from_find" in json.dumps(reading)) is said, command
+
+
+@pytest.mark.parametrize(
     "command",
     [
         "echo 'rm -rf /'",

@@ -172,7 +172,7 @@ export function Steps({ steps, command }: { steps: ReadingStep[]; command?: stri
   const [lit, setLit] = useState<number | null>(null)
   return (
     <div className="@container" onCopy={e => copyWhole(e, command)}>
-      <ol className="m-0 flex list-none flex-col gap-4 p-0 @[34rem]:gap-0 @[34rem]:divide-y @[34rem]:divide-border @[34rem]:overflow-hidden @[34rem]:rounded-md @[34rem]:border @[34rem]:border-border @[34rem]:bg-[color-mix(in_srgb,black_5%,var(--bg))]">
+      <ol className="m-0 flex list-none flex-col gap-4 p-0 pt-3 @[34rem]:pt-0 @[34rem]:gap-0 @[34rem]:divide-y @[34rem]:divide-border @[34rem]:overflow-hidden @[34rem]:rounded-md @[34rem]:border @[34rem]:border-border @[34rem]:bg-[color-mix(in_srgb,black_5%,var(--bg))]">
         {steps.map((step, i) => (
           <Step key={i} step={step} lit={lit === i} onPoint={setLit} />
         ))}

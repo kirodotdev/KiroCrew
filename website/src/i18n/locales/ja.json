@@ -8233,7 +8233,7 @@
       "s_run_script": "スクリプト {{name}} を実行",
       "s_inline": "コマンド内に書かれたコードを実行",
       "s_as_admin": "管理者権限で実行",
-      "s_from_input": "前の手順が一覧にしたものを対象にする",
+      "s_from_find": "find が見つけたファイルを使う",
       "s_path_changed": "{{name}} を変えるため、以降のプログラム名は別のプログラムになる場合があります",
       "s_delete_server": "サーバー {{path}} を完全に削除",
       "s_delete_firewall_group": "ファイアウォールグループ {{path}} を完全に削除",

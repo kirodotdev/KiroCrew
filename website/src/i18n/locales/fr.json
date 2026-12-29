@@ -8547,7 +8547,7 @@
       "s_run_script": "Exécuter le script {{name}}",
       "s_inline": "Exécuter le code écrit dans la commande",
       "s_as_admin": "Exécuter avec les droits d'administrateur",
-      "s_from_input": "Agir sur ce que liste l'étape précédente",
+      "s_from_find": "Utilise les fichiers trouvés par find",
       "s_path_changed": "Change {{name}} ; les noms de programme suivants peuvent désigner d'autres programmes",
       "s_delete_server": "Supprimer définitivement le serveur {{path}}",
       "s_delete_firewall_group": "Supprimer définitivement le groupe de pare-feu {{path}}",

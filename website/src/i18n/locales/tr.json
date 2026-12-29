@@ -8370,7 +8370,7 @@
       "s_run_script": "{{name}} betiğini çalıştır",
       "s_inline": "Komutun içine yazılan kodu çalıştır",
       "s_as_admin": "Yönetici haklarıyla çalıştır",
-      "s_from_input": "Önceki adımın listelediklerine uygula",
+      "s_from_find": "find'ın bulduğu dosyaları kullan",
       "s_path_changed": "{{name}} değerini değiştirir; sonraki program adları başka programlar olabilir",
       "s_delete_server": "{{path}} sunucusunu kalıcı olarak sil",
       "s_delete_firewall_group": "{{path}} güvenlik duvarı grubunu kalıcı olarak sil",

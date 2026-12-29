@@ -8547,7 +8547,7 @@
       "s_run_script": "Esegue lo script {{name}}",
       "s_inline": "Esegue il codice scritto nel comando",
       "s_as_admin": "Esegui con diritti di amministratore",
-      "s_from_input": "Agisci su ciò che elenca il passo precedente",
+      "s_from_find": "Usa i file trovati da find",
       "s_path_changed": "Cambia {{name}}; i nomi di programma successivi possono indicare altri programmi",
       "s_delete_server": "Elimina definitivamente il server {{path}}",
       "s_delete_firewall_group": "Elimina definitivamente il gruppo firewall {{path}}",

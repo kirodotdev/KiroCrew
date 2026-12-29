@@ -1,5 +1,18 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { placeTip } from './CodeLines'
+import { CodeLines, placeTip } from './CodeLines'
+
+describe('CodeLines', () => {
+  it('keeps a flag whole and lets a path break at its slashes, without changing the text', () => {
+    const text = 'tar -czf /tmp/a-b/c.tgz'
+    render(<QueryClientProvider client={new QueryClient()}><CodeLines lines={[{ n: 1, indent: false, segs: [{ t: text }] }]} /></QueryClientProvider>)
+    const line = screen.getByTestId('approval-line')
+    expect(line.textContent).toBe(text)
+    expect([...line.querySelectorAll('.whitespace-nowrap')].map(w => w.textContent)).toEqual(['-czf', 'a-b/'])
+    expect(line.querySelectorAll('wbr')).toHaveLength(3)
+  })
+})
 
 const box = (left: number, top: number, width: number, height: number) =>
   ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect
