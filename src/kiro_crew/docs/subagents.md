@@ -452,7 +452,9 @@ redacted partial transcript streamed so far, under a
 `[RUNNING · <elapsed>s · <N> turns · last tool: <X>]` header. A run still
 parked on the spawn-approval prompt has launched no process, so its header
 leads with `AWAITING-APPROVAL` instead of `RUNNING` and the body says to
-approve it in the dashboard (Approvals) to start it. The partial view grows
+approve it in the dashboard (Approvals) to start it. When you reject
+it there, the run ends as stopped, not failed, and the agent that asked is told
+that you said no and not to start it again unless you ask. The partial view grows
 as the run streams and, past the manager's bound, is truncated from the
 front, so line offsets can shift between polls: `offset`/`limit` paging is
 best-effort until completion. Completed-run output is unchanged.

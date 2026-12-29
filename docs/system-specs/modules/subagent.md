@@ -2399,6 +2399,16 @@ YOLO gave it. The `agent.approval_mode` fallback and
    alone or on a chat channel (`cause: approval_timeout`). A Stop or reap while
    a dashboard-only prompt is open raises through the callback, so the gate's
    own host-attributed cancel records it. A bare `bool` is a person's answer.
+   A person's `False` ends the run `stopped` with `start_rejected`, never `failed`:
+   the completion event, `spawn_status`, `spawn_list` and `spawn_sub_agents` say
+   that the person rejected the start (`START_REJECTED_NOTE`), and `/api/spawn`
+   carries `start_rejected: true`. The dashboard's row reads "Rejected" with no
+   error notice (`SubagentActivity.startRejected`), and so do the launch card, the
+   progress bar's count and the completion card; "Stopped" is only a run cut off
+   after it began. The completion card reads it
+   from `startRejected` in its meta (true on a lone run, a count on a wave's final
+   digest, where those runs stay in `stopped`). A host's `False`, an unreachable prompt and a
+   callback that raised keep `error` (`spawn rejected...`) and stay `failed`.
    `HostSpawnDecision` is defined in the leaf module
    `kiro_crew.subagent_host_decision` (re-exported by `kiro_crew.subagent`), so
    the channel seam returns one without importing `kiro_crew.subagent`.
@@ -3737,6 +3747,7 @@ A record's terminal outcome is three-way, with a **single canonical source**: th
 | Outcome | Record shape | UI/consumer meaning |
 |---|---|---|
 | `stopped` | `user_stopped=True`, `error` **unset** | neutral: user killed it; partial result preserved; NOT a success, NOT a failure |
+| `stopped` (`start_rejected=True`) | the row above, set by `subagent_ending.mark_start_rejected` | a person rejected the start card: it never ran, and the parent is told not to start it or another for the same work unless the person asks |
 | `failed` | `error` set | failure (tombstoned, counted in Stats) |
 | `completed` | neither | success |
 
@@ -6416,7 +6427,11 @@ line alone. A run that was stopped cleanly (`stopped` true, `error` unset)
 returns its retained output under a `[STOPPED · ...]` header in the completion
 event's words (`subagent_ending.STOPPED_BEFORE_COMPLETING`, or
 `STOPPED_AS_IT_FINISHED` when `answer_finished` is true), and `spawn_list` lists it
-as `[stopped]` (`[stopped as it finished its answer]`) rather than `[done]`. A stop
+as `[stopped]` (`[stopped as it finished its answer]`) rather than `[done]`. A run
+whose start card a person rejected (`start_rejected`) carries `START_REJECTED_NOTE`
+there instead, and `spawn_list` lists it as `[stopped: the person rejected its start]` with
+that note on the next line. The `spawn_sub_agents` audit row counts stopped children apart
+(`stopped`), and a call with one is `partial`, not `completed`. A stop
 that fell short (its kill failed) carries that text in `error`, so it reads as
 `[ENDED WITH ERROR · ...]` above and `spawn_list` lists it as `[done]` with its error.
 
