@@ -321,7 +321,7 @@ Release-adjacent, deliberately outside the release path:
 
 | Workflow | Role |
 |---|---|
-| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. Nightly at `40 8 * * *` plus dispatch. A `universal-to-arm64` leg installs the universal build and asserts the local feed log shows a `feed/<channel>/arm64/latest-mac.yml` request and none for the channel root, and the swapped binary is arm64. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
+| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. A `prepared` leg carries a Python in place of the backend, so the app itself puts the update in, as in a real build; the other legs have none and prove Squirrel's way. Nightly at `40 8 * * *` plus dispatch. A `universal-to-arm64` leg installs the universal build and asserts the local feed log shows a `feed/<channel>/arm64/latest-mac.yml` request and none for the channel root, and the swapped binary is arm64. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
 | `docker-smoke.yml` | PR gate on the container contract (amd64, load-to-daemon, no push). |
 | `pages.yml` | Deploys the marketing site in `site/` to GitHub Pages on `main`, path-scoped to `site/**`. |
 | `ship-report.yml` | Daily (3am PDT) merged-PR summary to Slack. Not a release step. |
@@ -1234,7 +1234,8 @@ exactly `{darwin, linux, win32}`.
 On macOS electron-updater's `MacUpdater` downloads the archive itself and serves
 it to Electron's built-in `autoUpdater` (Squirrel.Mac) over a loopback proxy, so
 the atomic bundle swap is unchanged and `NSURLCache` is no longer in the feed
-path. On Linux the install shape decides: an AppImage is replaced in place (so
+path. That way is for an update the app could not prepare; see "A macOS update is
+unpacked before the quit" below. On Linux the install shape decides: an AppImage is replaced in place (so
 the directory holding it must be writable, which `bundle-location.js`'s
 `canUpdateLinuxInstall` gates on), while a deb or rpm is handed to
 `dpkg`/`rpm` behind an elevation prompt by electron-updater's `DebUpdater` /
@@ -1277,6 +1278,92 @@ Two Windows details do not generalise from the other platforms:
   had just opened. `/S --updated` from a released app also gets the visible form.
   The downloaded installer owns this contract: one from before it, after a downgrade
   or a channel switch-back, shows its own older flow.
+
+**A macOS update is unpacked before the quit too, and the quit exchanges the two
+versions.** After `update-downloaded` the feed lane reports `stage: "preparing"` as on
+Windows while `runtime/update/mac-prepare.js` unpacks the zip into a new folder
+`~/Library/Caches/<app>-update.noindex/unpacked-*`, checks the unpacked app the way Squirrel
+does (`codesign --verify --deep --strict --all-architectures` against the running app's
+designated requirement, then the version), and only then runs its main program once as Node
+with an empty script. That run is what the preparation is for: macOS looks through a new app
+for malware before its first program runs, 5 s for a copy of this one on a fast disk and
+17 s on a slow one, and keeps the answer by volume and file id (`policy_scan_cache` in its
+`ExecPolicy` database). A rename keeps the file id. A copy does not, and Squirrel's ShipIt
+installs a copy, so an update that goes in through ShipIt waits for that look at its first
+start whatever was done before. For the run the folder is called `.app`, or macOS looks at
+the one program only; after it the folder is called `next`, so that LaunchServices never
+opens the waiting version for a link. Somebody can have changed the program since its check,
+an agent in its sandbox too, so it runs where it can do nothing (`apart()` in
+`mac-switch.py`): in a sandbox (`sandbox-exec`) that lets it read itself and the system and
+denies everything else, without the environment of this app, which can hold a key, and as an
+app of its own (`responsibility_spawnattrs_setdisclaim`),
+because macOS counts any other child as a part of the app that starts it, with the person's
+leave for the microphone and the screen. A macOS that cannot do this leaves the update to
+Squirrel. All of it runs with the `utility` clamp of
+`taskpolicy`, so the person's own work goes first. `-b` made it four times longer, and 15
+times on a busy Mac, for a person who has clicked Download.
+
+The quit checks the signature again beside the gateway stop, because the folder is the
+person's own and hours can lie between. That takes 2 to 3 s, and 4 to 6 s from a fast disk
+when the files are no longer in memory; after 60 s it is ended and Squirrel installs the
+download. Then the quit starts
+`runtime/update/mac-switch.py` in the running app's bundled Python. It waits for the app's
+process to end, exchanges the two bundles with one rename (`renamex_np`, `RENAME_SWAP`), so
+there is an app at every moment, opens the app again, and deletes the
+old version half a minute later. Nothing is armed before
+the quit: an app that is quit, killed or crashes without the install stays as it is, and a
+withdrawn update is deleted. A quit ends an unpacking that still runs. After a crash it goes
+on, which is why every attempt has a folder of its own; the next one deletes the others.
+The folder's name also has the zip's in it, which says for which processor the update is.
+
+**What goes in is what that check saw.** Any program of this person can write to the folder,
+so just before the check the quit takes a stamp of the unpacked app: the name, the file id and
+the change time of everything in it (`stamp()` in `mac-switch.py`, 0.2 s). Every write sets a
+file's change time, and no program can set it back. `mac-switch.py` compares the stamp after
+the exchange, because then nothing lies between the look and the use any more. If it differs,
+the old version is put back and opened, and Squirrel installs this update the next time. What
+could be changed later from another place gets no stamp and is left to Squirrel as well: a
+file with a second name, a disk that is mounted in the app. What stays open is a program that
+has had a file of the update open for writing since before the check, or that changes one and
+also stops `mac-switch.py` in the fifth of a second between the exchange and the look.
+
+Squirrel still installs, as before, what cannot be prepared: an app that this person may not
+change (Squirrel asks for an administrator), an app on another disk than the home folder,
+too little free disk space (four times the zip), a quit during the preparation, a
+preparation that the repeated install at the start (`install-retry.js`) has waited 3 minutes
+for, and a version that an exchange did not get in once (`refused` in the same folder),
+because macOS refused it or because the update had been changed. It is never both: the lane
+hands Squirrel the zip only when the preparation does not take the install.
+
+**On macOS every quit that puts in an update opens the app again.** After a restart it comes
+back in front. After a plain quit the person does something else by then, so it comes back
+behind that: `open -g` starts it in the background, and with `KIROCREW_OPENED_BEHIND` in its
+environment the app shows its window behind every other one and never takes the keyboard
+(`opened-behind.js`; `open -g` alone is not enough, because a window that Electron shows the
+ordinary way activates the app). Saved fullscreen and "always on top" wait until the person
+comes to the window, and Mochi's chat panel stays away on such a start. Somebody who clicks
+the app gets it back in front, up to the moment in which the quit hands the update over, well
+under a second before the app ends. An update that Squirrel installs always comes back in
+front: its ShipIt opens the app and knows no other way. A Crew home or a port that was chosen
+for this start alone (`KIROCREW_HOME`, `KIROCREW_PORT`) holds for the next one too, but not
+after Squirrel; nothing else of the app's environment is taken over.
+
+- An update that could not go in brings the version that is there back in the same way,
+  whether the exchange or Squirrel refused it, a gateway of this app could not be stopped,
+  or another person has the app open in their own login of this Mac. No install window opens at such a start: the update waits for the next
+  quit. If that one fails too, the app stays closed, or nobody could quit it.
+- A quit that has no update to put in leaves the app closed: none is waiting, a newer one
+  has replaced it, or the switch for automatic updates is off by now.
+- A log-out, a restart or a shut-down of the Mac installs nothing, opens nothing and is not
+  held up, also when it comes while a quit is putting an update in. macOS tells the app in the quit
+  request itself (`powerMonitor`'s `shutdown` comes just before `before-quit`). The update
+  waits for the next quit.
+- An update that waits is on record (`waits` in `install-retry.js`). The first check after the
+  next start stages it again, without another click when the person had chosen it, the card
+  says that it installs at the quit, and no start opens the install window for it.
+- An externally managed install does none of this. Its own lane decides
+  ([desktop-app.md](desktop-app.md#externally-managed-installs-repackagers)), pinned by
+  `website/electron/test/managed-as-before.test.js`.
 
 `SUPPORTED_PLATFORMS` is necessary but not sufficient: a channel can lack a
 desktop publish lane entirely, which is what `KNOWN_CHANNELS` and
@@ -1323,9 +1410,9 @@ The zip is the update payload (the updater's `findFile` skips dmg/pkg); the DMG
 entry is listed for tooling parity and stays the human first-install download,
 which is why it also gets its own `desktop/<channel>/latest/KiroCrew.dmg`
 permalink. Downloads are verified fail-closed against the feed's `sha512` before
-install, and on macOS Squirrel.Mac additionally validates the swapped bundle's
-code signature, which is precisely why the feed may only ever point at signed
-artifacts.
+install, and on macOS the unpacked bundle's code signature is validated as well, by
+the app for a prepared update and by Squirrel.Mac for any other, which is precisely
+why the feed may only ever point at signed artifacts.
 
 `feed/<channel>/latest-mac.json` is a transition bridge for installs fielded
 before the electron-updater migration, which poll that flat JSON and know
@@ -1398,12 +1485,14 @@ and the next check stages the same version again without a click. So it does aft
 quit whose update could not go in, which the installer's box has said
 (`waitsForQuit` in `runtime/update/install-retry.js`). The install itself runs only from the `before-quit`
 handler, after the gateway has fully stopped, and that handler calls
-`quitAndInstall(false, false)`: the app is not relaunched by it. With
+`quitAndInstall(false, false)`: on Windows and Linux the app is not relaunched by it. With
 `isSilent=false` electron-updater ignores the second argument and reads
 `autoRunAppAfterInstall` (default true), so the handler sets that property to the
 same value first. On macOS it stays true: Squirrel.Mac brings the app back after
 its swap anyway, and electron-updater hands Squirrel the update only when it is
-true. `updateAPI.relaunch()` (Restart now) is a plain quit and
+true. A prepared update on macOS or Windows does not go through `quitAndInstall`. After a
+plain quit the app stays closed on Windows and comes back behind the other windows on
+macOS (above). `updateAPI.relaunch()` (Restart now) is a plain quit and
 relaunch: with a stage, armed or automatic, the quit's install runs and then
 relaunches (`quitAndInstall(false, true)`); when the quit installs nothing it is
 `app.relaunch()`. The maintainer's

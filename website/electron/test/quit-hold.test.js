@@ -23,7 +23,7 @@ function rig({ osEnding = false, onHold, osPlatform = "linux", present = [] } = 
   intent.watchRelaunch(app); // as main.js does
   const hold = createQuitHold({
     app,
-    isRelaunching: intent.isRelaunching,
+    comesBack: intent.comesBack,
     osEnding: () => osEnding,
     onHold: onHold || (() => calls.push(["hold"])),
     setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return 0; },
@@ -170,6 +170,15 @@ test("on Windows the program the person opened starts, not the version that is e
   }
 });
 
+test("opening the app during the wait of a quit that puts an update in leaves the start to the update", () => {
+  const { hold, calls, willQuit } = rig({ osPlatform: "darwin" });
+  intent.noteReturn();
+  hold.until(new Promise(() => {}));
+  willQuit();
+  assert.equal(hold.reopen(), true);
+  assert.deepEqual(calls, [["hold"]]);
+});
+
 test("a screen that cannot be cleared does not end the wait", async () => {
   const { hold, calls, willQuit } = rig({ onHold: () => { throw new Error("no tray"); } });
   const stop = deferred();
@@ -229,6 +238,6 @@ test("main.js waits for the quit's stop and answers a reopen during the wait", (
   const willQuit = main.slice(main.indexOf('app.on("will-quit"'));
   assert.ok(willQuit.slice(0, willQuit.indexOf("});")).includes("quitHold.onWillQuit(event);"));
   assert.ok(main.includes("if (quitHold.reopen(argv)) return;"));
-  assert.match(main, /createQuitHold\(\{\s*app,\s*isRelaunching,/);
+  assert.match(main, /createQuitHold\(\{\s*app,\s*comesBack,/);
   assert.equal(main.split("createQuitHold(").length, 2, "one hold: a quit is not held a second time by before-quit");
 });

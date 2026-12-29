@@ -147,7 +147,7 @@ describe('AboutPanel download states', () => {
     }
   })
 
-  it('says that Windows prepares the downloaded update, not that it downloads again', async () => {
+  it('says that the downloaded update is prepared, not that it downloads again', async () => {
     const { setState } = mountWithStates()
     setState({ state: 'downloading', version: '0.1.3', percent: 100 })
     expect((await screen.findByTestId('update-progress-label')).textContent).toContain('100')

@@ -30,7 +30,8 @@ set -euo pipefail
 #    "extendInfo": { "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true } }
 #
 # Env overrides: PORT (8799), OUT (/tmp/kirocrew-ota), NODE (node),
-# OTA_INSTALLED_MAC_ARCH and OTA_UPDATE_MAC_ARCH ("" | universal | arm64 | x64).
+# OTA_INSTALLED_MAC_ARCH and OTA_UPDATE_MAC_ARCH ("" | universal | arm64 | x64),
+# OTA_PREPARED (0: Squirrel installs; 1: the app does; `python3` is a 3.12 or later then).
 # ============================================================================
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -59,6 +60,21 @@ if [ ! -d backend-dist ]; then
   echo "placeholder for local OTA testing; real bundles come from packaging/build-desktop.sh" \
     > backend-dist/.ota-test-placeholder
   command -v kirocrew >/dev/null || echo "    WARNING: no kirocrew on PATH — the app may not reach initAutoUpdate"
+fi
+# OTA_PREPARED=1 gives the stub the one program of the backend that the updater uses
+# itself: the app unpacks the update beside itself and its Python exchanges the two
+# versions (runtime/update/mac-prepare.js). An app without it leaves all to Squirrel.
+# By its whole path: the app gives that program no environment, and without a PATH
+# `python3` is the system's 3.9, which lacks what the program needs after the exchange.
+# Every run begins without it: with one from an earlier run in this checkout, the run that
+# is to prove Squirrel would exchange the two versions as well.
+if [ -f backend-dist/.ota-test-placeholder ]; then
+  rm -rf backend-dist/kirocrew-backend
+  if [ "${OTA_PREPARED:-0}" = "1" ]; then
+    mkdir -p backend-dist/kirocrew-backend/bin
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v python3)" > backend-dist/kirocrew-backend/bin/python3.12
+    chmod +x backend-dist/kirocrew-backend/bin/python3.12
+  fi
 fi
 
 # --- Signing identity -------------------------------------------------------

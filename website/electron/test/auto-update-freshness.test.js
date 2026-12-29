@@ -135,6 +135,7 @@ function makeHarness({ appVersion = "1.0.0", autoDownload = true } = {}) {
     stopGateway: async () => { calls.stops += 1; if (holdStop) await holdStop; },
     onInstallFailed: () => { calls.installFailures += 1; },
     osPlatform: "darwin",
+    preparer: null, // Squirrel does it all at the quit (see auto-update-test-helpers.js)
     osArch: "arm64",
     feedBase: "https://cdn.example.dev/feed",
     onUpdateState: (payload) => calls.states.push(payload),

@@ -18,12 +18,12 @@ const path = require("node:path");
  * again meanwhile starts it once this process has ended: it still holds the
  * single-instance lock and the profile. What starts then is the program the person
  * opened: an update can have put a newer version beside this one while it ran. It is
- * one start, however often the app is opened, and none beside the one a restart asked
- * for: `app.relaunch` starts one copy per call, and the first of them keeps the lock.
+ * one start, however often the app is opened, and none beside the one a restart or an
+ * update brings: `app.relaunch` starts one copy per call, and the first of them keeps the lock.
  *
  * @param {{
  *   app: object,
- *   isRelaunching: () => boolean,
+ *   comesBack: () => boolean,
  *   osEnding?: () => boolean,
  *   onHold?: () => void,
  *   log?: (line: string) => void,
@@ -31,7 +31,7 @@ const path = require("node:path");
  *   osPlatform?: string,
  *   exists?: (file: string) => boolean,
  * }} deps
- *   `isRelaunching`: a start after this process is asked for (relaunch-intent.js, which
+ *   `comesBack`: something starts the app after this process (relaunch-intent.js, which
  *   sees every `app.relaunch`, the one made here too).
  *   `osEnding`: the operating system ends the session, which must not be held up.
  *   `onHold` runs once when the wait starts, to take away what is still on screen.
@@ -43,7 +43,7 @@ const path = require("node:path");
 const HOLD_LIMIT_MS = 60_000;
 
 function createQuitHold({
-  app, isRelaunching, osEnding = () => false, onHold = () => {}, log = () => {},
+  app, comesBack, osEnding = () => false, onHold = () => {}, log = () => {},
   setTimeoutFn = setTimeout, osPlatform = process.platform, exists = fs.existsSync,
 }) {
   const waitingFor = new Set();
@@ -89,7 +89,7 @@ function createQuitHold({
     reopen(argv) {
       if (!holding) return false;
       log("quit: the app was opened again; it starts once this one has ended");
-      if (!isRelaunching()) app.relaunch(argv ? { ...programOf(argv), args: argv.slice(1) } : {});
+      if (!comesBack()) app.relaunch(argv ? { ...programOf(argv), args: argv.slice(1) } : {});
       return true;
     },
   };

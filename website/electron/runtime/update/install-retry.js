@@ -3,15 +3,17 @@
 /**
  * A macOS update that did not come in, tried again at the next start.
  *
- * On macOS the app quits before Squirrel's ShipIt swaps the bundle, so for
+ * An update that was not prepared (mac-prepare.js) goes in through Squirrel: the
+ * app quits before its ShipIt swaps the bundle, so for
  * several seconds there is no window and no Dock icon. A person who opens the
  * app then starts the OLD bundle; ShipIt finds it running, cancels with
  * "App Still Running Error" (Code=-9) and relaunches nothing (Squirrel.Mac
  * SQRLInstaller.m, ShipIt-main.m). The person is left on the old version with
- * no error.
+ * no error. The program that exchanges a prepared update (mac-switch.py) also
+ * leaves an app alone that was opened before it.
  *
  * So the feed lane records "installing <to> from <from>" just before it hands
- * the update to Squirrel (noteInstall). At the next start, a record whose
+ * the update to either (noteInstall). At the next start, a record whose
  * `from` is still the running version means that install did not land: the
  * install window opens and the same build is installed again from the
  * electron-updater cache (retryAtStart), before the gateway or the main window
@@ -31,7 +33,8 @@ const FAILED_KEY = "macInstallRetryFailed";
 const MAX_START_RETRIES = 2;
 // Guards a hang, not a size: a feed that never answers would otherwise keep the
 // install window up with no dashboard behind it. Past this the old version
-// starts and About says the update did not install. A cache hit takes seconds.
+// starts and About says the update did not install. An update that is here and still
+// being unpacked (half a minute, usually) has not failed: past this Squirrel installs it.
 const RETRY_DEADLINE_MS = 3 * 60 * 1000;
 const DOWNLOAD_POLL_MS = 500;
 // win32: by then an installer has ended, one that waits for its unpacking included.
@@ -45,14 +48,15 @@ function readRecord(store) {
 }
 
 /**
- * Record the install the feed lane is about to hand to Squirrel. A record for
+ * Record the install that the feed lane is about to start. A record for
  * the same from/to keeps its retry count, so a retry that is itself cut short
  * still counts toward the cap. It keeps `asked` too: the person chose this build,
  * the overnight switch did not. An overnight (unattended) install records
  * nothing and drops any earlier record: the overnight scheduler owns its own
  * retry, and an old record must not open the install window at night.
+ * `waits`: darwin: nothing is installed at this quit, and the version is for the next one.
  */
-function noteInstall(store, { from, to, file = null, unattended = false, asked = false }, now = Date.now()) {
+function noteInstall(store, { from, to, file = null, unattended = false, asked = false, waits = false }, now = Date.now()) {
   if (unattended === true) {
     store.set(RECORD_KEY, null);
     return;
@@ -61,7 +65,7 @@ function noteInstall(store, { from, to, file = null, unattended = false, asked =
   const last = readRecord(store);
   const prev = last && last.from === from && last.to === to ? last : {};
   const tries = Number.isInteger(prev.tries) ? prev.tries : 0;
-  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries, at: now, asked: asked === true || prev.asked === true });
+  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries, at: now, asked: asked === true || prev.asked === true, waits: waits === true });
   store.set(FAILED_KEY, null);
 }
 
@@ -73,18 +77,28 @@ function giveUp(store, rec, log, why) {
 }
 
 /**
+ * Whether the last install did not land: the app still runs the version it left, and no
+ * later quit has it. A record of one that did is dropped. main.js asks first, because what planAtStart()
+ * needs to know (a gateway probe, the policy file) would hold up the first start of
+ * every update that came in.
+ */
+function missed(store, currentVersion) {
+  const rec = readRecord(store);
+  if (!rec) return false;
+  if (currentVersion === rec.from) return rec.waits !== true;
+  store.set(RECORD_KEY, null);
+  return false;
+}
+
+/**
  * Decide at start what to do with the last install. Spends one retry when it
  * says "retry".
  *
  * @returns {{action: "none"} | {action: "retry", to: string} | {action: "deferred", to: string} | {action: "gave-up", to: string}}
  */
 function planAtStart({ store, currentVersion, fileExists, governance = "ungoverned", gatewayRunning = false, log = console }) {
+  if (!missed(store, currentVersion)) return { action: "none" };
   const rec = readRecord(store);
-  if (!rec) return { action: "none" };
-  if (currentVersion !== rec.from) {
-    store.set(RECORD_KEY, null);
-    return { action: "none" };
-  }
   // A policy provider owns updates here, or the policy cannot be read: the feed
   // lane must not install. The record and its count stay for a later start.
   if (governance !== "ungoverned") {
@@ -92,7 +106,7 @@ function planAtStart({ store, currentVersion, fileExists, governance = "ungovern
     return { action: "deferred", to: rec.to };
   }
   // A gateway from this bundle (or one this app cannot identify) is still up:
-  // ShipIt must not swap the files under it. Tried again at a later start.
+  // nothing may swap the files under it. Tried again at a later start.
   if (gatewayRunning) {
     log.info(`[update] ${rec.to} did not install; not tried again at start: a gateway may still be running`);
     return { action: "deferred", to: rec.to };
@@ -106,8 +120,20 @@ function planAtStart({ store, currentVersion, fileExists, governance = "ungovern
 }
 
 /**
+ * darwin: the app came back by itself after a plain quit whose update could not go in
+ * (opened-behind.js). Nobody waits for it, so no install window opens: the update waits for
+ * the next quit.
+ */
+function leaveForNextQuit(store, log = console) {
+  const rec = readRecord(store);
+  if (!rec) return;
+  store.set(RECORD_KEY, { ...rec, waits: true });
+  log.info(`[update] ${rec.to} did not install; it waits for the next quit`);
+}
+
+/**
  * Install the recorded build again through the feed lane: check, download
- * (a cache hit for the same build), arm, then the lane's own Restart now, whose
+ * (a cache hit for the same build) and unpack, arm, then the lane's own Restart now, whose
  * quit installs it and relaunches the app.
  *
  * Never rejects. "relaunching" means the quit is under way and the caller must
@@ -159,9 +185,11 @@ async function retryAtStart({
     // shortcut: a build published between the two checks of a cold download is
     // still fetched explicitly; upgrade by giving the lane a download pinned to `to`.
     if (lane.pendingVersion() !== to && await bounded(lane.download()) === "timeout") return fail("the download did not finish");
-    // An automatic download the check started answers download() at once.
+    // An automatic download the check started answers download() at once, and an update
+    // that is here is not pending while it is unpacked.
     while (!lane.pendingVersion() && lane.flags().downloading && left() > 0) await sleep(DOWNLOAD_POLL_MS);
-    const staged = lane.pendingVersion();
+    // The quit below ends an unpacking that still runs, and Squirrel installs the download.
+    const staged = lane.pendingVersion({ unpacking: true });
     if (!staged) return fail("the feed did not offer an update to install");
     if (staged !== to) return superseded(staged);
     if (await bounded(lane.install()) === "timeout") return fail("arming the update did not finish");
@@ -194,10 +222,13 @@ function forgetSettled(store, currentVersion, { osPlatform = process.platform, a
   else if (waits || failed) store.set(RECORD_KEY, { ...rec, at: 0, waits });
 }
 
-/** win32: whether `version` is the update that a person chose and that waits for their next quit. */
+/**
+ * Whether `version` is the update that a person chose and that waits for their next quit.
+ * One that nobody chose is fetched again while the switch for it is on.
+ */
 function waitsForQuit(store, currentVersion, version) {
   const rec = readRecord(store);
-  return !!rec && rec.waits === true && rec.from === currentVersion && rec.to === version;
+  return !!rec && rec.waits === true && rec.asked === true && rec.from === currentVersion && rec.to === version;
 }
 
 /**
@@ -221,7 +252,9 @@ module.exports = {
   MAX_START_RETRIES,
   RETRY_DEADLINE_MS,
   noteInstall,
+  missed,
   planAtStart,
+  leaveForNextQuit,
   retryAtStart,
   failedTarget,
   forgetSettled,

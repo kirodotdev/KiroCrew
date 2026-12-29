@@ -2,7 +2,7 @@
  * Graceful gateway stop, extracted from main.js for testability.
  *
  * The embedded Python gateway is a long-running child process. Before quit
- * (and before any Squirrel auto-update bundle swap) it must be stopped
+ * (and before any auto-update swaps the bundle) it must be stopped
  * cleanly: POST /api/shutdown so it flushes session/memory/cron state and
  * exits itself, falling back to SIGTERM then SIGKILL. main.js injects the live
  * child process + module-level config; tests inject a real spawned process and

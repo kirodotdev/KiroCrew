@@ -6,8 +6,9 @@
  * requires us to hand-build the feed, the version compare and the publish
  * metadata. electron-updater generates that metadata at build time
  * (latest-mac.yml / latest-linux.yml), verifies sha512 fail-closed, adds Linux
- * support, and — on macOS — still drives Squirrel.Mac underneath, so the proven
- * atomic bundle swap is unchanged. See docs/guides/windows-install.md and issue #598.
+ * support, and on macOS still drives Squirrel.Mac underneath for an update that
+ * could not be prepared beside the running app (runtime/update/mac-prepare.js; the usual
+ * one never reaches Squirrel). See docs/guides/windows-install.md and issue #598.
  *
  * The ONE KiroCrew-specific concern vs. a plain Electron app is unchanged: the
  * bundled Python gateway is a long-running child process, so it MUST be stopped
@@ -53,6 +54,7 @@ const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
 const { createFeedLane } = require("./runtime/update/feed-lane");
 const { createWinPrepare } = require("./runtime/update/win-prepare");
+const { createMacPrepare } = require("./runtime/update/mac-prepare");
 const { windowsSystemRoot } = require("./find-bin");
 
 // The Linux package formats this app ships. A format is BOTH the feed
@@ -499,11 +501,12 @@ function isAppImageContainerWritable(appImagePath) {
 }
 
 // Can the macOS installer write the directory holding our .app (i.e. replace
-// the bundle)? electron-updater does NOT install on macOS itself: MacUpdater
-// serves the downloaded .zip over a loopback HTTP server and delegates to
-// Electron's built-in autoUpdater (Squirrel.Mac), so the install still ends in
-// ShipIt swapping the .app in place — which needs the CONTAINING directory to
-// be writable. Verified against electron-updater 6.8.9 `out/MacUpdater.js`.
+// the bundle)? Both ways of an install put the new .app in the place of the old
+// one, which needs the CONTAINING directory to be writable: runtime/update/mac-switch.py
+// exchanges a prepared update with it, and for any other electron-updater's MacUpdater
+// serves the downloaded .zip over a loopback HTTP server to Electron's built-in
+// autoUpdater (Squirrel.Mac), whose ShipIt swaps it. Verified against
+// electron-updater 6.8.9 `out/MacUpdater.js`.
 //
 // `fs` is required lazily, matching this module's style of pulling Node builtins
 // inside the function that needs them rather than at load time.
@@ -953,13 +956,15 @@ function manualDownloadUrl(channel, osPlatform, osArch = process.arch, linuxForm
  *                               eager staging would also defeat retraction --
  *                               a withdrawn build would still install on quit.
  *
- *                               Cost of this choice: the ~350MB loopback pull
- *                               happens inside quitAndInstall(), so the handoff
- *                               is slow. forceExitFailsafe() is gated on
- *                               before-quit-for-update precisely because of
- *                               that. Making staging eager safely needs an
- *                               "armed" flag that is never cleared plus an
- *                               awaited stopGateway() on EVERY quit path.
+ *                               Cost of this choice: the ~550MB loopback pull
+ *                               and Squirrel's unpacking happen inside
+ *                               quitAndInstall(), so that handoff is slow, and
+ *                               forceExitFailsafe() is gated on
+ *                               before-quit-for-update because of it. The usual
+ *                               update does not wait for it: mac-prepare.js has
+ *                               unpacked it before, arms nothing, and the quit
+ *                               only exchanges the two versions. Squirrel is
+ *                               left for what cannot be prepared.
  *
  * - allowDowngrade=true       our update gate is DIFFERENCE-based, not
  *                             greater-than: a feed repointed to an older
@@ -1154,8 +1159,11 @@ function initAutoUpdate(deps) {
     // caller (ipc-registrar.js) to a variable the renderer updates via
     // update:notify-policy-governed once the gateway status is known.
     isPolicyGoverned = () => false,
-    // win32 only: unpacks a downloaded update beside the install (win-prepare.js).
-    winPrepare = osPlatform === "win32" ? createWinPrepare({ log }) : null,
+    // Unpacks a downloaded update beside the install (win-prepare.js, mac-prepare.js).
+    // Linux has none: its installers copy one file, or ask for a password first.
+    preparer = osPlatform === "win32" ? createWinPrepare({ log })
+      : osPlatform === "darwin" ? createMacPrepare({ log })
+        : null,
     // The managed lane's armed-update record (runtime/update/update-arm.js), the
     // client for the gateway's own record (gateway-arm.js) and a start-time
     // apply failure to show once. All optional: absent, the lane arms in memory
@@ -1164,14 +1172,15 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
-    // Whether the OS is ending the session (main.js); the managed lane's quit
-    // runs no update command then.
+    // Whether the OS is ending the session (main.js): a quit installs nothing then.
     isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
     // Feed lane, macOS: see createFeedLane. Optional.
     onInstallStarting = undefined,
     showInstallWindow = undefined,
+    openBehind = undefined,
+    waitsForQuit = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1291,11 +1300,10 @@ function initAutoUpdate(deps) {
     log.info(`[update] ${osPlatform} has no ${currentChannel()} publish lane — auto-update disabled`);
     return { check: () => {}, download: async () => {}, install: async () => {}, getInfo, disabled: "channel" };
   }
-  // The macOS install is an IN-PLACE replacement of the running .app:
-  // electron-updater's MacUpdater hands the downloaded zip to Electron's
-  // built-in autoUpdater (Squirrel.Mac) over a loopback server, and ShipIt
-  // swaps the bundle. From a Gatekeeper App Translocation copy, or a read-only
-  // disk image, there is no bundle it can usefully replace — so arming the
+  // The macOS install is an IN-PLACE replacement of the running .app, by
+  // mac-switch.py or by Squirrel's ShipIt (isBundleContainerWritable).
+  // From a Gatekeeper App Translocation copy, or a read-only
+  // disk image, there is no bundle either can usefully replace, so arming the
   // updater means downloading every release and failing the swap forever, with
   // nothing surfaced to the user. electron-updater has no check of its own here
   // (6.8.9 has no writability, /Volumes or translocation probe anywhere), so
@@ -1377,7 +1385,10 @@ function initAutoUpdate(deps) {
     isPolicyGoverned,
     ...(onInstallStarting ? { onInstallStarting } : {}),
     ...(showInstallWindow ? { showInstallWindow } : {}),
-    winPrepare,
+    preparer,
+    isOsSessionEnding,
+    ...(openBehind ? { openBehind } : {}),
+    ...(waitsForQuit ? { waitsForQuit } : {}),
   });
 }
 

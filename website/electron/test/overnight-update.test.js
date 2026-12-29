@@ -36,9 +36,10 @@ function rig({
   const lane = {
     pendingVersion: () => pending,
     check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
-    install: async () => calls.push("install"),
+    install: async (options) => { calls.push("install"); installOptions.push(options); },
     relaunch: (options) => { calls.push("relaunch"); relaunchOptions.push(options); },
   };
+  const installOptions = [];
   const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
@@ -57,14 +58,15 @@ function rig({
     readSystemZone: () => ZONE,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
-  return { cycle, calls, store, logs, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
+  return { cycle, calls, store, logs, installOptions, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
 }
 
 beforeEach(() => relaunchIntent.resetForTests());
 
-test("the overnight restart tells the lane it is unattended, so no install window opens", async () => {
+test("the overnight restart tells the lane it is unattended, so no install window opens and nobody has chosen the build", async () => {
   const r = rig();
   await r.cycle.step();
+  assert.deepStrictEqual(r.installOptions, [{ unattended: true }]);
   assert.deepStrictEqual(r.relaunchOptions, [{ unattended: true }]);
 });
 

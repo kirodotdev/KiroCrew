@@ -2000,6 +2000,11 @@ them; if the child is not the listener it is this snapshot.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS a quit that puts in an update opens the app again, behind the other windows
+  when it was a plain quit ([release.md](release.md), "On macOS every quit that puts in an
+  update opens the app again"). To the gateway that quit stays a user stop, so the YOLO and
+  chat trust it keeps end with it, and the connection windows are not reopened. The app that
+  comes back starts its gateway as at any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the

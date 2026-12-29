@@ -387,7 +387,7 @@ function createOvernightUpdate({
     ranNights.add(night);
     log.info(`[update] overnight update: restarting ${running} -> ${version}`);
     try {
-      await lane.install();
+      await lane.install({ unattended: true });
       // A restart, not a Quit the person chose: main.js stops the gateway with
       // userStop=false, so YOLO and chat trust are kept.
       noteRelaunch();

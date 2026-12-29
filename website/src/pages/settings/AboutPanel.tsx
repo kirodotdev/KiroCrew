@@ -543,7 +543,7 @@ export function AboutPanel() {
   // The quit-time install keeps the card: the person sees each real stage until
   // the app quits, which takes the card with it.
   const cardInstalling = cardState === 'installing'
-  // The bytes are here and Windows unpacks them: nothing downloads any more.
+  // The bytes are here and the app unpacks them: nothing downloads any more.
   const cardPreparing = cardState === 'downloading' && updateState?.stage === 'preparing'
   const showUpdateCard = !checking && (cardState === 'found' || cardState === 'available' || cardState === 'downloading' || cardState === 'downloaded' || cardInstalling || cardFailed)
   const cardBusy = cardState === 'available' || cardState === 'downloading'

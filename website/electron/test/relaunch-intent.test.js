@@ -22,6 +22,17 @@ test("every app.relaunch() call notes a relaunch, and a plain quit notes none", 
   intent.resetForTests();
 });
 
+test("an app that comes back after a plain quit is no relaunch to the gateway", () => {
+  intent.resetForTests();
+  assert.strictEqual(intent.comesBack(), false);
+  intent.noteReturn();
+  assert.deepStrictEqual([intent.comesBack(), intent.isRelaunching()], [true, false]);
+  intent.resetForTests();
+  intent.noteRelaunch();
+  assert.strictEqual(intent.comesBack(), true);
+  intent.resetForTests();
+});
+
 test("Restart now on an armed update notes a relaunch although it only quits", async () => {
   intent.resetForTests();
   const { deps, emit } = makeDeps();

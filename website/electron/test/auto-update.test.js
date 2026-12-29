@@ -1099,8 +1099,8 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-retry.js", "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
-    "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js", "win-prepare.js",
+    "install-retry.js", "install-splash.js", "linux-manifest.js", "mac-prepare.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "policy-source.js", "staging-hold.js", "startup-apply.js", "state-reporter.js", "update-arm.js", "win-prepare.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1109,9 +1109,12 @@ test("the update runtime loads without Electron and without load-time effects", 
     "feed-lane.js": { file: updateFiles[0], path: "./runtime/update/feed-lane" },
     "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
     "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
-    // The facade makes the Windows unpacker and hands it to the feed lane.
+    // The facade makes the unpacker of the platform and hands it to the feed lane.
     "win-prepare.js": { file: updateFiles[0], path: "./runtime/update/win-prepare" },
+    "mac-prepare.js": { file: updateFiles[0], path: "./runtime/update/mac-prepare" },
     "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the hold on quits while Squirrel stages an update.
+    "staging-hold.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./staging-hold" },
     // The feed lane composes the Linux signed-manifest check.
     "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
     // The managed lane composes its executor, its arm record and the apply it

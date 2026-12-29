@@ -76,6 +76,15 @@ jobs:
             min_zip_bytes: "0"
             drive_timeout: "300"
             blockmap: none
+          # The way of a real build: the app unpacks the update beside itself while
+          # it runs, and the quit only exchanges the two versions. The other legs
+          # carry no backend, so the app cannot, and Squirrel installs for them.
+          - payload: prepared
+            pad_bytes: "0"
+            min_zip_bytes: "0"
+            drive_timeout: "300"
+            blockmap: none
+            prepared: "1"
           # Block (differential) download: the installed version's zip is in
           # the updater cache, as after any earlier update, and both blockmaps
           # are served. Only the changed blocks may cross the feed.
@@ -124,6 +133,7 @@ jobs:
       MIN_ZIP_BYTES: ${{ matrix.min_zip_bytes }}
       OTA_INSTALLED_MAC_ARCH: ${{ matrix.installed_mac_arch }}
       OTA_UPDATE_MAC_ARCH: ${{ matrix.update_mac_arch }}
+      OTA_PREPARED: ${{ matrix.prepared || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,6 +296,21 @@ jobs:
           echo "--- feed log ---"; cat /tmp/ota-feed.log || true
           exit 1
 
+      # Both ways end with the same bundle in the same place, so only the app's own
+      # log tells which one this leg has proved.
+      - name: Assert who put the update in
+        run: |
+          set -euo pipefail
+          own='goes in when this app has ended'
+          # The app writes its updater's lines there, not to its output.
+          logs=("$HOME"/Library/Logs/*/gateway-launch.log)
+          grep -qF '[update]' ${logs[@]+"${logs[@]}"} || { echo "the updater left no log to read"; exit 1; }
+          if [ "$OTA_PREPARED" = 1 ]; then
+            grep -F "$own" ${logs[@]+"${logs[@]}"} || { echo "Squirrel installed; the app was to do it"; grep -h -F '[update]' ${logs[@]+"${logs[@]}"}; exit 1; }
+          elif grep -F "$own" ${logs[@]+"${logs[@]}"}; then
+            echo "the app installed; this leg is for Squirrel"; exit 1
+          fi
+
       # How many zip bytes crossed the feed, read after the swap so a block
       # download that failed and fell back is counted in full.
       - name: Assert how the update was downloaded
@@ -367,5 +392,6 @@ jobs:
             /tmp/ota-build.log
             /tmp/ota-app.log
             /tmp/ota-feed.log
+            ~/Library/Logs/*/gateway-launch.log
           if-no-files-found: warn
           retention-days: 7

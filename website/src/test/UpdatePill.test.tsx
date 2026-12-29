@@ -118,7 +118,7 @@ describe('UpdatePill', () => {
     await waitFor(() => expect(pill()).toHaveTextContent('42'))
   })
 
-  it('says that the update is prepared once Windows unpacks what it downloaded', async () => {
+  it('says that the update is prepared once the app unpacks what it downloaded', async () => {
     await mount({ desktop: true, state: { state: 'downloading', version: '9.9.9', stage: 'preparing' } })
     await waitFor(() => expect(pill()?.textContent).toBe('Preparing the update.'))
   })

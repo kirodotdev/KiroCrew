@@ -557,6 +557,7 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        waitsForQuit: (version) => installRetry.waitsForQuit(store, app.getVersion(), version),
         // macOS: an install that did not land is tried again at the next start.
         onInstallStarting: (install) => installRetry.noteInstall(store, install),
         // Only when no dashboard window is in front of the person: an open one
