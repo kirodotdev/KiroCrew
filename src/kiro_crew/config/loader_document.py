@@ -797,6 +797,9 @@ def write_config_atomically(
     # The name the caller asked for, before a symlinked config is resolved below: the
     # sandbox seals the NAME, so that is what the publication record is keyed by.
     name_as_given = path
+    # Synced off the loop thread, so a power cut leaves the old or the new file, never
+    # an empty one; *fsync* also syncs a write on the loop.
+    fsync = fsync or not on_event_loop()
     # Resolve BEFORE stat/write so a symlinked config keeps pointing at its
     # target (and the mode preserved is the target's, not the link's).
     try:
