@@ -147,7 +147,7 @@ app's tool, and the app's handler makes the Connection call.
 
 | Phase | What ships | Done when |
 |---|---|---|
-| 1 | The manifest key, the owner approval, the call from backend, page and hooks, the checks, logs and audit | Tests against a fake MCP server prove approved calls work, unapproved ones never reach the vendor, and the token appears in no log, error or audit row. One live `getJiraIssue` call against Atlassian is recorded. |
+| 1 | The manifest key, the owner approval, the call from backend, page and hooks, the checks, logs and audit | Tests against a fake MCP server prove approved calls work, unapproved ones never reach the vendor, and the token appears in no log, error or audit row. |
 | 2 | A status call so the app can show "connected" or "sign in required", and SDK helpers to read it and open Settings › Connections | The status names only the Connections the app declared and no account details. The SDK starts no sign-in. |
 | 3 | App Kit docs: an example chat tool that makes a Connection call | The example shows every approval the call needs. |
 
@@ -189,8 +189,8 @@ ships.
 
 ## Unverified items
 
-- Latency and session needs of a gateway-made `initialize` + `tools/call` to
-  Atlassian with a Crew-held token (phase 1 records one live call).
+- No call to a real vendor has been recorded yet, so the latency and session needs
+  of a gateway-made `initialize` + `tools/call` with a Crew-held token are unknown.
 - Atlassian's exact tool names and their case (#42524).
 - #26266's claims that `getJiraIssue` covers every field the Jira panel shows and
   that Atlassian's MCP scopes exclude its REST API.
