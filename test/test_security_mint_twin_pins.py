@@ -6,6 +6,7 @@ leaves the call's 20 KiB budget where main has it.
 """
 
 import importlib
+import time
 
 import pytest
 
@@ -298,3 +299,18 @@ def test_padding_past_the_frame_cap_keeps_a_read_bound_mint_refused(padding: str
 def test_a_repeated_body_with_no_variable_is_read_once() -> None:
     # Each binding read rescans the source; a body that reads no variable needs none.
     assert security.is_denied("eval :; " * 2500 + "kirocrew status") is None
+
+
+def _doubling_chain(levels: int) -> str:
+    # As written each `$mK'` reads the empty mK; the twin reads mKx, doubling per level.
+    parts = ["m0x=" + "a" * 64, "m0="]
+    for k in range(1, levels + 1):
+        parts += [f"m{k}=", f"m{k}x=\"$m{k - 1}'$m{k - 1}'\""]
+    return "; ".join(parts) + "; kirocrew logs"
+
+
+def test_a_twin_reading_a_longer_name_is_charged_to_the_budget() -> None:
+    # The twin's x for a quote can name another variable: its text is charged, not skipped.
+    start = time.monotonic()
+    assert security.is_denied(_doubling_chain(20)) is not None
+    assert time.monotonic() - start < 2.0

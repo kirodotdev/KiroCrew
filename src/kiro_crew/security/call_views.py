@@ -105,21 +105,27 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
     views = _CALL_VIEWS.get()
     if views is None:
         return _covered
-    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set(), "quote_free": set()})
+    state = views.setdefault(_BUDGET, {"spent": 0, "seen": set(), "quote_free": {}})
     quote_free = _quote_free_key(key)
-    if _SECOND_READING.get():
-        # A second reading of the same command (the mint floor's quote-literal twin)
-        # resolves the same substitutions with quotes swapped: one already charged
-        # under its quote-free form is not charged again; anything new is.
-        first = quote_free not in state["quote_free"]
-    else:
-        first = key not in state["seen"]
+    second = _SECOND_READING.get()
+    first = key not in state["seen"]
     state["seen"].add(key)
-    state["quote_free"].add(quote_free)
 
     def charge(added: int) -> bool:
-        if first and state["spent"] <= SUBSTITUTION_BUDGET_CHARS:
-            state["spent"] += max(added, 0)
+        added = max(added, 0)
+        charged = state["quote_free"].get(quote_free, 0)
+        if second:
+            # A second reading of the same command (the mint floor's quote-literal
+            # twin) resolves the same substitutions with quotes swapped. It pays only
+            # what it adds past the largest text already charged under the same
+            # quote-free key: the twin's x for a quote can name a longer variable, and
+            # that text is charged.
+            cost = max(added - charged, 0)
+        else:
+            cost = added if first else 0
+        state["quote_free"][quote_free] = max(charged, added)
+        if state["spent"] <= SUBSTITUTION_BUDGET_CHARS:
+            state["spent"] += cost
         return bool(state["spent"] <= SUBSTITUTION_BUDGET_CHARS)
 
     return charge
@@ -135,8 +141,8 @@ def _quote_free_key(key: object) -> object:
     The twin writes the letter ``x`` where bash reads a literal quote, so the same
     substitution read in both forms has one quote-free key.
     shortcut: two keys that differ only in quotes and ``x`` letters are one key for a
-    second reading, so that reading is charged once for both; upgrade to a per-offset
-    map from the twin if a reader ever keys on such near-identical texts."""
+    second reading, which pays only the text it adds past the first; upgrade to a
+    per-offset map from the twin if a reader ever keys on such near-identical texts."""
     if isinstance(key, str):
         return key.translate(_QUOTE_FREE)
     if isinstance(key, tuple):
