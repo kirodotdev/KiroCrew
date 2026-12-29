@@ -1168,7 +1168,30 @@ async def read_state(
         job = await state.crons.get_job_async(str(evidence[schedule_step].get("id")))
         schedule = _cron_job_revision(job) if job is not None else None
         return {**base, "schedule_exists": job is not None, "schedule": schedule}
-    return await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    out = await asyncio.to_thread(_sync_read_state, kind, params, evidence)
+    if kind == catalog.KIND_CREWMATE_CHECK_INS and out.get("exists"):
+        await _mask_removed_check_ins(out, state)
+    return out
+
+
+async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
+    """Read a switch whose job was removed as off, as the Schedules tab shows it.
+
+    The record keeps such a switch on until the next save turns it off; a card
+    planned from the record would think it on and leave it out of the write.
+    """
+    from kiro_crew import member_goals
+    from kiro_crew.dashboard import goal_reminder
+
+    crons = getattr(state, "crons", None)
+    if crons is None:
+        return
+    jobs = await goal_reminder.reminder_jobs(crons, str(out["slug"]))
+    live = {goal_reminder.cadence_of(j) for j in jobs}
+    sched = out["schedules"]
+    for c in member_goals.CADENCES:
+        if sched.get(c) and c not in live:
+            sched[c] = False
 
 
 async def _import_state(

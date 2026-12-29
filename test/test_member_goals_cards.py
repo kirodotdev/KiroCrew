@@ -383,6 +383,28 @@ def test_a_check_ins_card_applies_and_undoes_through_the_card_hook(
     assert len(_schedules(state, slug, "monthly")) == 1
 
 
+def test_a_check_ins_card_turns_back_on_a_heartbeat_whose_job_was_removed(
+    tmp_path: Path, _card_owner
+) -> None:
+    """The card reads a Heartbeat with no job as off, so asking for it on turns it on."""
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    # The record says on, but no job runs it, as after a removal outside the tab.
+    assert _schedules(state, slug, "heartbeat") == []
+
+    card = _propose_check_ins(state, {"weekly": True, "heartbeat": True})
+    ((status, body),) = _run_card(state, card["id"], catalog.OP_APPLY)
+    assert status == 200, body
+    assert state._change_card_store.get(card["id"])["status"] == "applied"
+    sched = member_goals.read_goals(slug, ORDINARY)["schedules"]
+    assert (sched["weekly"], sched["heartbeat"]) == (True, True)
+    assert len(_schedules(state, slug, "heartbeat")) == 1
+    assert len(_schedules(state, slug, "weekly")) == 1
+
+
 def test_a_heartbeat_card_turns_it_on_at_its_interval_and_undo_turns_it_off(
     tmp_path: Path, _card_owner
 ) -> None:
@@ -436,6 +458,12 @@ def test_a_heartbeat_card_at_the_default_interval_still_says_how_often(
         assert rows["heartbeat"]["after"] == "On, every 1 hr (up to 24 runs a day)"
     # Turning it off names no interval.
     member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    # The Heartbeat has its job, as one turned on through the route does.
+    asyncio.run(
+        goal_reminder.sync_schedule(
+            state.crons, slug, ORDINARY, member_goals.read_goals(slug, ORDINARY)["schedules"]
+        )
+    )
     p = catalog.validate_params(kind, {"member": ORDINARY, "heartbeat": False})
     before = asyncio.run(cards.read_state(kind, p, [], state=state, app=None))
     preview = catalog.build_preview(kind, p, before, {"label": "Scout"})
