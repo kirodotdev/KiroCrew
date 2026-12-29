@@ -14939,6 +14939,7 @@
         "default_crewmate_unknown_reason": "{{name}} ne figure plus dans la liste de Bot"
       },
       "mcpTab": {
+        "agent_config_blocked": "Les nouvelles discussions ne reçoivent pas les serveurs MCP que vous modifiez ici, car {{reason}}",
         "always_allow": "Toujours autoriser",
         "always_allow_failed": "Impossible de modifier « Toujours autoriser ». Réessaie.",
         "always_allow_other": "Autres outils toujours autorisés",

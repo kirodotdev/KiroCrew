@@ -15304,6 +15304,7 @@
         "default_crewmate_unknown_reason": "{{name}} больше нет в списке Bot"
       },
       "mcpTab": {
+        "agent_config_blocked": "Новые чаты не получают MCP-серверы, изменённые здесь: {{reason}}",
         "always_allow": "Всегда разрешать",
         "always_allow_failed": "Не удалось изменить «Всегда разрешать». Попробуй ещё раз.",
         "always_allow_other": "Другие всегда разрешённые инструменты",

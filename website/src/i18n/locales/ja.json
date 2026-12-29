@@ -14209,6 +14209,7 @@
         "default_crewmate_unknown_reason": "{{name}} は Bot 一覧にありません"
       },
       "mcpTab": {
+        "agent_config_blocked": "ここで変更した MCP サーバーは新しいチャットに反映されません。理由: {{reason}}",
         "always_allow": "常に許可",
         "always_allow_failed": "「常に許可」を変更できませんでした。もう一度お試しください。",
         "always_allow_other": "その他の常に許可のツール",

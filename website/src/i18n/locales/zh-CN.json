@@ -14209,6 +14209,7 @@
         "default_crewmate_unknown_reason": "Bot 列表中已没有 {{name}}"
       },
       "mcpTab": {
+        "agent_config_blocked": "新聊天无法使用你在此处更改的 MCP 服务器，原因：{{reason}}",
         "always_allow": "始终允许",
         "always_allow_failed": "无法更改“始终允许”。请重试。",
         "always_allow_other": "其他始终允许的工具",

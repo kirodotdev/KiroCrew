@@ -1150,6 +1150,20 @@ class TestSetupAbortNamesUnfinishedSteps:
         # A script reading the exit code must not see success for a setup that stopped.
         assert exc.value.code == 1
 
+    def test_a_record_file_it_may_not_open_ends_setup_with_the_repair(self, monkeypatch):
+        import kiro_crew.cli_setup as cs
+        from kiro_crew.host_import_ledger import RecordFilesBlocked
+
+        def _blocked(**_):
+            raise RecordFilesBlocked("this account cannot open a file. Run `chown` in a terminal")
+
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr("kiro_crew.agent.install_agent", _blocked)
+        monkeypatch.setattr(cs, "_ensure_prerequisites", lambda *a, **k: None)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(agent_only=True)
+        assert "Run `chown` in a terminal, then run this command again." in str(exc.value.code)
+
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")
         out = capsys.readouterr().out

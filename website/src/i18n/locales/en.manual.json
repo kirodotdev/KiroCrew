@@ -8433,6 +8433,7 @@
         "default_crewmate_unknown_reason": "{{name}} is no longer in the bot list"
       },
       "mcpTab": {
+        "agent_config_blocked": "New chats do not get the MCP servers you change here, because {{reason}}",
         "always_allow": "Always allow",
         "always_allow_failed": "Could not change Always allow. Try again.",
         "always_allow_other": "Other always-allowed tools",

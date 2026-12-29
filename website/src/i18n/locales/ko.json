@@ -14209,6 +14209,7 @@
         "default_crewmate_unknown_reason": "Bot 목록에 {{name}}이(가) 더 이상 없습니다"
       },
       "mcpTab": {
+        "agent_config_blocked": "여기에서 변경한 MCP 서버가 새 채팅에 적용되지 않습니다. 이유: {{reason}}",
         "always_allow": "항상 허용",
         "always_allow_failed": "항상 허용을 변경하지 못했습니다. 다시 시도하세요.",
         "always_allow_other": "기타 항상 허용 도구",

@@ -11,6 +11,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import stat
 import tempfile
@@ -276,16 +277,59 @@ def _folded(row: _Row, on_disk: frozenset[str] | None) -> _Row:
     return row[0] | (pending if on_disk is None else pending & on_disk), None
 
 
+class RecordFilesBlocked(PermissionError):
+    """This account may not open the ledger or one of its locks, so no spec can be written."""
+
+
+def blocked_record_files() -> str | None:
+    """Why this account may not open the ledger or its locks, with the command that
+    repairs them (a run with ``sudo`` leaves them owned by root); ``None`` when it may."""
+    path = _ledger_path()
+    needs = {path: os.R_OK, _lock_path(".lock"): os.R_OK | os.W_OK}
+    needs[_lock_path(".writer.lock")] = os.R_OK | os.W_OK
+    # An entry that is a link is refused by its own check, and no command here follows one.
+    blocked = [
+        file
+        for file, mode in needs.items()
+        if os.path.lexists(file) and not file.is_symlink() and not os.access(file, mode)
+    ]
+    if not blocked:
+        return None
+    named = shlex.join(map(str, blocked))
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:  # Windows
+        return (
+            f"this account cannot open these Kiro Crew files: {named}. Give it full control of them"
+        )
+    mine = all(os.lstat(file).st_uid == getuid() for file in blocked)
+    repair = f"chmod u+rw {named}" if mine else f"sudo chown {getuid()} {named}"
+    return f"this account cannot open some of Kiro Crew's own files. Run `{repair}` in a terminal"
+
+
+def _lock_path(suffix: str) -> Path:
+    path = _ledger_path()
+    return path.with_name(path.name + suffix)
+
+
+def _open_lock(suffix: str) -> int:
+    """A fd on the ledger's lock file *suffix*, made when absent; raises
+    :class:`RecordFilesBlocked` when this account may not open the ledger or a lock."""
+    from kiro_crew import platform_lock_compat as locks
+
+    lock = _lock_path(suffix)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    if why := blocked_record_files():
+        raise RecordFilesBlocked(why)
+    return locks.open_create_or_existing(lock, os.O_RDWR, 0o600)
+
+
 @contextlib.contextmanager
 def _writer_lock() -> Iterator[None]:
     """Held from staging a spec's pending row until it is settled, so one writer at a
     time stages, replaces and settles a spec."""
     from kiro_crew import platform_lock_compat as locks
 
-    path = _ledger_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".writer.lock")
-    fd = locks.open_create_or_existing(lock, os.O_RDWR, 0o600)
+    fd = _open_lock(".writer.lock")
     try:
         with locks.file_lock(fd, exclusive=True, wait=True):
             yield
@@ -311,8 +355,7 @@ def _update_row(
     from kiro_crew.atomic_write import atomic_write
 
     path = _ledger_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = locks.open_create_or_existing(path.with_name(path.name + ".lock"), os.O_RDWR, 0o600)
+    fd = _open_lock(".lock")
     try:
         with locks.file_lock(fd, exclusive=True, wait=True):
             now = time.time()

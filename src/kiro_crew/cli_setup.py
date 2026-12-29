@@ -407,6 +407,7 @@ def _setup_impl(
 ) -> None:
     from kiro_crew.agent import install_agent  # circular import: agent imports cli
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.host_import_ledger import RecordFilesBlocked  # imports agent
 
     if electron_only:
         print("── Desktop App ──\n")
@@ -452,7 +453,10 @@ def _setup_impl(
     progress.begin("agent config")
     print("Installing agent config...")
     wrote_out: list[bool] = []
-    agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    try:
+        agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except RecordFilesBlocked as exc:
+        sys.exit(f"  ❌ Agent config not written: {exc}, then run this command again.")
     if wrote_out == [False]:
         # The rebuild left the spec as it was: this instance may not rewrite a
         # shared agent home, or the existing spec could not be read. The log

@@ -14574,6 +14574,7 @@
         "default_crewmate_unknown_reason": "{{name}} আর Bot তালিকায় নেই"
       },
       "mcpTab": {
+        "agent_config_blocked": "আপনি এখানে যে MCP সার্ভারগুলো পরিবর্তন করেন তা নতুন চ্যাটে পৌঁছায় না, কারণ {{reason}}",
         "always_allow": "সবসময় অনুমতি দাও",
         "always_allow_failed": "সবসময় অনুমতি দাও বদলানো যায়নি। আবার চেষ্টা করো।",
         "always_allow_other": "সবসময় অনুমতি পাওয়া অন্যান্য টুল",

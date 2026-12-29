@@ -16378,6 +16378,7 @@
         "would_add_skills": "Ekleyeceği beceriler"
       },
       "mcpTab": {
+        "agent_config_blocked": "Yeni sohbetler burada değiştirdiğiniz MCP sunucularını almıyor çünkü {{reason}}",
         "agent_dropped_not_found": "“{{command}}” programı bu bilgisayarda bulunamadı, bu nedenle ajanınız bu sunucunun araçlarını kullanamıyor.",
         "all_off": "Tümü kapalı",
         "all_off_help": "Listelenen her sunucunun {{productName}} anahtarını kapatın, ardından Uygula'ya basın. {{productName}} ile yerleşik gelen sunucular açık kalır.",
