@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
+        _AUTO_RESUME_MSG,
         _MANUAL_CONTINUE_MSG,
         _MANUAL_RESUME_MSG,
         _SESSION_START_REPEAT_REFUSAL_AT,
@@ -242,6 +243,7 @@ async def continue_slot_turn(
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
     below_wakes: bool = False,
+    person_asked: bool | None = None,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -283,6 +285,8 @@ async def continue_slot_turn(
     ``_slot_replaced_while_queued`` for its slot name. ``below_wakes``, for a person's
     press only, goes on with the turn a restart cut although wake-ups ran after it
     (``cut_turn.cut_turn_end``); every other caller goes on with the newest turn.
+    ``person_asked`` says whether a person pressed Resume, for the words of the body
+    only; left out, it is ``directive_user_origin``.
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -457,7 +461,10 @@ async def continue_slot_turn(
                 "the last turn did not fail; there is nothing to retry",
                 "turn_not_failed",
             )
-        resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
+        resume = _MANUAL_CONTINUE_MSG
+        if interrupted:
+            asked = directive_user_origin if person_asked is None else person_asked
+            resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None

@@ -981,7 +981,7 @@ async def _apply_claude_requested_mode(self: ClaudeAcpClient, resp: dict) -> Non
             "this claude session requested permission mode %r, but its folder's "
             ".claude/settings.local.json is not Crew's and could not be left out, so "
             "Crew does not govern its permissions; it keeps %r. To get %r back, remove "
-            "that file from this folder (or let Crew own it), or use the Kiro CLI harness.",
+            "that file from this folder (or let Crew own it), or use the Kiro Agent harness.",
             CC_PERMISSION_MODE_AUTO,
             CC_PERMISSION_MODE_DEFAULT,
             CC_PERMISSION_MODE_AUTO,

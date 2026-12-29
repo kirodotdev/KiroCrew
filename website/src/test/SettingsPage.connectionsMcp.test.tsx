@@ -22,6 +22,12 @@ vi.mock('../pages/McpPage', () => ({
   default: ({ embedded }: { embedded?: boolean }) => <div data-testid="mcp-page">{embedded ? 'embedded' : 'full'}</div>,
 }))
 
+// The two pages and the sign-ins section are React.lazy chunks. Loading them with
+// this file keeps a test's first findBy (1s by default) from timing an import on
+// a busy worker. The imports after vi.mock get the probes.
+import '../pages/connections/ConnectionsPage'
+import '../pages/McpPage'
+import '../pages/settings/McpSignInsSection'
 import SettingsPage from '../pages/SettingsPage'
 import { settingsRoute } from '../components/commandPalette/settingsRoute'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'

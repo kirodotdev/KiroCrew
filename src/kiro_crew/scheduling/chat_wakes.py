@@ -28,6 +28,7 @@ import logging
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -728,12 +729,19 @@ class ChatWakes:
         ]
 
     async def schedule(
-        self, chat: Conversation, text: str, when: dict[str, Any], *, follows: bool
+        self,
+        chat: Conversation,
+        text: str,
+        when: dict[str, Any],
+        *,
+        follows: wake_rights.Follows,
+        lends: Callable[[], bool] = lambda: True,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
-        ``timezone``. Raises ``ValueError`` with words
-        for the model when the schedule is not valid."""
+        ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
+        the right *follows* meanwhile, stores the schedule with none. Raises ``ValueError``
+        with words for the model when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
         from kiro_crew import milestones
@@ -808,6 +816,8 @@ class ChatWakes:
             job.header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
             )
+            if not lends():
+                job.header = wake_rights.NO_GRANT
             await asyncio.to_thread(cron._persist_add_locked, job)
             cron._arm_timer()
         milestones.record("scheduled-task")  # as ``add_job_async`` records it

@@ -288,6 +288,8 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next. The viewer host is asked only in the token Region's partition.
+    A profile whose ARN is in the other partition is dropped from every host's answer,
+    so a viewer that lists only such profiles counts as listing none.
 
     *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
     External IdP token).
@@ -322,7 +324,7 @@ async def _profiles_of_every_host(
     if viewer_cps_url:
         try:
             listing = await _list_profiles_at(
-                viewer_cps_url, access_token, session, limited, token_type=token_type
+                viewer_cps_url, access_token, session, limited, region=region, token_type=token_type
             )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
@@ -345,7 +347,13 @@ async def _profiles_of_every_host(
             continue  # already asked above
         try:
             listing = await _list_profiles_at(
-                url, access_token, session, limited, listed=bool(found), token_type=token_type
+                url,
+                access_token,
+                session,
+                limited,
+                region=region,
+                listed=bool(found),
+                token_type=token_type,
             )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
@@ -366,6 +374,18 @@ async def _profiles_of_every_host(
         url=", ".join(listing.url for listing in empty),
         pages=sum(listing.pages for listing in empty),
     )
+
+
+def _in_partition(profiles: list[KiroProfile], region: str, url: str) -> list[KiroProfile]:
+    """*profiles* without those whose ARN is outside *region*'s AWS partition."""
+    kept = [p for p in profiles if kiro_cps_hosts.arn_matches_region(p.arn, region)]
+    if len(kept) < len(profiles):
+        logger.warning(
+            "ListAvailableProfiles at %s: dropped %d profile(s) of another AWS partition",
+            url,
+            len(profiles) - len(kept),
+        )
+    return kept
 
 
 def _deduped(
@@ -395,10 +415,11 @@ async def _list_profiles_at(
     session: aiohttp.ClientSession,
     limited: list[ControlPlaneThrottled],
     *,
+    region: str,
     listed: bool = False,
     token_type: str = "",
 ) -> ProfileListing:
-    """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
+    """Every profile of *region*'s partition CPS host *url* lists, to the last page.
 
     A page fails on a non-200 or malformed body, on a token the service already
     handed out (a loop), and past :data:`_MAX_PAGES` pages. Such a failure, or a
@@ -422,7 +443,7 @@ async def _list_profiles_at(
             except ControlPlaneThrottled as err:
                 limited.append(err)
                 raise
-            profiles.extend(page_profiles)
+            profiles.extend(_in_partition(page_profiles, region, url))
             if next_token is None:
                 return ProfileListing(profiles=profiles, url=url, pages=page)
             if next_token in seen_tokens:

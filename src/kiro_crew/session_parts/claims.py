@@ -65,10 +65,10 @@ _IDENTITY_CHECK_BEFORE_ACQUIRE_TIMEOUT_SECS = 30.0
 _START_HOLD_SECS = 20.0
 
 
-def process_shutdown_requested(sessions: SessionManager | None) -> bool:
+def process_shutdown_requested(sessions: Any) -> bool:
     if shutdown_event.is_set():
         return True
-    return sessions is not None and sessions.final_drain_started is True
+    return getattr(sessions, "final_drain_started", False) is True
 
 
 def _allocation_boundary(self: SessionManager) -> SessionAllocationService:
