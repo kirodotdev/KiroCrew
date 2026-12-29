@@ -1088,7 +1088,7 @@ def person_chat_section(prompt: str, session_key: str) -> str:
 # server or test run of the same command, in any folder, and nobody is told. A session
 # with jobs names ``job_cancel``; one without stops by PID only.
 _PRINT_PID = "`echo $!`"
-WINDOWS_PRINT_PID = "`(Start-Process … -PassThru).Id`"
+WINDOWS_PRINT_PID = "`(Start-Process ... -PassThru).Id`"
 _STOP_BY_PID = (
     f"process you start print its PID ({_PRINT_PID}), stop it with `kill` on that PID, then "
     "check that it is gone (a server: its port is free). Never look for one by name or command line to stop it "
