@@ -600,15 +600,14 @@ def _dir_identity(path: Path) -> tuple[str, list[int] | None]:
     """What *path* itself holds, for the promotion journal and its recovery.
 
     ``("dir", [st_dev, st_ino, birth])`` for a directory of its own: on Windows
-    the volume serial and the NTFS file id ``os.stat`` reports, and ``birth`` its
+    the volume serial and the file id ``os.stat`` reports, and ``birth`` its
     creation time in microseconds (:func:`platform_compat.birth_time`, ``statx``
     on Linux), which a rename keeps and a new directory that reuses a freed inode
-    number does not share; ``[st_dev, st_ino]`` alone where the filesystem keeps
-    no birth time. ``("dir", None)`` for a directory the filesystem gives no
-    identity (``st_ino == 0``: FAT, some network shares); ``("other", None)`` for
-    a link, a Windows junction or anything not a directory; ``("missing",
-    None)``; ``("error", None)`` when it could not be read, which proves nothing.
-    No link is followed.
+    number does not share; ``[st_dev, st_ino]`` alone when no creation time could
+    be read. ``("dir", None)`` for a directory whose ``st_ino`` is 0, which names
+    nothing; ``("other", None)`` for a link, a Windows junction or anything not a
+    directory; ``("missing", None)``; ``("error", None)`` when it could not be
+    read, which proves nothing. No link is followed.
     """
     try:
         info = os.stat(path, follow_symlinks=False)
@@ -626,28 +625,48 @@ def _dir_identity(path: Path) -> tuple[str, list[int] | None]:
     return "dir", [info.st_dev, info.st_ino, round(born * 1_000_000)]
 
 
+def _same_dir(seen: list[int] | None, recorded: list[int] | None) -> str:
+    """Whether identity *seen* is the directory *recorded*: ``"yes"``, ``"no"`` or
+    ``"unknown"``.
+
+    Device and inode decide; the creation time is compared only when both sides
+    have one. One side with a creation time and the other without means it could
+    not be read on one of the two occasions (a failed ``statx``), which proves
+    nothing either way. No identity on either side is ``"unknown"`` too.
+    """
+    if seen is None or recorded is None:
+        return "unknown"
+    if seen[:2] != recorded[:2]:
+        return "no"
+    if len(seen) != len(recorded):
+        return "unknown"
+    return "yes" if seen == recorded else "no"
+
+
 def _recover_stashed_record_locked(slug: str) -> str:
     """Resolve what a promotion of *slug* left behind (the caller holds its lock).
 
     ``"restored"``, ``"discarded"``, ``"none"`` or ``"inconclusive"``. The
     promotion journal names the backup the old pack was renamed to and the old
-    pack directory's identity, and that identity alone decides:
+    pack directory's identity:
 
-    - the directory at the slug has it: the swap never landed (or was rolled
-      back), so the set-aside record is renamed back;
-    - nothing is at the slug and the named backup has it: the swap stopped
-      between its two renames, so the backup is renamed back first, then the
-      record;
-    - anything else is at the slug: a new pack landed, so the set-aside record is
-      removed, and so is the named backup when it has the identity (the displaced
-      old pack, which the swap would have deleted).
+    - nothing is at the slug and the journal's backup is a directory: the swap
+      stopped between its two renames, so the backup is renamed back by its name
+      (only the swap's own ``.<slug>.old-<12 hex>`` can be named), whatever its
+      identity, and the theme is listed again;
+    - the directory at the slug has the journal's identity: the set-aside record
+      is renamed back;
+    - another directory is at the slug: a new pack landed, so the set-aside
+      record is removed, and so is the backup when it has the identity (the
+      displaced old pack, which the swap would have deleted).
 
-    A journal with no identity (the filesystem gives none), an unproven journal,
-    or none at all, proves no directory, so the set-aside record is removed and
-    the pack stays unrecorded, never mis-recorded; a backup the journal names is
-    still renamed back onto an empty slug, so the theme stays listed.
-    ``"inconclusive"``: something could not be read or moved just now; every file
-    stays for a later attempt.
+    Identity decides only the record. A journal with no identity, an unproven
+    journal, or none at all, proves no directory, so the set-aside record is
+    removed and the pack stays unrecorded, never mis-recorded.
+    ``"inconclusive"``, with every file left for a later attempt: something could
+    not be read or moved just now, an identity read gave less than the journal
+    holds, or something other than a directory stands at the slug while the
+    backup is still there.
     """
     journal_state, journal = theme_sources.read_swap_journal(slug)
     if journal_state == "unreadable":
@@ -663,19 +682,24 @@ def _recover_stashed_record_locked(slug: str) -> str:
         backup_state, backup_id = _dir_identity(backup)
         if backup_state == "error":
             return "inconclusive"
-        if dest_state == "missing":
-            if backup_state == "dir" and (want is None or backup_id == want):
-                try:
-                    backup.rename(dest)
-                except OSError as exc:
-                    logger.warning("could not put back theme %r from %s: %s", slug, backup, exc)
-                    return "inconclusive"
-                dest_state, dest_id = "dir", backup_id
-        elif backup_state == "dir" and want is not None and backup_id == want != dest_id:
-            # The displaced old pack of a promotion that landed: the swap deletes
-            # it, so recovery does too, bound to that identity.
-            rmtree_force(backup, expect=(want[0], want[1]))
-        original = dest_state == "dir" and want is not None and dest_id == want
+        if dest_state == "missing" and backup_state == "dir":
+            try:
+                backup.rename(dest)
+            except OSError as exc:
+                logger.warning("could not put back theme %r from %s: %s", slug, backup, exc)
+                return "inconclusive"
+            dest_state, dest_id, backup_state = "dir", backup_id, "missing"
+        if dest_state == "other" and backup_state == "dir":
+            return "inconclusive"
+        match = _same_dir(dest_id, want) if dest_state == "dir" else "no"
+        if match == "unknown" and want is not None:
+            return "inconclusive"
+        if match == "no" and dest_state == "dir" and backup_state == "dir":
+            if _same_dir(backup_id, want) == "yes":
+                # The displaced old pack of a promotion that landed: the swap
+                # deletes it, so recovery does too, bound to that identity.
+                rmtree_force(backup, expect=(want[0], want[1]))
+        original = match == "yes"
     outcome = theme_sources.settle_stashed_record(slug, restore=original)
     if outcome == "inconclusive":
         return outcome
@@ -1054,10 +1078,15 @@ def _do_install(
             landed = [False]
 
             def _put_back() -> None:
-                # The journal's identity decides whether the directory at the slug
-                # is the old one (record renamed back), the old one is still in
-                # the backup (renamed back first), or a new pack landed (record
-                # removed). The same code resolves a crash's leftovers later.
+                # Before landing, a directory at the slug is the old pack: this
+                # process holds the lock and moved it back itself, so its record
+                # goes back now, whatever identity the filesystem reports after
+                # the renames. Then the journal is resolved as a crash's would be
+                # (the old pack still in the backup is renamed back first; after
+                # landing, the record is removed).
+                dest = _installed_theme_dir(target_slug)
+                if not landed[0] and dest.is_dir() and not is_link_or_junction(dest):
+                    theme_sources.settle_stashed_record(target_slug, restore=True)
                 _recover_stashed_record_locked(target_slug)
 
             try:
@@ -1549,6 +1578,12 @@ def _remove_pack_and_record(slug: str, pack: Path) -> str | None:
     already be gone, so a retried Delete clears a record an earlier one left.
     """
     with _theme_install_lock(slug):
+        # A promotion cut short may have left the old pack in its backup: recovery
+        # renames it back (or removes the backup of one that landed) so this
+        # Delete removes it with the rest instead of leaving it where nothing
+        # lists it.
+        if theme_sources.has_promotion_leftovers(slug):
+            _recover_stashed_record_locked(slug)
         if pack.is_dir() and not rmtree_force(pack):
             return "pack"
         if not theme_sources.remove_record(slug):

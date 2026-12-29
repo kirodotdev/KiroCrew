@@ -81,6 +81,16 @@ def sources_dir() -> Path:
     return _themes_dir() / SOURCES_DIR_NAME
 
 
+def _name_bytes(rel: str) -> bytes:
+    """*rel* as bytes for the digest, for any name the filesystem can hold.
+
+    POSIX decodes a name that is not UTF-8 with surrogate escapes, and
+    ``surrogateescape`` turns them back into those bytes. Windows names are
+    UTF-16 and may hold any unpaired surrogate, which ``surrogatepass`` encodes.
+    """
+    return rel.encode("utf-8", "surrogatepass" if IS_WINDOWS else "surrogateescape")
+
+
 def snapshot_digest(root: Path) -> str:
     """SHA-256 over a pack snapshot: every file's relative path and bytes, sorted.
 
@@ -88,9 +98,8 @@ def snapshot_digest(root: Path) -> str:
     else writes, so the digest describes exactly the bytes being promoted. Lets
     a refresh of a local or zip pack (no commit id) still say "unchanged".
 
-    A name is hashed as the bytes the filesystem holds: on POSIX a name that is
-    not UTF-8 decodes with surrogate escapes, and ``surrogateescape`` turns it back
-    into those bytes, so a pack the copy and validation accept also digests.
+    A name is hashed as the bytes the filesystem holds (:func:`_name_bytes`), so a
+    pack the copy and validation accept also digests.
     """
     entries: list[tuple[str, str]] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -101,7 +110,7 @@ def snapshot_digest(root: Path) -> str:
     digest = hashlib.sha256()
     for rel, full in sorted(entries):
         data = Path(full).read_bytes()
-        encoded = rel.encode("utf-8", "surrogateescape")
+        encoded = _name_bytes(rel)
         digest.update(len(encoded).to_bytes(4, "big"))
         digest.update(encoded)
         digest.update(len(data).to_bytes(8, "big"))
@@ -315,17 +324,31 @@ def _read_leaf_checked(fd: int, name: str) -> tuple[str, bytes | None]:
     if state != "present":
         return state, None
     if not IS_POSIX:
+        path = sources_dir() / name
         try:
             data = safe_read_file_bytes_nolink(
-                str(sources_dir() / name),
-                within_root=str(sources_dir()),
-                max_bytes=_RECORD_MAX_BYTES,
+                str(path), within_root=str(sources_dir()), max_bytes=_RECORD_MAX_BYTES
             )
         except (FileTooLargeError, ValueError):
             return "foreign", None
         except OSError:
             return "error", None
-        return ("ok", data) if data is not None else ("foreign", None)
+        if data is not None:
+            return "ok", data
+        # The no-link reader answers None both for an entry it refuses and for an
+        # open or read that failed (a sharing violation, a scanner): only the
+        # entry itself can say which.
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return "error", None
+        foreign = (
+            is_link_or_junction(path)
+            or not stat.S_ISREG(st.st_mode)
+            or st.st_nlink > 1
+            or st.st_size > _RECORD_MAX_BYTES
+        )
+        return ("foreign", None) if foreign else ("error", None)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         leaf = os.open(name, flags, dir_fd=fd)
@@ -441,8 +464,8 @@ def write_swap_journal(slug: str, backup: str, identity: list[int] | None) -> bo
 
     The caller holds the per-slug install lock and writes it before the record is
     set aside and before either directory rename. *identity* is the old pack
-    directory's ``[st_dev, st_ino]`` (on Windows the volume serial and the NTFS
-    file id ``os.stat`` reports), with its creation time where the filesystem keeps
+    directory's ``[st_dev, st_ino]`` (on Windows the volume serial and the file
+    id ``os.stat`` reports), with its creation time where the filesystem keeps
     one, or ``None`` where it gives no identity; a rename keeps it, so it tells the
     original directory from any other, however alike their bytes.
     """

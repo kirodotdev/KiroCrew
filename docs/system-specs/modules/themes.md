@@ -336,7 +336,7 @@ unchanged. The option is set at construction and a theme change only swaps
    writes a promotion journal, `.sources/<slug>.json.swap` (the backup name the
    old pack directory is about to be renamed to, `.<slug>.old-<token>`, and that
    directory's identity: `st_dev` and `st_ino`, on Windows the volume serial and
-   the NTFS file id, plus its creation time where the filesystem keeps one), and
+   the file id `os.stat` reports, plus its creation time when it can be read), and
    then sets the slug's older record aside (it names the previous source) by
    renaming it to `.sources/<slug>.json.prior`. Neither file is ever read as a
    record or served, and the journal is owner-only like the record. If either
@@ -372,21 +372,27 @@ unchanged. The option is set at construction and a theme change only swaps
    `"source_recorded": false` to the response; the pack then reads as not
    recorded until it is installed again. Once the new pack has landed the
    set-aside record is removed right after the landing rename, and the journal
-   after the new record is written. A failed swap, and a process that stops at
-   any step, are resolved the same way, by the journal's identity alone (no pack
-   file is read): the directory at the slug has it, so the set-aside record is
-   renamed back, byte for byte; nothing is at the slug and the named backup has
-   it (a stop between the two renames), so the backup is renamed back first and
-   then the record; anything else is at the slug, so the record is removed, and
-   the named backup with it when it has the identity. A record is therefore never
-   put back onto another directory, however alike its bytes. A journal with no
-   identity (a filesystem that reports none), one this code did not write (a
-   link, another shape, a backup name other than the swap's own), or none at
-   all, proves no directory: the record is removed and the pack stays
-   unrecorded, never mis-recorded, and only a well-formed journal's backup is
-   ever moved. A check that fails for a reason other than absence (an `lstat`
-   or a read of the journal) is inconclusive: every file stays, a later read
-   finishes the job, and an install meanwhile is refused with `503
+   after the new record is written. A swap that fails before the new pack lands
+   moves the old pack back and, still under the lock, renames its set-aside
+   record back, byte for byte, whatever identity the filesystem reports after
+   the renames. A process that stops at any step leaves the journal and the
+   set-aside record, and recovery reads no pack file: when nothing is at the
+   slug and the journal's own backup (`.<slug>.old-<12 hex>`, the only name a
+   journal can give) is a directory, the backup is renamed back by that name, so
+   the theme is listed again; then the journal's identity decides the record
+   alone. The directory at the slug has it, so the record is renamed back;
+   another directory is there, so the record is removed, and the backup with it
+   when it has the identity. A record is therefore never put back onto another
+   directory, however alike its bytes, and on a filesystem whose identity changes
+   across a rename a pack recovered after a crash is listed but unrecorded. A
+   journal with no identity, one this code did not write (a link, another shape,
+   a backup name other than the swap's own), or none at all, proves no
+   directory: the record is removed and the pack stays unrecorded, never
+   mis-recorded. A read that fails for a reason other than absence (an `lstat`,
+   a creation time, the journal, the set-aside record), an identity read that
+   gives less than the journal holds, or something other than a directory at
+   the slug while the backup is still there, is inconclusive: every file stays,
+   a later read finishes the job, and an install meanwhile is refused with `503
    theme_source_record_stuck`. The list takes one listing of `.sources/` and
    runs recovery only for the slugs it names, including a slug whose directory
    is missing, so a pack left only in its backup is listed again; refresh
@@ -396,7 +402,9 @@ unchanged. The option is set at construction and a theme change only swaps
    over a set-aside one. `DELETE` removes the record, the set-aside record and
    the journal; when one cannot be removed it answers `500
    theme_delete_incomplete` (the pack is gone, the record stays), and a retried
-   `DELETE` clears them under the same lock although the pack is gone. A record whose fields have the wrong JSON type (a list as
+   `DELETE` clears them under the same lock although the pack is gone. `DELETE`
+   resolves a cut-short promotion first, so an old pack left in its backup is
+   deleted with the rest. A record whose fields have the wrong JSON type (a list as
    `type`, `true` as `schema`), a `content_sha256` that is not 64 lower-case hex
    digits (every install writes one; refresh compares it when no commit is
    recorded), a `commit` other than `null` or a full lower-case SHA-1 or

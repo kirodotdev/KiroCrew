@@ -646,6 +646,195 @@ class TestCrashMidPromotion:
             assert recovered is None
 
 
+class TestRecoveryOnUnreliableReads:
+    """An identity or journal read that fails is inconclusive and moves nothing; a
+    directory identity that changes across a rename still keeps a failed install's
+    record and keeps a cut-short promotion's pack listed."""
+
+    @staticmethod
+    def _birth_time_available(tmp_path: Path) -> bool:
+        probe = tmp_path / "birth-probe"
+        probe.mkdir()
+        return th.birth_time(os.stat(probe, follow_symlinks=False), path=str(probe)) is not None
+
+    @pytest.mark.parametrize("point", ["stash-after", "rename1-after"])
+    def test_a_failed_creation_time_read_keeps_everything(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+    ) -> None:
+        """The journal holds a creation time, and reading it now fails (``statx``
+        refused): that proves neither the same directory nor another. Nothing is
+        removed, a pack in its backup is still put back at the slug, and a later
+        read restores the record."""
+        if not self._birth_time_available(tmp_path):
+            pytest.skip("this filesystem keeps no directory creation time")
+        before = _crash_at(themes_dir, tmp_path, monkeypatch, point)
+        with monkeypatch.context() as m:
+            m.setattr(th, "birth_time", lambda info, **kw: None)
+            assert th._read_record_recovering("lcars") is None
+        assert (themes_dir / "lcars").is_dir() and _backups(themes_dir) == []
+        assert _prior_file(themes_dir).read_bytes() == before
+        assert _journal_file(themes_dir).exists()
+        assert th._read_record_recovering("lcars") is not None
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists() and not _journal_file(themes_dir).exists()
+
+    def test_a_windows_journal_read_error_keeps_everything(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The Windows reader answers None for a read that failed (a sharing
+        violation) as for an entry it refuses. A regular journal it could not read
+        is inconclusive, not a journal this code did not write."""
+        before = _crash_at(themes_dir, tmp_path, monkeypatch, "stash-after")
+        real_read = theme_sources.safe_read_file_bytes_nolink
+
+        def _sharing_violation(raw: str, *a: Any, **k: Any) -> bytes | None:
+            return None if raw.endswith(".json.swap") else real_read(raw, *a, **k)
+
+        with monkeypatch.context() as m:
+            m.setattr(theme_sources, "IS_POSIX", False)
+            m.setattr(theme_sources, "safe_read_file_bytes_nolink", _sharing_violation)
+            assert theme_sources.read_swap_journal("lcars") == ("unreadable", None)
+            assert th._read_record_recovering("lcars") is None
+        assert _prior_file(themes_dir).read_bytes() == before
+        assert _journal_file(themes_dir).exists()
+        assert th._read_record_recovering("lcars") is not None
+        assert _record_file(themes_dir).read_bytes() == before
+
+    def test_a_windows_journal_that_is_a_link_is_unproven(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "stash-after")
+        journal = _journal_file(themes_dir)
+        target = tmp_path / "journal-target.json"
+        target.write_bytes(journal.read_bytes())
+        journal.unlink()
+        try:
+            os.symlink(target, journal)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        with monkeypatch.context() as m:
+            m.setattr(theme_sources, "IS_POSIX", False)
+            assert theme_sources.read_swap_journal("lcars") == ("unproven", None)
+
+    @staticmethod
+    def _shifting_identity(monkeypatch: pytest.MonkeyPatch, themes_dir: Path) -> None:
+        """Report a directory id that changes on every directory rename under the
+        themes directory, as a filesystem that derives it from the entry does."""
+        epoch = [0]
+        real_identity = th._dir_identity
+        real_replace, real_rename = Path.replace, Path.rename
+
+        def _identity(path: Path) -> tuple[str, list[int] | None]:
+            state, ident = real_identity(path)
+            if ident is None:
+                return state, None
+            return state, [ident[0], ident[1] + 1_000_000 * epoch[0]]
+
+        def _bump(self: Path) -> None:
+            if self.parent == themes_dir and self.is_dir():
+                epoch[0] += 1
+
+        def _replace(self: Path, target: Any) -> Path:
+            _bump(self)
+            return real_replace(self, target)
+
+        def _rename(self: Path, target: Any) -> Path:
+            _bump(self)
+            return real_rename(self, target)
+
+        monkeypatch.setattr(th, "_dir_identity", _identity)
+        monkeypatch.setattr(Path, "replace", _replace)
+        monkeypatch.setattr(Path, "rename", _rename)
+
+    @pytest.mark.parametrize("failure", ["swap-refused", "landing-rename-raises"])
+    def test_unstable_identity_failed_swap(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    ) -> None:
+        """The swap fails before the new pack lands and the old pack is renamed back:
+        it is the old pack whatever id the filesystem now reports, so it keeps its
+        record."""
+        self._shifting_identity(monkeypatch, themes_dir)
+        a = _pack(tmp_path / "a", accent="#aaaaaa")
+        assert th._do_install("local", {"path": str(a)})[2] == 200
+        before = _record_file(themes_dir).read_bytes()
+        b = _pack(tmp_path / "b", accent="#bbbbbb")
+        with monkeypatch.context() as m:
+            if failure == "swap-refused":
+                m.setattr(th, "_tree_contains_directory", lambda root, st: True)
+                _, err, status = th._do_install("local", {"path": str(b)})
+                assert status == 400 and "moved into the install destination" in (err or "")
+            else:
+                shifted = Path.replace
+
+                def _refuse_landing(self: Path, target: Any) -> Path:
+                    if self.name.startswith(".install-staging-"):
+                        raise PermissionError(13, "The process cannot access the file")
+                    return shifted(self, target)
+
+                m.setattr(Path, "replace", _refuse_landing)
+                with pytest.raises(PermissionError):
+                    th._do_install("local", {"path": str(b)})
+        assert _accent(themes_dir) == "#aaaaaa"
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not _prior_file(themes_dir).exists() and not _journal_file(themes_dir).exists()
+        assert _backups(themes_dir) == []
+
+    @pytest.mark.asyncio
+    async def test_unstable_identity_rename1_crash(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stopped between the renames on such a filesystem: the backup is put back by
+        the journal's own name, so the pack is listed again; an id that changed on the
+        rename does not prove it is the original, so it stays unrecorded rather than
+        risk a wrong record."""
+        self._shifting_identity(monkeypatch, themes_dir)
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        assert not (themes_dir / "lcars").exists() and len(_backups(themes_dir)) == 1
+        status, body = await _call("GET", "/api/themes", user=_OWNER)
+        assert status == 200
+        assert _installed_row(body["themes"])["refreshable"] is False
+        assert _accent(themes_dir) == "#aaaaaa" and _backups(themes_dir) == []
+        assert not _prior_file(themes_dir).exists() and not _journal_file(themes_dir).exists()
+
+    @pytest.mark.asyncio
+    async def test_delete_after_a_stop_between_the_renames_leaves_nothing(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Delete resolves the leftovers first, so the old pack in its backup is put
+        back and deleted with the rest, not left where nothing lists it."""
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        assert len(_backups(themes_dir)) == 1
+        status, _ = await _call("DELETE", "/api/themes/lcars")
+        assert status == 200
+        assert not (themes_dir / "lcars").exists() and _backups(themes_dir) == []
+        assert sorted(p.name for p in (themes_dir / ".sources").iterdir()) == []
+
+    def test_a_file_at_the_slug_leaves_the_backup_alone(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Something other than a directory at the slug while the old pack is in its
+        backup: nothing proves what happened, so nothing moves or goes."""
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        (backup,) = _backups(themes_dir)
+        (themes_dir / "lcars").write_text("not a pack", encoding="utf-8")
+        assert th._read_record_recovering("lcars") is None
+        assert _backups(themes_dir) == [backup]
+        assert _prior_file(themes_dir).exists() and _journal_file(themes_dir).exists()
+
+    def test_a_windows_name_with_any_unpaired_surrogate_digests(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A Windows name may hold an unpaired surrogate outside the escape range
+        POSIX uses; the digest encodes it rather than failing the install."""
+        with monkeypatch.context() as m:
+            m.setattr(theme_sources, "IS_WINDOWS", True)
+            assert theme_sources._name_bytes("a\ud800b") == b"a\xed\xa0\x80b"
+        m2 = os.fsdecode(b"caf\xe9")
+        with monkeypatch.context() as m:
+            m.setattr(theme_sources, "IS_WINDOWS", False)
+            assert theme_sources._name_bytes(m2) == b"caf\xe9"
+
+
 class TestDeleteReportsAKeptRecord:
     """Delete removes the pack and its source record in one critical section. When
     the record cannot be removed it says so (``theme_delete_incomplete``), and a
