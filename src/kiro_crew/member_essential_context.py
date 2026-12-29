@@ -28,6 +28,7 @@ from kiro_crew.frontmatter import STEERING_LOADER, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
 from kiro_crew.session_work_dir import DERIVED_NAME_RE
+from kiro_crew.steering_selection import file_match_selected
 from kiro_crew.validation import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
@@ -1263,6 +1264,9 @@ def documents_for_member(
     # last one gives its slot to a member's own source when the cap is reached.
     steering_sources: list[str] = []
     project_root = _admitted_project_root(project)
+    project_spellings = (
+        (os.path.abspath(project), str(project_root)) if project and project_root else ()
+    )
 
     def _mark_core(source: str) -> None:
         # A core source is never evicted: a steering file reused as the persona
@@ -1411,18 +1415,8 @@ def documents_for_member(
                             r"(?<![\w-])#" + re.escape(path.stem) + r"(?![\w-])", trigger_text
                         )
                     )
-                    pattern = fields.get("fileMatchPattern", "").strip()
-                    file_selected = (
-                        inclusion == "filematch"
-                        and bool(pattern)
-                        and any(
-                            fnmatch.fnmatchcase(token, pattern)
-                            or (
-                                pattern.startswith("**/")
-                                and fnmatch.fnmatchcase(token, pattern[3:])
-                            )
-                            for token in re.findall(r"[\w./\\-]+", trigger_text)
-                        )
+                    file_selected = inclusion == "filematch" and file_match_selected(
+                        fields.get("fileMatchPattern", "").strip(), trigger_text, project_spellings
                     )
                     if named or file_selected:
                         if _full():

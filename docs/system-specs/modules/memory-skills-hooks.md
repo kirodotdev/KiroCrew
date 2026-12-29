@@ -4778,7 +4778,15 @@ removals refresh that snapshot without changing the canonical member. Sources
 shared by both templates occur once; a source changing between their reads refuses
 preparation. Conditional guides on a framework without native selectors have
 an explicit activation path: a user `#guide` reference or a matching file path
-loads the guide's full current text into the snapshot. A supplied user-text span
+loads the guide's full current text into the snapshot. A path matches when
+`fileMatchPattern`, read as a glob, covers it: a `/**/` part also matches no
+folder, `*` still crosses `/`, and `{a,b}` braces stay literal. A path is read
+without a sentence-final `.` or a closing bracket it does not open, keeps
+`(group)`, `[id]` and `@scope` folders whole, reads a Markdown link's label and
+target apart, and when it starts with `./` or with the project's root (in the caller's
+spelling or the resolved one, where a path starts) is also matched by its
+project-relative form; a path outside the project has no such form
+(`steering_selection.file_match_selected`). A supplied user-text span
 excludes generated prefixes from selection; a modify hook's replacement is the
 effective request. Other conditional guides remain guarded discovery pointers.
 Auto relevance and file paths first discovered through tools remain agent-driven:
