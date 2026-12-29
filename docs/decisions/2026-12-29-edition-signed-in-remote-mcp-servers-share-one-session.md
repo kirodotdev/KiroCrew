@@ -8,8 +8,10 @@ Supersedes: 2026-11-27-mcp-server-sharing-has-no-launch-approval.md (in part: th
 ## Decision
 
 A remote MCP server whose url an edition sign-in provider serves (the gateway
-person's own sign-in) is reached by every agent runtime over ONE upstream
-session that the gateway keeps. Every other remote server stays per chat: a
+person's own sign-in) is reached by every agent runtime eligible for shared
+backends over ONE upstream session that the gateway keeps. A session confined
+beyond the default `standard` sandbox tier keeps its per-chat bridge, as the
+2026-11-27 entry says for every shared backend. Every other remote server stays per chat: a
 proxy-only url, a legacy `sse` entry and an entry with static headers.
 
 The operator's switches apply unchanged. Sharing off for the whole Kiro Crew, or
