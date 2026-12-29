@@ -13,10 +13,11 @@ and the server's cursor; the holder is handed the cursor when a row is added and
 each page to its listener, which stores the events before it answers. Only then does the
 holder poll from the page's cursor, so a crash replays the page and nothing is lost.
 
-A server that was edited has another launch than the one the session's stub registered
-with. So each start takes the launch from the overlay the gateway wrote last
+A server whose env was edited has another launch than the one the session's stub
+registered with. So each start takes the launch from the overlay the gateway wrote last
 (:mod:`~kiro_crew.mcp_gateway.holder_launch`), and the subscription goes on with the
-edited server; one whose launch is not approved stays refused.
+edited server. One whose command, args or folder changed is another server, so it is not
+followed, and one whose launch is not approved stays refused.
 
 What a connection needs to register again after a gateway restart (the Register and the
 ``initialize``) is kept in :class:`HolderSpecStore`, an owner-only file, because the
