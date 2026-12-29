@@ -74,6 +74,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # decoded. Neither sends anything; the turn's row is redacted where it is read.
         "row_cut.py",
         "channel_host/deliver.py",
+        # A routine's name, which a model wrote, is redacted before it becomes its chat's
+        # title and notice. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/desktop_routine.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
