@@ -1124,7 +1124,7 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
     if member_db is None:
         return
     _floor_monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
-    _floor_monkeypatch.setattr(member_db, "_CHECK_LOCKS", {})
+    _floor_monkeypatch.setattr(member_db, "_CHECK_LOCKS", type(member_db._CHECK_LOCKS)())
 
 
 @per_test_guard

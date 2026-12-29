@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import threading
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -182,16 +183,18 @@ def _kept_identity(resolved: Path) -> tuple[str, str] | None:
     return kept[1] if kept is not None and kept[0] == before else None
 
 
-#: One identity check per file at a time; the guard makes each file's lock once.
-_CHECK_LOCKS: dict[Path, threading.Lock] = {}
+#: One identity check per file at a time; the guard makes each file's lock once. A lock
+#: stays while a caller holds or waits on it and goes when the last one lets go.
+_CHECK_LOCKS: weakref.WeakValueDictionary[Path, threading.Lock] = weakref.WeakValueDictionary()
 _CHECK_LOCKS_GUARD = threading.Lock()
 
 
 def _check_lock(path: Path) -> threading.Lock:
     with _CHECK_LOCKS_GUARD:
-        if len(_CHECK_LOCKS) >= _IDENTITY_CACHE_MAX:
-            _CHECK_LOCKS.clear()
-        return _CHECK_LOCKS.setdefault(path, threading.Lock())
+        lock = _CHECK_LOCKS.get(path)
+        if lock is None:
+            lock = _CHECK_LOCKS[path] = threading.Lock()
+        return lock
 
 
 def create_member_database(path: Path, *, member_id: str, store_id: str) -> None:

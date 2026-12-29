@@ -34,7 +34,7 @@ def checks(monkeypatch):
     monkeypatch.setattr(member_db, "_member_identity", counting)
     if hasattr(member_db, "_IDENTITY_CACHE"):
         monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
-    monkeypatch.setattr(member_db, "_CHECK_LOCKS", {})
+    monkeypatch.setattr(member_db, "_CHECK_LOCKS", type(member_db._CHECK_LOCKS)())
     return seen
 
 
@@ -206,3 +206,18 @@ def test_a_waiting_caller_checks_again_when_the_file_moved(tmp_path, checks, mon
 
     assert read_member_database_identity(path) == ("m-1", "member-a")
     assert checks["checks"] == 2
+
+
+def test_a_held_lock_survives_a_full_registry(tmp_path, checks):
+    """A file's lock in use stays the one later callers get; unused locks go."""
+    import gc
+
+    held = member_db._check_lock(tmp_path / "busy.db")
+    others = [
+        member_db._check_lock(tmp_path / f"{i}.db") for i in range(member_db._IDENTITY_CACHE_MAX)
+    ]
+
+    assert member_db._check_lock(tmp_path / "busy.db") is held
+    del others
+    gc.collect()
+    assert list(member_db._CHECK_LOCKS) == [tmp_path / "busy.db"]
