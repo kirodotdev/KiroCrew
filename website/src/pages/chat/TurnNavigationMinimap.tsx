@@ -1,5 +1,6 @@
 import { OverlayPortal } from '../../components/overlayRoot'
 import { sliceCodePoints } from '../../utils/codePoints'
+import { coveredHeight } from '../../utils/keyboardCover'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react'
 import type { ChatSection } from '../../hooks/useChatNavigation'
 import type { MinimapSide } from './ChatSettings'
@@ -290,6 +291,7 @@ export default function TurnNavigationMinimap({
           return
         }
         const viewport = scroller.getBoundingClientRect()
+        const visibleBottom = viewport.bottom - coveredHeight(scroller)
         const next = new Set<number>()
         const mountedRows = scroller.querySelectorAll<HTMLElement>('[data-display-index]')
         for (const row of mountedRows) {
@@ -297,7 +299,7 @@ export default function TurnNavigationMinimap({
           const markerIndex = markerForRow(displayIndex)
           if (markerIndex === undefined) continue
           const rect = row.getBoundingClientRect()
-          if (rect.bottom > viewport.top && rect.top < viewport.bottom) next.add(markerIndex)
+          if (rect.bottom > viewport.top && rect.top < visibleBottom) next.add(markerIndex)
         }
         // Scroll fires this every frame; only an actual membership change may
         // re-render the rail.

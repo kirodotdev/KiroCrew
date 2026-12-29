@@ -355,7 +355,7 @@ export function LocalMedia({ kind, src, label, title, compact, onError, autoPlay
             }}
             className={`${learned ? reservedImageClass(compact) + ' ' : ''}${heldBox ? 'object-contain bg-black ' : 'bg-bg-elevated '}${compact
               ? 'ms-auto block max-w-[min(240px,100%)] max-h-[180px] rounded-md border border-border'
-              : 'block max-w-[min(100%,760px)] max-h-[60vh] rounded-md border border-border'}`}
+              : 'block max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))] rounded-md border border-border'}`}
             style={learned ? reservedImageStyle(learned) : unsizedStyle}
           />
         )
@@ -657,7 +657,7 @@ export function ImgWithFallback({
       {!loaded && !isSvg && (
         <span
           aria-hidden="true"
-          className={`pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[60vh]'}`}
+          className={`pointer-events-none absolute top-0 ${compact ? 'end-0' : 'start-0'} flex items-center justify-center overflow-hidden rounded-md border border-border bg-bg-accent ${learned ? reservedImageClass(compact) + ' ' : ''}${compact ? 'max-w-[240px] max-h-[180px]' : 'max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))]'}`}
           style={learned ? reservedImageStyle(learned) : pendingImageBoxStyle(compact)}
         >
           <span className="absolute inset-0 animate-pulse bg-bg-hover" />
@@ -698,7 +698,7 @@ export function ImgWithFallback({
         // percentage guard was redundant.
         className={`${learned && !isSvg ? reservedImageClass(compact) + ' ' : ''}${compact
           ? 'ms-auto max-w-[240px] max-h-[180px] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'
-          : 'max-w-[min(100%,760px)] max-h-[60vh] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'}`}
+          : 'max-w-[min(100%,760px)] max-h-[calc(60*var(--rest-vh,1vh))] object-contain rounded-md border border-border cursor-pointer hover:opacity-90 transition-opacity'}`}
         style={imgStyle}
         onClick={(e) => onImageClick(e, src)}
         data-lightbox-image=""

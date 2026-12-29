@@ -17,6 +17,11 @@ const FOCUSED_BAR_THRESHOLD_PX = 24
 /** iOS animates the keyboard away; the scroll offset is only final after it. */
 const SETTLE_DELAYS_MS = [0, 120, 350, 700]
 
+/** With a text field focused, a scroll can be iOS making room for a keyboard it
+ *  has not reported yet. It reports within this time. Undoing the scroll sooner
+ *  throws the whole page down, and it slides back up while the keyboard opens. */
+const KEYBOARD_REPORT_MS = 120
+
 const SHELL_SELECTOR = '[data-testid="dashboard-shell"]'
 
 /** Input types that never raise the on-screen keyboard. */
@@ -93,7 +98,9 @@ export function useKeyboardViewportReset(): void {
     }
 
     const scheduleReset = () => {
+      const earliest = textFieldFocused() ? KEYBOARD_REPORT_MS : 0
       for (const delay of SETTLE_DELAYS_MS) {
+        if (delay < earliest) continue
         const id = window.setTimeout(() => {
           timers.delete(id)
           reset()
@@ -113,8 +120,9 @@ export function useKeyboardViewportReset(): void {
     const onViewportChange = () => {
       const open = keyboardOpen()
       // Only act on the open -> closed transition, or on any viewport movement
-      // while closed (covers the late offsetTop correction iOS emits).
-      if (wasOpen && !open) scheduleReset()
+      // while closed (covers the late offsetTop correction iOS emits). While
+      // typing, "closed" may only mean the keyboard is not reported yet, so wait.
+      if (!open && (wasOpen || textFieldFocused())) scheduleReset()
       else if (!open) reset()
       wasOpen = open
     }

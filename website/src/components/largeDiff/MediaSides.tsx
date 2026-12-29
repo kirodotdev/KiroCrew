@@ -96,7 +96,7 @@ function MediaSide({ summary, side, label }: { summary: FileDiffSummary; side: S
     )
   } else if (summary.kind === 'video') {
     // eslint-disable-next-line jsx-a11y/media-has-caption -- the user's own files carry no caption track
-    media = <video key={`${attempt}-${generation}`} src={url} controls preload="metadata" aria-label={label} onError={fail} className="max-h-[60vh] w-full rounded-md border border-border bg-bg-elevated" />
+    media = <video key={`${attempt}-${generation}`} src={url} controls preload="metadata" aria-label={label} onError={fail} className="max-h-[calc(60*var(--rest-vh,1vh))] w-full rounded-md border border-border bg-bg-elevated" />
   } else if (summary.kind === 'audio') {
     // eslint-disable-next-line jsx-a11y/media-has-caption -- the user's own files carry no caption track
     media = <audio key={`${attempt}-${generation}`} src={url} controls preload="metadata" aria-label={label} onError={fail} className="w-full" />
@@ -104,7 +104,7 @@ function MediaSide({ summary, side, label }: { summary: FileDiffSummary; side: S
     media = <PdfFrame key={`${attempt}-${generation}`} url={url} title={label} onFail={fail} />
   } else {
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- onError is a load event, not a user interaction
-    media = <img key={`${attempt}-${generation}`} src={url} alt={label} onError={fail} className="max-h-[60vh] max-w-full object-contain rounded-md border border-border bg-bg-elevated" />
+    media = <img key={`${attempt}-${generation}`} src={url} alt={label} onError={fail} className="max-h-[calc(60*var(--rest-vh,1vh))] max-w-full object-contain rounded-md border border-border bg-bg-elevated" />
   }
   return (
     <figure className="flex-1 min-w-0 flex flex-col gap-1.5 m-0" data-testid={`media-side-${side}`}>

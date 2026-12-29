@@ -48,6 +48,7 @@ import type { ScrollToIndexOptions } from './types'
 import type { ReadingPositionEntry } from './readingPosition'
 import type { ResizeBatch } from './measurement'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
+import { visibleHeight } from '../../utils/keyboardCover'
 import { releaseReadingPosition } from '../../utils/panelSlide'
 
 /** How a programmatic write must be accounted for by the follow guard. */
@@ -1184,8 +1185,8 @@ export function usePinning<T>(ctx: {
         const behavior = options?.behavior ?? 'auto'
         const itemH = getH(t)
         let scrollTop = off
-        if (align === 'center') scrollTop = off - el.clientHeight / 2 + itemH / 2
-        else if (align === 'end') scrollTop = off - el.clientHeight + itemH
+        if (align === 'center') scrollTop = off - visibleHeight(el) / 2 + itemH / 2
+        else if (align === 'end') scrollTop = off - visibleHeight(el) + itemH
         scrollTop = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, scrollTop))
         // Jumping to a specific index is an explicit "stop following" intent.
         stickRef.current = false

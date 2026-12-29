@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import type { MobileNavRailRenderer } from '../../../components/MobileNavRailContext'
 import type { HoverIntent } from '../../../hooks/useHoverIntent'
-import type { VisualViewport } from '../../../hooks/useVisualViewport'
+import { useVisualViewport } from '../../../hooks/useVisualViewport'
 import type { AppDispatch } from '../../../store'
 import type { ChatSlot, SessionInfo } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
@@ -46,7 +46,6 @@ interface SessionsSidebarChromeProps {
    *  flyout lists (the sidebar filters its own prop; the main pane keeps every row). */
   personSlots: ChatSlot[]
   isMobile: boolean
-  keyboardInset: number
   mobileNavRail: MobileNavRailRenderer | null
   surfaceUnreadSlots: string[]
   titleInTopbar: boolean
@@ -54,7 +53,6 @@ interface SessionsSidebarChromeProps {
   topbarTrailSlot: HTMLElement | null
   /** The page's older-messages spinner while a jump waits with no pinned card: beside the title in the phone's top bar. */
   topbarSpinner?: ReactNode
-  vv: VisualViewport
   activityOpen: boolean
   /** ChatSidebar's `onSelectSlot`: leaves split view and, with "Open Sidebar
    *  Sessions in a Session Tab" on, gives the session its own tab. */
@@ -135,7 +133,7 @@ interface SessionsSidebarChromeProps {
  * The sessions chrome around the chat pane: the phone drawer and its scrim, the desktop sidebar toggle and its recents flyout, the sidebar or drawer itself (or the embedded sessions list), the phone top bar, and the tag popover.
  */
 export default function SessionsSidebarChrome({
-  embedMode, mode, activeSlot, titleSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner, vv,
+  embedMode, mode, activeSlot, titleSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner,
   activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
   canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, sessionOpening, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
@@ -143,6 +141,21 @@ export default function SessionsSidebarChrome({
   flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle, onPromote, promoting, onOpenSearch,
   showSessionInPane,
 }: SessionsSidebarChromeProps) {
+  // The mobile sessions drawer and its scrim are `fixed` overlays that autofocus
+  // a search input, so a software keyboard is open whenever they are. iOS Safari
+  // shrinks only the VISUAL viewport for the keyboard (`interactive-widget`
+  // default `resizes-visual`), so `fixed inset-0` / `top-safe`/`bottom-safe`
+  // insets keep measuring the full layout viewport and strand the drawer's lower
+  // content behind the keyboard. Inset both boxes to the visible band instead —
+  // only on mobile; desktop morph mode is untouched. Watched only while the drawer is
+  // there: the composer's own keyboard then draws nothing here again as it slides.
+  const vv = useVisualViewport(isMobile && drawerMounted)
+  // Height of the band an interactive widget covers at the bottom of the fixed
+  // positioning viewport — the same expression SidePanelLayout derives its own
+  // keyboard inset from. 0 on desktop and whenever no keyboard is up, so every
+  // consumer is a strict no-op at rest.
+  const keyboardInset =
+    typeof window === 'undefined' ? 0 : Math.max(0, window.innerHeight - vv.offsetTop - vv.height)
   const sessionsPane = (
     <ChatSidebar
       slots={filteredSlots}

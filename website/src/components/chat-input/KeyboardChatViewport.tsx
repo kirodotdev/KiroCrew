@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useRef, type HTMLAttributes } from 'react'
+import { forwardRef, useCallback, useContext, useRef, type HTMLAttributes, type ReactNode } from 'react'
 import { KeyboardChatViewportContext, useKeyboardChatViewport } from '../../hooks/useKeyboardChatViewport'
 
 /** Keep the messages and composer in one box so they move together. */
@@ -12,7 +12,7 @@ const KeyboardChatViewport = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivEl
     else if (forwardedRef) forwardedRef.current = el
   }, [forwardedRef])
   return (
-    <div {...props} ref={bind}>
+    <div {...props} ref={bind} data-keyboard-slot={managed ? '' : undefined}>
       <KeyboardChatViewportContext.Provider value={managed}>
         <div ref={pane} className="relative flex flex-col h-full min-h-0 shrink-0" data-keyboard-chat-viewport="">
           {children}
@@ -21,5 +21,25 @@ const KeyboardChatViewport = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivEl
     </div>
   )
 })
+
+/**
+ * The messages and the composer over them, in the one box a phone's keyboard moves. Two boxes moved in one frame
+ * can reach the screen a frame apart. The box around it stands still, and cuts what slides up under the header.
+ */
+export function KeyboardSlide({ children }: { children: ReactNode }) {
+  return (
+    <div className="relative flex flex-col flex-1 min-h-0">
+      <div className="relative flex flex-col flex-1 min-h-0" data-keyboard-slide="">{children}</div>
+    </div>
+  )
+}
+
+/**
+ * The page's colour from the composer's end on down, as the messages go on behind a phone's keyboard. It is the first
+ * thing in the dock. It is always there: with no keyboard it is past the end of the chat, which cuts it off (liquid-glass.css).
+ */
+export function KeyboardGround() {
+  return useContext(KeyboardChatViewportContext) ? <div aria-hidden data-keyboard-ground="" /> : null
+}
 
 export default KeyboardChatViewport

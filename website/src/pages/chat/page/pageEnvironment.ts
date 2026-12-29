@@ -5,7 +5,6 @@ import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useShellSlot } from '../../../hooks/useShellSlot'
 import { useChatAddress } from '../useChatAddress'
 import { useMobileNavRail } from '../../../components/MobileNavRailContext'
-import { useVisualViewport } from '../../../hooks/useVisualViewport'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useConnected } from '../../../hooks/useConnected'
 import { useChatPopouts } from '../../../hooks/useChatPopouts'
@@ -138,20 +137,6 @@ export function useChatPageEnvironment({
   const titleInTopbar = topbarSlot !== null
   // The page's memoized composer props hold i18nT labels; their memo re-keys on a catalog load.
   const langGen = useLanguageGeneration()
-  // The mobile sessions drawer and its scrim are `fixed` overlays that autofocus
-  // a search input, so a software keyboard is open whenever they are. iOS Safari
-  // shrinks only the VISUAL viewport for the keyboard (`interactive-widget`
-  // default `resizes-visual`), so `fixed inset-0` / `top-safe`/`bottom-safe`
-  // insets keep measuring the full layout viewport and strand the drawer's lower
-  // content behind the keyboard. Inset both boxes to the visible band instead —
-  // only on mobile; desktop morph mode is untouched.
-  const vv = useVisualViewport()
-  // Height of the band an interactive widget covers at the bottom of the fixed
-  // positioning viewport — the same expression SidePanelLayout derives its own
-  // keyboard inset from. 0 on desktop and whenever no keyboard is up, so every
-  // consumer is a strict no-op at rest.
-  const keyboardInset =
-    typeof window === 'undefined' ? 0 : Math.max(0, window.innerHeight - vv.offsetTop - vv.height)
   const slots = useAppSelector(s => s.dashboard.slots)
   // A user-facing switch gesture hit a session the server no longer has
   // (#6372); rendered through the pane ErrorNotice in ChatPage (errors-use-error-notice).
@@ -276,7 +261,7 @@ export function useChatPageEnvironment({
     : undefined
   return {
     dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, address, isMobile, topbarSlot, topbarTrailSlot,
-    mobileNavRail, titleInTopbar, langGen, vv, keyboardInset, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
+    mobileNavRail, titleInTopbar, langGen, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
     foregroundCreateIdRef, lastCreatedActivationRef, unresumableResume, undeletableHistory, activeSlot, boundStore, voiceRecoverySlot, setVoiceRecoverySlot, appToolCallIds, mcpAppPanel,
     autoOpenGitPanel, autoOpenGitPanelKnown, sidePanelAlwaysOpen, sidePanelAlwaysOpenKnown, sidePanelPinSummary, autoOpenConductorBoard,
   }

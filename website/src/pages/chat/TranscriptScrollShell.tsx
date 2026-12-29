@@ -20,6 +20,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { i18nT } from '../../i18n/t'
 import { layoutFormChangePending } from '../../lib/layoutFormTransition'
+import { visibleHeight } from '../../utils/keyboardCover'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { isHiddenBox } from '../../utils/hiddenBox'
@@ -109,7 +110,7 @@ const ANCHOR_AFTER_SLIDE_MS = 600
 
 function pickSlideAnchor(el: HTMLElement): { node: Element; want: number } | null {
   const top = el.getBoundingClientRect().top
-  const line = top + el.clientHeight * ANCHOR_LINE
+  const line = top + visibleHeight(el) * ANCHOR_LINE
   for (const b of el.querySelectorAll(anchorBlockSelector)) {
     if (b.querySelector(anchorBlockSelector)) continue
     const r = b.getBoundingClientRect()
@@ -362,6 +363,8 @@ export default function TranscriptScrollShell({
       tabIndex={-1}
       // stable theming hook 'chat-container' — see website/docs/theming-contract.md
       className="chat-container"
+      // slides with the phone keyboard (useKeyboardChatViewport)
+      data-keyboard-messages=""
       style={{
         // Host geometry merges FIRST so the shell's own tokens below always
         // win: the scroll contract (overflow axes, anchoring, containment,

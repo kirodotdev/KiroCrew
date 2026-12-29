@@ -48,13 +48,16 @@ function caretAt(doc: CaretDoc, x: number, y: number): { node: Node; offset: num
   return null
 }
 
+// Chinese, Japanese, Thai and the like put no spaces between words, so a run of them is a whole sentence, not a word.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u3000-\u303f\u30fc\uff00-\uffef]/u
+
 /**
  * Move an offset that falls inside a word to the nearer edge of that word.
  * A pointer release has none of a caret's precision, so a drop between two
  * letters means "near this word", never "split it".
  */
 function snapOutOfWord(value: string, at: number): number {
-  const isWord = (ch: string | undefined) => ch !== undefined && !/\s/.test(ch)
+  const isWord = (ch: string | undefined) => ch !== undefined && !/\s/.test(ch) && !UNSPACED.test(ch)
   if (!isWord(value[at - 1]) || !isWord(value[at])) return at
   let start = at
   while (isWord(value[start - 1])) start--

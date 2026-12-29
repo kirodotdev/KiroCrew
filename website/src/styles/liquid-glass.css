@@ -258,6 +258,18 @@
  * extra input-area bottom padding, handed over as `--glass-shelf-lift` so the
  * fade rises with the shelf instead of staying behind the keyboard. */
 .glass-shelf::before { content: ''; position: absolute; left: 0; right: 0; bottom: var(--glass-shelf-lift, 0px); height: calc(var(--glass-shelf-h, 32px) + 4px); background: linear-gradient(to bottom, transparent, var(--bg) 6px); z-index: -1; pointer-events: none; }
+/* While a phone's keyboard is up or on its way the messages reach down behind it
+ * (utils/keyboardCover.ts), and would show between the composer and the keyboard.
+ * The page colour goes on from the dock's end to the end of the page, and moves with
+ * the dock. It is a box of its own (`KeyboardGround`) and hangs on no state: what a
+ * phone paints past the edge of a box, as a border image, was gone once the dock had
+ * stopped moving. With no keyboard all of it is past the slot's end. Cut there, and
+ * not hidden, it adds nothing to scroll. The fade above it starts 6px higher, behind
+ * the pane, so no line of text is left under it. */
+[data-keyboard-slot] { overflow-y: clip; }
+[data-keyboard-slot].overflow-hidden { overflow: clip; }
+[data-keyboard-ground] { position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 100vh; background: var(--bg); pointer-events: none; }
+[data-keyboard-slot] .glass-shelf::before { height: calc(var(--glass-shelf-h, 32px) + 10px); }
 
 /* Neutral rest shadow for EVERY glass pane — the session composer, the mobile
  * Settings capsule, the tip / suggestion / question cards. Offset-free spread,

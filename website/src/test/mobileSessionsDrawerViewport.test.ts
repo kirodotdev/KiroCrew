@@ -36,7 +36,7 @@ const src = async (p: string) =>
 describe('mobile sessions drawer overlay', () => {
   it('consumes the shared visual-viewport hook', async () => {
     const s = await src('pages/ChatPage.tsx')
-    expect(s, 'expected the hook').toContain('useVisualViewport()')
+    expect(s, 'expected the hook').toContain('useVisualViewport(isMobile && drawerMounted)')
   })
 
   it('derives the covered bottom band from the visual viewport', async () => {

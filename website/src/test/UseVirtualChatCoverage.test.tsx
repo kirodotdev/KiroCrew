@@ -22,6 +22,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { type RefObject } from 'react'
 import { useVirtualChat } from '../hooks/virtualizer/useVirtualChat'
+import { coverBottom } from '../utils/keyboardCover'
 import type { UseVirtualChatOptions } from '../hooks/virtualizer/types'
 
 interface Geom { scrollTop: number; scrollHeight: number; clientHeight: number }
@@ -136,6 +137,17 @@ describe('useVirtualChat: scrollToIndex', () => {
 
     // 800 - clientHeight + itemHeight
     expect(sc.el.scrollTop).toBe(500)
+  })
+
+  it('lands the target row above a keyboard the list reaches down behind', () => {
+    for (const [align, top] of [['center', 800 - 250 / 2 + 50], ['end', 800 - 250 + 100]] as const) {
+      const sc = makeScroller({ scrollTop: 0, scrollHeight: 3000, clientHeight: 400 })
+      sc.el.animate = (() => ({ cancel: () => {} })) as unknown as typeof sc.el.animate
+      coverBottom(sc.el, 150)
+      const { view } = mountHook(`sti-keyboard-${align}`, mkItems(21), sc)
+      act(() => { view.result.current.scrollToIndex(8, { align }) })
+      expect(sc.el.scrollTop).toBe(top)
+    }
   })
 
   it('clamps the jump to the scrollable range and honours the requested behavior', () => {

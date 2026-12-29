@@ -137,7 +137,7 @@ html[data-font-family="opendyslexic"] .nav-item {
    --mc-img-cap comes from the mode class; the intrinsic size comes from the
    learned natural dimensions. */
 .mc-img-reserve {
-  --mc-img-cap: 60vh;
+  --mc-img-cap: calc(60 * var(--rest-vh, 1vh));
   width: min(
     calc(var(--mc-img-w) * 1px),
     calc(var(--mc-img-cap) * (var(--mc-img-w) / var(--mc-img-h)))
