@@ -136,6 +136,34 @@ async def test_a_bot_run_learns_and_recalls_in_its_own_store(stores, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_bot_run_sets_a_lesson_trigger_in_its_own_store(stores, monkeypatch):
+    """``learn_add`` with a trigger is POST then PUT; the PUT must know the run key too."""
+    env = stores
+    trigger = {"tool": "shell", "command": "git push"}
+    answers: dict = {}
+
+    async def use_memory(key: str) -> None:
+        await cron.api_lessons_create(_call(env, key, "/api/lessons", body={"rule": RUN_MARKER}))
+        answers["trigger"] = await cron.api_lessons_trigger(
+            _call(
+                env,
+                key,
+                "/api/lessons/trigger",
+                method="PUT",
+                body={"rule": RUN_MARKER, "trigger": trigger},
+            )
+        )
+
+    await _run_chat(monkeypatch, BOT, use_memory)
+
+    assert answers["trigger"].status == 200, answers["trigger"].text
+    assert json.loads(answers["trigger"].text) == {"ok": True, "outcome": "updated"}
+    values = [json.loads(row["value_json"]) for row in env.tiers[BOT_STORE].get_lessons()]
+    stored = [v["trigger"] for v in values if v["rule"] == RUN_MARKER]
+    assert [{k: t[k] for k in trigger} for t in stored] == [trigger]
+
+
+@pytest.mark.asyncio
 async def test_a_token_attested_bot_run_reaches_its_own_store(
     stores, monkeypatch, sel_private_root
 ):
