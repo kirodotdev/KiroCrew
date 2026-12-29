@@ -1055,23 +1055,32 @@ _now = time.time
 
 
 def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
-    """Name ``kirocrew resume`` when this restart's stop recorded cut chats. Never resumes them.
+    """Say what happens to the chats this restart's stop cut. Never resumes them.
+
+    After an update the new gateway resumes them by itself, and this says so; on the
+    same build nothing does, and this names ``kirocrew resume``.
 
     Only a record written at or after *started* is this restart's: a crash, or a
     restart with no gateway running, runs no graceful stop, and an older record
     names another stop's chats. On a coarse-mtime filesystem that can drop a
     real hint; on a local filesystem it cannot print a wrong one.
     """
-    from kiro_crew.dashboard.restart_resume import last_stop_record
+    from kiro_crew.dashboard.restart_resume import last_stop_record, last_stop_was_another_build
 
     try:
         record = last_stop_record()
+        updated = record is not None and last_stop_was_another_build()
     except OSError:
         return
     if record is None or record[0] < started or not record[1]:
         return
     command = "kirocrew resume" if cli_port is None else f"kirocrew resume --port {port}"
-    print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
+    cut = f"   {len(record[1])} chat(s) were cut by the stop."
+    if updated:
+        print(f"{cut} After an update they resume by themselves.")
+        print(f"   If one does not, run: {command}")
+        return
+    print(f"{cut} To resume them, run: {command}")
 
 
 def _restart(cli_port: int | None = None) -> None:

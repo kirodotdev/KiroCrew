@@ -1484,6 +1484,8 @@ user happened to disable it.
 `agent._declined_foreign_spec_removal` for every app MCP write and removal. A
 foreign-owned shared directory is left byte-identical. The writer returns `False`,
 so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0`.
+`register_app` then adds one line to `RegistrationResult.left_out`, which the enable
+command and page show, that the app's tools and agents were not added and why.
 An unreadable provenance read raises `OSError`, so registration and scrub paths
 report the reconcile as unlanded and retry. A default-home instance, an instance
 whose provenance is in the specs, a private redirected target and the dedicated
@@ -6589,7 +6591,12 @@ For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal. An enabled,
 gateway-managed app that declares a backend and has no record answers
 `{"running": false}`: its start failed or was refused, an update has stopped it, or
-an enable has not begun its start yet.
+an enable has not begun its start yet. While the gateway's own start of such an app is not
+over (`boot_start.is_starting(..., backend=True)`, §7.5), its `backend_status` also carries
+`"starting": true`, with a record or without one. The Library tile and the details page then
+read "Server starting…" instead of "Server not running" and read the list again every 3 s
+until no row carries it (`website/src/utils/backendStatus.ts`), so a start that failed shows
+as not running and one that worked shows no notice.
 
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,

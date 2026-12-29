@@ -1398,32 +1398,6 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
         return False
 
 
-class JobsAtClose:
-    """A slot close's ``pre_pop_check`` that also counts the slot's running KAS jobs.
-
-    A job ends with its session (KAS stops it as ``session_close``), so the count is
-    taken at the close's point of no return, after *inner* (the route's own check)
-    passes; :meth:`reply` names it in the close's answer, and a crew close forwards it.
-    """
-
-    def __init__(self, slot: Any, inner: Callable[[], None] | None) -> None:
-        self._slot = slot
-        self._inner = inner
-        self.running = 0
-
-    def __call__(self) -> None:
-        if self._inner is not None:
-            self._inner()
-        if getattr(self._slot, "key", ""):
-            from kiro_crew.dashboard.chat_utils_slots import effective_session_key
-
-            self.running = bt.STORE.running_for_key(effective_session_key(self._slot))
-
-    def reply(self) -> dict[str, int]:
-        """``{"background_jobs_running": n}`` when any ran, else ``{}``."""
-        return {"background_jobs_running": self.running} if self.running else {}
-
-
 # ── the wake cap ──
 
 

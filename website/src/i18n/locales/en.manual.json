@@ -920,7 +920,7 @@
       "yolo_approves_everything": "YOLO approves with no card, including most deny rules you turned on.",
       "normal_line": "Asks before making changes.",
       "reads_line": "Also searches memory and past chats.",
-      "approve_for_me_line": "Approves routine actions. Asks when unsure.",
+      "approve_for_me_line": "Approves routine actions. When unsure, asks or refuses.",
       "trust_line": "Asks only for risky actions.",
       "yolo_line": "Approves everything except hard limits and YOLO-stop rules.",
       "how_approvals_work_link": "View mode details",
@@ -2549,7 +2549,13 @@
         "cron_deny_refused_body": "Rule {{rule}} refused: {{command}}. This rule cannot be allowed for a job.",
         "cron_deny_refused_body_about": "Rule {{rule}} refused: {{command}}. About this rule: {{about}}. This rule cannot be allowed for a job.",
         "cron_deny_allow_once_action": "Allow once and rerun now",
-        "cron_deny_review_action": "Review in job"
+        "cron_deny_review_action": "Review in job",
+        "wake_waits_title": "Wake-up waiting in a closed chat",
+        "wake_waits_named_title": "Wake-up waiting in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
+        "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
+        "wake_chat_deleted_title": "Wake-up of a deleted chat",
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -4204,7 +4210,7 @@
       "addition_from_registry": "It is installed from the MCP registry ({{id}}) for {{name}} only.",
       "addition_from_source": "It is installed from {{source}} ({{id}}) for {{name}} only.",
       "addition_from_card": "It is set up on this card for {{name}} only.",
-      "addition_runs_unasked": "Runs without asking you: {{tools}}.",
+      "addition_runs_unasked": "Runs without asking you: {{tools}}. Other tools follow your current approval settings.",
       "addition_no_new_grants": "Adds no new grant to run a tool without asking; your current approval settings still apply.",
       "addition_runs_all_unasked": "Every tool runs without asking you.",
       "addition_skill": "Give {{name}}’s worker the {{skill}} skill.",
@@ -4990,6 +4996,8 @@
         "reason_goal_loop": "It has a goal loop running. Closing stops the loop.",
         "reason_monitor": "It has a monitor watching for changes. Closing stops the monitor.",
         "reason_work": "It still has work running. Closing stops that work.",
+        "reason_background_tasks_one": "It has {{count}} background task running. Closing stops it.",
+        "reason_background_tasks_other": "It has {{count}} background tasks running. Closing stops them.",
         "reason_setting": "Nothing is running in it. You are asked because “{{setting}}” is turned on in Settings.",
         "actions": "The conversation and the draft in your message box are kept, and you can reopen the session later.",
         "confirm": "Close session",
@@ -5207,6 +5215,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -7022,6 +7031,9 @@
         "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
         "move_all_failed": "Couldn't move the running tasks to the background.",
         "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
+      },
+      "recoveryCard": {
+        "wake_up": "Wake-up"
       }
     },
     "chatPage": {
@@ -12548,6 +12560,8 @@
       "open_session": "Open session",
       "new_chat_with": "New chat with {{name}}",
       "session_closed": "Session closed.",
+      "session_closed_tasks_stopped_one": "Session closed. {{count}} running background task stopped.",
+      "session_closed_tasks_stopped_other": "Session closed. {{count}} running background tasks stopped.",
       "undo_close": "Undo"
     },
     "cronUtils": {
