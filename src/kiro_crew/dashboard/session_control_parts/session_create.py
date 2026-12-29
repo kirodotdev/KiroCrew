@@ -1058,11 +1058,8 @@ async def create_session(
     guard_line = await create_guards.judge_create_backend(
         caller_session_key, chat, project_dir, child_backend, cfg, _worker_member
     )
-    # Whether the creator holds a work ledger, for the worker tools
-    # (``worker_tools``, rfc-dispatched-agent-worker-tools.md §5.1): asked here,
-    # before the re-gate below, because nothing may suspend between that gate and
-    # the allocation, and stamped there so the eager spawn already mounts them.
-    # False without a read while ``work_ledger.mount_worker_tools`` is off.
+    # Creator holds a ledger (worker tools, RFC §5.1): asked before the re-gate, as
+    # nothing may suspend between it and the allocation; no read while the setting is off.
     from kiro_crew.worker_tools import creator_holds_ledger, note_conductor_created
 
     conductor_created = False if dry_run else await creator_holds_ledger(caller_session_key)
