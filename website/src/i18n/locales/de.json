@@ -8264,6 +8264,8 @@
         "reason_goal_loop": "In ihr läuft eine Zielschleife. Schließen stoppt die Schleife.",
         "reason_monitor": "In ihr achtet ein Monitor auf Änderungen. Schließen stoppt den Monitor.",
         "reason_work": "In ihr läuft noch Arbeit. Schließen stoppt diese Arbeit.",
+        "reason_background_tasks_one": "In ihr läuft {{count}} Hintergrundaufgabe. Schließen stoppt sie.",
+        "reason_background_tasks_other": "In ihr laufen {{count}} Hintergrundaufgaben. Schließen stoppt sie.",
         "reason_setting": "In ihr läuft nichts. Du wirst gefragt, weil „{{setting}}“ in den Einstellungen aktiviert ist.",
         "actions": "Die Unterhaltung und der Entwurf in deinem Eingabefeld bleiben erhalten, und du kannst die Sitzung später wieder öffnen.",
         "confirm": "Sitzung schließen",
@@ -22126,6 +22128,8 @@
       "open_session": "Sitzung öffnen",
       "new_chat_with": "Neuer Chat mit {{name}}",
       "session_closed": "Sitzung geschlossen.",
+      "session_closed_tasks_stopped_one": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgabe gestoppt.",
+      "session_closed_tasks_stopped_other": "Sitzung geschlossen. {{count}} laufende Hintergrundaufgaben gestoppt.",
       "undo_close": "Rückgängig"
     },
     "channelOrigin": {

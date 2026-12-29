@@ -8419,6 +8419,9 @@
         "reason_goal_loop": "Ela tem um loop de objetivo em execução. Fechar interrompe o loop.",
         "reason_monitor": "Ela tem um monitor acompanhando mudanças. Fechar interrompe o monitor.",
         "reason_work": "Ela ainda tem trabalho em andamento. Fechar interrompe esse trabalho.",
+        "reason_background_tasks_one": "Ela tem {{count}} tarefa em segundo plano em execução. Fechar a interrompe.",
+        "reason_background_tasks_many": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
+        "reason_background_tasks_other": "Ela tem {{count}} tarefas em segundo plano em execução. Fechar as interrompe.",
         "reason_setting": "Nada está em execução nela. Você está vendo esta pergunta porque “{{setting}}” está ativado nas Configurações.",
         "actions": "A conversa e o rascunho na caixa de mensagem são mantidos, e você pode reabrir a sessão depois.",
         "confirm": "Fechar sessão",
@@ -22641,6 +22644,9 @@
       "open_session": "Abrir sessão",
       "new_chat_with": "Novo chat com {{name}}",
       "session_closed": "Sessão fechada.",
+      "session_closed_tasks_stopped_one": "Sessão fechada. {{count}} tarefa em segundo plano em execução foi parada.",
+      "session_closed_tasks_stopped_many": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
+      "session_closed_tasks_stopped_other": "Sessão fechada. {{count}} tarefas em segundo plano em execução foram paradas.",
       "undo_close": "Desfazer"
     },
     "channelOrigin": {

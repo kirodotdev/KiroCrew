@@ -8419,6 +8419,9 @@
         "reason_goal_loop": "Une boucle d’objectif y tourne. La fermer arrête la boucle.",
         "reason_monitor": "Un moniteur y surveille les changements. La fermer arrête le moniteur.",
         "reason_work": "Du travail y est encore en cours. La fermer arrête ce travail.",
+        "reason_background_tasks_one": "{{count}} tâche en arrière-plan y est en cours. La fermer l’arrête.",
+        "reason_background_tasks_many": "{{count}} tâches en arrière-plan y sont en cours. La fermer les arrête.",
+        "reason_background_tasks_other": "{{count}} tâches en arrière-plan y sont en cours. La fermer les arrête.",
         "reason_setting": "Rien n’y est en cours. Cette question s’affiche parce que « {{setting}} » est activé dans les Paramètres.",
         "actions": "La conversation et le brouillon de ta zone de message sont conservés, et tu peux rouvrir la session plus tard.",
         "confirm": "Fermer la session",
@@ -22641,6 +22644,9 @@
       "open_session": "Ouvrir la session",
       "new_chat_with": "Nouvelle discussion avec {{name}}",
       "session_closed": "Session fermée.",
+      "session_closed_tasks_stopped_one": "Session fermée. {{count}} tâche en arrière-plan en cours arrêtée.",
+      "session_closed_tasks_stopped_many": "Session fermée. {{count}} tâches en arrière-plan en cours arrêtées.",
+      "session_closed_tasks_stopped_other": "Session fermée. {{count}} tâches en arrière-plan en cours arrêtées.",
       "undo_close": "Annuler"
     },
     "channelOrigin": {
