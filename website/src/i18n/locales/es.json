@@ -12632,7 +12632,7 @@
       "mint_failure_turn_on_crew_sign_in": "Activa «Inicio de sesión MCP por {{productName}}» y vuelve a pulsar Conectar.",
       "mint_granted_not_saved": "No se conectó nada: los inicios de sesión de MCP no se guardan. Los chats te pedirán iniciar sesión cuando lo necesiten.",
       "mint_failure_no_sign_in_request": "{{provider}} no pidió un inicio de sesión. Volver a conectar aquí termina igual.",
-      "mint_failure_no_sign_in_request_kas": "Activa el inicio de sesión de MCP mediante {{productName}} y vuelve a conectar {{provider}}.",
+      "mint_failure_no_sign_in_request_kas": "Activa «Inicio de sesión MCP por {{productName}}» y vuelve a conectar {{provider}}.",
       "mint_failure_server_absent": "La entrada del servidor MCP desapareció antes de que pudiera comenzar la autorización. Intenta conectarte de nuevo.",
       "mint_failure_sign_in_timed_out": "Se agotó el tiempo de inicio de sesión. Vuelve a conectar.",
       "mint_failure_timed_out": "La configuración de autorización agotó el tiempo de espera antes de que la dirección de aprobación estuviera lista. Intenta conectarte de nuevo.",
@@ -12651,7 +12651,7 @@
       "mint_failure_callback_port_busy": "El inicio de sesión no pudo abrir el puerto local {{port}}. Otro programa lo está usando o Windows lo ha reservado. Cierra ese programa o, en Windows, revisa los intervalos reservados con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Luego vuelve a conectar.",
       "sign_in_redirect_exact": "Dirección de redirección de este inicio de sesión",
       "sign_in_redirect_any_port": "Este inicio de sesión vuelve a esta computadora por un puerto nuevo cada vez. Permite estas direcciones de redirección en cualquier puerto.",
-      "not_verified_help": "La Kiro CLI guarda el token de {{provider}} y {{productName}} no puede comprobarlo. Si un agente puede usar {{provider}}, el token está bien. Si no, autorízalo.",
+      "not_verified_help": "La Kiro CLI guarda el token de {{provider}}, así que {{productName}} no puede comprobarlo. Si un agente puede usar {{provider}}, funciona. Si no, autorízalo.",
       "open_managed_connection": "Abrir la tarjeta de conexión de {{provider}}",
       "prerequisite_gitlab_steps": "Activa GitLab Duo con las funciones beta y experimentales, y permite el acceso al servidor MCP para tu grupo de nivel superior.",
       "prerequisites_for_provider": "Requisitos previos de {{provider}}",
@@ -13135,7 +13135,7 @@
         "title": "Clave del proveedor",
         "intro": "Pega la clave de API para los modelos alojados de DeepSeek. Se guarda en Ajustes > Secretos. Un modelo en esta máquina no necesita clave.",
         "desc_api_key": "Tu clave de API de DeepSeek, de la plataforma de DeepSeek.",
-        "value_missing": "La clave indicada ya no está en Secretos, y se rechazan las sesiones nuevas de DeepSeek Harness. Guarda una clave nueva o presiona Quitar.",
+        "value_missing": "La clave indicada ya no está en Secrets, y se rechazan las sesiones nuevas de DeepSeek Harness. Guarda una clave nueva o presiona Quitar.",
         "read_failed": "No se pudo leer la configuración de DeepSeek Harness. Recarga la página para volver a intentarlo."
       },
       "featurePreviewsTab": {
@@ -13611,7 +13611,7 @@
         "save": "Guardar",
         "save_failed": "No se pudo guardar este valor. Inténtalo de nuevo.",
         "title": "Proveedor predeterminado",
-        "value_missing": "El valor indicado ya no está en Secretos, y se rechazan las sesiones nuevas de Strands. Guarda un valor nuevo o presiona Quitar."
+        "value_missing": "El valor indicado ya no está en Secrets, y se rechazan las sesiones nuevas de Strands. Guarda un valor nuevo o presiona Quitar."
       },
       "strandsProviders": {
         "add": "Añadir proveedor",
@@ -14301,7 +14301,7 @@
         "grant_revoked": "No activado · Revisar cuenta de AWS",
         "grant_revoked_hint": "El consentimiento de AWS para esta base de conocimiento ya no está concedido y las búsquedas la omiten. Haz clic para revisar el consentimiento.",
         "grant_check_failed": "No se pudo comprobar el permiso de AWS de esta base de conocimiento.",
-        "needs_readd": "Se agregó con otra cuenta de AWS y las búsquedas la omiten. Quítala con ✕ y vuelve a agregarla.",
+        "needs_readd": "Se añadió con otra cuenta de AWS, así que las búsquedas la omiten. Quítala con ✕ y vuelve a añadirla.",
         "last_search_ok": "Última búsqueda: correcta",
         "last_search_refused": "Última búsqueda: rechazada",
         "last_search_failed": "Última búsqueda: fallida",
@@ -14488,7 +14488,7 @@
         "strength_refuted": "no es seguro compartirlo",
         "strength_unknown": "no medido",
         "measure_progress_failed": "No se pudo leer el progreso de la medición.",
-        "legend": "Recomendar un backend compartido requiere que el servidor declare que puede distinguir a quienes lo llaman, y pocos servidores lo declaran. Una medición descarta un handshake por cada llamante, pero no puede ver el estado que crearía una llamada a herramienta. La mayoría de los servidores sanos se quedan en medido o sin objeciones. Esa es la respuesta prudente, no una respuesta que falte, y compartir sigue siendo tu decisión."
+        "legend": "Recomendar un backend compartido requiere que el servidor declare que puede distinguir a quienes lo llaman, y pocos servidores lo declaran. Una medición descarta un handshake por cada llamante, pero no puede ver el estado que crearía una llamada a herramienta. La mayoría de los servidores sanos se quedan en «medido» o «no se encontró objeción». Esa es la respuesta prudente, no una respuesta que falte, y compartir sigue siendo tu decisión."
       },
       "col_server": "Servidor",
       "enable_all": "Activar todos los compartibles",
@@ -14555,7 +14555,7 @@
       "stub_error_expected_launch_required": "No se aprobó nada: no se pudo comprobar el comando de {{name}}. Inténtalo de nuevo.",
       "stub_error_launch_display_incomplete": "No se aprobó nada: el comando que ejecutaría {{name}} es demasiado largo para mostrarlo completo.",
       "stub_error_batch_stub_requires_individual": "No se aprobó nada: cada servidor se aprueba desde su propio comando.",
-      "stub_error_launch_changed": "{{name}} cambió su comando después de leerse. Vuelve a intentarlo.",
+      "stub_error_launch_changed": "{{name}}: su comando cambió después de leerse. Vuelve a intentarlo.",
       "launch_moved_review_notice": "{{name}} tiene un comando más reciente. Revísalo abajo y luego apruébalo.",
       "launch_moved_row_notice": "{{name}} tiene un comando más reciente. Revísalo en sus “Detalles” y luego apruébalo.",
       "reapproval_reason_added_outside_dashboard_unapprovable": "Declarado en un archivo de configuración y nunca aprobado aquí.",
@@ -21673,7 +21673,7 @@
       "copy_reason_bundle_full": "No queda espacio en la copia",
       "copy_reason_first_goal_only": "Solo se copia el primer objetivo",
       "copy_reason_script_refused": "su script no se puede copiar (solo se puede un script guardado directamente en la carpeta compartida de programaciones; uno que llegó con un Bot importado o copiado se queda con él)",
-      "copy_intro": "La copia recibe lo que se indica aquí. No recibe los hitos (resultados clave) de este bot: pídele a la copia en su chat que proponga otros nuevos. Sus revisiones y su Heartbeat empiezan desactivados: actívalos desde su pestaña Programaciones cuando tenga un objetivo. El Heartbeat le permite trabajar por su cuenta. Empieza con permisos Normales, aunque este bot se ejecute sin preguntar: busca información por su cuenta y te pregunta antes de cualquier otra cosa. Cambia esto en su Perfil, en Configuración, Permisos. Los límites definidos en las herramientas de este bot (comandos, carpetas o sitios bloqueados, herramientas desactivadas, hooks) no se copian. La copia empieza sin ninguno y puede consultar cosas que a este bot se le impiden. Sus demás configuraciones, disparadores de enrutamiento, color y vínculos de canal empiezan con los valores predeterminados. Recibe un espacio de trabajo nuevo y propio. Los archivos del espacio de trabajo de este bot no se copian. Los skills indicados arriba sí, y se cargan cuando confíes en esa carpeta. Las programaciones indicadas arriba llegan en pausa, solo con su hora, mensaje y script: dónde publica cada una, su modelo, sus opciones de silencio y de fechas omitidas y sus secretos no se copian. Un panel integrado llega como su plantilla, sin los valores que este bot escribió en él. La memoria, las notas, el historial de chats, el trabajo en curso, las credenciales, la configuración de aprobación, las capacidades (vuelve a agregarlas con Agregar capacidades) y la plantilla de bot a partir de la que se creó se quedan con este bot.",
+      "copy_intro": "La copia recibe lo que se indica aquí. No recibe los hitos (resultados clave) de este bot: pídele a la copia en su chat que proponga otros nuevos. Sus revisiones y su Heartbeat empiezan desactivados: actívalos desde su pestaña Programaciones cuando tenga un objetivo. El Heartbeat le permite trabajar por su cuenta. Empieza con permisos Normales, aunque este bot se ejecute sin preguntar: busca información por su cuenta y te pregunta antes de cualquier otra cosa. Cambia esto en su Perfil, en Configuración, Permisos. Los límites definidos en las herramientas de este bot (comandos, carpetas o sitios bloqueados, herramientas desactivadas, hooks) no se copian. La copia empieza sin ninguno y puede consultar cosas que a este bot se le impiden. Sus demás configuraciones, disparadores de enrutamiento, color y vínculos de canal empiezan con los valores predeterminados. Recibe un espacio de trabajo nuevo y propio. Los archivos del espacio de trabajo de este bot no se copian. Los skills indicados arriba sí, y se cargan cuando confíes en esa carpeta. Las programaciones indicadas arriba llegan en pausa, solo con su hora, mensaje y script: dónde publica cada una, su modelo, sus opciones de silencio y de fechas omitidas y sus secretos no se copian. Un panel integrado llega como su plantilla, sin los valores que este bot escribió en él. La memoria, las notas, el historial de chats, el trabajo en curso, las credenciales, la configuración de aprobación, las capacidades (vuelve a agregarlas con Agregar habilidades) y la plantilla de bot a partir de la que se creó se quedan con este bot.",
       "copy_make": "Hacer la copia",
       "copy_card_hint": "Revisa el Bot nuevo abajo y luego pulsa Importar Bot para crearlo.",
       "copy_card_waits": "Si sales ahora, esto espera en Importar desde archivo en la página de Bots hasta que caduque; No importar lo descarta.",
@@ -21742,7 +21742,7 @@
       "recap_state_abandoned": "abandonada",
       "profile_harness_source_settings": "Definido en Configuración → Agent Harness.",
       "profile_harness_source_legacy": "Definido por agent.member_acp_backend en config.json.",
-      "profile_harness_source_fallback": "Configuración → Harness de agente es {{settings}}, con el que los bots no pueden ejecutarse. En su lugar es {{harness}}.",
+      "profile_harness_source_fallback": "Configuración → Harness del agente es {{settings}}, con el que los bots no pueden ejecutarse. En su lugar es {{harness}}.",
       "profile_harness_source_worker_spec": "Los workers de este bot usan configuraciones que {{settings}} no admite, y en su lugar es {{harness}}. Tus notificaciones indican qué cambiar.",
       "bot_pause": "Pausar",
       "bot_resume": "Reanudar",

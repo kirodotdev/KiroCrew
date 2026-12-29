@@ -12332,7 +12332,7 @@
       "mint_failure_callback_port_busy": "Die Anmeldung konnte den lokalen Port {{port}} nicht öffnen. Ein anderes Programm verwendet ihn, oder Windows hat ihn reserviert. Schließe dieses Programm oder prüfe unter Windows die reservierten Bereiche mit netsh interface ipv4 show excludedportrange protocol=tcp (und ipv6). Stelle die Verbindung dann erneut her.",
       "sign_in_redirect_exact": "Weiterleitungsadresse dieser Anmeldung",
       "sign_in_redirect_any_port": "Diese Anmeldung kehrt jedes Mal über einen neuen Port zu diesem Computer zurück. Erlaube diese Weiterleitungsadressen auf jedem Port.",
-      "not_verified_help": "Die Kiro CLI hält das {{provider}}-Token, und {{productName}} kann es nicht prüfen. Wenn ein Agent {{provider}} nutzen kann, ist das Token in Ordnung. Wenn nicht, autorisiere es.",
+      "not_verified_help": "Die Kiro CLI hält das Token für {{provider}}, daher kann {{productName}} es nicht prüfen. Wenn ein Agent {{provider}} nutzen kann, funktioniert es. Wenn nicht, autorisiere es.",
       "open_managed_connection": "Verbindungskarte für {{provider}} öffnen",
       "prerequisite_gitlab_steps": "Aktiviere GitLab Duo mit Beta- und experimentellen Funktionen und erlaube MCP-Serverzugriff für deine oberste Gruppe.",
       "prerequisites_for_provider": "Voraussetzungen für {{provider}}",
@@ -12553,7 +12553,7 @@
       "engine_ttft": "Erste Antwort nach {{total}}.",
       "engine_unknown": "Kategorien, die diese Version nicht kennt",
       "engine_unknown_named": "Kategorien, die diese Version nicht kennt: {{names}}",
-      "estimate_over": "„Restlicher Kontext“ zeigt 0, weil die Schätzung von {{productName}} {{n}} Tokens über der Gesamtzahl lag.",
+      "estimate_over": "„Rest des Kontexts“ zeigt 0, weil die Schätzung von {{productName}} {{n}} Tokens über der Gesamtzahl lag.",
       "group_crew": "{{productName}}",
       "heading": "Was jeder Durchlauf an die KI gesendet hat",
       "list_count_one": "({{n}})",
@@ -12803,7 +12803,7 @@
         "title": "Anbieterschlüssel",
         "intro": "Füge den API-Schlüssel für die gehosteten Modelle von DeepSeek ein. Er wird unter Einstellungen > Geheimnisse gespeichert. Ein Modell auf diesem Rechner braucht keinen.",
         "desc_api_key": "Dein DeepSeek-API-Schlüssel von der DeepSeek-Plattform.",
-        "value_missing": "Der hier genannte Schlüssel ist nicht mehr in „Geheimnisse“, und neue DeepSeek Harness-Sitzungen werden abgelehnt. Speichere einen neuen Schlüssel oder drücke auf „Entfernen“.",
+        "value_missing": "Der hier genannte Schlüssel ist nicht mehr in „Secrets“, und neue DeepSeek Harness-Sitzungen werden abgelehnt. Speichere einen neuen Schlüssel oder drücke auf „Entfernen“.",
         "read_failed": "Deine DeepSeek Harness-Einstellungen konnten nicht gelesen werden. Lade die Seite neu, um es erneut zu versuchen."
       },
       "featurePreviewsTab": {
@@ -13279,7 +13279,7 @@
         "save": "Speichern",
         "save_failed": "Der Wert konnte nicht gespeichert werden. Versuche es erneut.",
         "title": "Standardanbieter",
-        "value_missing": "Der hier genannte Wert ist nicht mehr in „Geheimnisse“, und neue Strands-Sitzungen werden abgelehnt. Speichere einen neuen Wert oder drücke auf „Entfernen“."
+        "value_missing": "Der hier genannte Wert ist nicht mehr in „Secrets“, und neue Strands-Sitzungen werden abgelehnt. Speichere einen neuen Wert oder drücke auf „Entfernen“."
       },
       "strandsProviders": {
         "add": "Anbieter hinzufügen",
@@ -13957,7 +13957,7 @@
         "grant_revoked": "Nicht aktiviert · AWS-Konto prüfen",
         "grant_revoked_hint": "Die AWS-Zustimmung für diese Wissensdatenbank ist nicht mehr erteilt, und Suchen überspringen sie. Klicke, um die Zustimmung zu prüfen.",
         "grant_check_failed": "Die AWS-Freigabe für diese Wissensdatenbank konnte nicht geprüft werden.",
-        "needs_readd": "Unter einem anderen AWS-Konto hinzugefügt, und Suchen überspringen es. Entferne es mit ✕ und füge es erneut hinzu.",
+        "needs_readd": "Unter einem anderen AWS-Konto hinzugefügt, daher wird es bei Suchen übersprungen. Entferne es mit ✕ und füge es erneut hinzu.",
         "last_search_ok": "Letzte Suche: OK",
         "last_search_refused": "Letzte Suche: abgelehnt",
         "last_search_failed": "Letzte Suche: fehlgeschlagen",
@@ -14200,7 +14200,7 @@
       "stub_error_expected_launch_required": "Nichts wurde freigegeben: Der Befehl von {{name}} konnte nicht geprüft werden. Versuche es erneut.",
       "stub_error_launch_display_incomplete": "Nichts wurde freigegeben: der Befehl, den {{name}} ausführen würde, ist zu lang, um ihn vollständig zu zeigen.",
       "stub_error_batch_stub_requires_individual": "Nichts wurde freigegeben: jeder Server muss über seinen eigenen Befehl freigegeben werden.",
-      "stub_error_launch_changed": "{{name}} hat seinen Befehl geändert, nachdem er gelesen wurde. Versuche es erneut.",
+      "stub_error_launch_changed": "{{name}}: Der Befehl hat sich nach dem Lesen geändert. Versuche es erneut.",
       "launch_moved_review_notice": "{{name}} hat einen neueren Befehl. Prüfe ihn unten und gib ihn dann frei.",
       "launch_moved_row_notice": "{{name}} hat einen neueren Befehl. Prüfe ihn unter „Details“ und gib ihn dann frei.",
       "reapproval_reason_added_outside_dashboard_unapprovable": "In einer Konfigurationsdatei deklariert und hier nie freigegeben.",

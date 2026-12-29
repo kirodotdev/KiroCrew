@@ -12632,7 +12632,7 @@
       "mint_failure_turn_on_crew_sign_in": "Attiva «Accesso MCP tramite {{productName}}», poi premi di nuovo Connetti.",
       "mint_granted_not_saved": "Non è stato connesso nulla: gli accessi MCP non vengono salvati. Le chat ti chiederanno di accedere quando servirà.",
       "mint_failure_no_sign_in_request": "{{provider}} non ha richiesto un accesso. Riconnettersi qui finisce allo stesso modo.",
-      "mint_failure_no_sign_in_request_kas": "Attiva l’accesso MCP tramite {{productName}}, poi connetti di nuovo {{provider}}.",
+      "mint_failure_no_sign_in_request_kas": "Attiva «Accesso MCP tramite {{productName}}», poi connetti di nuovo {{provider}}.",
       "mint_failure_server_absent": "La voce del server MCP è scomparsa prima che l’autorizzazione potesse iniziare. Prova a connetterti di nuovo.",
       "mint_failure_sign_in_timed_out": "Accesso scaduto. Connetti di nuovo.",
       "mint_failure_timed_out": "La configurazione dell’autorizzazione è scaduta prima che l’indirizzo di approvazione fosse pronto. Prova a connetterti di nuovo.",
@@ -12651,7 +12651,7 @@
       "mint_failure_callback_port_busy": "L’accesso non è riuscito ad aprire la porta locale {{port}}. Un altro programma la sta usando oppure Windows l’ha riservata. Chiudi quel programma oppure, su Windows, controlla gli intervalli riservati con netsh interface ipv4 show excludedportrange protocol=tcp (e ipv6). Poi connetti di nuovo.",
       "sign_in_redirect_exact": "Indirizzo di reindirizzamento di questo accesso",
       "sign_in_redirect_any_port": "Questo accesso torna a questo computer su una porta nuova ogni volta. Consenti questi indirizzi di reindirizzamento su qualsiasi porta.",
-      "not_verified_help": "La Kiro CLI detiene il token di {{provider}} e {{productName}} non può verificarlo. Se un agente può usare {{provider}}, il token funziona. Altrimenti, autorizzalo.",
+      "not_verified_help": "La Kiro CLI tiene il token di {{provider}}, quindi {{productName}} non può controllarlo. Se un agente può usare {{provider}}, funziona. Altrimenti, autorizzalo.",
       "open_managed_connection": "Apri la scheda di connessione di {{provider}}",
       "prerequisite_gitlab_steps": "Attiva GitLab Duo con le funzionalità beta e sperimentali e consenti l'accesso al server MCP per il tuo gruppo di primo livello.",
       "prerequisites_for_provider": "Prerequisiti di {{provider}}",
@@ -13135,7 +13135,7 @@
         "title": "Chiave del provider",
         "intro": "Incolla la chiave API per i modelli ospitati di DeepSeek. Viene salvata in Impostazioni > Segreti. Un modello su questa macchina non ne ha bisogno.",
         "desc_api_key": "La tua chiave API DeepSeek, dalla piattaforma DeepSeek.",
-        "value_missing": "La chiave indicata non è più in Segreti e le nuove sessioni DeepSeek Harness vengono rifiutate. Salva una nuova chiave oppure premi Rimuovi.",
+        "value_missing": "La chiave indicata non è più in Secrets e le nuove sessioni DeepSeek Harness vengono rifiutate. Salva una nuova chiave oppure premi Rimuovi.",
         "read_failed": "Impossibile leggere le impostazioni di DeepSeek Harness. Ricarica la pagina per riprovare."
       },
       "featurePreviewsTab": {
@@ -13611,7 +13611,7 @@
         "save": "Salva",
         "save_failed": "Impossibile salvare questo valore. Riprova.",
         "title": "Provider predefinito",
-        "value_missing": "Il valore indicato non è più in Segreti e le nuove sessioni Strands vengono rifiutate. Salva un nuovo valore oppure premi Rimuovi."
+        "value_missing": "Il valore indicato non è più in Secrets e le nuove sessioni Strands vengono rifiutate. Salva un nuovo valore oppure premi Rimuovi."
       },
       "strandsProviders": {
         "add": "Aggiungi provider",
@@ -14301,7 +14301,7 @@
         "grant_revoked": "Non attivo · Controlla l'account AWS",
         "grant_revoked_hint": "Il consenso AWS per questa knowledge base non è più concesso e le ricerche la saltano. Fai clic per rivedere il consenso.",
         "grant_check_failed": "Impossibile verificare l'autorizzazione AWS di questa knowledge base.",
-        "needs_readd": "Aggiunta con un altro account AWS e le ricerche la saltano. Rimuovila con ✕ e aggiungila di nuovo.",
+        "needs_readd": "Aggiunta con un altro account AWS, quindi le ricerche la saltano. Rimuovila con ✕ e aggiungila di nuovo.",
         "last_search_ok": "Ultima ricerca: OK",
         "last_search_refused": "Ultima ricerca: rifiutata",
         "last_search_failed": "Ultima ricerca: non riuscita",
@@ -14488,7 +14488,7 @@
         "strength_refuted": "non sicuro se condiviso",
         "strength_unknown": "non misurato",
         "measure_progress_failed": "Impossibile leggere l’avanzamento della misurazione.",
-        "legend": "Per consigliare un backend condiviso serve che il server dichiari di saper distinguere i propri chiamanti, e pochi server lo dichiarano. Una misurazione esclude un handshake per chiamante, ma non può vedere lo stato che una chiamata a uno strumento creerebbe. La maggior parte dei server funzionanti resta su «misurato» o «nessuna obiezione trovata». È la risposta prudente, non una risposta mancante, e la condivisione resta una tua scelta."
+        "legend": "Per consigliare un backend condiviso serve che il server dichiari di saper distinguere i propri chiamanti, e pochi server lo dichiarano. Una misurazione esclude un handshake per chiamante, ma non può vedere lo stato che una chiamata a uno strumento creerebbe. La maggior parte dei server funzionanti resta su «misurato» o «nessuna obiezione riscontrata». È la risposta prudente, non una risposta mancante, e la condivisione resta una tua scelta."
       },
       "col_server": "Server",
       "enable_all": "Attiva tutti i condivisibili",
@@ -14555,7 +14555,7 @@
       "stub_error_expected_launch_required": "Non è stato approvato nulla: non è stato possibile verificare il comando di {{name}}. Riprova.",
       "stub_error_launch_display_incomplete": "Non è stato approvato nulla: il comando che {{name}} eseguirebbe è troppo lungo da mostrare per intero.",
       "stub_error_batch_stub_requires_individual": "Non è stato approvato nulla: ogni server va approvato dal proprio comando.",
-      "stub_error_launch_changed": "{{name}} ha cambiato il suo comando dopo essere stato letto. Riprova.",
+      "stub_error_launch_changed": "{{name}}: il suo comando è cambiato dopo la lettura. Riprova.",
       "launch_moved_review_notice": "{{name}} ha un comando più recente. Controllalo qui sotto, poi approvalo.",
       "launch_moved_row_notice": "{{name}} ha un comando più recente. Controllalo in “Dettagli”, poi approvalo.",
       "reapproval_reason_added_outside_dashboard_unapprovable": "Dichiarato in un file di configurazione e mai approvato qui.",
