@@ -58,6 +58,17 @@ NOT_EVALUATED_NAMED = 50
 EVIDENCE_CHARS = 400
 
 
+#: The refusals of a worker chat's close that the conductor's own close would repeat.
+_STAYS_OPEN: tuple[tuple[str, str], ...] = (
+    ("worker_rebound", "that chat works on another item now"),
+    (
+        "person_message_open",
+        "the user typed a message there that is not finished, so do not stop it and tell "
+        "the user it stayed open",
+    ),
+)
+
+
 class LedgerEval(DeferredTool):
     """Evaluate the ``done`` items of a ledger read, a slice per step.
 
@@ -326,8 +337,10 @@ class LedgerEval(DeferredTool):
         if self._workers_open:
             document["worker_open"] = self._workers_open
             why = "closed accepted, chat left open; session_close it"
-            if any(w["code"] == "worker_rebound" for w in self._workers_open):
-                why += ", except where code is worker_rebound: that chat works on another item now"
+            codes = {w["code"] for w in self._workers_open}
+            for code, reason in _STAYS_OPEN:
+                if code in codes:
+                    why += f", except where code is {code}: {reason}"
             document["worker_open_why"] = why
         document["left"] = len(left)
         if left:

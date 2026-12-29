@@ -456,7 +456,7 @@ def test_the_last_check_a_call_had_time_for_is_still_settled(tmp_path):
     assert answer["not_evaluated"] == ["it_00000001"]
 
 
-def test_a_worker_bound_to_another_item_is_not_named_for_closing(tmp_path):
+def test_a_worker_chat_that_has_to_stay_open_is_not_named_for_closing(tmp_path):
     board = _settle_board(tmp_path, n=2)
     codes = {"it_00000000": "worker_rebound", "it_00000001": "worker_rebound"}
 
@@ -475,5 +475,9 @@ def test_a_worker_bound_to_another_item_is_not_named_for_closing(tmp_path):
         return json.loads(drive_deferred(call))["worker_open_why"]
 
     assert "except where code is worker_rebound" in _why()
+    codes["it_00000001"] = "person_message_open"
+    both = _why()
+    assert "except where code is worker_rebound" in both
+    assert "except where code is person_message_open" in both and "do not stop it" in both
     codes.update(dict.fromkeys(codes, "close_failed"))
     assert _why() == "closed accepted, chat left open; session_close it"
