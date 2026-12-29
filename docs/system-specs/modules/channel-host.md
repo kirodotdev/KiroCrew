@@ -1723,7 +1723,7 @@ it keeps; the time lives in cron instead of the inbox store.
   to the next one). A person's resume resets each spent bound on its own; a loop with no
   stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
   by a resume cut off before the job was on. An arm and a release run to their end when
-  their caller is cancelled, so no row is left without its job and no owed wake is lost. A
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, keeps the quiet time when only the text changes, and signs a new text again with the right the old grant gives; only a running loop takes an approval hold. A
   loop takes the arming turn's right only when that turn follows the chat's mode, never the
   listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
   signed. Its fire skips the policy
