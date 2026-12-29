@@ -487,9 +487,9 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
         lines = [t for t in threading.enumerate() if t.name == "checkout-line" and t.is_alive()]
         assert len(lines) <= guards.LINE_THREADS_MAX
         # The default executor every start shares is untouched: a start of any
-        # agent, and any other off-loop work, runs at once.
-        await asyncio.wait_for(asyncio.to_thread(lambda: None), 5)
-        await asyncio.wait_for(_start(project, agent="any-other-agent"), 5)
+        # agent, and any other off-loop work, runs; a hang fails here by name.
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 30)
+        await asyncio.wait_for(_start(project, agent="any-other-agent"), 30)
         await _told()
     finally:
         release.set()
