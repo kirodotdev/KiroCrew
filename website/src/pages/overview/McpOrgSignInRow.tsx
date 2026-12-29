@@ -13,6 +13,9 @@ import ShownLink from '../../components/ShownLink'
 import { Badge, Btn, Input } from '../../components/ui'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { settingsPath } from '../../components/settingsPath'
+import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { isRelayedPane } from '../../lib/basePath'
 
 const QUERY_KEY = ['mcp-org-sign-in']
 const SMALL = 'px-2 py-0.5 text-[12px] leading-5'
@@ -47,6 +50,9 @@ export default function McpOrgSignInRow() {
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<ErrorReport | undefined>(undefined)
   const { confirm, confirmDialog } = useConfirm()
+  // The hand-off opens a chat, which would drop the MCP list's unapplied edits.
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
 
   // A read that failed says so, with a retry, whether or not an older row is
   // still drawn: that row may be stale. No hand-off while the setup form is open,
@@ -56,7 +62,8 @@ export default function McpOrgSignInRow() {
       testId="mcp-org-sign-in-load-error"
       message={i18nT('pages.overview.mcpTab.org_load_failed')}
       report={reportForError(loadError)}
-      askAgent={!setupOpen}
+      askAgent={!setupOpen && !handoffWouldLoseEdits}
+      handoffHint={handoffHint}
       actions={(
         <Btn type="button" className={SMALL} busy={isFetching} onClick={() => void refetch()}>
           {i18nT('pages.overview.mcpTab.org_retry')}
@@ -155,7 +162,7 @@ export default function McpOrgSignInRow() {
               busy={busy}
               onClick={() => {
                 if (state === 'signing_in') {
-                  void run(() => api.mcpOrgSignInCancel(shown.issuer, shown.clientId))
+                  void run(() => api.mcpOrgSignInCancel(shown.issuer, shown.clientId, data.attempt ?? ''))
                   return
                 }
                 void confirm({
@@ -200,7 +207,8 @@ export default function McpOrgSignInRow() {
           className="ml-5"
           testId="mcp-org-sign-in-ended"
           message={i18nT('pages.overview.mcpTab.org_ended')}
-          askAgent={!setupOpen}
+          askAgent={!setupOpen && !handoffWouldLoseEdits}
+          handoffHint={handoffHint}
         />
       )}
       {/* The engine's callback listens on the gateway host, so a browser elsewhere cannot finish it. */}
@@ -212,7 +220,8 @@ export default function McpOrgSignInRow() {
         <ErrorNotice
           variant="inline"
           testId="mcp-org-sign-in-error"
-          askAgent={!setupOpen}
+          askAgent={!setupOpen && !handoffWouldLoseEdits}
+          handoffHint={handoffHint}
           message={i18nT(error === 'issuer_invalid' || error === 'client_id_invalid' || error === 'name_invalid'
             ? 'pages.overview.mcpTab.org_setup_invalid'
             : error === 'org_previous_sign_in_kept'
@@ -277,4 +286,15 @@ function OrgSetupForm({ initial, busy, onCancel, onSave }: {
       </span>
     </form>
   )
+}
+
+/**
+ * The row where MCP Servers draws it: not for a Shared Crew teammate (every
+ * org sign-in route is the owner's), and not in a relayed pane, where the relay
+ * refuses its status read as a credential route.
+ */
+export function McpOrgSignInSlot() {
+  const held = useOwnerOnlyAction('mcp_org_sign_in.manage')
+  if (held || isRelayedPane()) return null
+  return <McpOrgSignInRow />
 }

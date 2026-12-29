@@ -225,19 +225,15 @@ async def test_setup_for_another_organization_forgets_the_old_ones_sign_in():
 async def test_a_switch_whose_old_sign_in_cannot_be_removed_is_refused(monkeypatch):
     """The vault reads but does not take writes: the old organization's sign-in
     cannot go, so the switch writes nothing and says why, never 200."""
-    from kiro_crew.secrets import SecretVault
-
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
     key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
     _vault().set_sync(key, _SESSION)
-    real_set = SecretVault.set_sync
+    from kiro_crew.acp import kas_secret_storage
 
-    def set_sync(self, name, value):
-        if name.startswith(mcp_grant_kas.IDP_SIGNED_OUT_PREFIX):
-            raise OSError("store not writable")
-        return real_set(self, name, value)
+    def change_sync(self, decide):
+        raise OSError("store not writable")
 
-    monkeypatch.setattr(SecretVault, "set_sync", set_sync)
+    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "change_sync", change_sync)
     resp = await handler.api_mcp_org_sign_in_setup(
         _request(
             {"issuer": "https://other-idp.example.com", "clientId": _CLIENT_ID, "was": dict(_ORG)}
@@ -249,28 +245,52 @@ async def test_a_switch_whose_old_sign_in_cannot_be_removed_is_refused(monkeypat
     assert key in _vault().list_names()
 
 
-def test_a_sign_out_whose_delete_fails_takes_its_marker_back(monkeypatch):
-    """A failed delete leaves the sign-in saved and its row signed in, so engines
-    must still be free to save its renewal."""
-    from kiro_crew.secrets import SecretVault
+def test_a_sign_out_whose_vault_write_fails_changes_nothing(monkeypatch):
+    """The marker and the delete are one vault write: when it fails the sign-in is
+    still saved, its row still reads signed in, and no marker stops its renewal."""
+    from kiro_crew.acp import kas_secret_storage
 
     config = {"issuer": _ISSUER, "clientId": _CLIENT_ID}
     key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
     marker = mcp_grant_kas.kas_idp_signed_out_marker_name(key)
     _vault().set_sync(key, _SESSION)
-    original = SecretVault.delete_sync
 
-    def fail_on_the_sign_in(self, name):
-        if name == key:
-            raise OSError("store not writable")
-        return original(self, name)
+    def fail(self, decide):
+        raise OSError("store not writable")
 
-    monkeypatch.setattr(SecretVault, "delete_sync", fail_on_the_sign_in)
+    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "change_sync", fail)
 
     assert idp.forget_session(config) is None
     names = _vault().list_names()
     assert key in names and marker not in names
     assert idp.session_state(config) == "signed_in"
+
+
+@pytest.mark.asyncio
+async def test_the_new_sign_in_and_the_lift_of_its_marker_are_one_vault_write(monkeypatch):
+    """A stop between two writes would leave a saved sign-in under a standing
+    marker, which no chat may renew; one write leaves both or neither."""
+    from kiro_crew.secrets import SecretVault
+
+    _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    marker = mcp_grant_kas.kas_idp_signed_out_marker_name(key)
+    _vault().set_sync(marker, mcp_grant_kas.IDP_SIGNED_OUT)
+    writes: list[int] = []
+    original = SecretVault._write_store
+
+    def counted(self, mutate):
+        writes.append(1)
+        return original(self, mutate)
+
+    monkeypatch.setattr(SecretVault, "_write_store", counted)
+    await _engine_server(signs_in_organization=True).answer(
+        "_kiro/secret/store", {"key": key, "value": _SESSION}
+    )
+
+    names = _vault().list_names()
+    assert key in names and marker not in names
+    assert len(writes) == 1
 
 
 @pytest.mark.asyncio
@@ -506,12 +526,15 @@ async def test_a_cancel_after_the_sign_in_finished_keeps_it(engine):
     engine.runtime.link = _URL
     await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
     await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+    attempt = idp.row_view()["attempt"]
     engine.runtime.answer(True)
     await _until(lambda: idp.row_view()["state"] == "signed_in")
     key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
     _vault().set_sync(key, _SESSION)  # what the engine saved before it answered
 
-    resp = await handler.api_mcp_org_sign_in_sign_out(_request({**_ORG, "cancel": True}))
+    resp = await handler.api_mcp_org_sign_in_sign_out(
+        _request({**_ORG, "cancel": True, "attempt": attempt})
+    )
 
     assert resp.status == 200 and _payload(resp)["state"] == "signed_in"
     names = _vault().list_names()
@@ -523,11 +546,47 @@ async def test_a_cancel_ends_a_running_sign_in(engine):
     engine.runtime.link = _URL
     await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
     await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+    status = _payload(await handler.api_mcp_org_sign_in_status(_request(method="GET")))
 
-    resp = await handler.api_mcp_org_sign_in_sign_out(_request({**_ORG, "cancel": True}))
+    resp = await handler.api_mcp_org_sign_in_sign_out(
+        _request({**_ORG, "cancel": True, "attempt": status["attempt"]})
+    )
 
     assert resp.status == 200 and _payload(resp)["state"] == "signed_out"
     assert idp.row_view()["state"] not in ("starting", "waiting")
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_for_another_attempt_leaves_the_running_one(engine):
+    """Another tab ended attempt A and started B: A's stale Cancel ends nothing."""
+    engine.runtime.link = _URL
+    await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+
+    resp = await handler.api_mcp_org_sign_in_sign_out(
+        _request({**_ORG, "cancel": True, "attempt": "an-earlier-attempt"})
+    )
+
+    assert resp.status == 200 and _payload(resp)["state"] == "signing_in"
+    assert idp.row_view()["state"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_never_removes_a_sign_in_the_attempt_already_saved(engine):
+    """The engine saved the sign-in, but the row has not seen it finish: Cancel
+    ends the attempt and keeps the sign-in, which only Sign out removes."""
+    engine.runtime.link = _URL
+    await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    _vault().set_sync(key, _SESSION)
+
+    resp = await handler.api_mcp_org_sign_in_sign_out(
+        _request({**_ORG, "cancel": True, "attempt": idp.row_view()["attempt"]})
+    )
+
+    assert resp.status == 200
+    assert key in _vault().list_names()
 
 
 @pytest.mark.asyncio
@@ -613,14 +672,14 @@ class _RecordingLock:
 
 
 @pytest.mark.asyncio
-async def test_a_start_checks_the_setup_and_installs_its_row_under_the_mcp_json_lock(
+async def test_a_start_checks_the_setup_and_installs_its_row_under_the_org_lock(
     monkeypatch,
 ):
-    """Setup writes under the same lock, so it cannot slip between the check and
-    the start and hand the engine another organization than the row is bound to."""
+    """Setup takes the same lock, so it cannot slip between the check and the
+    start and hand the engine another organization than the row is bound to."""
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
     lock = _RecordingLock()
-    monkeypatch.setattr(_mcp, "_get_mcp_lock", lambda: lock)
+    monkeypatch.setattr(handler, "_get_org_lock", lambda: lock)
     seen: list[tuple[str, bool]] = []
     read = handler._read_config
 
@@ -714,12 +773,12 @@ async def test_a_start_is_refused_while_the_policy_leaves_kiro_agent_unselectabl
 
 
 @pytest.mark.asyncio
-async def test_a_sign_out_checks_the_setup_and_cancels_under_the_mcp_json_lock(monkeypatch):
+async def test_a_sign_out_checks_the_setup_and_cancels_under_the_org_lock(monkeypatch):
     """Else a setup and start for another organization could land between the
     check and the cancel, and the stale sign-out would end that sign-in."""
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
     lock = _RecordingLock()
-    monkeypatch.setattr(_mcp, "_get_mcp_lock", lambda: lock)
+    monkeypatch.setattr(handler, "_get_org_lock", lambda: lock)
     seen: list[tuple[str, bool]] = []
     read = handler._read_config
 
@@ -736,6 +795,28 @@ async def test_a_sign_out_checks_the_setup_and_cancels_under_the_mcp_json_lock(m
     await handler.api_mcp_org_sign_in_sign_out(_request(dict(_ORG)))
 
     assert seen[:2] == [("read", True), ("cancel", True)]
+
+
+@pytest.mark.asyncio
+async def test_start_and_sign_out_work_on_a_read_only_settings_mount(engine, monkeypatch):
+    """An admin-provisioned mcp.json on a read-only mount: its file lock cannot be
+    taken, and neither start nor sign-out writes mcp.json, so both still run."""
+
+    class _ReadOnlyLock:
+        async def __aenter__(self) -> None:
+            raise PermissionError(30, "Read-only file system")
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+    monkeypatch.setattr(_mcp, "_get_mcp_lock", lambda: _ReadOnlyLock())
+    engine.runtime.link = _URL
+    started = await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view()["state"] == "waiting")
+    signed_out = await handler.api_mcp_org_sign_in_sign_out(_request(dict(_ORG)))
+
+    assert started.status == 200 and _payload(started)["state"] == "signing_in"
+    assert signed_out.status == 200 and _payload(signed_out)["state"] == "signed_out"
 
 
 @pytest.mark.asyncio
@@ -1077,26 +1158,26 @@ async def test_a_start_runs_while_kiro_agent_is_selectable_but_not_the_default(e
 
 @pytest.mark.asyncio
 async def test_a_sign_out_landing_while_the_new_sign_in_saves_keeps_its_own_marker(monkeypatch):
-    """The sign-in engine lifts the marker it saved past; a sign-out between its
-    save and the lift writes a new one, which stays and still fences others."""
+    """The sign-in engine lifts only the marker it read; a sign-out landing before
+    its write leaves a new one, which wins: nothing is saved and others stay fenced."""
     from kiro_crew.acp import kas_secret_storage
 
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
     key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
     marker = mcp_grant_kas.kas_idp_signed_out_marker_name(key)
     _vault().set_sync(marker, mcp_grant_kas.IDP_SIGNED_OUT)
-    original = kas_secret_storage.McpGrantStore.store
+    original = kas_secret_storage.McpGrantStore.change
 
-    async def store_then_sign_out(self, k, value):
-        revision = await original(self, k, value)
+    async def sign_out_then_change(self, decide):
+        # The owner signs out after the engine read the marker, before its write.
         await asyncio.to_thread(idp.forget_session, _ORG)
-        return revision
+        return await original(self, decide)
 
-    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "store", store_then_sign_out)
+    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "change", sign_out_then_change)
     await _engine_server(signs_in_organization=True).answer(
         "_kiro/secret/store", {"key": key, "value": _SESSION}
     )
-    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "store", original)
+    monkeypatch.setattr(kas_secret_storage.McpGrantStore, "change", original)
     await _engine_server().answer("_kiro/secret/store", {"key": key, "value": _SESSION})
 
     assert marker in _vault().list_names()
@@ -1277,3 +1358,33 @@ async def test_a_saved_sign_in_its_key_cannot_open_is_unreadable_not_a_500(monke
     assert status.status == 503 and _payload(status)["code"] == "org_vault_unreadable"
     assert begun.status == 503 and _payload(begun)["code"] == "org_vault_unreadable"
     assert started == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/mcp/org-sign-in"),
+        ("POST", "/api/mcp/org-sign-in/start"),
+        ("POST", "/api/mcp/org-sign-in/sign-out"),
+        ("POST", "/api/mcp/org-sign-in/setup"),
+    ],
+)
+def test_a_shared_crew_teammate_is_refused_every_org_sign_in_route(method, path, monkeypatch):
+    """Setup picks every Enterprise-Managed server's identity provider, a sign-in
+    outlives the teammate's access, and the status read carries the consent link."""
+    from types import SimpleNamespace
+
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard import owner_identity
+    from kiro_crew.dashboard.handlers import source_providers
+    from kiro_crew.shared_crew import teammate_access
+
+    monkeypatch.setattr(teammate_access, "is_shared_crew_teammate", lambda request: True)
+    monkeypatch.setattr(owner_identity, "is_host_owner_dashboard_request", lambda request: False)
+    request = make_mocked_request(method, path, app={"state": SimpleNamespace(owner_id="U0OWNER")})
+    request["app"] = ""
+    request["user"] = "U0OWNER"
+
+    assert teammate_access.is_owner_only_for_teammates(request) is True
+    assert source_providers.is_owner_dashboard_request(request) is False

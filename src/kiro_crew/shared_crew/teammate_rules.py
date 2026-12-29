@@ -344,6 +344,15 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "/api/deploy/config",
         ),
     ),
+    # The organization sign-in for MCP: setup picks the identity provider every
+    # Enterprise-Managed MCP server takes its tokens from, a sign-in saved here
+    # outlives the teammate's access, and the status read carries the consent link.
+    OwnerRule(
+        "mcp_org_sign_in.manage",
+        Reason.SECURITY,
+        ("/api/mcp/org-sign-in", "/api/mcp/org-sign-in/**"),
+        methods=ANY,
+    ),
     OwnerRule("cron_secrets.grant", Reason.SECURITY, ("/api/crons/{id}/secrets",), methods=ANY),
     # Start now on a queued chat turn trades another person's wait for the caller's.
     OwnerRule("start_now.use", Reason.SECURITY, ("/api/chat/slots/{slot}/start-now",), methods=ANY),

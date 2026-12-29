@@ -18,6 +18,8 @@ export interface McpOrgSignIn {
   name?: string
   clientId?: string
   oauthUrl?: string
+  /** The running attempt, while signing in: Cancel names it, so it ends only that one. */
+  attempt?: string
   reason?: string
 }
 
@@ -237,8 +239,8 @@ export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetc
     mcpOrgSignInSignOut: (issuer: string, clientId: string) =>
       post('/api/mcp/org-sign-in/sign-out', { issuer, clientId }).then(j) as Promise<McpOrgSignIn>,
     // Ends a running sign-in only: one that finished meanwhile is kept, not signed out.
-    mcpOrgSignInCancel: (issuer: string, clientId: string) =>
-      post('/api/mcp/org-sign-in/sign-out', { issuer, clientId, cancel: true }).then(j) as Promise<McpOrgSignIn>,
+    mcpOrgSignInCancel: (issuer: string, clientId: string, attempt: string) =>
+      post('/api/mcp/org-sign-in/sign-out', { issuer, clientId, cancel: true, attempt }).then(j) as Promise<McpOrgSignIn>,
     // `was`: the setup the form was opened on; another saved since answers 409 org_changed.
     mcpOrgSignInSetup: (issuer: string, clientId: string, name: string, was: { issuer: string; clientId: string }) =>
       post('/api/mcp/org-sign-in/setup', { issuer, clientId, name, was }).then(j) as Promise<McpOrgSignIn>,

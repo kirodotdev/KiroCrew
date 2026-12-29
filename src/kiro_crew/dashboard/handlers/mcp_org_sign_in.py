@@ -29,6 +29,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,8 @@ def _status(settling: bool, snapshot: dict[str, Any] | None = None) -> dict[str,
         body["state"] = "signing_in"
         if "oauthUrl" in row:
             body["oauthUrl"] = row["oauthUrl"]
+        if "attempt" in row:
+            body["attempt"] = row["attempt"]
         return body
     if settling:
         # A secret write a sign-out gave up on may still save the sign-in.
@@ -108,6 +111,17 @@ def _status(settling: bool, snapshot: dict[str, Any] | None = None) -> dict[str,
     elif saved != "signed_in" and row["state"] in ("failed", "expired"):
         body["reason"] = row.get("reason") or row["state"]
     return body
+
+
+#: Serializes the row's start, sign-out and setup in this gateway. Start and
+#: sign-out write no ``mcp.json``, so they never take its file lock, which needs a
+#: writable settings folder (a read-only, admin-provisioned mount is the usual
+#: setup for an organization); setup takes this one first, then the file lock.
+_org_lock = LoopBoundLock()
+
+
+def _get_org_lock() -> LoopBoundLock:
+    return _org_lock
 
 
 _UNKNOWN = {
@@ -175,15 +189,14 @@ async def api_mcp_org_sign_in_status(request: web.Request) -> web.Response:
 async def api_mcp_org_sign_in_start(request: web.Request) -> web.Response:
     """POST /api/mcp/org-sign-in/start: start the organization sign-in."""
     from kiro_crew.connections import mint_kas_idp
-    from kiro_crew.dashboard.handlers import mcp as _mcp
     from kiro_crew.mcp_grant_kas import persistence_enabled
 
     denied = await _owner(request, "mcp org sign-in start")
     if denied is not None:
         return denied
-    # Under the mcp.json lock, as setup writes: a setup between the check and the
+    # Under the org sign-in lock, which setup also takes: a setup between the check and the
     # start would hand the engine another organization than the row is bound to.
-    async with _mcp._get_mcp_lock():
+    async with _get_org_lock():
         config, refused, _body = await _confirmed(request)
         if refused is not None:
             return refused
@@ -217,22 +230,29 @@ async def api_mcp_org_sign_in_start(request: web.Request) -> web.Response:
 async def api_mcp_org_sign_in_sign_out(request: web.Request) -> web.Response:
     """POST /api/mcp/org-sign-in/sign-out: end a sign-in and remove the saved one."""
     from kiro_crew.connections import mint_kas_idp
-    from kiro_crew.dashboard.handlers import mcp as _mcp
 
     denied = await _owner(request, "mcp org sign-out")
     if denied is not None:
         return denied
-    # Under the mcp.json lock, as a start: a setup and start for another
+    # Under the org sign-in lock, as a start: a setup and start for another
     # organization cannot slip between this check and the cancel.
-    async with _mcp._get_mcp_lock():
+    async with _get_org_lock():
         config, refused, body = await _confirmed(request)
         if refused is not None:
             return refused
-        # Cancel ends a running sign-in only. The row may still show Cancel
-        # after its sign-in finished (between polls); that one is kept, not
-        # signed out without the sign-out confirm.
-        cancel_only = body.get("cancel") is True
-        if cancel_only and mint_kas_idp.row_snapshot().get("state") not in ("starting", "waiting"):
+        # Cancel ends the attempt the row showed, and nothing else: not a later
+        # attempt another tab started, and never a saved sign-in, which only the
+        # confirmed Sign out removes (the attempt may have saved it between polls).
+        if body.get("cancel") is True:
+            row = mint_kas_idp.row_snapshot()
+            if row.get("state") in ("starting", "waiting") and row.get("token") == body.get(
+                "attempt"
+            ):
+                if not await mint_kas_idp.cancel():
+                    return web.json_response(
+                        {"error": _UNKNOWN["org_sign_in_settling"], "code": "org_sign_in_settling"},
+                        status=503,
+                    )
             return await _status_response()
         if not await mint_kas_idp.cancel():
             # A secret write the engine sent is still running and may yet save the
@@ -291,7 +311,7 @@ async def api_mcp_org_sign_in_setup(request: web.Request) -> web.Response:
     if refusal:
         return web.json_response({"error": refusal, "code": refusal}, status=400)
     assert isinstance(issuer, str) and isinstance(client_id, str)
-    async with _mcp._get_mcp_lock():
+    async with _get_org_lock(), _mcp._get_mcp_lock():
         loaded = await asyncio.to_thread(_mcp._load_config_or_refusal, _mcp._global_mcp_json())
         if isinstance(loaded, web.Response):
             return loaded

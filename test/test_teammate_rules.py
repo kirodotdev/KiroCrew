@@ -79,6 +79,7 @@ REFUSED = {
     "app_bot_grants.write": ("PUT", "/api/apps/notes/bot-grants"),
     "owner_credentials.consent": ("POST", "/api/aws/consent"),
     "saved_credentials.write": ("PUT", "/api/aws/project-profile"),
+    "mcp_org_sign_in.manage": ("GET", "/api/mcp/org-sign-in"),
     "cron_secrets.grant": ("GET", "/api/crons/j1/secrets"),
     "start_now.use": ("POST", "/api/chat/slots/tab-1/start-now"),
     "crew_backup.transfer": ("GET", "/api/portability/export"),

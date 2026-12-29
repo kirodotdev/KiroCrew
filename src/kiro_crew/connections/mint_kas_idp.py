@@ -199,29 +199,26 @@ def forget_session(config: dict[str, str]) -> bool | None:
     if mcp_grant_kas.kas_vault_names() is None:
         return None
     name = mcp_grant_kas.kas_idp_session_entry_name(config["issuer"], config["clientId"])
-    from kiro_crew.secrets import SecretVault
-
-    vault = SecretVault(mcp_grant_kas.grant_store_root(_data_home()))
     marker = mcp_grant_kas.kas_idp_signed_out_marker_name(name)
+    from kiro_crew.acp.kas_secret_storage import McpGrantStore, SecretStorageRefused
+
+    stored: list[bool] = []
+
+    def decide(entries: Any) -> dict[str, str | None]:
+        # The marker and the delete land in one vault write: a store another
+        # engine has on its way (a chat renewing the sign-in it read) finds the
+        # marker after its write and takes it back, and a failed write changes
+        # nothing, so no marker is left over a sign-in the row still shows.
+        stored.append(name in entries)
+        return {marker: mcp_grant_kas.IDP_SIGNED_OUT, name: None}
+
     try:
-        # The marker first, so a store another engine has on its way (a chat
-        # renewing the sign-in it read) is refused or taken back, not kept.
-        vault.set_sync(marker, mcp_grant_kas.IDP_SIGNED_OUT)
-        if name not in set(vault.list_names()):
-            return False
-        vault.delete_sync(name)
-    except (OSError, ValueError):
+        McpGrantStore(_data_home()).change_sync(decide)
+    except (OSError, ValueError, SecretStorageRefused):
         logger.warning("Organization sign-in could not be removed from the MCP sign-in vault")
-        # The sign-in is still saved and its row still reads signed in, so the
-        # marker goes again: left standing, every chat engine would refuse to
-        # save a renewal of a sign-in the owner sees as current.
-        try:
-            vault.delete_sync(marker)
-        except (OSError, ValueError):
-            logger.warning(
-                "Organization sign-out marker could not be removed after a failed sign-out"
-            )
         return None
+    if not stored[-1]:
+        return False
     return True
 
 
@@ -270,6 +267,9 @@ def row_view(
     if config is not None and row.get("for") not in (None, _for(config)):
         return {"state": ""}
     view = {"state": str(row.get("state") or "")}
+    if view["state"] in ("starting", "waiting") and row.get("token"):
+        # The attempt this row shows: Cancel names it, so it ends only that one.
+        view["attempt"] = str(row["token"])
     if view["state"] == "waiting" and row.get("oauth_url"):
         view["oauthUrl"] = str(row["oauth_url"])
     if row.get("reason"):

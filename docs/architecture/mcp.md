@@ -1385,24 +1385,28 @@ one (`test/test_mcp_probe_stale_error.py`).
   signed in; any other answer, the process ending, or the mint TTL ends it, and
   the engine is released like any mint. A second
   start while one runs returns the running one. `POST .../sign-out` with `cancel: true` (the row's
-  Cancel) only ends a running sign-in: when none is running (it finished
-  between the row's polls) it removes nothing and answers the status. Without
+  Cancel) names the `attempt` the status showed and ends that attempt only (not
+  one another tab started since), and never removes a saved sign-in, which the
+  attempt may have saved between the row's polls: only the confirmed Sign out
+  does. Without
   it, `POST .../sign-out` ends a running
   sign-in, first waiting for any `_kiro/secret/*` write its engine already sent
   (`AcpRuntime.drain_secret_requests`, which waits on those answers only, not on
-  the sign-in request itself), and deletes the vault entry, after writing a sign-out marker
+  the sign-in request itself), and deletes the vault entry in the same vault write that sets a sign-out marker
   (`crew.mcp.idp-signed-out.<digest>`) that makes `kas_secret_storage` refuse, or
   take back, any engine's later store of that sign-in, so a chat renewing the
   sign-in it read cannot restore it; only the organization sign-in's own engine
-  (`SecretStorageServer(signs_in_organization=True)`) saves past it, and lifts
-  the marker it saved past once that write lands (by revision, so a sign-out
-  landing meanwhile keeps its own); other engines stay fenced while the new
+  (`SecretStorageServer(signs_in_organization=True)`) saves past it, in one vault
+  write that saves the sign-in and lifts the marker it read (by revision: a
+  sign-out landing meanwhile leaves a new one, which wins, and nothing is saved); other engines stay fenced while the new
   sign-in runs. Every other engine also writes the organization sign-in only
   over the entry it last read (`store_if_revision`), so a chat holding an older
   sign-in drops its save (an expiry record after a failed renewal, say) instead
-  of replacing one the owner signed in to since. A delete that fails takes the
-  marker back, since the sign-in is still saved and its row still reads signed
-  in. A setup that names another issuer or client ID removes the previous
+  of replacing one the owner signed in to since. A sign-out whose vault write
+  fails changes nothing: the sign-in stays saved, its row still reads signed in,
+  and no marker is left. All four routes are the owner's alone, a Shared Crew
+  teammate included (`mcp_org_sign_in.manage`), and the row is not drawn for a
+  teammate or in a relayed pane. A setup that names another issuer or client ID removes the previous
   organization's saved sign-in the same way, before it writes the new block;
   when that removal fails it writes nothing and answers 503
   `org_previous_sign_in_kept`, which the row says in its own words. When such a write
@@ -1411,8 +1415,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   for the release of a flow that already ended and is still draining its own, and until it settles (or while a
   cancel is still waiting on one) the row answers 503 `org_sign_in_settling`
   rather than `signed_out`, and no start begins. A start and a
-  sign-out check the setup and act under the mcp.json lock, and setup ends a
-  running sign-in before it releases that lock, so none can slip between
+  sign-out check the setup and act under the gateway's own org sign-in lock
+  (`mcp_org_sign_in._get_org_lock`), never the mcp.json file lock, so they work
+  on a read-only settings mount; setup takes that lock and then the file lock,
+  and ends a running sign-in before it releases them, so none can slip between
   another's steps. A start is refused (409 `org_sign_in_needs_kas`) unless Kiro
   Agent is in the policy-narrowed `acp_backends.selectable_backends()`, whatever
   `agent.acp_backend` picks, since a Bot or a chat pinned with

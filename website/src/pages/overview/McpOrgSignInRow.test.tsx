@@ -19,12 +19,27 @@ vi.mock('../../api/client', () => ({
     mcpOrgSignInStatus: () => status(),
     mcpOrgSignInStart: (issuer: string, clientId: string) => start(issuer, clientId),
     mcpOrgSignInSignOut: (issuer: string, clientId: string) => signOut(issuer, clientId),
-    mcpOrgSignInCancel: (issuer: string, clientId: string) => cancel(issuer, clientId),
+    mcpOrgSignInCancel: (issuer: string, clientId: string, attempt: string) => cancel(issuer, clientId, attempt),
     mcpOrgSignInSetup: (...a: unknown[]) => setup(...a),
   },
 }))
 
-import McpOrgSignInRow from './McpOrgSignInRow'
+const { held, relayed } = vi.hoisted(() => ({ held: { value: false }, relayed: { value: false } }))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: () => held.value }))
+vi.mock('../../lib/basePath', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../lib/basePath')>()),
+  isRelayedPane: () => relayed.value,
+}))
+
+import { useEffect } from 'react'
+import McpOrgSignInRow, { McpOrgSignInSlot } from './McpOrgSignInRow'
+import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
+
+function StagedEdits() {
+  const setStaged = useSetMcpStagedEdits()
+  useEffect(() => { setStaged(true) }, [setStaged])
+  return null
+}
 
 const ORG: McpOrgSignIn = {
   state: 'signed_out', issuer: 'https://idp.example.com/oauth2', host: 'idp.example.com', name: 'Example', clientId: 'placeholder-client',
@@ -38,6 +53,8 @@ function draw() {
 describe('McpOrgSignInRow', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    held.value = false
+    relayed.value = false
   })
 
   it('links the off state to the setting that turns sign-in saving on', async () => {
@@ -191,11 +208,11 @@ describe('McpOrgSignInRow', () => {
   })
 
   it('cancels a running sign-in without signing out, and asks nothing', async () => {
-    status.mockResolvedValue({ ...ORG, state: 'signing_in', oauthUrl: 'https://idp.example.com/oauth2/authorize' })
+    status.mockResolvedValue({ ...ORG, state: 'signing_in', oauthUrl: 'https://idp.example.com/oauth2/authorize', attempt: 'a1' })
     cancel.mockResolvedValue({ ...ORG, state: 'signed_in' })
     draw()
     fireEvent.click(await screen.findByRole('button', { name: /^cancel$/i }))
-    await waitFor(() => expect(cancel).toHaveBeenCalledWith(ORG.issuer, ORG.clientId))
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith(ORG.issuer, ORG.clientId, 'a1'))
     expect(signOut).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
@@ -248,6 +265,39 @@ describe('McpOrgSignInRow', () => {
       "The previous organization's sign-in could not be removed. Nothing was changed.",
     )
     expect(screen.getByTestId('mcp-org-setup')).toBeInTheDocument()
+  })
+
+  it.each([false, true])('offers the agent hand-off on an error only with no staged MCP edits=%s', async staged => {
+    status.mockRejectedValue(new Error('500'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><McpStagedEditsProvider>
+      {staged && <StagedEdits />}
+      <McpOrgSignInRow />
+    </McpStagedEditsProvider></QueryClientProvider>)
+    const notice = await screen.findByTestId('mcp-org-sign-in-load-error')
+    const handoff = within(notice).queryByRole('button', { name: /ask the agent/i })
+    if (staged) expect(handoff).toBeNull()
+    else expect(handoff).not.toBeNull()
+  })
+
+  it.each([['a Shared Crew teammate', true, false], ['a relayed pane', false, true]])(
+    'draws no row and reads nothing for %s', async (_who, isHeld, isRelayed) => {
+      held.value = isHeld
+      relayed.value = isRelayed
+      status.mockResolvedValue(ORG)
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const { container } = render(<QueryClientProvider client={client}><McpOrgSignInSlot /></QueryClientProvider>)
+      await act(async () => {})
+      expect(container.textContent).toBe('')
+      expect(status).not.toHaveBeenCalled()
+    },
+  )
+
+  it('draws the row for the owner outside a relayed pane', async () => {
+    status.mockResolvedValue(ORG)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><McpOrgSignInSlot /></QueryClientProvider>)
+    expect(await screen.findByTestId('mcp-org-sign-in')).toBeInTheDocument()
   })
 
   it('closes a setup form filled from a setup another tab replaced', async () => {
