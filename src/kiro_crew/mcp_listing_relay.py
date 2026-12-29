@@ -309,7 +309,7 @@ def fetch_listing(
 
     from kiro_crew.agent_ipc_wire import PICKUP_ENV
     from kiro_crew.config.loader_locations import read_local_secret
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host, loopback_urlopen
 
     if os.environ.get(PICKUP_ENV):
         return None, "this server holds a pickup in place of the gateway credential"
@@ -321,7 +321,7 @@ def fetch_listing(
     if port is None:
         return None, "no gateway port in the environment"
     try:
-        secret = read_local_secret(port, dial_host="127.0.0.1")
+        secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     except Exception:  # noqa: BLE001 - no credential is one of the ordinary outcomes
         secret = ""
     if not secret:
@@ -331,7 +331,7 @@ def fetch_listing(
         return None, "this process cannot name its code or its data home"
     query = urllib.parse.urlencode({LISTING_PARAM: command, CODE_PARAM: code, PLACE_PARAM: place})
     req = Request(
-        f"http://127.0.0.1:{port}/api/session-tool-policy?{query}",
+        f"http://{loopback_url_host(port)}:{port}/api/session-tool-policy?{query}",
         headers={
             "X-Internal-Secret": secret,
             "X-Session-Key": session_key,

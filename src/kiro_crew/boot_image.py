@@ -49,7 +49,7 @@ from typing import Any, Iterator
 
 import _imp
 
-from kiro_crew import boot_prefetch, docstring_drop
+from kiro_crew import boot_prefetch, docstring_drop, packed_modules
 
 try:
     from _blake2 import blake2b  # hashlib's own, without the OpenSSL libraries hashlib loads
@@ -382,6 +382,8 @@ class _ImageLoader(docstring_drop._Loader):
     image: BootImage
 
     def get_code(self, fullname: str) -> types.CodeType | None:
+        if packed_modules.in_use():
+            packed_modules.teach_linecache()
         try:
             # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- the image lies beside the .pyc files and has their trust
             code = marshal.loads(self.image.raw(self.entry.offset, self.entry.length))
@@ -398,11 +400,35 @@ class _ImageLoader(docstring_drop._Loader):
         self.image.served.add(fullname)
         return code
 
+    def get_data(self, path: str) -> bytes:
+        try:
+            return super().get_data(path)
+        except FileNotFoundError:
+            # A traceback, or a start that cannot read the image: a desktop build keeps the
+            # source of most modules in an archive.
+            source = packed_modules.source(path)
+            if source is None:
+                raise
+            return source
+
+    def path_stats(self, path: str) -> dict[str, Any]:
+        try:
+            return dict(super().path_stats(path))
+        except FileNotFoundError:
+            stats = packed_modules.stats(path)
+            if stats is None:
+                raise
+            return stats
+
 
 def _image_loader(image: BootImage, name: str, entry: _Entry) -> _ImageLoader:
     loader = _ImageLoader(name, entry.path)
     loader.entry, loader.image = entry, image
     return loader
+
+
+#: The path finder's own loaders of a module that has a source.
+_SOURCE_LOADERS = (importlib.machinery.SourceFileLoader, packed_modules.PackedLoader)
 
 
 class _Finder:
@@ -422,11 +448,7 @@ class _Finder:
         # A top-level name, or a folder with other entries than it had: Python decides
         # which file the name is, and the image has the code when it is the same one.
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
-        if (
-            spec is None
-            or type(spec.loader) is not importlib.machinery.SourceFileLoader
-            or spec.origin != entry.path
-        ):
+        if spec is None or type(spec.loader) not in _SOURCE_LOADERS or spec.origin != entry.path:
             return None
         spec.loader = _image_loader(self.image, name, entry)
         return spec

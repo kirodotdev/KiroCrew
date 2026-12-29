@@ -487,9 +487,26 @@ def note_turn_opener(
             mark_wake_foreign(slot)
         return
     if not slot._turn_mode_opener:
-        slot._others_wrote = True
+        mark_others_wrote(slot)
     if not creator_sent:
         mark_wake_foreign(slot)
+
+
+def mark_others_wrote(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in (``_others_wrote``, :func:`others_may_steer`).
+
+    The first mark tells YOLO: a chat marked so neither takes nor lends its creator's
+    (``yolo_lineage.note_narrowed``). Never raises.
+    """
+    if getattr(slot, "_others_wrote", False) is True:
+        return
+    slot._others_wrote = True
+    try:
+        from kiro_crew.dashboard import yolo_lineage
+
+        yolo_lineage.note_narrowed(slot)
+    except Exception:
+        logger.warning("Could not tell YOLO that someone else wrote in a chat", exc_info=True)
 
 
 def mark_wake_foreign(slot: Any) -> None:
@@ -503,9 +520,16 @@ def mark_wake_foreign(slot: Any) -> None:
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
-        return
+    marked = getattr(slot, "_wake_foreign_wrote", False) is True
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard.background_tasks import note_jobs_outside
+
+        note_jobs_outside(slot)
+    except Exception:  # noqa: BLE001 -- the tab's own mark still holds
+        logger.debug("Could not keep a wake mark with the session's jobs", exc_info=True)
+    if marked:
+        return
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
@@ -654,7 +678,8 @@ def note_steer(
     if keeps_turn_rights:
         return
     if outside_text or not (creator_sent or _crew_is_owners_alone()):
-        slot._turn_foreign_steered = slot._others_wrote = True
+        slot._turn_foreign_steered = True
+        mark_others_wrote(slot)
         if state is not None:
             _resync_narrowed_chat_yolo(state, slot)
 

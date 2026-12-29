@@ -169,6 +169,27 @@ async def test_the_grant_asks_the_open_call_for_every_argument_it_signs(
 
 
 @pytest.mark.asyncio
+async def test_an_explicit_steer_choice_is_part_of_the_call_the_grant_asks_for(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    instruction = "the one the turn asked for"
+    sign, _ = await sink.bind_for_call(
+        _state(), _turn(), "dashboard:x", "files", "file:///a", instruction, False
+    )
+    assert sign is not None
+    # The open call is exactly what the model sent, ``steer: false`` included.
+    assert _saved == [
+        (
+            "resource_subscribe",
+            {"server": "files", "uri": "file:///a", "instruction": instruction, "steer": False},
+        )
+    ]
+    said = sink._said("files", "rs1", "file:///a", instruction)
+    _to, grant = await sign("rs1")
+    assert wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said) is True
+
+
+@pytest.mark.asyncio
 async def test_a_turn_stopped_before_the_commit_lends_no_right(
     _saved: list[tuple[str, dict]],
 ) -> None:

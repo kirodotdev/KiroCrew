@@ -47,7 +47,7 @@ from kiro_crew.dashboard.deny_override import (
     another_persons,
     is_teammate_session,
 )
-from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
+from kiro_crew.dashboard.session_deliver import RESOURCE_STEER_IDENTITY, WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     LIVE_SENDER_KEY,
     RESTORED_QUEUE_KEY,
@@ -71,6 +71,10 @@ if TYPE_CHECKING:
         settle_consumed_steers,
     )
     from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERED_WAKE_KEY
+    from kiro_crew.dashboard.chat_turn.superseded_steer import (
+        _requeued_steer_row,
+        _retire_superseded_steer_row,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -197,6 +201,8 @@ def _settle_consumed_steers(
     # ``_refusal_notices`` settle in the same event branch, and the ``/side``
     # sidecar) settles nothing on an empty echo too.
     previous = list(slot._pending_steers)
+    # Read before the settle, which may drop an entry's automation record.
+    _automation = set(getattr(slot, "_steer_automation", {}))
     from kiro_crew.dashboard import responsive_chat
 
     possibly_delivered = responsive_chat.settle_steers(
@@ -271,7 +277,8 @@ def _settle_consumed_steers(
             # own keys. When a twin stayed pending the count is 2 again and the
             # refusal stands, because then which row is which is unknowable.
             _mark_steer_row_state(state, slot, _msg, STEER_STATE_CONSUMED, remaining + [_msg])
-        if settled_count:
+        # A settled automation or resource steer is no person answering the card.
+        if settled_count and any(m not in _automation for m in previous if m not in remaining):
             # A steer row is persisted as soon as the RPC accepts it, while this
             # echo is the later authority that the running turn actually consumed
             # the user's message. The agent can post an ``ask_question`` card in
@@ -496,6 +503,13 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # process-local `_RECOVERED_WAKE_KEY` below.
         _nudge = getattr(slot, "_steer_automation", {}).pop(steer_msg, None)
         _wake = _steered_wake(_nudge)
+        # A steered resource wake requeues as the queued resource wake it would
+        # have been (``session_deliver._queue_entry``): its kind names the
+        # `resource` actor, and its identity lets an unsubscribe drop it.
+        _resource = (_nudge or {}).get(RESOURCE_STEER_IDENTITY)
+        if isinstance(_resource, dict):
+            _kind, _nudge = RESOURCE_WAKE_KIND, None
+            _meta.update(_resource)
         if _nudge is not None:
             _meta[AUTOMATION_STEER_META] = {k: v for k, v in _nudge.items() if k != WAKE_GENERATION}
             # Automation wake text is context, not the owner's words, on its own turn too.
@@ -662,6 +676,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # card (matched by `queue_id`) can tie its row to the steer row. A
             # card only: the entry and the row it drains into never carry it.
             _push_meta["requeuedSteer"] = True
+            if _kind:
+                _push_meta["kind"] = _kind
             if _nudge is not None:
                 # Automation text: a crewmate chat must not draw its card as the
                 # person's own bubble (`queue_entry_view` tags a listed entry alike).
@@ -1036,9 +1052,15 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
         if subscription_held(session_key, subscription_id, need_loaded=False) is not True:
             doomed.append(entry)
     for entry in doomed:
+        # A requeued steer's `nudge` row is the wake's only other copy, and no
+        # turn will take it now: retire it with the entry so the client stops
+        # drawing a wake that will never run.
+        steer_row = _requeued_steer_row(slot, [entry], entry.get("content") or "", "nudge")
         slot.queue_remove_by_id(entry["id"])
         _remove_queued_by_id(slot.messages, entry["id"])
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": entry["id"]})
+        if steer_row is not None:
+            _retire_superseded_steer_row(state, slot, steer_row, None)
     if doomed:
         logger.info("Dropped %d stale queued resource wake(s) for slot %s", len(doomed), slot.key)
 

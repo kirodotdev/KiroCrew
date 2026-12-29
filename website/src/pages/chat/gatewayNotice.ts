@@ -155,6 +155,8 @@ const NOTICE_FAMILIES = {
   turn_interrupted_close: { role: 'error', card: 'error' },
   capability_tool_limits_unsupported: { role: 'error', card: 'error' },
   kas_signed_out: { role: 'error', card: 'error' },
+  sign_in_renewed_retrying: { role: 'error', card: 'error' },
+  signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
@@ -286,6 +288,8 @@ const COPY_KEY = {
   turn_interrupted_close: 'pages.chat.gatewayNotice.turn_interrupted_close',
   capability_tool_limits_unsupported: 'pages.chat.gatewayNotice.capability_tool_limits_unsupported',
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
+  sign_in_renewed_retrying: 'pages.chat.gatewayNotice.sign_in_renewed_retrying',
+  signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
@@ -736,7 +740,7 @@ const LEGACY: readonly Legacy[] = [
     token: 'crew_turn_no_permit',
   },
   {
-    re: /^This turn was interrupted when the app restarted\. Review the partial output above, then resume to continue\.$/u,
+    re: /^This turn was interrupted when the app restarted\. (?:Review the partial output above, then resume|Resume) to continue\.$/u,
     token: 'turn_interrupted_restart',
   },
   {
@@ -940,6 +944,8 @@ function copyOf({ token, args }: Shape): string {
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.
   if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
+  // No part of the reply is in the chat (`partial: 0`), so there is none to review.
+  if (token === 'turn_interrupted_restart' && args.partial === 0) return i18nT(RECOVERED_KEY[token], vars)
   if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
 }
@@ -1135,8 +1141,8 @@ function newestAttempt(m: ChatMessage, messages: readonly ChatMessage[], index: 
 
 /**
  * Whether the next turn after this row (after its run's newest attempt) is a
- * Continue (`[Continue — requested by the user]`, which Resume and the resume
- * after a restart both send) and the model has answered it. Any other turn
+ * Continue (`[Continue — requested by the user]`, or `[Continue — automatic]`
+ * from the resume after a restart) and the model has answered it. Any other turn
  * first, an answer with no Continue above it included (a job's end, a
  * check-in), or another failure, decides no.
  */

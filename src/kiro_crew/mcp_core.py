@@ -395,6 +395,53 @@ def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
     return reached
 
 
+def _shared_folder_path(named: list[Any], ref: str, *, whole: bool = True) -> str:
+    """The refusal of *ref*, a path the folders *named* all render, with their ids.
+
+    Not *whole*: *ref* is only the part of the caller's path that exists, so one of the
+    ids alone would file one level too high."""
+    ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
+    safe_ref = redact_exfiltration_urls_then_credentials(ref)
+    remedy = (
+        "pass the folder id instead of a path"
+        if whole
+        else "create the rest of the path under the id you mean (artifact_folder_create with "
+        "that id as parent), then pass the new folder's id"
+    )
+    return f"{len(named)} folders render the same path {safe_ref} ({ids}) — {remedy}"
+
+
+def _artifact_folder_path_error(ref: Any) -> str:
+    """Why a tool that files into *ref* must not send it, or ``""``.
+
+    The save, move and folder-create routes make the missing end of a path, so they
+    take the first of two same-named folders in the store's own order. The tools refuse
+    such a path here, as :func:`_resolve_artifact_folder_id` does for the tools that
+    address a folder: the longest leading part of *ref* that exists must be one folder's,
+    matched as typed, else as the store cuts a name. A folder list that cannot be read
+    refuses nothing; the route answers for itself.
+    """
+    ref = str(ref or "").strip()
+    if not ref or ref.lower() == "root":
+        return ""
+    listing = _get("/api/artifact-folders")
+    rows = [] if listing.get("error") else listing.get("folders", [])
+    folders = [f for f in rows if isinstance(f, dict) and f.get("id")]
+    if any(f["id"] == ref for f in folders):
+        return ""
+    path = ref
+    while path:
+        named = _folders_at_path(folders, path, cut=False) or _folders_at_path(
+            folders, path, cut=True
+        )
+        if len(named) > 1:
+            return _shared_folder_path(named, path, whole=path == ref)
+        if named:
+            return ""
+        path = path.rpartition(_FOLDER_PATH_SEP)[0]
+    return ""
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -437,12 +484,7 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
         return "", None
     named = _folders_at_path(folders, ref, cut=False)
     if len(named) > 1:
-        ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
-        safe_ref = redact_exfiltration_urls_then_credentials(ref)
-        return "", (
-            f"{len(named)} folders render the same path {safe_ref} ({ids}) "
-            "— pass the folder id instead of a path"
-        )
+        return "", _shared_folder_path(named, ref)
     if not named:
         named = _folders_at_path(folders, ref, cut=True)
     if len(named) != 1:

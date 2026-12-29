@@ -25,6 +25,7 @@ from aiohttp.test_utils import TestServer
 from kiro_crew.acp import kas_host_auth
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, answer_get_access_token
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
@@ -202,6 +203,28 @@ async def test_a_refused_live_token_whose_renewal_fails_is_not_signed_out(
     with pytest.raises(AcpError) as raised:
         raise_turn_error(runtime, _ENGINE_SIGNED_OUT, None, backend=ACP_BACKEND_KAS)
     assert str(raised.value) == _NOT_RENEWED
+
+
+@pytest.mark.asyncio
+async def test_a_refused_prompt_with_a_due_token_during_an_outage_is_not_signed_out(
+    service, store, runtime, no_backoff
+):
+    """Kiro refused a prompt, and the token it came with cannot be renewed right now."""
+    live = _token()
+    live.expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    store.save(live)
+    await runtime._answer_get_access_token(1)
+    store.save(_token())
+    service.status = 503
+    refused = {
+        "code": -32000,
+        "message": "Access denied. Please check your authentication.",
+        "data": {"errorType": "AccessDeniedError"},
+    }
+    with pytest.raises(AcpError) as raised:
+        await raise_prompt_error(runtime, refused, None, backend=ACP_BACKEND_KAS)
+    assert str(raised.value) == _NOT_RENEWED
+    assert _terminal_error_meta(raised.value) == {"notice": "sign_in_not_renewed"}
 
 
 @pytest.mark.asyncio

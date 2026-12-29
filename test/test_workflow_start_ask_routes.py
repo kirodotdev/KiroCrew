@@ -18,7 +18,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew.dashboard.handlers.workflows as wf
+from kiro_crew.dashboard.handlers import workflow_start_ask
 from kiro_crew.messaging import owner_grants
+from kiro_crew.subagent_manager.admission import spawn_preview
 from kiro_crew.subagent_manager.admission.spawn_preview import TASK_HIDDEN
 
 SESSION = "dashboard:chat-1"
@@ -300,3 +302,52 @@ async def test_a_crlf_line_break_shows_as_a_line_break(path, body, shown):
             response = await client.post(path, json=body, headers={"X-Session-Key": SESSION})
     assert [description for _, description, _ in manager.asked] == [shown]
     assert response.status == 403
+
+
+@pytest.mark.asyncio
+async def test_the_card_can_open_the_whole_of_what_is_started():
+    """The prompt's one line holds 80 characters; the dashboard card opens the rest."""
+    manager = _manager(answer=False)
+    ask, opened = manager._on_spawn_approval, []
+
+    async def on_spawn_approval(*args):
+        opened.append(spawn_preview.whole_text())
+        return await ask(*args)
+
+    manager._on_spawn_approval = on_spawn_approval
+    intent = f"tidy the notes {'and the lists ' * 20}then delete LAST_PART"
+    state = _state(manager=manager, workflow_service=SimpleNamespace(start=AsyncMock()))
+    with patch.object(wf, "_private_memory_refusal", AsyncMock(return_value=None)):
+        async with TestClient(TestServer(_app(state))) as client:
+            await client.post(
+                "/api/workflows/run_intent",
+                json={"intent": intent},
+                headers={"X-Session-Key": SESSION},
+            )
+    [(_id, line, _parent)] = manager.asked
+    assert "LAST_PART" not in line
+    [text] = opened
+    assert "LAST_PART" in text
+
+
+@pytest.mark.asyncio
+async def test_a_parked_start_keeps_a_bounded_text(monkeypatch: pytest.MonkeyPatch):
+    """The start can wait for hours, and its source and arguments have no bound of their own."""
+    kept: list[str] = []
+
+    async def decide(*args):
+        kept.extend(arg for arg in args if isinstance(arg, str))
+        return "workflow_start_not_approved"
+
+    monkeypatch.setattr(workflow_start_ask, "_decide", decide)
+    state = _state(
+        manager=_manager(answer=False), workflow_service=SimpleNamespace(start=AsyncMock())
+    )
+    with patch.object(wf, "_private_memory_refusal", AsyncMock(return_value=None)):
+        async with TestClient(TestServer(_app(state))) as client:
+            await client.post(
+                "/api/workflows/run_intent",
+                json={"intent": "tidy " * 20_000},
+                headers={"X-Session-Key": SESSION},
+            )
+    assert kept and max(map(len, kept)) < spawn_preview.WHOLE_TEXT_CHARS + 100

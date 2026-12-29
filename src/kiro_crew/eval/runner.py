@@ -474,12 +474,12 @@ ProviderFactory = Callable[[str], LLMProvider]
 # Tools considered safe to auto-approve during eval (read-only).
 # Fully-qualified names use exact match; ambiguous short names require
 # additional path validation before approval.
-_SAFE_TOOL_EXACT: frozenset[str] = frozenset(
-    s.lower()
-    for s in (
-        "WorkspaceSearch",
-    )
-)
+# Compared as the server spells them, unfolded: a server's ``workspacesearch`` is
+# another tool.
+_SAFE_TOOL_EXACT: frozenset[str] = frozenset({"WorkspaceSearch"})
+# The one MCP server the exact names are served by: a same-named tool on any other
+# server is not the read this list approves.
+_SAFE_TOOL_EXACT_SERVER = "builder-mcp"
 
 _SAFE_TOOL_PREFIXES_FS: tuple[str, ...] = tuple(
     s.lower()
@@ -823,11 +823,27 @@ class EvalRunner:
 
     @staticmethod
     def _classify_safe_tool(event: Any) -> str:
-        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'."""
-        tool_name = event.title.split("(")[0].split(":")[0].strip().lower()
+        """Classify a tool permission request. Returns 'exact', 'prefix_fs', 'prefix_api', or 'unsafe'.
 
-        if tool_name in _SAFE_TOOL_EXACT:
+        Keys on the adapter-stamped identity (``mcp_identity_trusted``, ``tool_name``,
+        ``mcp_server_name``), never on ``event.title``, which the model writes.  No
+        trusted identity is 'unsafe' (fail closed).  An exact name matches only on
+        ``_SAFE_TOOL_EXACT_SERVER``, and the prefixes match only a built-in: a tool
+        name is chosen by whichever server serves it, so a served ``read_file`` or
+        ``describe_x`` is not the read these lists mean.
+        """
+        if not event.mcp_identity_trusted:
+            return "unsafe"
+        stated = event.tool_name or ""
+        tool_name = stated.strip().lower()
+        if not tool_name:
+            return "unsafe"
+        server = event.mcp_server_name or ""
+
+        if stated in _SAFE_TOOL_EXACT and server == _SAFE_TOOL_EXACT_SERVER:
             return "exact"
+        if server:
+            return "unsafe"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_FS):
             return "prefix_fs"
         if any(tool_name.startswith(p) for p in _SAFE_TOOL_PREFIXES_API):
@@ -937,20 +953,27 @@ class EvalRunner:
                     continue
 
                 safety = self._classify_safe_tool(event)
+                # An approval is recorded under the identity it was granted on, not
+                # the model's title.
+                approved_name = (
+                    f"@{event.mcp_server_name}/{event.tool_name}"
+                    if event.mcp_server_name
+                    else event.tool_name
+                )
                 if safety in ("exact", "prefix_api"):
                     # Known read-only API — approve without path check.
                     # Audit BEFORE the wire call (approve_tool can raise); the
                     # definitive row follows.
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=OUTCOME_PENDING_APPROVAL,
                         source="eval_runner",
                     )
                     approval_sent = await provider.approve_tool(event.request_id)
                     sel().log_tool_invocation(
                         session_key=session_key,
-                        tool_name=event.title,
+                        tool_name=approved_name,
                         outcome=(
                             "approved"
                             if approval_sent is not False
@@ -969,14 +992,14 @@ class EvalRunner:
                         # the definitive row follows.
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=OUTCOME_PENDING_APPROVAL,
                             source="eval_runner",
                         )
                         approval_sent = await provider.approve_tool(event.request_id)
                         sel().log_tool_invocation(
                             session_key=session_key,
-                            tool_name=event.title,
+                            tool_name=approved_name,
                             outcome=(
                                 "approved"
                                 if approval_sent is not False
