@@ -138,7 +138,7 @@ export function DefaultHarnessSection({ options, value, onChange, busy, triggerR
               {i18nT('pages.developer.agentBackendTab.default_row')}
             </span>
             {saved && <SlackSwitchSaved />}
-            <div className="w-full sm:w-60">{picker}</div>
+            <div className="w-full sm:w-72">{picker}</div>
           </div>
           {children}
         </div>
