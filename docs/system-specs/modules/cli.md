@@ -587,8 +587,8 @@ instead of only in the console output of whoever ran the command.
 `masked_by_sandbox` is recorded when the snapshot runs inside Kiro Crew's own sandbox
 (`sandbox_launch_mark.launched_in_sandbox()`: a command cron, which always runs in the
 `cc` tier, or an agent's shell) and a selected tree is, or sits under, an entry of
-`sandbox_leaves._CREW_HIDDEN_LEAVES`. Today that is `crew-teams`. Every tier masks those
-leaves, so what such a run sees there is the mask -- an empty stand-in directory on
+`sandbox_leaves._CREW_HIDDEN_LEAVES`. Today that is `crew-teams`. The Linux namespace and macOS Seatbelt backends mask those
+leaves at every tier, so what such a run sees there is the mask -- an empty stand-in directory on
 Linux, a denied read on macOS -- and never the operator's data. The tree is therefore not
 read at all, and the run prints one line naming it and saying that a run from the
 operator's own terminal carries it. Staging that view instead would ship the empty

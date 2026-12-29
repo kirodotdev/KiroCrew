@@ -117,19 +117,30 @@ value and the notice with it.
 
 ## Sandbox
 
-`agent.sandbox` controls whether Kiro Crew wraps the agent process in its own
-OS-level sandbox (a user namespace on Linux, `sandbox-exec` on macOS), and how
-much of your home directory that sandbox hides from the agent's subprocesses.
+`agent.sandbox` sets the tier of Kiro Crew's own OS-level sandbox: how much of
+your home directory that sandbox hides from the agent's subprocesses, or `off`
+to skip it.
+
+Kiro Crew applies the lists below only where its own sandbox runs: on a Linux
+host with user namespaces, and on macOS under Kiro Crew's Seatbelt profile. A
+Linux host without user namespaces, a macOS spawn handed to kiro-cli's internal
+sandbox, and native Windows get none of them. On native Windows, the harnesses
+Kiro Crew masks there get the security spec's
+[Windows harness mask](https://github.com/kirodotdev/KiroCrew/blob/main/docs/system-specs/modules/security.md#windows-harness-mask)
+instead. Separately, Kiro Crew removes the AWS key variables and the gateway's
+channel tokens from the environment of an agent session it starts, on each of
+these hosts and at every value of `agent.sandbox`.
 
 | Value | Behavior |
 |-------|----------|
-| `auto` (default) | Add the Kiro Crew OS-level sandbox at the **standard** tier; on macOS it defers to the kiro-cli internal sandbox when that is enabled |
-| `strict` | Add the Kiro Crew OS-level sandbox at the **strict** tier: everything `standard` hides, plus `~/.aws` (including `~/.aws/sso/cache`, kiro-cli's grant store for OAuth-connected remote MCP servers), `~/.ssh` (only `known_hosts` stays readable), `~/.kube`, `~/.config/gh`, and the credential files `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials` |
+| `auto` (default) | The **standard** tier, where Kiro Crew's own sandbox runs; a macOS kiro-cli spawn defers to the kiro-cli internal sandbox when that is enabled |
+| `strict` | The **strict** tier, where Kiro Crew's own sandbox runs: everything `standard` hides, plus `~/.aws` (including `~/.aws/sso/cache`, kiro-cli's grant store for OAuth-connected remote MCP servers), `~/.ssh` (only `known_hosts` stays readable), `~/.kube`, `~/.config/gh`, and the credential files `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials` |
 | `off` | Skip the Kiro Crew OS-level sandbox. An agent can then rewrite your Bots and settings, and a notification says so once |
 
 If you moved a tool's sign-in with its own setting, for example Docker's with `DOCKER_CONFIG` or gcloud's with `CLOUDSDK_CONFIG`, the sandbox hides it there too, so that tool can look signed out inside the agent. If your project lies inside such a folder, the agent cannot see the project: move the project, or change the setting and restart Kiro Crew. The gateway log names the setting in both cases. A tier that hides one of these stores also hides it where the tool's own variable in the gateway's environment moves it (`GH_CONFIG_DIR` or `$XDG_CONFIG_HOME/gh`, `DOCKER_CONFIG`, `CLOUDSDK_CONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, each `KUBECONFIG` entry), except that a session which keeps `~/.aws/config` readable (the `cc` sandbox mode, Codex) keeps both AWS files readable too. Some settings are left alone, for example a relative path, a device such as `/dev/null`, and a folder that holds your home folder or that is or holds Kiro Crew's data folder. A moved store inside the folder a session's process works in is not hidden, unless that folder is or holds your home folder or a link you could replace leads to that folder or to the store, so the agent can read and change it: the agent works there, and git in that folder would otherwise see the store's files as deleted. A hidden moved store anywhere else reads on Linux as an empty folder or file, so git in a checkout that tracks it sees those files as deleted or emptied. When a moved folder holds the policy file `KIROCREW_SECURITY_POLICY` or `KIROCREW_ADMISSION_POLICY` names, or holds that name or a link on its path while the file is elsewhere, and either that file has no other name and no link on its path is one you could replace, or that name led to it the same way when the gateway first started a sandbox, the policy stays readable: on Linux the folder is not hidden, and on macOS it stays hidden except that file and those links. A policy file inside a store at its default place, such as `~/.docker`, stays hidden.
 
-**What the default leaves visible, and why.** The standard tier hides
+**What the default leaves visible, and why.** Where Kiro Crew's own sandbox
+runs, the standard tier hides
 `~/.gnupg`, `~/.docker`, `~/.azure`, `~/.config/gcloud`, the crew secret vault,
 the governance cache and the desktop app's cookie jar. It deliberately does
 **not** hide `~/.aws`, `~/.ssh` or `~/.kube`: the `aws` CLI, boto3 and
@@ -153,7 +164,7 @@ A stricter value of this key also reaches sessions that are already running:
 each one restarts under the new tier at its next turn (a turn in progress
 finishes first) and picks its conversation up as it does after any restart. A
 looser value applies to sessions started after the change.
-`strict` only tightens where Kiro Crew's own sandbox is what confines the
+`strict` hides more only where Kiro Crew's own sandbox is what confines the
 spawn: on Windows there is no OS backend, and a macOS spawn delegated to
 kiro-cli's internal sandbox is confined by that profile instead.
 
@@ -515,7 +526,7 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `agent.role_models` | Per-role model pins, keyed `background` (background workers), `subagent` (spawned sub-agents), `subagent_light` (light spawns, while `agent.subagent_light_tier` is on) and `optimizer` (Optimize prompt, which uses the `background` model while unset). A role is independent of `agent.model`: an empty or `auto` `background` role runs on `auto` (the provider picks), and an unpinned `subagent` role leaves the model to the provider default. A `subagent` pin shares the parent chat's runtime on kiro-cli and codex when no reasoning effort applies to the start, and otherwise runs each spawned sub-agent in its own runtime | `{}` |
 | `agent.role_efforts` | Per-role reasoning effort with the same keys as `agent.role_models`. A role is independent of `agent.reasoning_effort`: empty uses the model's default effort, and an empty `optimizer` uses the `background` effort. One more key, `bot_background`, has no model row: it is the effort of the turns nobody sent in a Bot's own chat (worker reports, work-ledger wakes, heartbeats), while the messages you type keep the Bot's effort; a card you click there counts as a turn nobody sent and runs at it too. Unset, a Bot's chat runs every turn at the Bot's effort, and `background` never reaches it | `{}` |
 | `agent.optimizer_instructions` | The rewrite rules and examples Optimize prompt follows, set in Settings > Chat > Composer. Empty or blank uses the built-in instructions. The framing before them stays fixed: only the draft is rewritten, context and pasted content are data, and paste placeholders and `@` mentions are kept verbatim. At most 4,000 characters; a longer value is ignored | `""` |
-| `agent.sandbox` | `"auto"` (Kiro Crew OS-level sandbox at the standard tier, which leaves `~/.aws`/`~/.ssh`/`~/.kube` visible for credential tooling; defers to the kiro-cli internal sandbox on macOS), `"strict"` (also hides `~/.aws` incl. `sso/cache`, `~/.ssh` bar `known_hosts`, `~/.kube`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials`), or `"off"` (skip the Kiro Crew sandbox). A stricter value restarts each running session under it at its next turn; a looser one applies to sessions started after the change. See [Sandbox](#sandbox) | `"auto"` |
+| `agent.sandbox` | `"auto"` (the standard tier of Kiro Crew's own OS-level sandbox where that sandbox runs, which leaves `~/.aws`/`~/.ssh`/`~/.kube` visible for credential tooling; a macOS kiro-cli spawn defers to the kiro-cli internal sandbox), `"strict"` (where that sandbox runs, also hides `~/.aws` incl. `sso/cache`, `~/.ssh` bar `known_hosts`, `~/.kube`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials`), or `"off"` (skip the Kiro Crew sandbox). A stricter value restarts each running session under it at its next turn; a looser one applies to sessions started after the change. See [Sandbox](#sandbox) | `"auto"` |
 | `agent.codex_external_sandbox` | On macOS and Linux, run the commands of a Codex chat in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start inside it. Needs codex-acp 2.17.0 or later (`npm i -g @agentclientprotocol/codex-acp@2`). Codex then asks before commands and patches, unless a rule saved in Codex allows them, and cannot open an interactive terminal. With an older codex-acp, or with a `CODEX_CONFIG` or `CODEX_PATH` you set yourself, Codex keeps its own sandbox. `false` also keeps it; a command then fails until Codex asks to run it without that sandbox. Either way an approved command can read every file Codex reads, including `~/.codex/auth.json`. Applies to sessions started after the change | `false` |
 | `agent.sandbox_readonly_paths` | Absolute directories the sandboxed agent may read but never write, enforced by the OS sandbox. Kiro Crew's own masks and seals always win. See [Read-only paths](#read-only-paths) | `[]` |
 | `agent.sandbox_readonly_exceptions` | Absolute directories strictly inside a `sandbox_readonly_paths` entry that stay writable. See [Read-only paths](#read-only-paths) | `[]` |

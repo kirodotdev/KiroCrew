@@ -1152,7 +1152,7 @@ bytes. `__pycache__` folders are left out because no project file is ever run fr
 bytecode (below). A link or
 junction, any other non-regular entry, an unreadable file, more than 5000 files or more
 than 64 MB refuses. The pin sits in `config.json`, which the agent's file tools may not
-write and every sandbox tier mounts read-only (with `agent.sandbox: "off"`, the
+write and the Linux namespace and macOS Seatbelt backends keep read-only at every tier (with `agent.sandbox: "off"`, the
 operator's own choice, no tier mounts anything, as for every config switch), and it has no `_EDITABLE_CONFIG` entry, so
 no dashboard write or change card records it; only the operator does
 (`kirocrew config set agent.strands_project_sha256 <value>`, or the file). Every launch

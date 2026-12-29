@@ -1317,7 +1317,7 @@ pair cannot be removed either — usually the same reason the write failed — n
 the cache agree with the ceiling being adopted, and that is a boot refusal rather than
 something to log and continue past.
 
-`policy_cache` is bind-mount-hidden in **every sandbox tier** (`_STRICT_DIRS`,
+`policy_cache` is on the sandbox's Hides lists (`_STRICT_DIRS`,
 `_STANDARD_DIRS`, `_CC_DIRS`) as well as being in `security._SENSITIVE_HOME_DIRS`. Both
 are needed and they cover different things: `is_sensitive_path` gates the agent's
 in-process TOOL CALLS, but a spawned `python -c` does an OS `open()` that never routes

@@ -116,8 +116,8 @@ Push (new): gateway rekey() ─────────────────�
   defense in depth. Same user is not enough on its own: gatewayd accepts a
   `claim` (and an `abort`) only from its owning gateway or its exec successor,
   or from a sender whose frame carries a valid `control_proof`, an HMAC over
-  the frame under a subkey of `token_signing.key` that every sandbox tier
-  hides from agent processes (`daemon/control.py::_control_sender_refusal`,
+  the frame under a subkey of `token_signing.key` that the Linux namespace
+  and macOS Seatbelt backends hide from agent processes at every tier (`daemon/control.py::_control_sender_refusal`,
   `mcp_gateway/control_proof.py`). Any other claim gets `claim-rejected` and
   is audited as denied. A daemon started without `--owner-pid`, or a platform
   with no peer-pid mechanism, keeps the same-uid gate alone.

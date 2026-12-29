@@ -3306,7 +3306,7 @@ gateway behaves as it does without it.
   digests per channel, never repository content. It names the directory the
   gateway reads outside any sandbox for the diff, so it sits behind the same
   whole-directory fence as the code-channel store (agent file tools refuse it
-  on read and write, every sandbox tier masks the directory, and it is
+  on read and write, the Linux namespace and macOS Seatbelt backends mask the directory at every tier, and it is
   pre-created); a record left at the earlier `slack/` location is not read, and
   the next bind re-adopts the worktree its derived branch holds. The code-channel
   binding remembers the checkout the worktree was first cut from (`repo_root`:
