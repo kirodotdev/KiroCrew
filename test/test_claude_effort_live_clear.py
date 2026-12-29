@@ -34,6 +34,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.chat import api_chat_slot_reasoning_effort
+from kiro_crew.dashboard.chat_handlers import api_chat_slot_selection_capabilities
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.providers.acp import AcpProvider
 
@@ -106,6 +107,48 @@ async def test_claude_clear_writes_default_live():
         effort_config_option_id(ACP_BACKEND_CLAUDE), "default"
     )
     assert _MODEL not in provider._effort_per_model
+
+
+def _started_on(provider: AcpProvider, level: str) -> None:
+    """The effort select ``session/new`` reported: the level Claude Code chose for the model."""
+    provider._client.acp_config_options = [
+        {
+            "id": "effort",
+            "type": "select",
+            "currentValue": level,
+            "options": [{"value": value, "name": value} for value in _captured_levels()],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_clear_puts_back_the_level_the_session_started_on():
+    # Claude Code's own settings named ``low`` for the model; the slot's pick ran over it.
+    # A write of ``default`` would run the CLI's per-model default instead.
+    provider = _provider(ACP_BACKEND_CLAUDE, _captured_levels())
+    _started_on(provider, "low")
+    await provider._apply_initial_effort()
+    provider._client.set_config_option.reset_mock()
+    assert await provider.clear_effort(every_model=True) is True
+    provider._client.set_config_option.assert_awaited_once_with(
+        effort_config_option_id(ACP_BACKEND_CLAUDE), "low"
+    )
+    assert provider._effort_per_model == {}
+
+
+@pytest.mark.asyncio
+async def test_a_clear_on_a_model_switched_to_writes_the_harness_default():
+    # The level the session started on is the start model's: another model's is unknown.
+    provider = _provider(ACP_BACKEND_CLAUDE, _captured_levels())
+    _started_on(provider, "low")
+    await provider._apply_initial_effort()
+    provider._client._model = "claude-sonnet-4.6"
+    provider._effort_per_model["claude-sonnet-4.6"] = "high"
+    provider._client.set_config_option.reset_mock()
+    assert await provider.clear_effort() is True
+    provider._client.set_config_option.assert_awaited_once_with(
+        effort_config_option_id(ACP_BACKEND_CLAUDE), "default"
+    )
 
 
 @pytest.mark.asyncio
@@ -237,3 +280,43 @@ async def test_the_dashboard_clears_a_live_claude_slot_without_a_reset():
     state.sessions.reset.assert_not_called()
     # A slot clear: no level stays stored for the model the session ran before.
     assert provider._effort_per_model == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("started", "inherited", "named"),
+    [("low", "", "low"), ("default", "", None), ("low", "medium", None)],
+    ids=["harness-level", "model-decides", "inherited-level"],
+)
+async def test_the_composer_reads_the_level_its_default_runs(started, inherited, named):
+    # With nothing inherited, Default runs the level Claude Code chose at start;
+    # ``default`` there means the model decides, and an inherited level is the default.
+    provider = _provider(ACP_BACKEND_CLAUDE, _captured_levels())
+    provider._effort_per_model = {}
+    provider._inherited_effort = inherited
+    _started_on(provider, started)
+    await provider._apply_initial_effort()
+    body = await _selection_capabilities(provider)
+    assert body["effort_supported"] is True
+    assert body.get("effort_harness_default") == named
+
+
+@pytest.mark.asyncio
+async def test_the_composer_is_not_handed_a_level_its_slider_does_not_offer():
+    provider = _provider(ACP_BACKEND_CLAUDE, _captured_levels())
+    provider._effort_per_model = {}
+    provider._started_effort = (_MODEL, "turbo")
+    body = await _selection_capabilities(provider)
+    assert "effort_harness_default" not in body
+
+
+async def _selection_capabilities(provider: AcpProvider) -> dict:
+    app = web.Application()
+    app["state"] = _handler_state(_ChatSlot("test"), provider)
+    app.router.add_get(
+        "/api/chat/slots/{slot}/selection-capabilities", api_chat_slot_selection_capabilities
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/chat/slots/test/selection-capabilities")
+        assert resp.status == 200
+        return await resp.json()

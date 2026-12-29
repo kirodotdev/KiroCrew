@@ -4,6 +4,7 @@ import type { ModelInfo } from '../../../providers/types'
 import { store, type AppDispatch } from '../../../store'
 import type { ChatSlot } from '../../../types'
 import { useAnchoredTriggerRect } from '../../../hooks/useAnchoredTriggerRect'
+import { useRereadCapabilitiesWhenServed } from '../../../hooks/useRereadCapabilitiesWhenServed'
 import { setAgentSwitchNotice } from '../../../store/chatSlice'
 import { updateSlot } from '../../../store/dashboardSlice'
 import { inFlightSlotSwitchOutcome, stagedSlotSwitchTarget, performSlotSwitch } from '../../../lib/slotSwitch'
@@ -30,7 +31,8 @@ interface ModelPickerModelsOptions {
  * The active slot's ACP selection capabilities. Read before the rosters, because
  * its `models_backend` decides which harness's model list the pickers offer.
  */
-export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null) {
+export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null, servedModel?: string) {
+  useRereadCapabilitiesWhenServed(activeSlot, servedModel)
   return useQuery({
     queryKey: ['slot-selection-capabilities', activeSlot],
     queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(activeSlot!, signal),

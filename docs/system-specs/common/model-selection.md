@@ -929,7 +929,10 @@ its own once the cache refreshes with a list that carries it.
   pushes a kiro-family workspace default, or writes the harness's own clear value
   (`effort_config_option_clear_value`; claude's `default`) when the session
   advertised it and no crew/role/chat level is inherited (the factory's
-  `inherited_effort`). Otherwise, or when that write is refused, it returns False and
+  `inherited_effort`). A claude session that started on a level Claude Code's own
+  settings chose for its model is written that level instead
+  (`AcpProvider.harness_default_effort`; claude-code-provider.md, "Clearing effort
+  live"). Otherwise, or when that write is refused, it returns False and
   the dashboard resets the session so a cold start runs the inherited level or none.
   The dashboard's clear passes `every_model=True`, so a live clear also drops the
   levels stored for models the session ran before, as the reset would.
@@ -963,6 +966,16 @@ its own once the cache refreshes with a list that carries it.
   A session start that drops a stored level logs `ACP stored effort not applied`.
   Where the level rides the model (kiro-cli, claude, codex) none of these fields
   is reported: a kiro-cli refusal keeps the slot's level as before.
+- A live claude session that started on a level Claude Code's own settings chose,
+  with no level inherited, answers `effort_harness_default` with it while it runs
+  the model it started on (`AcpProvider.harness_default_effort`). With no
+  Settings > Default Reasoning Effort, the composer and split-pane pickers take it
+  as the default: the chip and the picker name it (`Default · Low`), and turning
+  "Use default effort" off keeps it. A configured Default Reasoning Effort still
+  comes first. Absent the field, a session with no level of its own shows
+  `Model decides`. Both pickers read the answer again once the slot's session
+  names the model it serves, so a chat whose first message came after the
+  startup reads backed off does not wait 30 seconds for it.
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model
