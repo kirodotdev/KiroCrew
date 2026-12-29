@@ -635,6 +635,26 @@ async def test_switching_off_beside_two_raw_keys_one_launching_it_is_409(
 
 
 @pytest.mark.asyncio
+async def test_switching_off_a_store_url_server_beside_a_raw_key_with_other_fields_is_409(
+    home: SimpleNamespace,
+) -> None:
+    """The store and the raw key reach one url, and the store also holds sign-in
+    ``scopes``. The rebuild may carry such fields over and mount the two once, so a
+    mute on the store alone may not keep the server off: the switch-off is refused
+    as main refuses what it is not sure of, and nothing is written."""
+    url = "https://mcp.example.test/sse"
+    _write(home.store, {ALIAS: {"url": url, "scopes": ["read"]}})
+    _write(home.kiro_global, {RAW: {"url": url}})
+    before = (home.kiro_global.read_bytes(), home.store.read_bytes())
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "mcp_server_name_ambiguous"
+    assert (home.kiro_global.read_bytes(), home.store.read_bytes()) == before
+
+
+@pytest.mark.asyncio
 async def test_switching_off_a_store_server_leaves_a_raw_key_with_other_tool_offs(
     home: SimpleNamespace,
 ) -> None:

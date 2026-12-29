@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kiro_crew import agent as agent_mod
 from kiro_crew.agent import _declares_server
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.config.paths import kiro_agents_dir
@@ -540,30 +541,43 @@ def _kiro_global_key_for_enable(servers: Any, name: str) -> str | None:
     return raw if isinstance(entry, dict) and mcp_entry_is_muted(entry) else None
 
 
-def _emitted_form(entry: dict) -> Any:
-    """*entry* apart from ``disabled``, in the form the rebuild compares: emitted as
-    the rebuild emits it (``emit_mcp_entry``, with gatewayd's resolver, which applies
-    the rebuild's rule: full command path, ``~`` and ``${HOME}`` expanded), then
-    ``_norm_mcp_spec``. A command that does not resolve is compared as written."""
-    from kiro_crew.agent import _norm_mcp_spec, emit_mcp_entry  # noqa: PLC0415
+def _launch_relation(a: Any, b: Any) -> str:
+    """How the rebuild treats two entries under one alias, judged on what is launched.
+
+    Each entry, apart from ``disabled``, is put in the form the rebuild compares:
+    emitted as the rebuild emits it (``emit_mcp_entry``, with gatewayd's resolver,
+    which applies the rebuild's rule: full command path, ``~`` and ``${HOME}``
+    expanded), then ``_norm_mcp_spec``; a command that does not resolve stays as
+    written. ``"different"`` when the launch fields (``STORE_LAUNCH_KEYS``: command,
+    args and env, or url and headers) differ, or only ``disabledTools`` does, since
+    the rebuild keeps that apart: two servers. ``"same"`` when the whole entries are
+    equal: they mount once. ``"unsure"`` when the launch is the same and any other
+    field differs: the rebuild may carry fields over (sign-in fields,
+    ``autoApprove``, ``type``) and mount them once, so no switch is sure to land
+    where the person meant. Blocking: the command lookup stats the filesystem.
+    """
+    from kiro_crew.agent_spec_mcp_helpers import STORE_LAUNCH_KEYS  # noqa: PLC0415
     from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command  # noqa: PLC0415
 
-    rest = {k: v for k, v in entry.items() if k != "disabled"}
-    if isinstance(rest.get("command"), str) and rest["command"]:
-        emitted, _ = emit_mcp_entry(
-            rest, lambda cmd, env: (_resolve_target_command(cmd, env or {}, None), "")
-        )
-        if emitted is not None:
-            rest = emitted
-    return _norm_mcp_spec(rest)
+    def form(entry: dict) -> dict:
+        rest = {k: v for k, v in entry.items() if k != "disabled"}
+        if isinstance(rest.get("command"), str) and rest["command"]:
+            emitted, _ = agent_mod.emit_mcp_entry(
+                rest, lambda cmd, env: (_resolve_target_command(cmd, env or {}, None), "")
+            )
+            rest = emitted if emitted is not None else rest
+        normed = agent_mod._norm_mcp_spec(rest)
+        return normed if isinstance(normed, dict) else {}
 
-
-def _same_launch(a: Any, b: Any) -> bool:
-    """Whether two entries are one server, so the rebuild mounts them once: equal
-    apart from ``disabled`` in the form the rebuild compares (:func:`_emitted_form`).
-    ``disabledTools`` counts: the comparison keeps it, so entries that differ there
-    mount apart. Blocking: the command lookup stats the filesystem."""
-    return isinstance(a, dict) and isinstance(b, dict) and _emitted_form(a) == _emitted_form(b)
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return "different"
+    fa, fb = form(a), form(b)
+    if {k: fa.get(k) for k in STORE_LAUNCH_KEYS} != {k: fb.get(k) for k in STORE_LAUNCH_KEYS}:
+        return "different"
+    if fa == fb:
+        return "same"
+    differ = {k for k in fa.keys() | fb.keys() if fa.get(k) != fb.get(k)}
+    return "different" if differ == {"disabledTools"} else "unsure"
 
 
 def _kiro_global_switch_targets(servers: Any, name: str, enabled: bool) -> tuple[str | None, bool]:
@@ -573,8 +587,11 @@ def _kiro_global_switch_targets(servers: Any, name: str, enabled: bool) -> tuple
     beside it. A switch-off takes :func:`_kiro_global_key_for_row`; when that leaves
     the switch to the store, a raw key that launches the store's server is muted
     with it, since two equal entries mount once and a mute on one alone makes them
-    differ, so the rebuild would mount the raw key again as ``<name>-2``. When such
-    a raw key shares the alias with another raw key, the switch-off raises
+    differ, so the rebuild would mount the raw key again as ``<name>-2``
+    (:func:`_launch_relation`). A raw key with the same launch and any other field
+    different raises :class:`AmbiguousServerKey`, as main refuses what it is not sure
+    of. When a raw key that launches the store's server shares the alias with
+    another raw key, the switch-off raises
     :class:`AmbiguousServerKey`, as on main: the switch-on of the muted pair would
     then be refused too, and the server could not come back from the dashboard.
     """
@@ -587,9 +604,10 @@ def _kiro_global_switch_targets(servers: Any, name: str, enabled: bool) -> tuple
     held = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers")
     entry = held.get(name) if isinstance(held, dict) else None
     family = [k for k in servers if k != name and mcp_server_alias(k) == name]
-    same = [k for k in family if _same_launch(servers[k], entry)]
-    if same and len(family) > 1:
-        raise AmbiguousServerKey(name, len(family))
+    relation = {k: _launch_relation(servers[k], entry) for k in family}
+    same = [k for k in family if relation[k] == "same"]
+    if "unsure" in relation.values() or (same and len(family) > 1):
+        raise AmbiguousServerKey(name, len(family) + 1)
     return (same[0], True) if same else (None, False)
 
 

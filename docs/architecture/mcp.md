@@ -1763,7 +1763,10 @@ as the store's entry too: the two mount once, and a mute on one alone would make
 rebuild mount the raw key again as `playwright-mcp-2`. "The same server" is judged in
 the form the rebuild compares, each entry emitted as the rebuild emits it (full command
 path, `~` and `${HOME}` expanded) and then normalized, so `npx` and `/usr/bin/npx` are
-one server. When such a raw key shares the alias with another raw key, the switch-off is
+one server. Two entries whose launch (the `STORE_LAUNCH_KEYS` fields) is the same but
+whose other fields differ, `disabledTools` aside, are refused with `409`
+`mcp_server_name_ambiguous`: the rebuild may carry such fields over (sign-in `scopes`,
+`autoApprove`) and mount them once. When such a raw key shares the alias with another raw key, the switch-off is
 refused with `409` `mcp_server_name_ambiguous`, since the switch-on of the muted pair
 would be refused too.
 

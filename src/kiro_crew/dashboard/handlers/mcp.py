@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import agent as agent_mod
 from kiro_crew import mcp_quarantine, mcp_server_policy, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
@@ -1307,7 +1308,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SWITCHED_OFF_KEY,
         SwitchTargetAmbiguous,
         _another_scope_declares,
-        _emitted_form,
         _for_another_file,
         _get_kirocrew_entry,
         _inherited_disabled_tools,
@@ -1315,6 +1315,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kiro_global_key_for_enable,
         _kirocrew_switched_off_names,
         _laid_over,
+        _launch_relation,
         _mounted_shared_entry,
         _muted_raw_keys,
         _name_held_elsewhere,
@@ -1322,7 +1323,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _remove_from_agent_file,
         _replace_kirocrew_spec,
         _rmw_remove_entry,
-        _same_launch,
         _scope_has_entry,
         _shared_entries,
         _shared_mcp_servers,
