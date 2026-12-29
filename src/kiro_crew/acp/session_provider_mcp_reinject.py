@@ -17,9 +17,7 @@ same breath as it skips the all-sessions reset; the mark is applied the next tim
 the provider is asked to run a turn (:meth:`apply_pending_mcp_reinjection`, called
 from ``stream`` under the shared-turn claim, so no turn is in flight on the
 session). Never mid-turn: ``session/close`` on a session with a running prompt
-would cut it. Never under a background job either: the close stops every job the
-session runs, so a turn that starts while one runs, or while its wake may still
-come, keeps the set the session has, and the first turn after that applies the mark.
+would cut it.
 
 The close drops the engine's last hold on every MCP connection the session has,
 so a re-inject restarts ALL its servers, and most writes change nothing a given
@@ -27,6 +25,11 @@ session carries. So the load is composed first and compared with the set the
 session was sent (:mod:`kiro_crew.acp.mcp_projection_fingerprint`): when they
 are equal nothing is closed or sent and the mark is spent; only a different set
 closes the session and sends the load.
+
+The close also stops every background job the session runs. So a set that only ADDS
+servers waits while a job holds the session: the turn runs on the set it has, and the
+first turn after the job and its wake applies the change. Any other difference is
+applied at once, because it may take access away.
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionProvider``
 method: the class binds it by name, so it reads and writes the provider's own
@@ -49,7 +52,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.acp import kas_client_secret
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
-from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
+from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, only_adds_servers
 from kiro_crew.acp.types import ACP_BACKENDS_MCP_WIRE_REINJECT, ACP_BACKENDS_MEMBER_DISPATCH
 from kiro_crew.agent_sdk import background_tasks
 
@@ -90,9 +93,13 @@ def mark_mcp_config_changed(self: AcpSessionProvider) -> None:
 
 
 async def _keep_resident_session(
-    self: AcpSessionProvider, old: Any, unchanged: McpProjectionUnchanged
+    self: AcpSessionProvider, old: Any, unchanged: McpProjectionUnchanged, waits: bool
 ) -> None:
     """Leave the session as it runs: the load it composed carries the set it was sent.
+
+    *waits*: it carries added servers too, and a background job holds the session. The
+    mark is set again, so the next turn asks once more, and no client secret is sent:
+    one may belong to a server this session does not have yet.
 
     Nothing was sent, so the engine still holds the session and every MCP
     connection stays up. The composition still took holds on launch snapshots and
@@ -110,6 +117,13 @@ async def _keep_resident_session(
         self.reclaim()
     except Exception:
         logger.debug("re-injection: stub re-claim failed", exc_info=True)
+    if waits:
+        self._mcp_reinject_pending = True
+        logger.info(
+            "session %s: MCP servers added; applied once its background job ended",
+            old.session_id,
+        )
+        return
     if unchanged.prereg_clients:
         await kas_client_secret.deliver_prereg_clients(
             self._runtime, old.session_id, unchanged.prereg_clients
@@ -212,10 +226,9 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     this provider's, and the session's gateway claim is re-pushed for the stubs
     the load relaunched.
 
-    While a background job holds the session (``background_tasks.provider_jobs_held``,
-    the rule a deferred reset waits on too) nothing is composed or closed and the mark
-    stays set: the turn runs on the set the session has, as it does for a reset that
-    waits for the job, and the first turn after the job and its wake applies the change.
+    A load that only adds servers (``only_adds_servers``) while a background job holds
+    the session (``background_tasks.provider_jobs_held``) sends nothing either, and its
+    mark is set again: the close would stop the job. Any other change is applied now.
 
     The previous non-default model is re-applied, as ``new_conversation`` does:
     the engine restores the session's own model on load, but a slot pinned to a
@@ -254,14 +267,6 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         # The resident copy died with the process; the next start re-projects.
         self._mcp_reinject_pending = False
         return
-    if background_tasks.provider_jobs_held(self):
-        # The mark stays set: every later turn asks again.
-        logger.info(
-            "session %s: MCP config changed; a background job holds the session, "
-            "so this turn keeps its MCP set",
-            sid,
-        )
-        return
     # Consumed here, before any await: see the docstring.
     self._mcp_reinject_pending = False
     agent = old.active_agent or runtime._agent or None
@@ -276,6 +281,8 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     # Whether this apply sent ``session/close``: after it the engine holds nothing
     # of the session, so a failed load cannot fall back to the resident copy.
     closed = False
+    # Whether the composed set only adds servers and waits for a background job.
+    waits = False
     started = time.monotonic()
     # What the resident session's start recorded for background jobs, which the load
     # rewrites as it composes: put back while that session runs on (kept or refused).
@@ -310,13 +317,18 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         if comparable:
 
             async def _send_if_changed(fingerprint: str) -> bool:
-                nonlocal closed
+                nonlocal closed, waits
                 # Once closed, every later call of this hook (a fallback retry
                 # recomposes the same load) sends: the engine holds nothing of the
                 # closed session, whatever the retry composed.
                 if closed:
                     return True
                 if fingerprint == recorded:
+                    return False
+                if background_tasks.provider_jobs_held(self) and only_adds_servers(
+                    recorded, fingerprint
+                ):
+                    waits = True
                     return False
                 # Cleared before the close: after it the engine holds nothing the
                 # old handle records, so a load that then fails must not let a
@@ -348,7 +360,7 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 )
             except McpProjectionUnchanged as unchanged:
                 background_tasks.restore_session_jobs(self._session_key or "", jobs_before)
-                await _keep_resident_session(self, old, unchanged)
+                await _keep_resident_session(self, old, unchanged, waits)
                 return
     except BaseException as exc:
         if not closed:

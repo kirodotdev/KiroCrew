@@ -530,18 +530,48 @@ class TestTheNativeFiles:
         assert first == second
 
 
-@pytest.mark.asyncio
-async def test_a_running_background_job_keeps_its_session_until_it_ended(monkeypatch) -> None:
-    """``session/close`` stops the session's background jobs, so a message typed after
-    an MCP change runs on the resident session while a job runs or its wake may still
-    come. The change is applied at the first turn after that."""
+def _hold_a_job(monkeypatch: pytest.MonkeyPatch, session_id: str = _SID) -> Any:
+    """A store of its own in which *session_id* runs one background job."""
     from kiro_crew.agent_sdk import background_tasks as bt
 
     store = bt.BackgroundTaskStore()
     monkeypatch.setattr(bt, "STORE", store)
-    provider, sent, _batch = _session(monkeypatch)
+    store.upsert(session_id, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    return store
+
+
+def _add_granted_server(agent: dict) -> None:
+    """What adding a server on the MCP Servers page changes in the projection."""
+    _add_server(agent)
+    agent["tools"].append("@extra")
+    agent["allowedTools"].append("@extra")
+
+
+def _tool_off(agent: dict) -> None:
+    agent["excludedTools"] = ["@docs/write"]
+
+
+def _back_to_ask(agent: dict) -> None:
+    agent["allowedTools"].remove("@docs/read")
+
+
+def _add_one_and_switch_a_tool_off(agent: dict) -> None:
+    _add_granted_server(agent)
+    _tool_off(agent)
+
+
+@pytest.mark.asyncio
+async def test_an_added_server_waits_for_a_running_background_job(monkeypatch) -> None:
+    """``session/close`` stops the session's background jobs, so an added server waits
+    while a job runs or its wake may still come, and the first turn after that has it."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    provider, sent, batch = _session(monkeypatch)
+    await _reinject(provider)
     resident = provider._handle
-    store.upsert(_SID, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    sent.clear()
+    store = _hold_a_job(monkeypatch)
+    _add_granted_server(batch[0][0])
 
     await _reinject(provider)
     await provider.apply_pending_mcp_reinjection()  # a second message, same job
@@ -562,14 +592,162 @@ async def test_a_running_background_job_keeps_its_session_until_it_ended(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_another_sessions_job_does_not_hold_the_change(monkeypatch) -> None:
-    from kiro_crew.agent_sdk import background_tasks as bt
-
-    store = bt.BackgroundTaskStore()
-    monkeypatch.setattr(bt, "STORE", store)
-    provider, sent, _batch = _session(monkeypatch)
-    store.upsert("another-session", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+@pytest.mark.parametrize(
+    "change",
+    [
+        _tool_off,
+        _remove_server,
+        _switch_off,
+        _change_env,
+        _change_args,
+        _back_to_ask,
+        _add_one_and_switch_a_tool_off,
+    ],
+)
+async def test_a_change_that_may_take_access_away_does_not_wait_for_a_job(
+    monkeypatch, change
+) -> None:
+    provider, sent, batch = _session(monkeypatch)
+    await _reinject(provider)
+    sent.clear()
+    _hold_a_job(monkeypatch)
+    change(batch[0][0])
 
     await _reinject(provider)
 
     assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert provider._mcp_reinject_pending is False
+
+
+@pytest.mark.asyncio
+async def test_a_changed_credential_does_not_wait_for_a_job(monkeypatch) -> None:
+    """Also while an added server already waits: each turn compares with what was sent."""
+    from kiro_crew.acp.kas_client_secret import PreregClient
+
+    provider, sent, batch = _session(monkeypatch)
+    batch[1] = {"docs": PreregClient(value="first", url="https://docs.example", client_id="c")}
+    await _reinject(provider)
+    sent.clear()
+    _hold_a_job(monkeypatch)
+    _add_granted_server(batch[0][0])
+    await _reinject(provider)
+    assert sent == []
+    batch[1] = {"docs": PreregClient(value="second", url="https://docs.example", client_id="c")}
+
+    await _reinject(provider)
+
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+
+
+@pytest.mark.asyncio
+async def test_another_sessions_job_does_not_hold_an_added_server(monkeypatch) -> None:
+    provider, sent, batch = _session(monkeypatch)
+    await _reinject(provider)
+    sent.clear()
+    _hold_a_job(monkeypatch, "another-session")
+    _add_granted_server(batch[0][0])
+
+    await _reinject(provider)
+
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+
+
+class TestOnlyAddsServers:
+    """The comparison alone, on the shapes a real KAS projection has."""
+
+    @staticmethod
+    def _digest(change: Any = None, *, servers: list | None = None) -> Any:
+        from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
+
+        agent: dict[str, Any] = copy.deepcopy(_BATCH[0])
+        agent["permissions"] = {
+            "rules": [
+                {"capability": "mcp", "match": ["docs/read"], "effect": "allow"},
+                {"capability": "shell", "match": ["ls"], "effect": "allow"},
+            ]
+        }
+        agent["_crewSettingsMcp"] = {"declared": ["docs"], "fileServers": {}, "filesDigest": "f"}
+        if change is not None:
+            change(agent)
+        params = {"mcpServers": servers or [], "_meta": {"kiro": {"customAgents": [agent]}}}
+        return projection_fingerprint(params, "", projection=[agent], spec=agent)
+
+    def _adds(self, change: Any, **kwargs: Any) -> bool:
+        from kiro_crew.acp.mcp_projection_fingerprint import only_adds_servers
+
+        return only_adds_servers(self._digest(), self._digest(change, **kwargs))
+
+    @staticmethod
+    def _add(agent: dict, name: str = "extra") -> None:
+        agent["mcpServers"][name] = {"command": "x"}
+        agent["tools"].append(f"@{name}")
+        agent["permissions"]["rules"][0]["match"].append(f"{name}/*")
+        agent["_crewSettingsMcp"]["declared"].append(name)
+
+    def test_an_added_server_with_its_grants_only_adds(self) -> None:
+        assert self._adds(self._add)
+        assert self._adds(None, servers=[{"name": "pooled", "command": "stub", "env": []}])
+
+    def test_the_first_server_of_an_agent_only_adds(self) -> None:
+        from kiro_crew.acp.mcp_projection_fingerprint import (
+            only_adds_servers,
+            projection_fingerprint,
+        )
+
+        def digest(agent: dict) -> Any:
+            return projection_fingerprint({"mcpServers": []}, "", projection=[agent])
+
+        rule = {"capability": "mcp", "match": ["extra/*"], "effect": "allow"}
+        before = {"id": "a", "tools": ["fs_read"], "permissions": {"rules": []}}
+        after = {
+            "id": "a",
+            "tools": ["fs_read", "@extra"],
+            "allowedTools": ["@extra"],
+            "mcpServers": {"extra": {"command": "x"}},
+            "permissions": {"rules": [rule]},
+        }
+        assert only_adds_servers(digest(before), digest(after))
+        assert not only_adds_servers(digest(after), digest(before))
+
+    def test_the_agent_a_load_starts_in_is_no_difference(self) -> None:
+        from kiro_crew.acp.kas_start_agent import START_AGENT_ID
+        from kiro_crew.acp.mcp_projection_fingerprint import (
+            only_adds_servers,
+            projection_fingerprint,
+        )
+
+        def digest(*agents: dict) -> Any:
+            return projection_fingerprint({"_meta": {"kiro": {"customAgents": [*agents]}}}, "")
+
+        assert only_adds_servers(digest({"id": "a"}), digest({"id": START_AGENT_ID}, {"id": "a"}))
+
+    @pytest.mark.parametrize("name", ["mcp", "builtin", "*", "a/b"])
+    def test_a_name_that_reads_as_more_than_one_server_does_not_only_add(self, name) -> None:
+        assert not self._adds(lambda agent: self._add(agent, name))
+
+    def test_a_new_reference_to_a_server_it_has_does_not_only_add(self) -> None:
+        def change(agent: dict) -> None:
+            self._add(agent)
+            agent["excludedTools"] = ["@docs"]
+
+        assert not self._adds(change)
+
+    def test_a_shell_rule_that_reads_like_a_server_is_compared(self) -> None:
+        def change(agent: dict) -> None:
+            self._add(agent, "bin")
+            agent["permissions"]["rules"][1]["match"].append("bin/tool")
+
+        assert not self._adds(change)
+
+    def test_a_plain_digest_never_only_adds(self) -> None:
+        from kiro_crew.acp.mcp_projection_fingerprint import only_adds_servers
+
+        assert not only_adds_servers("a" * 64, self._digest(self._add))
+
+    def test_the_parts_hold_no_value(self) -> None:
+        def change(agent: dict) -> None:
+            for name in ("DOCS_KEY", "name", "id"):
+                agent["mcpServers"]["docs"]["env"][name] = "plain-text-secret"
+            agent["mcpServers"]["docs"]["args"] = ["--key=plain-text-secret"]
+
+        assert "plain-text-secret" not in json.dumps(self._digest(change).parts)

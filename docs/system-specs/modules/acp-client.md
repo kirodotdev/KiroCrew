@@ -2817,9 +2817,7 @@ reloaded one over. Measured:
 `test/fixtures/acp_frames/kas/mcp-live-apply-live.jsonl`,
 `mcp-live-remove-live.jsonl`. The decision and the mark are the dashboard's
 (`docs/architecture/mcp.md`, "Live reconcile"); the apply runs at the session's
-next turn boundary under the shared-turn claim, never mid-turn, and not while a
-background job holds the session (`background_tasks.provider_jobs_held`): that turn
-runs on the set the session has and the mark stays set for the next one. Both start
+next turn boundary under the shared-turn claim, never mid-turn. Both start
 paths record on the handle `mcp_projection_fingerprint`, a digest of the MCP set
 the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's
@@ -2836,7 +2834,11 @@ computes the digest at all; a different one clears the old handle's
 digest (a load that then fails must not let a later equal compose keep the closed
 session), evicts and the load goes out. Once the hook has closed the session it
 answers "send" to every later call, so a fallback retry that recomposes the load
-cannot keep the closed session even when its compose equals the old digest.
+cannot keep the closed session even when its compose equals the old digest. The
+digest keeps its parts, each value hashed, so the hook also declines a load that only
+adds servers (`only_adds_servers`) while a background job holds the session
+(`background_tasks.provider_jobs_held`), and the mark is set again for the next turn;
+any other difference is sent at once, since it may take access away.
 
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
