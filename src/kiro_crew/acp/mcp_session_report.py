@@ -957,6 +957,7 @@ class McpSessionReport:
     #: ``JsonRpcMessage.received_at`` of the frame that first reported each server up
     #: or failed in this attempt, for the start's MCP timing line: marked names only.
     settled_at: dict[str, float] = field(default_factory=dict)
+    start_failure_reason: Any = None  #: ``mcp_start_reason.StartReasons``: a call and ``details``
 
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
@@ -1556,19 +1557,17 @@ class McpSessionReport:
         Non-registration frames and frames with no server name are ignored, so
         a caller can hand over every notification it drains without filtering.
 
-        ``owned`` is the caller's answer to "is this frame provably THIS
-        session's?", and it is required rather than defaulted because only the
-        caller knows its own transport. On an exclusive transport every frame
-        belongs to the one session by construction. On the shared multiplexed
-        runtime it does not: a frame naming no session is broadcast to every
-        registered queue, and the runtime marks it (``fanout_no_owner``) only
-        once MORE THAN ONE queue is registered — correct for a consumer that
-        merely measures its own activity, but not for this one. A lone
-        registered session would otherwise be handed a co-tenant's sessionless
-        frame unmarked and publish that server as its own, which is the exact
-        wrong answer in the one view whose whole purpose is to be the session's
-        own. So the multiplexed caller must require the frame to NAME it, not
-        merely to be unmarked.
+        ``owned`` is the caller's answer to "is this frame provably THIS session's?", and
+        it is required rather than defaulted because only the caller knows its own
+        transport. On an exclusive transport every frame belongs to the one session by
+        construction. On the shared multiplexed runtime it does not: a frame naming no
+        session is broadcast to every registered queue, and the runtime marks it
+        (``fanout_no_owner``) only once MORE THAN ONE queue is registered — correct for a
+        consumer that merely measures its own activity, but not for this one. A lone
+        registered session would otherwise be handed a co-tenant's sessionless frame
+        unmarked and publish that server as its own, the exact wrong answer in the one
+        view whose whole purpose is to be the session's own. So the multiplexed caller
+        must require the frame to NAME it, not merely to be unmarked.
         """
         if not owned:
             return False
@@ -1593,8 +1592,7 @@ class McpSessionReport:
             said_blocked = (snapshot.blocked, snapshot.identity_provider)
             changed_blocked = said_blocked != (self._blocked, self._identity_provider)
             self._blocked, self._identity_provider = said_blocked
-            # A status frame is the host's whole list, so what it calls dropped,
-            # disabled or pending replaces what the last one said.
+            # A status frame is the host's whole list: its dropped, disabled, pending replace.
             said = (snapshot.dropped, snapshot.disabled, snapshot.pending)
             changed = changed_blocked or said != (
                 self.registry_dropped,
@@ -1632,6 +1630,8 @@ class McpSessionReport:
                     changed = self._failures.pop(name, None) is not None or changed
                     self._mark_reported(name)
                     continue
+                if action == _ACTION_INIT_FAILURE and self.start_failure_reason is not None:
+                    error = self.start_failure_reason(name, error)
                 changed = self._record(action, name, error) or changed
                 self._mark_reported(name)
                 if action != _ACTION_OAUTH and name in self._reported:
@@ -1949,17 +1949,14 @@ class McpSessionReport:
     def payload(self) -> dict[str, Any] | None:
         """The serialized report, or ``None`` when no session has begun.
 
-        Three states, and collapsing any two of them is how the false all-clear
-        gets back in:
+        Three states, and collapsing any two of them is how the false all-clear gets back in:
 
-        * No session yet → ``None``. Absence of knowledge; the consumer keeps
-          showing configuration.
-        * A session began and nothing has been reported → a dict of EMPTY
-          buckets. This is the honest "no report from this session yet", and it
-          is NOT the same as the first case: on the kiro-cli path the wire roster
-          is empty by design (servers come via ``--agent``), so a session with no
-          frames yet would otherwise be indistinguishable from no session at all
-          and fall back to host-configured green dots.
+        * No session yet → ``None``. Absence of knowledge; the consumer keeps showing config.
+        * A session began and nothing has been reported → a dict of EMPTY buckets. This
+          is the honest "no report from this session yet", and it is NOT the same as the
+          first case: on the kiro-cli path the wire roster is empty by design (servers come
+          via ``--agent``), so a session with no frames yet would otherwise be
+          indistinguishable from no session at all and fall back to host-configured green dots.
         * Something was reported → populated buckets.
         """
         if self.empty and not self._started:
@@ -1997,4 +1994,7 @@ class McpSessionReport:
                 out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
+        # Each failed row's case, command and step, for its "Ask the agent" prompt.
+        if self.start_failure_reason and (d := self.start_failure_reason.details(self._failures)):
+            out["failure_details"] = d
         return out

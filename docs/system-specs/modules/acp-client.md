@@ -3428,6 +3428,31 @@ session, in the chat's MCP panel and for every other reader.
   chat's loading display. Not zero means the report is partial; it totals what
   each list left out, so it is not a number of servers. Names only: a
   failure reason stays in `failures`.
+- **A failed start says why (#62458).** On KAS, a stdio server that Crew's
+  launcher could not start reaches the status snapshot as `MCP error -32000:
+  Connection closed`, because the engine logs a server's stderr only as a byte
+  count. So the create and load paths give the report every entry the session
+  sent (`acp/mcp_start_reason.record_sent_entries`: the active agent's batch
+  block, then the session array). The first time a server fails with a given
+  host error, `StartReasons` checks its launch: the command the launcher runs
+  (`kas_env_launch.launched_from`), resolved on `env.mcp_search_path` of that
+  launch's `PATH`. It names one of five cases: the command not found on the
+  PATH, an absolute file that does not exist, one that is not executable, a
+  launch file Crew can no longer read, or a found command whose pipe closed
+  before it answered. Any other case keeps the host's text. Each case has two
+  texts (`Case.row`, `Case.hint`). The row text is the `failures` value, shown
+  in the chat's MCP panel next to the row's "Ask the agent" button, so its step
+  is "Select Ask the agent" (the launch-file case says "Start a new chat"). The
+  hint is the technical step (`mcp.extra_path_dirs` in `config.json` and a
+  restart, the executable bit, running the command in a terminal). It is
+  logged once per server and host error at WARNING, and the report's
+  `failure_details` (server to block) gives it to the button's prompt as the
+  error's detail, with the case id and the command as written. A detail is
+  sent only while that server's `failures` text is still the row this check
+  named. Both texts name the command as written, never an argument or an env
+  value, and go through `sanitize_sink_text`. Limit: a server that starts and
+  then exits still loses its own stderr. Capturing it needs the launcher to
+  stay the server's parent on POSIX.
 - **A change is announced, not polled for.** `fold_frame` calls the report's
   `on_change` when the fold changed it, `forget_reported` when it dropped
   something, and `record_not_mounted` when the mount check recorded a server.

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Zap, ChevronRight, TriangleAlert } from 'lucide-react'
+import { askAgentPrompt as errorPrompt } from '../../components/AskAgentButton'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -7,6 +8,7 @@ import { mcpToolStatus, type McpToolStatus } from '../../lib/mcpLoadedTools'
 import {
   mcpSessionExtraNoTools,
   mcpSessionExtraServers,
+  mcpSessionFailureDetail,
   mcpSessionFailureReason,
   mcpSessionGaveNoTools,
   mcpSessionHasReport,
@@ -210,6 +212,11 @@ export default function McpToolsPanel({
           const sessionState = mcpSessionServerState(s.name, sessionReport)
           const sessionReason = mcpSessionFailureReason(s.name, sessionReport)
           const sessionLabel = i18nT(SESSION_LABEL_KEY[sessionState])
+          const failureMessage = sessionReason ? `${sessionLabel}: ${sessionReason}` : sessionLabel
+          // When Kiro Crew named the cause, the row says only "Select Ask the agent";
+          // the prompt carries the case, the command and the real step as the report's detail.
+          const failureDetail = mcpSessionFailureDetail(s.name, sessionReport)
+          const failureReport = { message: failureMessage, detail: failureDetail }
           const gaveNoTools = hasSessionReport && mcpSessionGaveNoTools(s.name, sessionReport)
           const needsRestart = hasSessionReport && mcpSessionNeedsRestart(s.name, sessionReport)
           const canSignIn = !!renderSignIn && sessionState === 'awaiting_auth' && sessionReport?.sign_in_by_name === true
@@ -287,8 +294,9 @@ export default function McpToolsPanel({
                 <div className="ml-3.5 mb-1">
                   <ErrorNotice
                     variant="inline"
-                    message={sessionReason ? `${sessionLabel}: ${sessionReason}` : sessionLabel}
+                    message={failureMessage}
                     askAgent
+                    askAgentPrompt={failureDetail ? errorPrompt(failureReport) : undefined}
                   />
                   {/* A credential-shaped failure is not final: a new session loads
                       the server once the credential works. Say so in body text,
