@@ -5990,9 +5990,9 @@ incidental. Each was measured on Windows 11:
   from the system volume). That refuses the Dock strip, its
   edge band, a magnified Dock, a neighbouring window's resize margin outside its
   frame, the menu bar and hosted menu extras. It also refuses while a mouse button is
-  held (`CGEventSourceButtonState` on the HID system state, which shows the operator's
-  own press; whether it shows a press another `global` gesture posted has not been
-  measured) and within 4 pt of a display corner. The snapshot leaves out the agent
+  held (`CGEventSourceButtonState` on the HID system state and the combined session
+  state: a button held over Screen Sharing shows only in the second, and a press
+  another `global` gesture posted shows in both) and within 4 pt of a display corner. The snapshot leaves out the agent
   cursor's own window, by the number its live child reported and only while that
   child's pid owns it ([Cursor Motion](#where-the-cursor-sits-macos)). Once every point
   is granted, the window list and the button state are read again, and a point no longer
@@ -8699,11 +8699,14 @@ The UI is three pieces under `website/src/pages/settings/`:
   (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
   get; with no holder named it names the grant alone and its hint adds that the app
   may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
-  the Accessibility step with a named holder, where a click can have macOS ask,
+  either grant's step with a named holder, where a click can have macOS ask,
   **Open System Settings**, which opens the step's pane, and **Ask macOS for
-  Accessibility**, until the app answers a click with anything but `no_click`
-  (`offered` from `useAccessibilityAsk`, which the card reads too), since no later
-  click can have macOS ask then; else Run check and **Open System Settings**. A
+  Accessibility** or **Ask macOS for Screen Recording** (`ASK_LABEL`), after which the
+  app opens the pane with its permission guide, until the app answers a click with
+  anything but `no_click` (`offered` from `useGrantAsk`, which the card reads too), since no later
+  click can have macOS ask then. While the dialog shows that a check did not pass
+  (`checkFailedKey`, whose text says to run the check), **Run check** stands there in place of
+  **Open System Settings**, which the ask opens anyway. Else Run check and **Open System Settings**. A
   `reopen` step's heading says to quit and reopen the holder, else the app that
   started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
   Crew from the desktop app or a terminal you keep open. For a `self` answer, where
@@ -8776,9 +8779,9 @@ The UI is three pieces under `website/src/pages/settings/`:
   one row to the other instead of being replaced): the dialog's heading for the
   step, with its hint and, where the heading asks for a restart, its restart line,
   and of its buttons only the grant ones, two at most in one group: **Open System
-  Settings** for its pane and, for Accessibility in the macOS desktop app with a
+  Settings** for its pane and, in the macOS desktop app with a
   named holder, on a gateway that app started (`canAskForGrant`), **Ask macOS for
-  Accessibility** until the app answers a click with anything but `no_click`. A
+  Accessibility** or **Ask macOS for Screen Recording** until the app answers a click with anything but `no_click`. A
   step that asks for a restart gets no button there. The card also shows
   the problem's reason (`verify_failed_macos` for a failed check on the built-in
   macOS driver, `verify_waiting_macos` for one that had not ended), one primary action
@@ -8910,7 +8913,7 @@ macOS driver takes one direct capture (see Setup), and macOS may then ask for
 Screen Recording or whether the app may capture the screen. That capture runs only
 from the owner's `verify` POST (the handler refuses an app token and every other
 user), never from a status read or a probe. The card's **Ask macOS for
-Accessibility** button and each **Allow** on the Permissions card call
+Accessibility** and **Ask macOS for Screen Recording** buttons and each **Allow** on the Permissions card call
 `window.computerUseGrantAPI.ask(grant)` from their click handler (`requestGrant`
 in `computerUseSetup.ts`), and the one IPC channel `computer-use:ask-grant`
 answers the first check that fails, in order:
@@ -9938,8 +9941,15 @@ hold refuses all desktop acts from the first moment.
   could not answer the cancel, and the stop would fall to the hard reset about
   11 s after the press.
 - **Takeover.** While the run is running, a daemon thread polls every 75 ms
-  `CGEventSourceSecondsSinceLastEventType` (the HID system state) for a key down,
-  a mouse button down or a scroll. Input newer than the run's start, its last
+  `CGEventSourceSecondsSinceLastEventType` for a key down, a mouse button down or a
+  scroll, on the HID system state and the combined session state, and takes the newer
+  (`macos_ffi.seconds_since_input`, which the pointer rule and the drawing's touch watch
+  read too). The input of a person who controls the Mac over Screen Sharing shows only
+  in the session state. What the gateway posts to an app (`CGEventPostToPid`,
+  `sky_click`, typing with a borrowed key window) shows in neither, with the app in
+  front or behind, and a `global` event shows in both at the same moment (measured on
+  macOS 26.2). Keystrokes another program posts to the session, such as a script through
+  System Events, read as the person's. Input newer than the run's start, its last
   Resume, the moment the first app it drove was named and every input already decided is
   noticed at a poll and decided once
   `PANEL_INPUT_SETTLE_SECS` (0.3 s) have passed since then. It pauses the whole run with
@@ -10073,7 +10083,7 @@ first that applies):
 
 | The mark | What it says |
 |---|---|
-| a bell | an approval or a question waits, until it is answered or a Stop is on its way, or a run left a step to the person (`needs-you`), until it was seen; the ghost waves and the ring beats, both again every 1.8 s |
+| a bell | an approval or a question waits, until it is answered or a Stop is on its way, or a run left a step to the person (`needs-you`), until it was seen; the ghost and the ring hold still, since a card can wait for hours |
 | a microphone, or a speaker | the panel listens, or reads a reply aloud; while the microphone is on it comes before an ending nobody read, which shows once the listening is over |
 | two bars | the run is paused |
 | a check, a square, a red triangle | the run is done, stopped or not done |
@@ -10232,7 +10242,7 @@ speech comes in, a filled one while a reply is read aloud, a quarter arc that tu
 while a send is on its way and a three-quarter arc while the run works, a dashed amber
 ring while it is paused, a dashed muted one that turns while a Stop is on its way, a
 full muted one once stopped, a green one that draws closed once done, a red one when
-not done or when the voice failed, and a 3 pt ring that beats twice, again and again, while a card,
+not done or when the voice failed, and a steady 3 pt ring while a card,
 or a step a fast run left to the person, waits. It is lucide's `Circle` drawn at 36 pt (`DesktopAgentGhost.tsx` `OrbRing`), so
 each length in `desktopAgentIsland.css` is in its 1.5 pt units. Under reduced motion
 each ring rests in a still form. The ghost's pose
@@ -10394,7 +10404,7 @@ it back to the one-row face, and Escape never stops a run. An approval or questi
 card is a face of its own (`data-card`) that opens from the calling icon as the person attends, under the
 unmoved head row with Stop in the slot, and holds until it is answered; a card taller
 than the room scrolls only its body under that head row, so Stop stays in view. One card at a
-time, the approval first; the ghost waves (pose-8) and the ring beats. Once it
+time, the approval first; the ghost takes pose-8 and the ring holds still. Once it
 is answered, the panel goes back to the run's face, or to the opened run if the
 person had it open. An error during a run, or an approval's notice, opens the island once while the person attends. A Pause or Resume that did not go through is
 an error of the live run alone (`controlFailed`): once the run is over nothing is left to
@@ -12033,7 +12043,9 @@ and `already_granted` read the grants again at once.
 **The guide** (`website/electron/runtime/permission-guide/`) is the window main shows
 after an ask answers `asked` or `already_asked`: a `type: "panel"` `BrowserWindow`,
 frameless, transparent, not resizable, at the floating level, shown with
-`showInactive()` so System Settings keeps focus, and titled
+`showInactive()` so System Settings keeps focus, never focusable (`focusable: false`),
+so the password macOS asks for after the drop goes to its own window, while a click and
+the drag still reach the page (`acceptFirstMouse`), and titled
 Kiro Crew, so the self denylist covers it. It loads `/desktop-agent/guide?grant=<word>`
 on the dashboard origin through `loadDashboardWithToken`, navigates nowhere else, and
 admits its page as a local surface while it is open. The page

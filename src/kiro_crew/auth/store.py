@@ -571,6 +571,15 @@ class TokenStore:
             # not be removed is a stale diagnostic, not a failed operation.
             logger.debug("could not clear refresh-rejected marker for %s", identity, exc_info=True)
 
+    def clear_refresh_rejected(self, identity: str) -> None:
+        """Remove this identity's refusal marker, if any. Called by the refresher
+        from inside the identity's refresh lock when the issuer answered without
+        naming a refusal. Never raises."""
+        try:
+            self._clear_refresh_rejected_unlocked(identity)
+        except ValueError:
+            logger.debug("no refresh-rejected marker kind for %s", identity, exc_info=True)
+
     def mark_refresh_rejected(self, identity: str, refresh_token: str | None = None) -> None:
         """Record that the issuer refused this identity's refresh token.
 
