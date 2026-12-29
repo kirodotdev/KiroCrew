@@ -183,6 +183,7 @@ interface ComposerDockViewProps {
   automationCreationReady: boolean
   automationOpen: boolean
   automationSnapshotFailed: boolean
+  automationAbsenceUnproven: boolean
   setAutomationOpen: Dispatch<SetStateAction<boolean>>
   prefillHint: boolean
   setPrefillHint: Dispatch<SetStateAction<boolean>>
@@ -369,7 +370,7 @@ export default function ComposerDockView({
   agentDropdownRef, agentFilter, agentInputRef, defaultAgent, defaultAgentFailed, effectiveAgents, filteredAgents, installedAgents, setAgentDropdown, setAgentFilter, toggleDefaultAgent,
   codexPairModels, filteredModels, hiddenModelsQ, ownModelsFailed, ownModelsFetching, retryOwnModels, modelsBackend, jevRouteOn, modelDropdown, modelDropdownRef, modelFilter, modelInputRef, modelPickerConfigured, modelPickerReturnsFocusRef, setModelDropdown,
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
-  automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
+  automationSnapshotFailed, automationAbsenceUnproven, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
   followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
@@ -863,6 +864,7 @@ export default function ComposerDockView({
               automationOpen={automationOpen}
               automationCreationReady={automationCreationReady}
               automationSnapshotFailed={automationSnapshotFailed}
+              automationAbsenceUnproven={automationAbsenceUnproven}
               sessionMode={currentSlot?.mode || mode}
               onAutomationChange={applyAutomationChange}
               onOptimizeResult={handleOptimizeResult}

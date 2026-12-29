@@ -6874,6 +6874,8 @@
       "request_failed": "İzleyici isteği başarısız oldu. Yeniden deneyin.",
       "restart_monitor": "İzleyiciyi yeniden başlat",
       "restart_skips_also_wake": "Yeniden başlatma, yukarıda listelenen diğer çekme isteklerini izlemez.",
+      "goal_read_failed": "Bu sohbetin hedef döngüsü yüklenemedi. Hedef belirlemeden önce yeniden yükleyin.",
+      "loading_state": "Bu sohbetin hedef döngüsü yükleniyor…",
       "retry_snapshot": "Yüklemeyi yeniden dene",
       "review_ready": "İncelemeye hazır",
       "save_changes": "Değişiklikleri kaydet",

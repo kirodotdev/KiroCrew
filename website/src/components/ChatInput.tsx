@@ -246,6 +246,7 @@ function ChatInput({
   onAutomationChange,
   automationCreationReady,
   automationSnapshotFailed,
+  automationAbsenceUnproven,
   sessionMode,
   sendOnEnter: sendOnEnterProp,
   followUpOptions,
@@ -1600,6 +1601,7 @@ function ChatInput({
                   onChange={onAutomationChange || (() => {})}
                   creationReady={automationCreationReady}
                   snapshotFailed={automationSnapshotFailed}
+                  absenceUnproven={automationAbsenceUnproven}
                   sessionMode={sessionMode}
                   // Same condition as the Resume placeholder (`resumeOffered`):
                   // whenever the composer says "press Resume", the loop chip

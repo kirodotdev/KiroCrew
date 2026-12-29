@@ -6380,6 +6380,8 @@
     },
     "sessionAutomationPopover": {
       "snapshot_failed": "このセッションのモニター状態を読み込めませんでした。モニターを開始する前に再読み込みしてください。",
+      "goal_read_failed": "このチャットの目標ループを読み込めませんでした。目標を設定する前に再読み込みしてください。",
+      "loading_state": "このチャットの目標ループを読み込み中…",
       "retry_snapshot": "再読み込み",
       "agent_turns": "エージェント起動回数：{{count}}",
       "awaiting_first_probe": "最初の確認を待機中",
