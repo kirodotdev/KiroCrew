@@ -13,6 +13,11 @@ and the server's cursor; the holder is handed the cursor when a row is added and
 each page to its listener, which stores the events before it answers. Only then does the
 holder poll from the page's cursor, so a crash replays the page and nothing is lost.
 
+A server that was edited has another launch than the one the session's stub registered
+with. So each start takes the launch from the overlay the gateway wrote last
+(:mod:`~kiro_crew.mcp_gateway.holder_launch`), and the subscription goes on with the
+edited server; one whose launch is not approved stays refused.
+
 What a connection needs to register again after a gateway restart (the Register and the
 ``initialize``) is kept in :class:`HolderSpecStore`, an owner-only file, because the
 session's own stub may not come back before its events do.
@@ -228,6 +233,9 @@ class EventHolder:
         self._went_live = False
         #: Set when a row or a call arrives, to try a start before the backoff ends.
         self._kick = asyncio.Event()
+        #: The spec with the launch the server has now (:meth:`EventHolders._current`);
+        #: None: the one it was made with.
+        self.current: Optional[Callable[[HolderSpec], Awaitable[HolderSpec]]] = None
         #: Asks the calls that hold this holder whether one may still use the server
         #: (:meth:`EventHolders.ensure`); None: no call holds it.
         self.call_check: Optional[Callable[[], Awaitable[bool]]] = None
@@ -452,6 +460,9 @@ class EventHolder:
     async def _session(self, path: Path) -> None:
         if not await self.may_start():
             raise ConnectionError("no subscription or call on this server may use it now")
+        if self.current is not None:
+            # Read at each start: the server may have been edited since the last one.
+            self.spec = await self.current(self.spec)
         reader, writer = await _connect(path)
         conn = _Connection(reader, writer)
         tasks: list[asyncio.Task[None]] = []
@@ -862,6 +873,7 @@ class EventHolders:
         holder_factory: Callable[..., EventHolder] = EventHolder,
         servers: Optional[Callable[[], frozenset[str]]] = None,
         shared: Callable[[], bool] = lambda: True,
+        current: Callable[[HolderSpec], HolderSpec] = lambda spec: spec,
     ) -> None:
         self._socket_path = socket_path
         self._specs = specs
@@ -871,6 +883,8 @@ class EventHolders:
         #: The servers this gateway fronts now (None: any), and whether it shares backends.
         self._servers = servers
         self._shared = shared
+        #: A spec with the launch its server has now, after an edit of it. Blocking.
+        self._current_launch = current
         self._holders: dict[tuple[str, str], EventHolder] = {}
         #: Calls that hold a holder up while they use it, before or without a row.
         self._users: dict[tuple[str, str], int] = {}
@@ -884,6 +898,9 @@ class EventHolders:
 
     def _conditions(self) -> dict[str, Any]:
         return {"shared": bool(self._shared())}
+
+    async def _current(self, spec: HolderSpec) -> HolderSpec:
+        return await asyncio.to_thread(self._current_launch, spec)
 
     def holder(self, session_key: str, server: str) -> Optional[EventHolder]:
         return self._holders.get((session_key, server))
@@ -992,11 +1009,14 @@ class EventHolders:
                     # A refused or unread description is said: never the old backend.
                     raise
                 spec = held.spec  # The session's stub is gone; its holder is not.
+            # A chat that has not run since an edit still has the stub of the old launch.
+            spec = await self._current(spec)
             await self._save_if_needed(spec, held)
         if held is not None and held.spec == spec:
             return held
         holder = self._factory(spec, self._socket_path, self._listener)
         holder.call_check = self._calls_allow(key)
+        holder.current = self._current
         if held is not None:
             # The session's stub registered anew: carry its rows onto the new one.
             for row_id, poll in list(held._polls.items()):

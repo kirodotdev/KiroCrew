@@ -267,6 +267,12 @@ so a server swapped in under the same name never receives another server's
 arguments and cannot wake the session. A refreshed token on the same Connection
 does not pause it.
 
+*As built, for a server the gateway launches:* there is no `config_changed` pause. The
+holder reads the launch the server has now from the gateway's agent overlay each time it
+starts (`mcp_gateway/holder_launch.py`), so an edit the person saved goes on with the
+edited server. The approval store stands where the fingerprint would: a launch nobody
+approved is refused as a chat's own would be, and the subscription says why.
+
 ### 4.2 Discovery and the extension handshake
 
 The holder reads the server's
