@@ -940,8 +940,11 @@ marker for that identity under its refresh lock. A 4xx that kept the login is
 answered from memory for 30s (`refresh.KEPT_FAILURE_HOLD_SECS`, keyed on the
 refresh token), so an engine re-asking about twice a second does not reach the
 issuer each time. The callback keeps a 5xx or 429 the same way once its tries are
-spent, and does not retry an answer that came from memory. A network failure is
-not kept. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
+spent, and does not retry an answer that came from memory. When the issuer
+names a `Retry-After` in seconds (`RefreshError.retry_after`, capped at 300s),
+the callback's next try waits at least that long, a wait that does not fit the
+10s window ends the tries, and the kept 5xx or 429 is held that long when it is
+over 30s. A network failure is not kept. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
 classed by its status the same way and is never a refusal, and an error page
 that does not decode keeps its status.
 

@@ -113,7 +113,7 @@ async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: s
     second and third try would then be answered from memory. A sign-in that landed
     meanwhile is live, so it is not the token this failure is about.
     """
-    from kiro_crew.auth.refresh import RefreshError, _hold_failure
+    from kiro_crew.auth.refresh import KEPT_FAILURE_HOLD_SECS, RefreshError, _hold_failure
     from kiro_crew.auth.store import TokenStoreError
 
     if not isinstance(exc, RefreshError) or exc.held or exc.status is None:
@@ -127,7 +127,9 @@ async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: s
     if stored is not None and (
         stored.is_expired() or token_digest(stored.access_token) == rejected_digest
     ):
-        _hold_failure(stored, exc.status)
+        # As long as the issuer's Retry-After, when that is longer.
+        hold = max(KEPT_FAILURE_HOLD_SECS, exc.retry_after or 0.0)
+        _hold_failure(stored, exc.status, hold)
 
 
 class HostAuthCallbackError(Exception):
@@ -268,6 +270,11 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
                         rejected = stored.access_token
                 return await handle_get_access_token(provider, rejected_access_token=rejected)
             except Exception as exc:  # noqa: BLE001 - only transient failures retry
+                # The issuer's own wait, when it named one: a retry sooner is refused
+                # again, and one that does not fit the window is not started.
+                retry_after = getattr(exc, "retry_after", None)
+                if delay is not None and retry_after is not None:
+                    delay = max(delay, retry_after)
                 if (
                     delay is None
                     or not _is_transient_refresh_error(exc)

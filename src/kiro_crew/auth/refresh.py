@@ -111,10 +111,13 @@ class RefreshError(Exception):
         *,
         status: int | None = None,
         codes: frozenset[str] = frozenset(),
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.codes = codes
+        #: Seconds the issuer asked the client to wait (``Retry-After``), when it did.
+        self.retry_after = retry_after
         #: Answered from memory (:func:`_held_failure`): the issuer was not asked.
         self.held = False
 
@@ -238,6 +241,28 @@ def _http_failure(
     return RefreshError(message, status=status, codes=codes)
 
 
+#: The longest ``Retry-After`` honoured; a larger one is read as this.
+RETRY_AFTER_CAP_SECS = 300.0
+
+
+def _retry_after(resp: aiohttp.ClientResponse) -> float | None:
+    """The ``Retry-After`` delay in seconds, when it is a plain number of them.
+
+    shortcut: the HTTP-date form is ignored (no issuer here sends it); parse it
+    if one does.
+    """
+    raw = resp.headers.get("Retry-After", "").strip()
+    # ASCII only: str.isdigit() also admits digits float() cannot read ("²").
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    return min(float(raw), RETRY_AFTER_CAP_SECS)
+
+
+def _with_retry_after(exc: RefreshError, resp: aiohttp.ClientResponse) -> RefreshError:
+    exc.retry_after = _retry_after(resp)
+    return exc
+
+
 async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
     """Return None for an unreadable body, distinct from an empty response."""
     try:
@@ -256,22 +281,27 @@ KEPT_FAILURE_HOLD_SECS = 30.0
 # never the exception (its traceback holds the request and its credentials), and
 # one entry per identity, so a new failure replaces the last. Keyed on the refresh
 # token, so a new sign-in is never answered with an older login's failure.
-_held_failures: dict[str, tuple[str, float, int]] = {}
+_held_failures: dict[str, tuple[str, float, int, float]] = {}
 
 
 def _refresh_digest(token: KasToken) -> str:
     return hashlib.sha256((token.refresh_token or "").encode("utf-8")).hexdigest()
 
 
-def _hold_failure(token: KasToken, status: int) -> None:
-    _held_failures[token.identity] = (_refresh_digest(token), time.monotonic(), status)
+def _hold_failure(token: KasToken, status: int, hold_secs: float = KEPT_FAILURE_HOLD_SECS) -> None:
+    _held_failures[token.identity] = (
+        _refresh_digest(token),
+        time.monotonic(),
+        status,
+        hold_secs,
+    )
 
 
 def _held_failure(token: KasToken) -> RefreshError | None:
     held = _held_failures.get(token.identity)
     if held is None or held[0] != _refresh_digest(token):
         return None
-    if time.monotonic() - held[1] >= KEPT_FAILURE_HOLD_SECS:
+    if time.monotonic() - held[1] >= held[3]:
         _held_failures.pop(token.identity, None)
         return None
     failure = RefreshError(
@@ -442,7 +472,7 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)
-            raise _http_failure("social", resp.status, body)
+            raise _with_retry_after(_http_failure("social", resp.status, body), resp)
         data = await resp.json()
     profile_arn = data.get("profileArn") or token.profile_arn
     if not profile_arn:
@@ -473,13 +503,14 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)
-            raise _http_failure(
+            failure = _http_failure(
                 "SSO-OIDC",
                 resp.status,
                 body,
                 named_refusals=True,
                 error_type=resp.headers.get("x-amzn-ErrorType", ""),
             )
+            raise _with_retry_after(failure, resp)
         data = await resp.json()
     return KasToken(
         access_token=data["accessToken"],
@@ -541,13 +572,14 @@ async def _refresh_external_idp(
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)
-            raise _http_failure(
+            failure = _http_failure(
                 "external IdP",
                 resp.status,
                 body,
                 named_refusals=True,
                 error_type=resp.headers.get("x-amzn-ErrorType", ""),
             )
+            raise _with_retry_after(failure, resp)
         data = await resp.json()
     return KasToken(
         access_token=data["access_token"],
