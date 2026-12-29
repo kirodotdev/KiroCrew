@@ -1502,18 +1502,21 @@ def _render_contract(
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
     # A KAS session whose start stated background jobs on, whatever its agent: it is
     # told how to start a job and how one ends, worded for a run that waits for its own
-    # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports.
+    # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports, and
+    # with jobs off how it stops a process, which ``config/prompt.md`` tells the others.
+    from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
+    from kiro_crew.agent_sdk.background_tasks import chat_kind
+
     jobs = background_jobs()
     if jobs:
-        from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
-        from kiro_crew.agent_sdk.background_tasks import chat_kind
-
         agent_prompt = _sections.background_jobs_section(
             agent_prompt, run=jobs == CONTRACT_JOBS_RUN
         )
-        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
-        if role_rule:
-            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    role_rule = _sections.background_jobs_role_rule(
+        chat_kind(session_key or "", agent or ""), jobs=bool(jobs)
+    )
+    if role_rule and role_rule not in agent_prompt:
+        agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
     # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,
     # and its shell is PowerShell, so a background-jobs watch loop is put in words.
     from kiro_crew import platform_compat
