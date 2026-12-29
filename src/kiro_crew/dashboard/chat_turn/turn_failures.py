@@ -529,12 +529,15 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
         # A limit that refuses a wake carrying worker reports leaves them owed.
         note_limit_refusal(state, slot, _unentitled_meta or {})
-        slot.append(
+        _err_row = slot.append(
             "error",
             _card_text,
             "msg msg-err",
             meta=_unentitled_meta,
         )
+        if getattr(exc, "signed_in_refused", False) is True and not _turn_emitted:
+            _unsent = _unsent_resend(turn, refused=True)
+            slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)
         # The turn ended on a terminal provider/runtime error the user
         # must act on (a 5xx/throttle timeout, an unentitled model, a
         # malformed-request rejection). Ring the bell so an operator in
@@ -837,7 +840,7 @@ async def _tool_limits_row(session_key: str, exc: BaseException) -> tuple[str, d
     return text, meta
 
 
-def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
+def _unsent_resend(turn: _ChatTurn, *, refused: bool = False) -> tuple[str, dict[str, Any]] | None:
     """The text and queue meta Resume may resend for this failed turn, or None.
 
     Recorded with a ``memory_unavailable`` error row in the slot's
@@ -846,6 +849,11 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     session is the one before. Only a person's own dashboard prompt qualifies,
     or a verbatim replay of one that Resume queued, because the resend runs as
     the presser's own turn. A turn the agent already consumed records nothing.
+
+    *refused* says Kiro refused the prompt before any answer
+    (``AcpError.signed_in_refused``): it was handed over, but nothing says the
+    engine kept it, so Resume sends it again rather than name a request the agent
+    may not hold. An engine that did keep it reads it twice.
 
     Everything is taken from what this process handed the runner, never from a
     transcript row: the text is ``_incoming_message``, the ``message`` argument
@@ -858,7 +866,9 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     if turn._consumed_reported or turn._commands_off or turn._prompt_depth != 0:
         return None
     slot = turn.slot
-    if getattr(slot, "_handoff_generation", None) == getattr(slot, "_turn_generation", None):
+    if not refused and getattr(slot, "_handoff_generation", None) == getattr(
+        slot, "_turn_generation", None
+    ):
         # The prompt stream already opened, so the agent's session may hold it.
         return None
     verbatim_user_resend = (
