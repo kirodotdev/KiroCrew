@@ -20,7 +20,7 @@ export interface WorkHolder {
   name: string
   /** How long it has run, or `null` where no start was recorded. */
   sinceSecs: number | null
-  /** The items behind an unnamed holder. */
+  /** The items behind an unnamed holder, or the background jobs of a named chat. */
   count: number
 }
 
@@ -74,7 +74,10 @@ function kindLabel(kind: string): string {
 
 /** `nightly-sync (scheduled job, 21s)`, `sub-agent ×3`: one holder as the dialog lists it. */
 function describeHolder(h: WorkHolder): string {
-  const kind = kindLabel(h.kind)
+  // One chat can have several background jobs; a named turn's count is not a number of turns.
+  const kind = h.kind === 'background_job' && h.name && h.count > 1
+    ? i18nT('components.updateFoundModal.work_holder_times', { kind: kindLabel(h.kind), n: fmtNumber(h.count) })
+    : kindLabel(h.kind)
   // An unreadable source's name is the gateway's own label for it: the kind says enough.
   if (h.kind === 'unreadable') return kind
   const age = h.sinceSecs === null ? '' : fmtElapsed(h.sinceSecs * 1000, { wholeSeconds: true })

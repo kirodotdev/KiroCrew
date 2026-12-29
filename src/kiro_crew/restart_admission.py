@@ -219,6 +219,7 @@ def background_jobs(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
     census leaves it out: it counts turns, and the chat's turn ended. A job of a cron run
     or a sub-agent is left out here, as the run that waits for it is already counted.
     """
+    from kiro_crew.agent_sdk.background_settle import run_key
     from kiro_crew.agent_sdk.background_tasks import STORE, awake_now
 
     now = awake_now()
@@ -229,9 +230,13 @@ def background_jobs(orchestrator: Any) -> tuple[quiescence.Holder, ...]:
             work_holders.session_name(key, slots),
             max(0.0, now - task.started_awake),
         )
-        for session_id in sorted(STORE.busy_session_ids())
-        if not (key := STORE.session_key_of(session_id)).startswith(("cron:", "subagent:"))
-        for task in STORE.running(session_id)
+        for session_id in sorted(STORE.live_session_ids())
+        # A run's first job is in the record before the run's key is bound to its session.
+        if not (key := run_key(session_id) or STORE.session_key_of(session_id)).startswith(
+            ("cron:", "subagent:")
+        )
+        for task in STORE.tasks(session_id)
+        if task.live
     )
 
 

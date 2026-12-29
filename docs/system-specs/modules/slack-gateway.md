@@ -1014,7 +1014,7 @@ take the hold in `cli.main` after argument parsing.
   `restart_admission.with_cron_claims`; the commit's `admit_restart` refuses
   `work_in_flight` over it), as do `POST /api/restart {"force": false}`,
   `GET /api/restart` and the bind-refresh restart (`updates_apply._restart_census`).
-  All of them count a chat's running background job the same way
+  All of them count a chat's live background job (running, or Claude's `launched`) the same way
   (`restart_admission.background_jobs`, joined to the cron claims by
   `gate_uncounted_work`, holder kind `background_job`, named by its chat): its turn
   ended, so the census has nothing for it, but the restart stops its engine and the job

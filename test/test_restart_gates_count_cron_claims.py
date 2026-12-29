@@ -24,6 +24,7 @@ import pytest
 
 from kiro_crew import cli_restart_idle as idle_cli
 from kiro_crew import cli_server, cli_server_stop, quiescence, restart_admission, work_holders
+from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import bind_refresh
 from kiro_crew.dashboard.handlers import restart_gate, updates_apply
@@ -202,6 +203,27 @@ async def test_every_restart_gate_counts_a_chats_background_job(
 
     jobs.upsert("s-chat", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
     assert updates_apply._busy_census(state) is None
+
+
+@pytest.mark.usefixtures("jobs")
+def test_claudes_commands_count_and_a_new_runs_first_job_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Claude's record says ``launched`` until the end; a run's key is bound after its job."""
+    monkeypatch.setattr(background_settle, "run_key", {"s-new": "cron:new"}.get)
+    bt.STORE.upsert("s-new", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    for job in ("a", "b"):
+        bt.STORE.upsert("s-claude", bt.BACKEND_CLAUDE, job, status=bt.STATUS_LAUNCHED)
+    bt.STORE.bind("s-claude", "dashboard:chat-2", None)
+    monkeypatch.setattr(
+        work_holders, "slot_names", lambda _s: {f"dashboard:chat-{n}": f"chat-{n}" for n in (1, 2)}
+    )
+
+    holders = restart_admission.background_jobs(_orch(claimed=0))
+
+    assert sorted(h.name for h in holders) == ["chat-1", "chat-2", "chat-2"]
+    entries, more = work_holders.payload(work_holders.summarize(holders))
+    assert "chat-2 background job x2 (" in work_holders.describe(entries, more)
 
 
 def test_the_cron_registry_names_every_claimed_job():

@@ -64,14 +64,14 @@ describe('workInFlightNotice', () => {
         { kind: 'script', name: 'nightly-sync', sinceSecs: 21, count: 1 },
         { kind: 'turn', name: 'chat-95', sinceSecs: null, count: 1 },
         { kind: 'subagent', name: '', sinceSecs: null, count: 3 },
-        { kind: 'background_job', name: 'chat-7', sinceSecs: 240, count: 1 },
+        { kind: 'background_job', name: 'chat-7', sinceSecs: 240, count: 2 },
         { kind: 'app_update', name: '', sinceSecs: null, count: 1 },
       ],
       holdersMore: 3,
     })
     expect(notice).toBe(
       'Restarting now would interrupt running work. Active items: 9.\nRunning now: '
-        + 'nightly-sync (scheduled job, 21s), chat-95 (chat turn), sub-agent ×3, chat-7 (background job, 4m 0s), other work, and 3 more.',
+        + 'nightly-sync (scheduled job, 21s), chat-95 (chat turn), sub-agent ×3, chat-7 (background job ×2, 4m 0s), other work, and 3 more.',
     )
   })
 
