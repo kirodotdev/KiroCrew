@@ -1058,12 +1058,15 @@ export default function AgentImportFlow({
             message={errorMessage(applyMutation.error, i18nT('components.agentImportFlow.the_import_did_not_finish_please_try_again'))}
           />
         )}
-        <dl className="grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-bg sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        <dl className="grid grid-cols-1 divide-y divide-border rounded-xl border border-border bg-bg sm:grid-cols-3 sm:divide-x sm:divide-y-0 [&>div]:flex [&>div]:flex-col [&>div]:justify-end">
           <div className="p-4 text-center">
             <dt className="text-[13px] text-muted">{plainWords ? i18nT('components.agentImportFlow.came_over') : i18nT('components.agentImportFlow.imported')}</dt>
             <dd className="mt-1 text-2xl font-semibold text-text-strong">{summary?.imported ?? 0}</dd>
           </div>
           <div className="p-4 text-center">
+            {/* "Already known" on purpose, also for a time zone or theme kept at another value:
+                the setting is known, though not the incoming value. The label names why items
+                were left alone, and this holds for every kind of item counted here. */}
             <dt className="text-[13px] text-muted">{plainWords ? i18nT('components.agentImportFlow.not_new') : i18nT('components.agentImportFlow.deduplicated')}</dt>
             <dd className="mt-1 text-2xl font-semibold text-text-strong">{summary?.deduplicated ?? 0}</dd>
           </div>

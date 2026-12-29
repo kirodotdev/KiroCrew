@@ -773,10 +773,10 @@ browser (the HTTP `summary` does not carry it). The HTTP answer's `came_over` is
 derived from `item_outcomes` too: the number of `accepted` `skills`, and the ids of
 the sources with an `accepted` item of `instructions`.
 
-With the `first_run_cards` preview on, the results screen counts Came over, Not new and
-Not brought over, with Keep both or Replace mine added to the run before, and says which
-skills and instructions came. Where neither was picked, or after a run that failed, its
-line is the one of the preview off.
+With the `first_run_cards` preview on, the results screen counts Came over, Already known to
+Kiro Crew and Not brought over, with Keep both or Replace mine added to the run before, and
+says which skills and instructions came. Where neither was picked, or after a run that
+failed, its line is the one of the preview off.
 
 ## No session import
 

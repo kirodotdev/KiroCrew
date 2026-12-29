@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 
 import pytest
 from test_feishu_client import _fake_lark_sdk  # noqa: F401 -- autouse SDK stub
 from test_feishu_client import _FakeWSClientWithoutStop
 
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 
 class _FakeWSClientStalledDisconnect(_FakeWSClientWithoutStop):
@@ -59,6 +60,37 @@ async def test_a_close_cut_off_by_its_timeout_still_releases_the_receiver() -> N
         assert delivered == []
     finally:
         lark_mod.ws.Client = original_client  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["failed", "timed out"])
+async def test_a_failed_receiver_start_closes_both_pools(
+    outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.feishu import client as client_mod
+
+    constructing = threading.Event()
+
+    def _construct(*_args: object, **_kwargs: object) -> None:
+        constructing.wait(default_timeout())
+        raise RuntimeError("ws init boom")
+
+    monkeypatch.setattr(sys.modules["lark_oapi"].ws, "Client", _construct)
+    if outcome == "failed":
+        constructing.set()
+    else:
+        monkeypatch.setattr(client_mod, "_WS_CLIENT_READY_TIMEOUT_SECS", 0)
+    client = client_mod.LarkClient(app_id="a", app_secret="s")
+    try:
+        with pytest.raises(RuntimeError, match=f"initialization {outcome}"):
+            await client.start()
+        assert client._executor._shutdown and client._download_executor._shutdown
+    finally:
+        constructing.set()
+        await async_wait_until(
+            lambda: client._thread is None or not client._thread.is_alive(),
+            describe=lambda: "the receiver thread was left running",
+        )
 
 
 @pytest.mark.asyncio

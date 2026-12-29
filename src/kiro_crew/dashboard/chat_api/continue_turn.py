@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         deny_app_slot_access,
         effective_session_key,
         holds_conversation,
+        holds_spoken_row,
         is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        unspoken_request_rows,
     )
     from kiro_crew.shared_crew.turn_sender import Senders
 
@@ -473,6 +475,19 @@ async def continue_slot_turn(
         from kiro_crew.dashboard.cut_turn import resume_meta, rows_to_continue
 
         turn_rows = rows_to_continue(slot.messages, below_wakes=below_wakes)
+        # In a chat where nobody has spoken yet, the request is a message no person typed (a
+        # webhook's). Its own rows alone say how its turn ran, never those of the message
+        # before it, and one that does not say takes a card's limits. The press adds no
+        # person's rights to it (below): the sender of that text would get them.
+        unspoken_rows = (
+            []
+            if marks.opened or holds_spoken_row(slot.messages)
+            else unspoken_request_rows(turn_rows)
+        )
+        if unspoken_rows:
+            marks = archived_prefix.request_marks(reversed(unspoken_rows), _owner_id, slot)
+            if marks.crew is None:
+                marks = marks._replace(card=True)
         if require_interrupted and not interrupted:
             # session_retry's own refusal: a turn that finished, or that the user
             # ended with Stop, is not a failure to re-run. Continue would carry on
@@ -521,7 +536,9 @@ async def continue_slot_turn(
             # authenticated-human flag that gates session-mutating effects.
             # The request being continued is a Dashboard card's: so is the continuation, with
             # the same limits (the drain reads the mark off the entry).
-            _now = archived_prefix.request_marks(reversed(turn_rows), _owner_id, slot)
+            _now = archived_prefix.request_marks(
+                reversed(unspoken_rows or turn_rows), _owner_id, slot
+            )
             _is_card = _now.card or marks.is_card()
             _card_meta = {card_send.CARD_ORIGIN_META_KEY: True} if _is_card else {}
             from kiro_crew.dashboard.deny_override import (
@@ -531,6 +548,8 @@ async def continue_slot_turn(
             from kiro_crew.shared_crew import turn_sender as _senders
 
             _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Who pressed joins the turn's senders, but for a request nobody typed.
+            _presser = directive_teammate_origin if _teammate and not unspoken_rows else ()
             # Everyone whose words the continued turn ran, which it runs again; None
             # when this process cannot name them all (a restart), so no chat mode.
             # A request the older rows could not show may be a teammate's too.
@@ -567,15 +586,18 @@ async def continue_slot_turn(
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=resume_payload,
                     meta=_resume_meta,
-                    directive_user_origin=directive_user_origin and not _card_meta,
+                    directive_user_origin=(
+                        directive_user_origin and not (_card_meta or unspoken_rows)
+                    ),
                     directive_owner_origin=(
-                        directive_owner_origin is True and not (_card_meta or _outside)
+                        directive_owner_origin is True
+                        and not (_card_meta or _outside or unspoken_rows)
                     ),
                     directive_teammate_origin=(
                         _senders.UNNAMED
                         if _reached is None
                         else (
-                            _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                            _senders.merge(_presser, _reached)
                             if not (_card_meta or _outside)
                             else ()
                         )
@@ -587,9 +609,7 @@ async def continue_slot_turn(
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
                     for _item in slot._queue:
                         if _item.get("id") == _queue_id:
-                            _item[_senders.RESTS_ON_KEY] = _senders.merge(
-                                directive_teammate_origin if _teammate else (), _reached
-                            )
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(_presser, _reached)
 
     # The queue entry is already committed; audit failure must not strand it.
     try:

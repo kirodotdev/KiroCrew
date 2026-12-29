@@ -181,6 +181,14 @@ describe('composer auto-size measurement memo', () => {
       width = 300
       fire()
       expect(state.measures).toBe(2)
+
+      // Hidden with the page (`display: none`) it has no column to measure in, so
+      // it comes back at the height it had.
+      width = 0
+      fire()
+      width = 300
+      fire()
+      expect(state.measures).toBe(2)
     } finally {
       raf.mockRestore()
       vi.unstubAllGlobals()

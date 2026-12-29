@@ -867,6 +867,17 @@ each surface does what it did before.
    idle time afresh from the wake. A woken run with no output resends its prompt;
    one with output sends the transient continuation. Each new piece of work makes at
    most one refused call before it joins the wait.
+   A wait whose reset came from the usage (a Kiro 402) ends early when the account can run
+   again: a reading with windows shows none spent (`note_usage_windows`, as after an
+   upgrade), or usage is read for the next sign-in, the same account back included
+   (`note_account`). Either one calls `DependencyCoordinator.recovered` on the scope once, so
+   the staged wake above starts at the pump's next pass, within about a minute. A sign-out
+   (`forget_account`) ends the hold and wakes nothing, since a run with no credentials fails
+   for good; nor does a failed read, a window still spent, a reading with no windows, or a
+   hold past its reset. A run that read the old reset and parks after that end does not
+   bring it back: the hold and the scope both drop it. The scope is one for all harnesses,
+   so a run that waits on another harness's limit can be the probe; it meets its limit
+   again and waits on.
 3. **Scheduled agent jobs hold.** The agent run's failure path
    (`cron_failure._cron_single_failure`, both the single-agent and the sequence
    arm) asks `usage_limit_cron_hold.hold_for_usage_limit` first. The run is not
@@ -901,7 +912,9 @@ each surface does what it did before.
    reset (`note_hold`); while it is ahead, memory consolidation does not dispatch
    (it backs off without charging, as for a throttle), and the chat title, title
    refresh, tips and welcome suggestions send nothing
-   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`).
+   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`). A hold whose
+   reset came from the usage is kept apart (`note_hold(from_usage=True)`) and ends early
+   with the waits of rule 2; a hold from an error's own reset clause does not end on a reading.
 5. **Failover wins over the wait.** When the operator's `agent.acp_failover`
    chain would move a sub-agent to another backend (`runtime_hop_verdict`), the run
    hops there instead of waiting: the next backend has its own allowance. Crons,

@@ -37,6 +37,7 @@ from kiro_crew.cron_service.execution import (
     interruption_note,
     one_shot_consume_owed,
     run_parks_one_shot,
+    starts_before_due,
 )
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.service.wake_timer import _reread_store
@@ -259,6 +260,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Kept for the reaper: a store reload replaces the registry's job
         # objects, and the never-started marker stays on this one.
         claim.job = job
+        job.run_before_due = starts_before_due(job.schedule, trigger, started_at)
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused

@@ -423,6 +423,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     chat_message_note,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_interruption_stale,
     is_model_unavailable_row,
     is_quiet_end_row,
@@ -430,6 +431,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     is_turn_interrupted,
     parse_cls_meta,
     row_mid,
+    unspoken_request_rows,
 )
 
 # The owners in state_parts/ hold the moved code; this module stays the import

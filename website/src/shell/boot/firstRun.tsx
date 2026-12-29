@@ -3,6 +3,7 @@ import OnboardingFlow from '../../components/OnboardingFlow'
 import AgentImportFlow from '../../components/AgentImportFlow'
 import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
 import ErrorNotice from '../../components/ErrorNotice'
+import { SetupUndecidedContext } from '../../components/KiroPrerequisiteHomeInUse'
 import { LeftForSettingsContext } from '../../components/KiroPrerequisiteSettingsExit'
 import { Btn } from '../../components/ui'
 import { InAppLinksProvider, OutsideAppExit } from '../../components/InAppLinks'
@@ -78,6 +79,8 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     !!safeGetItem('mc-import-onboarded') || !!safeGetItem('mc-onboarded')
   // Opened from a setup screen's Settings button: no chapter may cover that page.
   const leftForSettings = useContext(LeftForSettingsContext)
+  // The gate may still put a setup screen in place of the app: no chapter opens before it has decided.
+  const setupUndecided = useContext(SetupUndecidedContext)
   const [showAgentImport, setShowAgentImport] = useState(false)
   // Set by a replay of the importer alone, never by first run. First run finishes
   // the chapter by itself when nothing is found to import; a replay shows that
@@ -127,7 +130,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // every flag change (not just boot) so the hand-offs below and this effect
   // can never disagree about what should be on screen.
   useEffect(() => {
-    if (!themeBootReady || leftForSettings) return
+    if (!themeBootReady || leftForSettings || setupUndecided) return
     // OPEN-ONLY for the import chapter. Deriving `false` here is what made the
     // page close itself: Import is the one chapter with a manual entry point
     // (the `mc-start-import` event below), and for a user who already finished
@@ -145,7 +148,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     if (agentImportOpen.current) return
     const tourOwed = importOnboarded && !onboarded
     if (tourOwed || !tourHandedOff.current) setShowOnboarding(tourOwed)
-  }, [importOnboarded, onboarded, themeBootReady, leftForSettings])
+  }, [importOnboarded, onboarded, themeBootReady, leftForSettings, setupUndecided])
   useEffect(() => {
     const replay = (event: Event) => {
       continueTourAfterImport.current =

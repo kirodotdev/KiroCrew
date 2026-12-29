@@ -1670,7 +1670,11 @@ the status payload does return, and its `created_at`, `started_at` and
 `finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
-excluded from this registry. Restored records reuse their captured identity,
+excluded from this registry. The registry is saved as soon as each step passes
+(`_execute_single_task`), in a parallel group and in a revised plan too, so a crash
+while another step runs does not carry the passed one out again; a save that fails
+there is logged, the step stays passed, and the save after its group reports a
+lasting fault. Restored records reuse their captured identity,
 rather than reconstructing membership from a task name or the current selection.
 
 The event loop snapshots its owned registry; a worker writes it with

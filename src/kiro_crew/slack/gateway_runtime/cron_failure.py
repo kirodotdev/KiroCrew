@@ -299,8 +299,11 @@ def _advance_failure_dedup(
     the anchor back, so the next identical failure tries again.
 
     Only the dedup fields move here. ``record_failure()`` has its own owner
-    per run and is deliberately not touched.
+    per run and is deliberately not touched. A run before a one-time job's time
+    (``run_before_due``) leaves no anchor, so a failure at that time is told.
     """
+    if job.run_before_due:
+        return
     if channel_delivered or not slack_failed:
         job.last_failure_hash = failure_hash
         job.last_failure_at = time.time()

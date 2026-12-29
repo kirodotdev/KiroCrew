@@ -1787,7 +1787,27 @@ reads a raw slash key's list under the alias it mounts as
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
 When the store or a provider global holds the row's name itself, that entry is the mount
 and the raw key mounts beside it as `playwright-mcp-2`, so the route writes the list
-under the row's name instead.
+under the row's name instead. `POST /api/mcp/toggle` leaves such a raw key as it was
+too: a name the store installs (a launch or a registry pointer) is switched in the store, and a name a
+provider global declares beside the raw key is refused with `409`
+`mcp_server_name_ambiguous`, since a Kiro global stub under the name would sit in front
+of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
+launches nothing, so the switch goes to the raw key, the server mounted under the name.
+The spec sync on an enable copies no raw key into the mount of a name the store
+declares. A switch-on of such a name lifts the store's mute and a mute on the one raw
+key whose alias it is, since one muted key keeps every server with that alias off; when
+several raw keys share the alias and one is muted, it is refused with `409`
+`mcp_server_name_ambiguous`. A switch-off mutes a raw key that launches the same server
+as the store's entry too: the two mount once, and a mute on one alone would make the
+rebuild mount the raw key again as `playwright-mcp-2`. "The same server" is judged in
+the form the rebuild compares, each entry emitted as the rebuild emits it (full command
+path, `~` and `${HOME}` expanded) and then normalized, so `npx` and `/usr/bin/npx` are
+one server. Two entries whose launch (the `STORE_LAUNCH_KEYS` fields) is the same but
+whose other fields differ, `disabledTools` aside, are refused with `409`
+`mcp_server_name_ambiguous`: the rebuild may carry such fields over (sign-in `scopes`,
+`autoApprove`) and mount them once. When such a raw key shares the alias with another raw key, the switch-off is
+refused with `409` `mcp_server_name_ambiguous`, since the switch-on of the muted pair
+would be refused too.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself

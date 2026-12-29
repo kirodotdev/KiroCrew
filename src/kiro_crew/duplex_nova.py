@@ -77,8 +77,6 @@ _AGAIN_SECS = 1.5
 _LAST_TEXT = "Amber lantern."
 _LAST_ID = "." * 65  # longer than any id a page may give
 _FRAME_SECS = 0.032
-#: How long the network thread waits for something to send. It reads the answers too, so not long.
-_ASK_SECS = 0.01
 _QUIET = bytes(1024)  # 32 ms
 
 _TOOL = "ask_agent"
@@ -179,7 +177,7 @@ class _Stream:
         from amazon_transcribe.eventstream import BaseStream, EventSigner
         from amazon_transcribe.httpsession import AwsCrtHttpSessionManager
 
-        from kiro_crew.transcribe import use_proxy
+        from kiro_crew.transcribe import use_proxy, waiting_body
 
         host = f"bedrock-runtime.{self._region}.amazonaws.com"
         path = f"/model/{MODEL.replace(':', '%3A')}/invoke-with-bidirectional-stream"
@@ -187,7 +185,7 @@ class _Stream:
         keys = StaticCredentialResolver(keys.access_key, keys.secret_key, keys.token)
         headers = _signed(host, path, self._region, keys)
         signature = dict(headers)["Authorization"].rpartition("Signature=")[2]
-        self._body = _body()
+        self._body = waiting_body()
         self._out = BaseStream(
             input_stream=self._body,
             event_serializer=_Chunk(),
@@ -246,32 +244,6 @@ class _Stream:
             logger.debug("Nova Sonic stream did not end cleanly (%s)", type(exc).__name__)
         for connection in list(manager._connections.values()):
             connection.close()
-
-
-def _body() -> Any:
-    """What is still to be sent. The network thread asks for more without a pause for as long as the
-    stream is open. That took a whole core, and every step of the event loop waited for it."""
-    from amazon_transcribe.structures import BufferableByteStream
-
-    class Body(BufferableByteStream):
-        def __init__(self) -> None:
-            super().__init__()
-            self._more = threading.Event()
-
-        def read(self, size: Any = -1) -> Any:
-            try:
-                return super().read(size)
-            except BlockingIOError:
-                self._more.wait(_ASK_SECS)
-                self._more.clear()
-                raise
-
-        def write(self, b: Any) -> int:
-            taken = super().write(b)
-            self._more.set()
-            return taken
-
-    return Body()
 
 
 class _Chunk:

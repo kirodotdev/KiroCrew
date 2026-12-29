@@ -942,6 +942,8 @@ async def _handle_connection(
                                 priority=start_priority,
                                 **({} if per_chat is None else {"per_chat": per_chat}),
                                 queue_session=_queue_session,
+                                new_attach=register.get("reconnect") is not True
+                                and register.get(RESOURCE_HOLDER_FIELD) is not True,
                             ),
                             stub_uuid=stub_uuid,
                         )
