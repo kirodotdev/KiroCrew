@@ -9,6 +9,7 @@ raising ``UnicodeDecodeError`` out of discovery and hiding every server.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -167,13 +168,12 @@ def test_the_reader_names_a_latin1_file_with_the_chat_reason(files):
     ("raw", "reason"),
     [
         (b'{"mcpServers": {\n  "bad": {"comm', "it is not valid JSON (line 2)"),
-        (b"", "it is not valid JSON (line 1)"),
         # Comments are valid here, and the strict parser's line is the comment's.
         (b'{\n  // mine\n  "mcpServers": {\n    "bad": }}', "it is not valid JSON"),
         (b'["bad"]', 'its "mcpServers" is not an object of servers'),
         (b'{"mcpServers": ["bad"]}', 'its "mcpServers" is not an object of servers'),
     ],
-    ids=["cut-in-half", "empty", "after-a-comment", "a-list", "servers-as-a-list"],
+    ids=["cut-in-half", "after-a-comment", "a-list", "servers-as-a-list"],
 )
 def test_the_reader_names_a_file_whose_servers_it_cannot_use(files, raw, reason):
     bad, _good = files
@@ -234,6 +234,32 @@ def test_the_reader_names_a_file_it_cannot_open(files, monkeypatch, raised, reas
 
     assert {name for bucket in by_source.values() for name in bucket} == {"live"}
     assert skipped == [(bad, reason)]
+
+
+@pytest.mark.parametrize("blank", [b"", b" \r\n\t\n", b"\xef\xbb\xbf\n"])
+def test_an_empty_file_holds_no_servers_and_is_not_reported(files, blank):
+    """``touch mcp.json`` leaves nothing a write could lose, so it is no broken file."""
+    from kiro_crew.apps import bridges_mcp
+    from kiro_crew.dashboard.handlers import mcp, mcp_config_files, mcp_custom
+    from kiro_crew.user_json import loads_mcp_config
+
+    bad, _good = files
+    bad.write_bytes(blank)
+    skipped: list[tuple[Path, str]] = []
+
+    mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+
+    assert skipped == []
+    assert mcp_config_files._load_config_or_reason(bad) == {"mcpServers": {}}
+    assert loads_mcp_config(bad.read_text(encoding="utf-8"), blank_ok=True) == {}
+    # An empty agent spec is a lost one, and its readers do not ask for this.
+    with pytest.raises(json.JSONDecodeError):
+        loads_mcp_config(bad.read_text(encoding="utf-8"))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(mcp, "_kirocrew_mcp_json", lambda: bad)
+        assert mcp_custom._load_kirocrew_config_strict() == {}
+        patch.setattr(bridges_mcp, "_LEGACY_SHARED_MCP_PATH", bad)
+        assert bridges_mcp._shared_mcp_names() == ()
 
 
 def test_a_missing_file_and_one_without_servers_are_not_reported(files):

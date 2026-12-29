@@ -29,6 +29,7 @@ from kiro_crew import webhook_connections as connections
 from kiro_crew import webhooks
 from kiro_crew.dashboard import webhook_delivery, webhook_queue
 from kiro_crew.dashboard.handlers import hooks
+from kiro_crew.dashboard.origin import caller_origin
 from kiro_crew.dashboard.token_auth_paths import SEND_HOOK_PATH
 from kiro_crew.validation import sanitize_string
 
@@ -49,8 +50,8 @@ EXPIRED = "expired"
 
 
 def send_url(request: web.Request) -> str:
-    """The address a program on this computer posts to, as this caller sees the gateway."""
-    return f"{request.url.origin()}{SEND_HOOK_PATH}"
+    """The address a program posts to, as this caller sees the gateway."""
+    return f"{caller_origin(request)}{SEND_HOOK_PATH}"
 
 
 # ── POST /api/hooks/send ──

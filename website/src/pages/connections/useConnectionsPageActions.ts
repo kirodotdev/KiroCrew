@@ -11,7 +11,7 @@ import type { McpApplyChange, McpServer } from '../../types'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { onlyInAgentConfig } from '../overview/mcpServerModel'
 import { saveAccessToken, type ConnectionServerRow, type ConnectionStatusRow } from './connectionsPageApi'
-import { uninstallOnCancel, type ConnectionAction, type Feedback } from './connectionsPageCardState'
+import { errorIndicatesProviderRejection, uninstallOnCancel, type ConnectionAction, type Feedback } from './connectionsPageCardState'
 import { disconnectOutcome, notAppliedFeedback } from './connectionsPageOutcomes'
 import { CONNECTION_PROVIDERS, serverForConnection, type ConnectionProvider } from './registry'
 import { without, type ConnectionsPageState } from './useConnectionsPageState'
@@ -251,6 +251,20 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
     return removal ?? true
   }
 
+  /** The server answered, but it offers no tool. */
+  const sayNoTools = (provider: ConnectionProvider) => {
+    // A connected-but-toolless GitLab is exactly who needs the provider-side
+    // steps, so they ride along. Atlassian's note describes a pre-connect gate
+    // the user already passed, so it deliberately does not.
+    const gitlab = provider.slug === 'gitlab'
+    say(provider.slug, {
+      kind: 'warning',
+      text: i18nT('pages.mcpManagement.assessment.reason_no_tools_listed'),
+      detail: gitlab ? i18nT('pages.connectionsPage.prerequisite_gitlab_steps') : undefined,
+      help: gitlab ? { href: provider.docs_url } : undefined,
+    })
+  }
+
   const test = (provider: ConnectionProvider) => run(provider, 'test', async () => {
     let result
     try {
@@ -289,16 +303,7 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
       return
     }
     if (result.verdict === 'no_tools') {
-      // A connected-but-toolless GitLab is exactly who needs the provider-side
-      // steps, so they ride along. Atlassian's note describes a pre-connect gate
-      // the user already passed, so it deliberately does not.
-      const gitlab = provider.slug === 'gitlab'
-      say(provider.slug, {
-        kind: 'warning',
-        text: i18nT('pages.mcpManagement.assessment.reason_no_tools_listed'),
-        detail: gitlab ? i18nT('pages.connectionsPage.prerequisite_gitlab_steps') : undefined,
-        help: gitlab ? { href: provider.docs_url } : undefined,
-      })
+      sayNoTools(provider)
       return
     }
     throw new Error(i18nT('pages.connectionsPage.test_failed'))
@@ -317,8 +322,10 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
   /** Check a token connection again with the token that is saved. */
   const retry = (provider: ConnectionProvider, server: ConnectionServerRow) => run(provider, 'test', async () => {
     const row = await checkSaved(server.name, server.probeFailing === true)
-    if (row.status === 'ok') say(provider.slug, { kind: 'success', text: i18nT('pages.connectionsPage.connection_healthy') })
-    else if (row.status === 'error') throw new Error(row.error || i18nT('pages.connectionsPage.test_failed'))
+    if (row.status === 'ok' && row.tools?.length === 0) sayNoTools(provider)
+    else if (row.status === 'ok') say(provider.slug, { kind: 'success', text: i18nT('pages.connectionsPage.connection_healthy') })
+    // A refused token is no failed check: the card now asks for another one.
+    else if (row.status === 'error' && !errorIndicatesProviderRejection(row.error)) throw new Error(row.error || i18nT('pages.connectionsPage.test_failed'))
   })
 
   const relay = (provider: ConnectionProvider, returnAddress: string, minted: boolean) => run(provider, 'relay', async () => {

@@ -625,6 +625,12 @@ class _Sessions:
         self.provider = self.starts
         return self.starts, True, resume
 
+    def get_mirror_link(self, _key) -> None:
+        """The chat is linked to no channel."""
+
+    def mirror_accepts_inbound(self, _key) -> bool:
+        return False
+
     def release(self, _key) -> None:
         self.released += 1
 

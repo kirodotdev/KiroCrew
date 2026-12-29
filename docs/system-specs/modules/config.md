@@ -5488,7 +5488,7 @@ read by more than one enforcement mechanism, and `0` means
 | `max_cpu_percent` | — | `CPUQuota`, opt-in: unset emits no property | — |
 | `max_total_memory_mb` | — | slice `MemoryMax` (all trees together) | — |
 | `max_total_processes` | — | slice `TasksMax`; unset = host-sized default (`host_task_sizing.size_slice_tasks`) | — |
-| `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 90; `0` = emit none | — |
+| `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 99; `0` = emit none | — |
 | `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used; a save of any other value is refused, and one written into the file by hand is ignored with a warning (runs `95`); never inside a pod | — |
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
 
@@ -5798,7 +5798,10 @@ Only a stored literal `false` turns reminders off. Off hides:
 A required update (`update_required` on the status frame: the install is below
 the minimum version) is shown whatever the switch says: the pill reads
 `useUpdateRemindersShown`, which answers `true` while the update is required;
-no update popup or dialog exists to show it. Settings → About, its tab's dot, the "What's new" dialog
+no update popup or dialog exists to show it. An install that failed
+(`installRetryFailed` in the desktop app's update info, or an install error in its
+live state) shows in the pill too, whatever the switch says (`useFailedInstall`),
+until another version is on offer. Settings → About, its tab's dot, the "What's new" dialog
 after an update, an install the person started and its failure are not
 reminders and do not read the key. Neither does the update loop: what is
 installed is `overnight_update`'s decision.
@@ -6190,8 +6193,14 @@ script-based), and stores it on the slot (`_ChatSlot.reply_language`, persisted
 with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
-Hangul as Korean), else "Reply in the language of the user's latest request,
-unless the user asked for another language."
+Hangul as Korean), else, on a turn that answers at least three words the person
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
+or asks for, a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. Every other turn (a wake, a
+worker report, a channel's message, a button's label, words too few or not surely the
+person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
+latest request, unless the user asked for another language.", since the English line
+beside an English wake turned German and French chats to English.
 Cyrillic, Devanagari and Bengali script each belong to several languages, so
 they take the follow-user line and give hidden turns no tag. A fixed setting renders
 exactly as above and clears the stored value, so a switch back to Auto judges
@@ -6593,7 +6602,7 @@ records below and the generic PATCH rule stay in place. A key with a
 control of its own elsewhere in Settings is a row with a link to it, never a second
 control. The frontend holds no list of keys. `GET /api/config/schema` adds an
 `allSettings` record to each entry the page lists, built by
-`dashboard/handlers/config_all_settings.py`:
+`dashboard/config_all_settings.py`:
 
 | Record | Meaning |
 |---|---|
