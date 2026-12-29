@@ -282,7 +282,7 @@ async def test_shutdown_drains_the_write_until_its_grant_is_activated(
 
     def _held_activation(monitor_id: str) -> None:
         loop.call_soon_threadsafe(entered.set)
-        release.wait(timeout=60)
+        assert release.wait(timeout=60), "the test never released the activation"
         activate(monitor_id)
 
     monkeypatch.setattr(trust, "activate_monitor_owner_credentials", _held_activation)
