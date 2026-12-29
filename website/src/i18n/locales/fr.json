@@ -20965,7 +20965,7 @@
       "registered": "Enregistré",
       "registered_contexts": "Contextes enregistrés",
       "rejected_capacity": "429 refusé",
-      "rejected_capacity_blurb": "L’appel a été refusé avant le début d’un tour : tous les emplacements étaient occupés, ou cette clé de session était encore en cours. Réessaie avec un délai progressif.",
+      "rejected_capacity_blurb": "L’appel a été refusé avant le début d’un tour : tous les emplacements étaient occupés, ou cette clé de session était encore en cours. Réessaie avec un délai progressif.",
       "remove_setting_from_config_to_revoke": "Retire {{setting}} de ta config pour le révoquer.",
       "request_example": "Exemple de requête",
       "request_signing": "Signature des requêtes",
