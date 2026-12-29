@@ -320,7 +320,10 @@ class _RaisingResp:
     [
         (_FakeResp(500, "boom"), "token exchange failed: HTTP 500 boom"),
         (_RaisingResp(aiohttp.ClientConnectionError("connection refused")), "connection refused"),
-        (_RaisingResp(asyncio.TimeoutError()), ""),
+        (
+            _RaisingResp(asyncio.TimeoutError()),
+            "The sign-in service did not answer in time.",
+        ),
     ],
 )
 async def test_loopback_failed_code_exchange_is_its_own_code(

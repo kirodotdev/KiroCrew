@@ -268,12 +268,12 @@ async def list_available_profiles(
     Identity Center region does not name the control plane serving the profile (a
     us-east-1 instance can hold an eu-central-1 profile), and one account can hold
     profiles on several. Each host's listing reads every page
-    (:func:`_list_profiles_at`). Before any profile has been read, a host that
-    refuses or answers malformed is logged and skipped, and a transport error
-    raises; once one has, any failure only ends that host's listing. A non-empty
-    result is returned whatever failed, marked ``incomplete`` when a host did. An
-    empty one raises the first refusal, since the refusing host may hold the
-    profile and an empty list would wrongly say there is none; when every host
+    (:func:`_list_profiles_at`). A host that refuses, answers malformed or cannot be
+    reached is logged and skipped, so it never ends a sign-in whose profile another
+    host lists. A non-empty result is returned whatever failed, marked ``incomplete``
+    when a host did. An empty one raises the first failure as it was (a transport
+    error stays one; one at the viewer host below comes last), since the failed host
+    may hold the profile and an empty list would wrongly say there is none; when every host
     answered and listed none, the empty result names those hosts and the pages
     they took, for the diagnostic log.
     When a page was refused as rate-limited and the listing then fails, for any
@@ -317,7 +317,8 @@ async def _profiles_of_every_host(
 
     Every page refused as rate-limited is added to *limited*.
     """
-    errors: list[ControlPlaneError] = []
+    errors: list[Exception] = []
+    viewer_down: list[Exception] = []
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
@@ -327,7 +328,8 @@ async def _profiles_of_every_host(
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
-            errors.append(
+            failures = errors if isinstance(err, ControlPlaneError) else viewer_down
+            failures.append(
                 ControlPlaneError(
                     f"the relay viewer control plane failed: {detail}",
                     status=getattr(err, "status", None),
@@ -347,8 +349,8 @@ async def _profiles_of_every_host(
             listing = await _list_profiles_at(
                 url, access_token, session, limited, listed=bool(found), token_type=token_type
             )
-        except ControlPlaneError as err:
-            logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
+        except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            logger.warning("ListAvailableProfiles at %s failed: %s", url, _failure_detail(err))
             errors.append(err)
             continue
         if listing.profiles:
@@ -356,6 +358,7 @@ async def _profiles_of_every_host(
             listed.append(listing)
         else:
             empty.append(listing)
+    errors += viewer_down
     if found:
         failed = bool(errors) or any(listing.incomplete for listing in empty)
         return _deduped(found, listed, incomplete=failed)

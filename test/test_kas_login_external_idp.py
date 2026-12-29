@@ -8,6 +8,7 @@ a scripted fake session, so no test touches a real IdP or Kiro's servers.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import urllib.parse
@@ -619,6 +620,46 @@ async def test_external_idp_two_leg_sign_in_saves_the_token(tmp_path, loopback_s
     assert stored.profile_arn == _PROFILE_ARN
     assert stored.token_endpoint == _DISCOVERY["token_endpoint"]
     assert stored.region == "us-east-1"
+
+
+class _NoAnswer:
+    """A request that gets no answer: aiohttp raises where the response would start."""
+
+    async def __aenter__(self):
+        raise asyncio.TimeoutError()  # aiohttp's own total timeout carries no text
+
+    async def __aexit__(self, *a):
+        return False
+
+
+async def _both_legs(service) -> dict:
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    _, location = await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    idp = _query(location)
+    await _get(begin["port"], "/oauth/callback", {"code": "c", "state": idp["state"]})
+    return await _poll_until_terminal(service, begin["login_id"])
+
+
+@pytest.mark.asyncio
+async def test_external_idp_signs_in_when_the_first_control_plane_does_not_answer(
+    tmp_path, loopback_shape
+):
+    session = _happy_session()
+    listed = session._posts[1]
+    session._posts[1:] = [_NoAnswer(), listed]
+    result = await _both_legs(_service(tmp_path, session))
+    assert result == {"status": "authorized", "provider": "ExternalIdp"}
+
+
+@pytest.mark.asyncio
+async def test_external_idp_says_why_when_no_control_plane_answers(tmp_path, loopback_shape):
+    session = _happy_session()
+    session._posts[1:] = [_NoAnswer(), _NoAnswer()]
+    result = await _both_legs(_service(tmp_path, session))
+    assert (result["status"], result["code"]) == ("error", "loopback_failed")
+    assert result["error"] == "The sign-in service did not answer in time."
+    assert TokenStore(tmp_path).load("external_idp") is None
 
 
 @pytest.mark.asyncio

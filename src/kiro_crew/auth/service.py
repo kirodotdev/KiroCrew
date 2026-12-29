@@ -1059,6 +1059,11 @@ class KasLoginService:
                     if err.kind:
                         answer["refusal"]["type"] = err.kind
                 return answer
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                # The code is spent: a later poll would present it again and hide
+                # this cause behind the issuer's refusal.
+                await self._forget(login_id)
+                raise
             profiles = listing.profiles
             if not profiles:
                 # Everything needed to tell a wrong host or region from a real
@@ -1762,7 +1767,9 @@ class KasLoginService:
             code = "loopback_exchange_failed"
         else:
             code = "loopback_failed"
-        return {"status": "error", "code": code, "error": str(err)}
+        # A timeout has no text of its own.
+        detail = str(err) or "The sign-in service did not answer in time."
+        return {"status": "error", "code": code, "error": detail}
 
     async def cancel(self, login_id: str) -> None:
         """Abandon a pending login, releasing its callback port if it holds one.

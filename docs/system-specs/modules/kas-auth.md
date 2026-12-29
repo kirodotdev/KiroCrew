@@ -630,15 +630,18 @@ While the relay viewer is on, its own host is asked before a commercial sign-in'
 there with any profile is final. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
-Before any profile has been read, a host that refuses or sends an unreadable answer is
-logged and skipped (any failure at the viewer host, a transport error included), and a
-connection failure at a prod host raises out of the poll, since this leg has no
-transport budget (above). Once a profile has been read, at that host or an earlier one,
-any failure only ends that host's listing (logged, type only for a transport error)
-and the profiles already read stay. The poll ends as `error`, with nothing stored,
-when every host refused or none lists a profile (`no available Kiro profiles`). A host
-that accepts the connection and never answers costs up to the 30 s total of
-`HTTP_TIMEOUT` (`auth/refresh.py`).
+A host that refuses, sends an unreadable answer or cannot be reached (refused, reset,
+timed out, a TLS or name lookup failure) is logged (type only for a transport error) and
+skipped, and the next host of the partition is asked, so one dead host never fails a
+sign-in whose profile is on another. Once a profile has been read, at that host or an
+earlier one, any failure only ends that host's listing and the profiles already read stay.
+When no profile was read, the first failure decides the answer, the login region's own
+host first (a viewer host that could not be reached comes last): a refusal ends the poll
+as `error`, and a connection failure raises out of it as the `502`
+`auth_service_unreachable`, dropping the login, since the code is spent and another poll
+would only present it again. Nothing is stored, and a failed host is never read as
+`no_kiro_profile`. A host that accepts the connection and never answers costs up to the
+30 s total of `HTTP_TIMEOUT` (`auth/refresh.py`) before the next one is asked.
 
 A page is rate-limited when its status line says 429, which is read before the body
 (the body of a 429 is never read), or when its error body's `__type` is

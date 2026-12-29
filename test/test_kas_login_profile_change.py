@@ -369,7 +369,9 @@ async def test_control_planes_that_refuse_offer_no_choice(tmp_path):
 @pytest.mark.asyncio
 async def test_a_control_plane_that_is_down_is_a_502_and_offers_no_choice(tmp_path):
     _signed_in(tmp_path)
-    service, _ = _service(tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))])
+    service, _ = _service(
+        tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))] * 2
+    )
     resp = await kas_login.api_kas_login_begin_profile_choice(_FakeRequest(service))
     assert resp.status == 502
     assert json.loads(resp.text)["code"] == "auth_service_unreachable"
