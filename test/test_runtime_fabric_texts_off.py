@@ -329,7 +329,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "79d4e8bead24a0e8ab2c61146fad22d05f82a83b862d2bdf7bf7d208d731414d",
+    "config/prompt.md": "1062b7cb396b65921055bbd162ae551fd8368946901f569b8bd8512e98474a64",
     "builtin_skills/goal-conductor/SKILL.md": "6bab25ea10c2a13c14eec94f2497cd7d9ce10b90a1c1c0b098af02de2e2f0af1",
     "builtin_skills/goal-conductor/references/dispatch.md": "f74017d68c6456603e43a5d212a07452bef0c073086504c475c30c0288923907",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
@@ -337,11 +337,11 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "ac8d7fb6285999cc6ea96a4b424aa11c66602e86e8e2f94bf6c169bebd5ff55b",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "8c789965c8fb76c3fce3bb191da5a9f8038568bbf4546f38ff77ddbe92d2d061",
-    "docs/configuration.md": "6b7c39744b92f953a0fa87d18a0997939c5cd3f868264775b77611964cd43888",
+    "docs/configuration.md": "3fab3885547bb5b589e789ff05bdc334392a2516c5a463a3ce07abbe14681c33",
     "docs/dynamic-subagent-sizing.md": "9b0e976936f814e1cc33f3d3b4ee67a504bb42bbfb1c7e6b46fda259a27c2106",
     "docs/memory-and-learning.md": "378d3ac1dbb983f02e3fbb31f54fac51fa9f421e25b327e588584469115b5413",
     "docs/session-control.md": "4d2c004d63a3a6edd1fd62c04a6a9f223c00ddd44613a45677159e958d48190f",
-    "docs/subagents.md": "fc5cda065ce655639f689ba48743f8811dff396ae20c9e26ab18e1540c9399cc",
+    "docs/subagents.md": "2ee700e52a0a012b3aa61d65098e3742629e5041be0b0eeca06212ba2312dbc5",
     "docs/work-ledger.md": "f633c096c45be4ef8c5fb3916cdd2a92dc0fba9138c70a92b990ec042b51a60d",
 }
 
