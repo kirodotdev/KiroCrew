@@ -10,6 +10,7 @@ import { History } from 'lucide-react'
 import { api } from '../../api/client'
 import type { SessionPreview } from '../../api/client/sessions'
 import { isStatusRow } from '../../app-sdk/protocol/statusRow'
+import { readMessageQuote, stripQuoteBlock } from '../../chat-core/composer/messageQuote'
 import { ChatTranscriptSkeleton } from '../../components/ChatTranscriptSkeleton'
 import { CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -23,12 +24,15 @@ import { isRetryNotice } from '../../lib/retryNotice'
 import type { ChatMessage } from '../../types'
 import { parseErrorCode, reportForError } from '../../utils/errorReport'
 import { parseFiles } from '../../utils/fileTokens'
-import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, isRetractedSteerRow } from '../../utils/invisibleText'
 import { renderUserContent } from '../chat/ChatPageMessageContent'
 import { startNoticeKey } from '../chat/ErrorCard'
 import { selectErrorRuns } from '../chat/errorRuns'
 import { resolveGatewayNotice } from '../chat/gatewayNotice'
 import { isHiddenSupersededSteer } from '../chat/groupDisplayItems'
+import QuoteCard from '../chat/QuoteCard'
+import { resolveWakeCard } from '../chat/RecoveryCard'
+import { MessageByline, OtherSenderBubble } from '../chat/shared-crew/MessageByline'
 
 /** Roles the preview draws. Error rows keep an interrupted turn from looking
  *  complete. Tool rows and system notices belong to the live tab; a reader
@@ -77,6 +81,12 @@ function shownRows(preview: SessionPreview | undefined): ShownPreviewRow[] {
   const foldedErrors = selectErrorRuns(messages).folded
   messages.forEach((row, index) => {
     if (isStatusRow(row) || isHiddenSupersededSteer(messages, index)) return
+    // A steer taken back keeps its attachments in `meta.files`; the live chat
+    // draws a retraction notice, so the preview must not show them as said.
+    if (isRetractedSteerRow(row)) return
+    // A scheduled wake-up is stored as a `user` row carrying `meta.wake`: the
+    // gateway's prompt, never something a person typed.
+    if (resolveWakeCard(row)) return
     if (!SHOWN_ROLES.has(row.role) || typeof row.content !== 'string') return
     if (row.role === 'assistant' && isHiddenInvisibleAssistantRow(row, { fileChips: false, steerChip: false })) return
     let content = row.role === 'assistant' ? assistantSpokenSource(row.content) : row.content
@@ -102,6 +112,26 @@ function shownRows(preview: SessionPreview | undefined): ShownPreviewRow[] {
     shown.push({ row, index, content })
   })
   return shown
+}
+
+/** A user row as the chat draws it: a carried quote as its own card above the
+ *  typed body, and a teammate's row on the other side under their name. */
+function PreviewUserRow({ content, meta }: { content: string; meta: Record<string, unknown> | undefined }) {
+  const quote = readMessageQuote(meta)
+  const body = quote ? stripQuoteBlock(content, quote) : content
+  return (
+    <OtherSenderBubble meta={meta}>
+      {other => (
+        <div className={other ? 'self-start max-w-[85%]' : 'self-end max-w-[85%]'}>
+          {other && <MessageByline meta={meta} />}
+          <div dir="auto" className="rounded-lg bg-bg-elevated border border-border px-3 py-2 break-words" style={PLAIN_TEXT_DIRECTION}>
+            {quote && <QuoteCard quote={quote} variant="sent" />}
+            {renderUserContent({ content: body, meta })}
+          </div>
+        </div>
+      )}
+    </OtherSenderBubble>
+  )
 }
 
 export default function HistoryPreviewModal({ target, onClose, onResume, resumeDisabled = false }: {
@@ -198,14 +228,14 @@ export default function HistoryPreviewModal({ target, onClose, onResume, resumeD
             <WidgetFrameProfileContext.Provider value="welcome">
               <ol className="list-none m-0 p-0 flex flex-col gap-3" aria-label={i18nT('pages.chatSidebar.history_preview_transcript')}>
                 {rows.map(({ row, index, content }) => (
-                  <li key={index} className={row.role === 'user' ? 'self-end max-w-[85%]' : row.role === 'error' ? 'self-center max-w-full' : 'max-w-full'}>
+                  <li key={index} className={row.role === 'user' ? 'flex flex-col max-w-full' : row.role === 'error' ? 'self-center max-w-full' : 'max-w-full'}>
                     {row.role === 'assistant' && (
                       <div className="text-[11px] font-semibold text-muted mb-1">
                         {i18nT('pages.chatSidebar.history_preview_agent')}
                       </div>
                     )}
                     {row.role === 'user'
-                      ? <div dir="auto" className="rounded-lg bg-bg-elevated border border-border px-3 py-2 break-words" style={PLAIN_TEXT_DIRECTION}>{renderUserContent({ content, meta: row.meta as Record<string, unknown> | undefined })}</div>
+                      ? <PreviewUserRow content={content} meta={row.meta as Record<string, unknown> | undefined} />
                       : row.role === 'error'
                         ? (
                             // ErrorNotice, not the chat's ErrorCard: some ErrorCard
@@ -217,7 +247,7 @@ export default function HistoryPreviewModal({ target, onClose, onResume, resumeD
                               <ErrorNotice message={content} askAgent onHandoff={onClose} />
                             </div>
                           )
-                        : <MarkdownRenderer content={content} readOnlyCode blockedLinks={row.meta?.link_blocks} redactions={row.meta?.redactions} />}
+                        : <MarkdownRenderer content={content} softBreaks readOnlyCode blockedLinks={row.meta?.link_blocks} redactions={row.meta?.redactions} />}
                   </li>
                 ))}
               </ol>

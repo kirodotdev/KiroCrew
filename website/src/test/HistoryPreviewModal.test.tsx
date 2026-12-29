@@ -86,7 +86,7 @@ describe('HistoryPreviewModal', () => {
     // direction, and the bubble around it keeps the plain-text direction style.
     const user = await screen.findByText('מה השתנה?')
     expect(user.getAttribute('dir')).toBe('auto')
-    const bubble = user.closest('li')!.firstElementChild as HTMLElement
+    const bubble = user.closest('.rounded-lg') as HTMLElement
     expect(bubble.getAttribute('dir')).toBe('auto')
     expect(bubble.style.unicodeBidi).toBe('plaintext')
     expect(bubble.style.textAlign).toBe('start')
