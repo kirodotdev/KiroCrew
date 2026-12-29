@@ -240,6 +240,10 @@ def _failure(kind: str, *, label: str, cli: str) -> WatchError:
     return WatchError(code, _MESSAGES[code].format(label=label, cli=cli))
 
 
+def _last_part(address: object) -> str:
+    return str(address or "").rpartition("/")[2]
+
+
 def _by_self(login: str, params: dict[str, str]) -> bool:
     return bool(login) and login.casefold() == params.get("self", "").casefold()
 
@@ -284,6 +288,12 @@ _GH_PULL = (
     "sha: .head.sha}"
 )
 _GH_COMMENT = "{id, html_url, created_at, login: .user.login, pull_request_url}"
+_GH_TALK = "{id, html_url, created_at, updated_at, login: .user.login}"
+#: ``said``: a review without text of its own is news through its comments on the code.
+_GH_REVIEW = (
+    "{id, html_url, created_at: .submitted_at, login: .user.login, state, "
+    'said: ((.body // "") != "")}'
+)
 _GH_RUN = "{id, name, html_url, run_attempt, created_at, updated_at, conclusion, head_branch}"
 _GH_CHECK = "{id, name, html_url, completed_at, conclusion}"
 _GH_STATUS = "{id, context, target_url, updated_at, state}"
@@ -397,7 +407,8 @@ class GitHubSource(_Forge):
         items: list[WatchItem] = []
         stamps: list[str] = []
         sha = ""
-        if number and events != ["comments"]:
+        # A first poll takes the forge's time from it, so no older comment is news later.
+        if number and (first or events != ["comments"]):
             pulls = _gh_api(f"{repo}/pulls/{number}", f"[{_GH_PULL}]")
             sha = str(pulls[0].get("sha") or "")
         elif not number and "pull_requests" in events:
@@ -424,26 +435,77 @@ class GitHubSource(_Forge):
             rows = [_gh_request(row) for row in pulls]
             items += _requests(rows, position, first=first or bool(number), noun="Pull request")
         if "comments" in events:
-            scope = f"{repo}/pulls/{number}" if number else f"{repo}/pulls"
-            address = f"{scope}/comments?sort=created&direction=desc&per_page=100"
-            comments = self._news(
-                "comments",
-                lambda page: _gh_api(address + page, f"[.[] | {_GH_COMMENT}]"),
-                100, position, items, by="created_at",
-            )  # fmt: skip
-            for row in comments:
+            for name, what, on, row in self._comments(repo, number, position, items):
                 created = _stamp(row.get("created_at"))
                 stamps.append(created)
                 login = str(row.get("login") or "")
                 if (not first and created < position.start) or _by_self(login, params):
                     continue
-                on = str(row.get("pull_request_url") or "").rpartition("/")[2]
-                title = f"New review comment by {login or 'someone'} on pull request {on}"
-                url = str(row.get("html_url") or "")
-                items.append(WatchItem(f"comment:{row['id']}", "", title, url))
+                title = f"New {what} by {login or 'someone'} on pull request {on}"
+                url, status = str(row.get("html_url") or ""), str(row.get("state") or "").lower()
+                items.append(WatchItem(f"{name}:{row['id']}", "", title, url, status))
         if "failed_checks" in events:
             items += self._failed_checks(repo, sha, position, first, stamps)
         return items, max(stamps, default="")
+
+    def _comments(
+        self, repo: str, number: str, position: _Cursor, items: list[WatchItem]
+    ) -> list[tuple[str, str, str, dict[str, Any]]]:
+        """``(item name, what it is, pull request, row)`` of the latest comments and reviews.
+
+        GitHub keeps them in three lists: the comments on the code, the conversation, and
+        the reviews' own text, which it lists for one pull request only.
+        """
+        scope = f"{repo}/pulls/{number}" if number else f"{repo}/pulls"
+        newest_first = "sort=created&direction=desc&per_page=100"
+        on_code = self._news(
+            "comments",
+            lambda page: _gh_api(
+                f"{scope}/comments?{newest_first}{page}", f"[.[] | {_GH_COMMENT}]"
+            ),
+            100, position, items, by="created_at",
+        )  # fmt: skip
+        found = [
+            ("comment", "review comment", _last_part(row.get("pull_request_url")), row)
+            for row in on_code
+        ]
+        if not number:
+            # This list holds the comments on issues too.
+            talk = self._news(
+                "conversation comments",
+                lambda page: _gh_api(
+                    f"{repo}/issues/comments?{newest_first}{page}", f"[.[] | {_GH_TALK}]"
+                ),
+                100, position, items, by="created_at",
+            )  # fmt: skip
+            for row in talk:
+                address = str(row.get("html_url") or "").partition("#")[0]
+                if "/pull/" in address:
+                    found.append(("conversation", "comment", _last_part(address), row))
+            return found
+        # Oldest first and only from a time on, so what one poll leaves is in the next.
+        since = position.newest.get("conversation comments") or position.start
+        after = f"&since={since}" if since else ""
+        talk, _ = _pages(
+            lambda page: _gh_api(
+                f"{repo}/issues/{number}/comments?per_page=100{after}{page}",
+                f"[.[] | {_GH_TALK}]",
+            ),
+            100, by="", since=_BEGINNING,
+        )  # fmt: skip
+        position.newest["conversation comments"] = max(
+            [since, *(_stamp(row.get("updated_at")) for row in talk)]
+        )
+        reviews, more = _pages(
+            lambda page: _gh_api(f"{scope}/reviews?per_page=100{page}", f"[.[] | {_GH_REVIEW}]"),
+            100, by="", since=_BEGINNING,
+        )  # fmt: skip
+        if more:
+            title = "This pull request has more reviews than one check lists"
+            items.append(WatchItem("more:reviews", "", title))
+        found += [("conversation", "comment", number, row) for row in talk]
+        found += [("review", "review", number, row) for row in reviews if row.get("said")]
+        return found
 
     def _failed_checks(
         self, repo: str, sha: str, position: _Cursor, first: bool, stamps: list[str]
