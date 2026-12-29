@@ -11,7 +11,7 @@ from typing import Any
 from kiro_crew.apps.hidden_sessions import listed_surface
 from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
-from kiro_crew.dashboard.cut_turn import cut_turn_end
+from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
 from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
@@ -604,6 +604,13 @@ class SlotProjection:
         )
         cut_end = None if in_flight else cut_turn_end(rows)
         interrupted = not in_flight and (cut_end is not None or is_turn_interrupted(rows))
+        # Whether the choices are a finished wake-up's, asked after the turn that was cut:
+        # they still wait (`_offered`, `offeredReplyOptions`), as `live_choice` says too.
+        interrupted_below_wakes = (
+            cut_end is not None
+            and not is_turn_interrupted(rows)
+            and not offered_above_cut(rows, cut_end, options_ts)
+        )
         # Still `interrupted` for the row and the composer; only the bulk Resume
         # leaves it out (the sidebar's count and `collect_interrupted_idle`). A wake-up
         # after the cut turn, failed or not, is no use of the chat: the cut turn's age counts.
@@ -780,6 +787,7 @@ class SlotProjection:
             ),
             "interrupted_stale": interrupted_stale,
             "interrupted_by_sign_in": interrupted_by_sign_in,
+            "interrupted_below_wakes": interrupted_below_wakes,
             "stop_state": slot._stop_state,
             "wait_state": slot._wait_state,
             "created": slot.created_at,

@@ -3794,7 +3794,13 @@ says so. A message the parse cannot settle is written as plain text inside a
 backtick fence longer than any backtick run it holds, verified by the same parse
 as a closer: that one message reads as its source instead of rendered, and no
 other turn is touched. Only a message even that cannot settle fails the export
-with the ordinary audited `export_failed` rather than shipping a guess. The guard
+with the ordinary audited `export_failed` rather than shipping a guess. A message
+longer than 262,144 characters (`_MAX_PARSE_CHARS`) is not parsed at all, because a
+parse builds more than ten times its size in line tables and tokens. It is written
+as plain text in the same kind of fence straight away, and that fence needs no parse
+to be trusted. The role heading before it is a top-level heading, a backtick fence
+opened there ends only on a line of at least its own length of backticks, and the
+message holds no run that long. The guard
 stops where the parser does: raw HTML that CommonMark treats as ended (an element
 on a line of its
 own, an unfinished tag, a comment that a list item or quote ended without its
