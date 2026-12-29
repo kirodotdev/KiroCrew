@@ -213,8 +213,14 @@ def credential_mask_export_note(backend: str, hidden: tuple) -> str:
     """The note naming the credential mask when *backend*'s credential export fails.
 
     The stores are named as :func:`credential_mask_auth_note` names them. The
-    step it gives is the one the dashboard has: Settings, Agent Harness, where
-    another harness is put in use.
+    note is built per runtime, which may serve several chats, so it cannot tell
+    whether the failing chat is a bot's: it gives both steps a person has. A bot
+    pinned to *backend* keeps it until its own Agent harness setting changes
+    (``select_provider_backend``: the pin outranks the default). A running chat
+    keeps its harness, so Settings, Agent Harness (the default) helps a new chat.
+    shortcut: a chat created with a backend pick (``spawn_run`` or
+    ``session_create`` with ``backend``) outranks both steps; only the agent that
+    made it can pick again. Name that case if users hit it.
     """
     home = os.path.expanduser("~")
     stores = sorted({os.path.basename(p) for p in hidden if os.path.dirname(p) == home})
@@ -224,8 +230,9 @@ def credential_mask_export_note(backend: str, hidden: tuple) -> str:
     )
     return (
         f"Kiro Crew hides {named} from {label} and from its credential export command. "
-        "An export that reads a sign-in kept there cannot work here: pick another "
-        "harness in Settings \u2192 Agent Harness."
+        "An export that reads a sign-in kept there cannot work here. For a bot, "
+        "pick another Agent harness in that bot's settings. For other chats, pick "
+        "another harness in Settings \u2192 Agent Harness, then start a new chat."
     )
 
 
@@ -252,14 +259,36 @@ def _with_credential_mask_note(
         return message
     tail_reader = getattr(runtime, "redacted_stderr_tail", None) if read_stderr else None
     tail = tail_reader() if callable(tail_reader) else ""
-    haystack = f"{cause}\n{tail if isinstance(tail, str) else ''}"
-    if _MASKED_CREDENTIAL_EXPORT_RE.search(haystack):
+    kind = _masked_credential_failure(str(cause), tail if isinstance(tail, str) else "")
+    if kind == "export":
         note = credential_mask_export_note(backend, hidden)
-    elif _MASKED_CREDENTIAL_AUTH_RE.search(haystack):
+    elif kind == "auth":
         note = credential_mask_auth_note(backend, hidden)
     else:
         return message
     return message if note in message else f"{message} {note}"
+
+
+def _masked_credential_failure(cause: str, tail: str) -> str | None:
+    """``"export"``, ``"auth"`` or ``None``: which mask note the newest failure needs.
+
+    The failure's own text decides first: an export failure also says AWS
+    credentials failed to load, so the export pattern is tried first there. Only
+    when it names neither does the stderr tail decide, and there the pattern
+    whose last match comes later wins: the tail lives as long as the runtime, so
+    an earlier export failure must not name a later credential-load failure.
+    """
+    if _MASKED_CREDENTIAL_EXPORT_RE.search(cause):
+        return "export"
+    if _MASKED_CREDENTIAL_AUTH_RE.search(cause):
+        return "auth"
+    last_export = max((m.start() for m in _MASKED_CREDENTIAL_EXPORT_RE.finditer(tail)), default=-1)
+    last_auth = max((m.start() for m in _MASKED_CREDENTIAL_AUTH_RE.finditer(tail)), default=-1)
+    if last_export < 0 and last_auth < 0:
+        return None
+    # One export line says both ("failed to load AWS credentials: AWS credential
+    # export command ..."), and its export match starts later, so it stays "export".
+    return "export" if last_export > last_auth else "auth"
 
 
 def _name_credential_mask(runtime: object, exc: BaseException, *, read_stderr: bool = True) -> None:

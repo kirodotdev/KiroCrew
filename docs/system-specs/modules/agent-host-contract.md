@@ -367,8 +367,11 @@ its own text, `providers/acp_runtime_start.py` appends
 `credential_mask_auth_note(backend, hidden)` to the surfaced error once (when the
 error says codex's own credential export command timed out or exited, which runs
 under the same mask, it appends `credential_mask_export_note(backend, hidden)`
-instead: the hidden stores and the step to pick another harness in Settings →
-Agent Harness), so the
+instead: the hidden stores, then two steps, because the note cannot tell a bot's
+chat from another: a bot changes its own Agent harness setting, since its pin
+outranks the default; any other chat picks another harness in Settings → Agent
+Harness and starts a new chat, since a running chat keeps its harness. The failure's own text picks the note; only when it names neither does the
+stderr tail, and there the later match wins), so the
 deliberate layout is not reported as a broken control. The note is built from
 the mask that spawn ran under: it names every entry the mask hides directly
 under the home (`~/.aws`, `~/.ssh`, `~/.midway`, ...), because a
