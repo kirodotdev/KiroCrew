@@ -243,6 +243,12 @@ class IndexRow(NamedTuple):
 #: rebuilt.
 _INDEX_VERSION = 7
 
+#: Looks an FTS hit's entry up by its rowid. No version bump: an older build opens a
+#: file that has it, and a file without it is searched the same way, only slower.
+_ENTRY_ROWID_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS session_entry_fts_rowid ON session_entry(fts_rowid)"
+)
+
 #: Uncompressed characters a ``session_text`` chunk collects before it is closed.
 #: A message is never split, so one longer message forms its own chunk.
 _TEXT_CHUNK_CHARS = 32 * 1024
@@ -568,6 +574,10 @@ class SessionSearchIndex:
             conn = self._ensure_open()
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
+                # Built here, under the write lock this sync takes anyway, never on
+                # open: an open must not wait for the index worker's lock. Once it
+                # exists this costs a catalog lookup; building it reads each entry once.
+                conn.execute(_ENTRY_ROWID_INDEX_SQL)
                 old = conn.execute(
                     "SELECT fts_rowid FROM session_entry WHERE session_key=?", (key,)
                 ).fetchone()
@@ -839,10 +849,12 @@ class SessionSearchIndex:
         """Run *lookups* through an already-open connection."""
         out: dict[int, set[str]] = {}
         for pos, table, expr in lookups:
+            # An IN list, not a join: joined, SQLite may pick a plan that scans every
+            # entry once per hit (seconds on a large index). This reads each entry at
+            # most once, and by ``_ENTRY_ROWID_INDEX_SQL`` once a sync has built it.
             rows = conn.execute(
-                f"SELECT e.session_key FROM {table} t"
-                f" JOIN session_entry e ON e.fts_rowid = t.rowid"
-                f" WHERE {table} MATCH ?",
+                "SELECT session_key FROM session_entry WHERE fts_rowid IN"
+                f" (SELECT rowid FROM {table} WHERE {table} MATCH ?)",
                 (expr,),
             ).fetchall()
             out[pos] = {r[0] for r in rows}
