@@ -492,6 +492,20 @@ def _waiting_work(slot: Any) -> bool:
     return holds_sendable_entry(slot._queue)
 
 
+def _restart_holds(state: Any, slot: Any) -> bool:
+    """Whether a stop or restart of the gateway keeps a message for *slot* in its source.
+
+    A stop ends the running turn, which would free the chat for this message: its row
+    would then be the newest, so the next start would not go on with the turn that was cut.
+    For the same reason it waits, after the start, until that turn has been resumed.
+    """
+    from kiro_crew.dashboard.restart_resume import resume_comes_first
+    from kiro_crew.session import process_shutdown_requested
+
+    stopping = process_shutdown_requested(getattr(state, "sessions", None))
+    return stopping or resume_comes_first(state, slot.key)
+
+
 def _yolo_holds(slot: Any) -> bool:
     """Whether the live YOLO holds a message for *slot*: the gateway grant, or its own chat's.
 
@@ -574,6 +588,8 @@ async def deliver_to_session(
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
+    While the gateway stops, and after a start until the turn a restart cut in this chat
+    has been resumed, every message is held (:func:`_restart_holds`).
     *nudge* (with *admit*) is a loop job's wake (``scheduling.loops``): ``cycle``,
     ``loop_id`` and ``shown``, the row's text. Its turn starts as that loop's own cycle
     (:func:`_start_loop_turn`), never queued.
@@ -639,6 +655,8 @@ async def deliver_to_session(
     # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
     # carry the untrusted mark.
     if crew_pause.holds_send(slot, person=owner):
+        return False
+    if _restart_holds(state, slot):
         return False
     if slot.running:
         if not (steer and not untrusted):

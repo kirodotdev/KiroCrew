@@ -1292,7 +1292,11 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the card mark (`cardOrigin`), so its drain runs it the same way (one marked
   entry marks the whole drained batch), and that counts as taken. It is never
   steered into a running turn (an unused steer is requeued without the mark); a
-  busy or paused session leaves the cursor and the shim retries. Neither a live
+  busy or paused session leaves the cursor and the shim retries. So does a gateway
+  that stops or restarts, and one that has started and may still resume the turn the
+  restart cut in that chat (`deliver._restart_holds`, `restart_resume.resume_comes_first`):
+  the stop frees the chat, and a message that started then would be its newest turn, so
+  the cut request would never go on. The resumed turn runs first, then the message. Neither a live
   YOLO grant nor the session's Trust holds a message back (one case apart,
   below): the mark on the turn decides what it may take. A message is held, not delivered, while the `channels`
   policy denies the entry's `channel_type` (asked per message, so a deny needs no
