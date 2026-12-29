@@ -169,8 +169,9 @@ Current status:
   it exceeds 200 seconds.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
-  and any “start with Windows” Run entry left by an earlier custom installer,
-  and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
+  any “start with Windows” Run entry left by an earlier custom installer,
+  the `kirocrew://` link handler when it starts this install (one that another
+  channel holds stays), and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
   (about 420 MB) that nothing else would ever reclaim. An install for all users keeps that
