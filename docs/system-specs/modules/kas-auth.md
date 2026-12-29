@@ -526,7 +526,7 @@ Response (camelCase): `{accessToken, refreshToken, expiresIn, profileArn}`. A no
 `profileArn` is mandatory. **Device poll may omit `expiresIn`**: the sign-in is saved with
 3600s, then renewed once at once, and the renewal's `expiresIn` is the real lifetime
 (`KasLoginService._learn_lifetime`). A failed renewal keeps the saved sign-in and leaves
-no refresh-rejected marker.
+no refresh-rejected marker and no hold, so the usual renewal asks the issuer.
 
 **Allowlisted callback ports (do not change without auth-service coordination):**
 `[3128, 4649, 6588, 8008, 9091, 49153, 50153, 51153, 52153, 53153]`.

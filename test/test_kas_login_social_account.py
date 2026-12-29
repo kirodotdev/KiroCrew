@@ -131,6 +131,7 @@ async def test_a_code_sign_in_that_names_its_lifetime_is_not_renewed(tmp_path, s
         (400, {"message": "no"}),
         (401, {"message": "no"}),
         (403, {"message": "no"}),
+        (404, {"message": "no"}),
         (429, {"message": "slow"}),
         (500, {"message": "boom"}),
         (0, None),

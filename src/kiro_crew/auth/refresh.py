@@ -307,7 +307,8 @@ async def ensure_fresh(
     differs is treated as usual: a peer already replaced the refused one.
 
     *record_refusal* False is for a renewal tried while the token is still good: a
-    refusal raises as usual but leaves no mark, so the stored sign-in stays signed in.
+    failure raises as usual but leaves no refusal mark and no hold, so the stored
+    sign-in stays signed in and its usual renewal asks the issuer.
     """
 
     def _keep(stored: KasToken) -> bool:
@@ -389,7 +390,7 @@ async def ensure_fresh(
                         )
                     raise
                 except RefreshError as exc:
-                    if exc.status is not None and _is_kept_status(exc.status):
+                    if record_refusal and exc.status is not None and _is_kept_status(exc.status):
                         _hold_failure(current, exc.status)
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
