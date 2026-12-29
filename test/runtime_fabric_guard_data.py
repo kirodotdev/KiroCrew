@@ -582,12 +582,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.runtime_wire", "_busy_probe"),
         ("kiro_crew.acp.runtime_wire", "_write_request_bounded"),
         ("kiro_crew.acp.runtime_wire", "send_notification"),
-        ("kiro_crew.acp.session_handle_class", "AcpSessionHandle.__init__"),
         ("kiro_crew.acp.session_handle_dispatch", "_dispatch_events"),
         ("kiro_crew.acp.session_handle_updates", "_handle_update_frame"),
         ("kiro_crew.acp.session_handle_updates", "_no_tool_in_flight"),
         ("kiro_crew.acp.session_handle_updates", "_note_park"),
         ("kiro_crew.acp.session_handle_watchdog", "_end_stalled_tool"),
+        ("kiro_crew.acp.session_handle_watchdog", "share_oracle_readings"),
         # L6b-l1b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.session_handle_agent_turns", "_rearm_agent_turn"),
         ("kiro_crew.acp.worker_pool", "WorkerPool._get_or_create"),
