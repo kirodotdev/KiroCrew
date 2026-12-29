@@ -177,8 +177,8 @@ class TestHandleClassifies:
     @pytest.mark.parametrize(
         "text",
         [
-            "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
-            "docs/x.md:12: if the backend is gone, the stub retries",
+            "src/kiro_crew/mcp_gateway/admission.py:41:class SpawnGateTimeout(RuntimeError):",
+            "docs/x.md:12: if the gateway daemon is unavailable, the stub retries",
             "test.py:3: ERR = -32001  # MCP gateway at capacity",
         ],
     )
@@ -201,9 +201,15 @@ class TestHandleClassifies:
     def test_gateway_recoverable_infra_marker(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
-        h._handle_update(_tool_result("t1", "BackendGone: the pooled backend exited"))
+        h._handle_update(_tool_result("t1", "spawn queue timed out after 600s"))
         assert h.last_infra_error is not None
         assert h.last_infra_error.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    def test_a_server_that_died_during_the_call_is_an_ordinary_failure(self):
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", "MCP error -32000: backend gone: exit rc=-9"))
+        assert h.last_infra_error is None
 
 
 class _BareProvider(LLMProvider):

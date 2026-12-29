@@ -19,6 +19,9 @@ import type { ClosedSessionRef } from './recentlyClosedSessions'
  * closes by finish time. A refused close drops its record and its Undo. A
  * close that records nothing withdraws an older close's Undo, so the notice
  * never offers to reopen a session other than the one just closed.
+ *
+ * The close stops the background tasks that still run in the session. The
+ * server's answer counts them, and the notice then says how many.
  */
 export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootState, slotKey: string): void {
   const ref = rememberClosedSession(getState().dashboard.slots.find(s => s.key === slotKey))
@@ -28,10 +31,22 @@ export function closeSessionForUndo(dispatch: AppDispatch, getState: () => RootS
   if (ref) dispatch(setAgentSwitchNotice({ message: i18nT('utils.agentSwitchFeedback.session_closed'), undoClose: ref }))
   else if (getState().chat.agentSwitchNotice?.undoClose) dispatch(setAgentSwitchNotice(null))
   void close.then(action => {
+    if (deleteSlot.fulfilled.match(action)) nameStoppedTasks(dispatch, getState, ref, action.meta.tasksStopped)
     if (!deleteSlot.rejected.match(action)) return
     forgetClosedSessionRef(ref)
     if (ref) clearUndoNotice(dispatch, getState, ref)
   })
+}
+
+/** Say in the close's notice that it stopped `count` running tasks. A notice about
+ *  something else that came up meanwhile stays, and a dismissed one stays gone. */
+function nameStoppedTasks(dispatch: AppDispatch, getState: () => RootState, ref: ClosedSessionRef | null, count: number): void {
+  const shown = getState().chat.agentSwitchNotice
+  if (!count || (ref ? shown?.undoClose !== ref : shown)) return
+  dispatch(setAgentSwitchNotice({
+    message: i18nT('utils.agentSwitchFeedback.session_closed_tasks_stopped', { count }),
+    ...(ref ? { undoClose: ref } : {}),
+  }))
 }
 
 /** Drop the shell notice when it still offers to undo `ref`; a newer notice stays. */

@@ -59,7 +59,7 @@ import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
 import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
 import { backendGuardNoticeCopy } from '../pages/chat/backendGuardNoticeMatch'
 import StopEventCard from '../pages/chat/StopEventCard'
-import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
+import RecoveryCard, { resolveNoteCard, resolveWakeCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
 import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
@@ -791,6 +791,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
   {
     id: 'user',
     roles: ['user'],
+    match: m => resolveWakeCard(m) === null,
     // The user bubble's CONTENT is drawn by the same helper ChatPage uses
     // (pastes re-collapsed to chips, attachments as inline images and file
     // cards, folder chips), so a member DM or split pane shows exactly what
@@ -866,9 +867,9 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     // row, such as ChatPage's bubble, cannot outrank the card.
     id: 'recovery_inject',
     roles: ['*'],
-    match: m => m.role === 'inject' && resolveInjectCard(m) !== null,
+    match: m => resolveNoteCard(m) !== null,
     render: (m, ctx) => {
-      const parsed = resolveInjectCard(m)
+      const parsed = resolveNoteCard(m)
       if (!parsed) return null
       return ctx.row(<RecoveryCard parsed={parsed} disclosureKey={ctx.key} />)
     },

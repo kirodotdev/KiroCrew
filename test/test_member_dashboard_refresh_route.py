@@ -739,11 +739,10 @@ class _TableStore(_JobsStore):
             return list(self.jobs)
         if self.store == "busy":
             raise CronStoreBusy("the cron store lock is held")
-        if self.store == "moved-away":
-            # The file is gone; the service still holds its jobs (``_synced_snapshot``).
-            return []
-        # "unreadable": the last load failed. "cached-only": the old-location store is
-        # not moved yet. Either way the held jobs are the cache, and strict refuses.
+        # "moved-away": the file is gone while the service holds jobs, which
+        # ``_synced_snapshot`` refuses under the lock. "unreadable": the last load
+        # failed. "cached-only": the old-location store is not moved yet. Each time
+        # the held jobs are the cache, and strict refuses.
         raise CronStoreUnreadable(f"the cron store is {self.store}")
 
     def trigger_run(self, job_id: str, refusal: list[str] | None = None) -> bool:
