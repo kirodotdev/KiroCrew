@@ -630,6 +630,26 @@ def refused_for_case_names(
     return hit is None and not substitution_budget_spent()
 
 
+def _git_tar_backslash_path_hit(lower: str, raw_text: str, posix_shell_only: bool) -> bool:
+    """The git/tar floor on *lower* with a Windows program path's backslashes read as ``/``.
+
+    PowerShell reads ``C:\\Git\\cmd\\git.exe`` as a path, while the POSIX tokenizer drops
+    each unquoted backslash, so the floor never saw ``git.exe``. The ssh floor reads its
+    line this way too (``_reaches_self_over_ssh``). Only on Windows, and not when only a
+    remote workspace's ``sh`` runs the line, so POSIX verdicts are unchanged.
+    """
+    from kiro_crew import platform_compat
+
+    if not platform_compat.IS_WINDOWS or posix_shell_only:
+        return False
+    _argv = _submodule("argv_floor")
+    path_text = _argv._with_backslash_path_separators(lower)
+    if path_text == lower:
+        return False
+    path_raw = _argv._with_backslash_path_separators(raw_text)
+    return bool(_argv._is_git_tar_to_self(path_text, raw_text=path_raw))
+
+
 def _self_protection_floor_hit(
     lower: str,
     raw_text: str,
@@ -682,6 +702,8 @@ def _self_protection_floor_hit(
                 )
                 else predicate(lower)
             )
+            if not hit and predicate is _argv._is_git_tar_to_self:
+                hit = _git_tar_backslash_path_hit(lower, raw_text, posix_shell_only)
             if hit:
                 return reentered[0] if reentered else (rule_id, pattern)
     finally:

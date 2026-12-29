@@ -1,0 +1,5 @@
++22
+On Windows PowerShell reads a backslash in a program path as a separator, so the git/tar
+self floor missed `C:\Git\cmd\git.exe clone ssh://localhost/x`: the POSIX tokenizer drops
+each unquoted backslash. `deny_gate._git_tar_backslash_path_hit` judges the line once more
+with `_with_backslash_path_separators`, as the ssh floor already does, on Windows only.
