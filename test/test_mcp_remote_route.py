@@ -329,10 +329,14 @@ def test_a_proxy_that_leads_to_another_host_gets_no_request(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("case", ["wrong password", "proxy down"])
 def test_a_failing_proxy_is_named_without_its_password(monkeypatch, caplog, case):
-    # A bound socket that does not listen refuses connections and keeps its port.
-    with socket.socket() as silent, ConnectProxy(0, user="user", password="other") as proxy:
-        silent.bind(("127.0.0.1", 0))
-        port = silent.getsockname()[1] if case == "proxy down" else proxy.port
+    # The port of a client's own connection stays taken and refuses on every system. A
+    # bound socket that does not listen refuses on Linux; macOS leaves the caller waiting.
+    with (
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        socket.create_connection(listener.getsockname()) as client,
+        ConnectProxy(0, user="user", password="other") as proxy,
+    ):
+        port = client.getsockname()[1] if case == "proxy down" else proxy.port
         _use_proxy(monkeypatch, f"http://user:{_PASSWORD}@127.0.0.1:{port}")
         with caplog.at_level("DEBUG"):
             result = _check("https://unknown.example/mcp")
