@@ -102,25 +102,26 @@ def keep_ends(fd: int) -> tuple[bytearray, bytearray]:
 async def naming_exit(
     browser: asyncio.subprocess.Process | None, detail: Callable[[int], str]
 ) -> AsyncIterator[None]:
-    """Turn a :class:`RelayClosed` in the body into ``BrowserUnavailable`` with *detail*
-    of *browser*'s exit code.
+    """Turn a :class:`RelayClosed` or ``BrowserUnavailable`` in the body into
+    ``BrowserUnavailable`` with *detail* of *browser*'s exit code.
 
-    A browser that dies at load closes the relay before its exit is seen, and
-    "relay is not connected" does not say why. *browser* is the Kiro's Chromium this
+    A browser that dies at load closes the relay before its exit is seen, and neither
+    "relay is not connected" nor the step that could not be done over it (the sign-in
+    interception) says why. *browser* is the Kiro's Chromium this
     start launched; ``None``, or one still running after :data:`EXIT_WAIT_SECS`,
     leaves the error as it is.
     """
+    from kiro_crew.browser_harness.supervisor import BrowserUnavailable
+
     try:
         yield
-    except RelayClosed as exc:
+    except (RelayClosed, BrowserUnavailable) as exc:
         if browser is None:
             raise
         try:
             code = await asyncio.wait_for(browser.wait(), EXIT_WAIT_SECS)
         except asyncio.TimeoutError:
             raise exc from None
-        from kiro_crew.browser_harness.supervisor import BrowserUnavailable
-
         raise BrowserUnavailable(detail(code)) from exc
 
 

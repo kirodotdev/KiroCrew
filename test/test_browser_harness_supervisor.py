@@ -1107,6 +1107,7 @@ async def _start_with_a_chromium_that_exits(
     monkeypatch.setattr(supervisor, "_stop_process", stop)
     with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
         await sup.ensure()
+    assert isinstance(failed.value, supervisor.BrowserUnavailable), failed.value
     assert f"exited with code {code}" in str(failed.value)
     assert (daemon in stopped) is not closed_relay
     return sup, stopped
@@ -1136,24 +1137,39 @@ async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
     assert "error while loading shared libraries: libnss3.so" in sup.status()["detail"]
 
 
-@pytest.mark.parametrize("browser", ["none", "running"])
+#: What a step of the start raises when the browser is gone: the closed relay, or the
+#: sign-in interception that could not be turned on over it.
+_GONE_BROWSER_ERRORS = [
+    RelayClosed("relay is not connected"),
+    supervisor.BrowserUnavailable("could not turn on the browser's sign-in interception"),
+]
+
+
+@pytest.mark.parametrize("error", _GONE_BROWSER_ERRORS, ids=["relay", "sign_in"])
+@pytest.mark.parametrize("browser", ["none", "running", "exited"])
 @pytest.mark.asyncio
-async def test_a_closed_relay_keeps_its_own_error_without_a_browser_exit(
-    monkeypatch: pytest.MonkeyPatch, browser: str
+async def test_a_failed_step_names_the_exit_only_of_a_browser_that_exited(
+    monkeypatch: pytest.MonkeyPatch, browser: str, error: Exception
 ) -> None:
     """The person's own browser, or a Kiro's Chromium that is still running, has no
-    exit code to name."""
+    exit code to name: the step's own error stands."""
 
-    class Running:
+    class Browser:
         async def wait(self) -> int:
-            await asyncio.Event().wait()
-            return 0
+            if browser == "running":
+                await asyncio.Event().wait()
+            return 127
 
-    monkeypatch.setattr(chromium_stderr, "EXIT_WAIT_SECS", 0.01)
-    proc: Any = Running() if browser == "running" else None
-    with pytest.raises(RelayClosed, match="relay is not connected"):
-        async with chromium_stderr.naming_exit(proc, str):
-            raise RelayClosed("relay is not connected")
+    if browser == "running":
+        monkeypatch.setattr(chromium_stderr, "EXIT_WAIT_SECS", 0)
+    proc: Any = None if browser == "none" else Browser()
+    with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
+        async with chromium_stderr.naming_exit(proc, lambda code: f"exited with code {code}"):
+            raise error
+    if browser == "exited":
+        assert str(failed.value) == "exited with code 127"
+    else:
+        assert failed.value is error
 
 
 #: Chromium's zygote line on a host that refuses it a user namespace, as it writes
