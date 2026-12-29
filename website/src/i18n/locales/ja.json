@@ -6197,6 +6197,7 @@
       "confirm_failed": "確認は記録されませんでした。",
       "withdraw_failed": "確認は取り消されませんでした。",
       "retry": "再試行",
+      "sign_in_again": "AWS にもう一度サインインしてから、「{{retry}}」を押してください。",
       "badge_confirmed": "確認済み",
       "badge_not_enabled": "無効",
       "confirmed_on": "{{date}}に確認済み",
@@ -23270,7 +23271,10 @@
       "context_selection": "選択したテキスト",
       "context_selection_cut": "選択したテキストの先頭",
       "context_selection_too_long": "テキストが多く、選択は含めません",
-      "context_leave_out": "{{name}} を含めない"
+      "context_leave_out": "{{name}} を含めない",
+      "live_voice_not_ready": "ライブ会話の設定が完了していません。不足しているものは「設定 → コンピューター使用」に表示されます。",
+      "live_voice_no_permission": "この AWS プロファイルには Amazon Nova Sonic の使用が許可されていません。bedrock:InvokeModel の権限を追加してください。",
+      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。"
     },
     "step": {
       "an_app": "アプリ",
@@ -23330,7 +23334,13 @@
       "live_voice_turn_off": "{{provider}} をオフにする",
       "live_voice_unread": "ライブ会話を読み込めませんでした",
       "live_voice_use": "{{provider}} を使う",
-      "state_failed": "下のスイッチを読み込めませんでした"
+      "state_failed": "下のスイッチを読み込めませんでした",
+      "nova_sonic_about": "あなたの声と返答は、あなたの AWS アカウントの Amazon Bedrock に送られます。会話が多い場合、1 分あたり約 1 米セントが請求されます。{{productName}} は音声を保存しません。",
+      "nova_sonic_languages": "Amazon が挙げている言語は、イタリア語、英語、スペイン語、ドイツ語、ヒンディー語、フランス語、ポルトガル語です。中国語は当社のテストで動作しました。",
+      "nova_sonic_profile_first": "先に AWS プロファイルを入力してください",
+      "nova_sonic_profile_guide": "プロファイルの作り方",
+      "nova_sonic_profile_hint": "aws --profile で使う名前です。プロファイルがまだない場合は、ターミナルで aws configure を実行してください。default という名前で作成されます。",
+      "nova_sonic_withdraw": "オフなので、料金はかかりません。撤回すると、{{productName}} はこの AWS アカウントの情報を忘れます。使うには、もう一度確認が必要です。"
     },
     "permissions": {
       "title": "権限",

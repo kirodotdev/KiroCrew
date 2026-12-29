@@ -6524,6 +6524,7 @@
       "confirm_failed": "Подтверждение не было записано.",
       "withdraw_failed": "Подтверждение не было отозвано.",
       "retry": "Повторить",
+      "sign_in_again": "Снова войди в AWS, затем нажми «{{retry}}».",
       "badge_confirmed": "Подтверждено",
       "badge_not_enabled": "Не включено",
       "confirmed_on": "подтверждено {{date}}",
@@ -24872,7 +24873,10 @@
       "context_selection": "Выделенный текст",
       "context_selection_cut": "Начало выделенного текста",
       "context_selection_too_long": "Выделение исключено: текст велик",
-      "context_leave_out": "Не отправлять: {{name}}"
+      "context_leave_out": "Не отправлять: {{name}}",
+      "live_voice_not_ready": "Живой разговор не настроен. Что ещё нужно, показано в разделе «Настройки → Computer Use».",
+      "live_voice_no_permission": "Этому профилю AWS не разрешено использовать Amazon Nova Sonic. Добавь ему разрешение bedrock:InvokeModel.",
+      "live_voice_no_answer": "Нажми «Повторить» или выключи живой разговор в разделе «Настройки → Computer Use»."
     },
     "step": {
       "an_app": "приложение",
@@ -24932,7 +24936,13 @@
       "live_voice_turn_off": "Выключить {{provider}}",
       "live_voice_unread": "Не удалось загрузить «Живой разговор»",
       "live_voice_use": "Использовать {{provider}}",
-      "state_failed": "Не удалось загрузить переключатели ниже"
+      "state_failed": "Не удалось загрузить переключатели ниже",
+      "nova_sonic_about": "Твой голос и ответы передаются в Amazon Bedrock в твоём аккаунте AWS. Минута оживлённого разговора стоит около одного цента США. {{productName}} не хранит звук.",
+      "nova_sonic_languages": "Amazon указывает английский, испанский, итальянский, немецкий, португальский, французский и хинди. Китайский работал в наших тестах.",
+      "nova_sonic_profile_first": "Сначала укажи профиль AWS",
+      "nova_sonic_profile_guide": "Как получить профиль",
+      "nova_sonic_profile_hint": "Имя, которое ты указываешь в aws --profile. Профиля ещё нет? Выполни aws configure в терминале: появится профиль с именем default.",
+      "nova_sonic_withdraw": "Сервис выключен и ничего не стоит. После отзыва {{productName}} забудет этот аккаунт AWS; чтобы пользоваться им, его нужно будет подтвердить снова."
     },
     "permissions": {
       "title": "Разрешения",

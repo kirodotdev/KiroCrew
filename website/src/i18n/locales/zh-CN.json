@@ -6197,6 +6197,7 @@
       "confirm_failed": "确认未被记录。",
       "withdraw_failed": "确认未被撤销。",
       "retry": "重试",
+      "sign_in_again": "请重新登录 AWS，然后按“{{retry}}”。",
       "badge_confirmed": "已确认",
       "badge_not_enabled": "未启用",
       "confirmed_on": "已于 {{date}} 确认",
@@ -23270,7 +23271,10 @@
       "context_selection": "所选文字",
       "context_selection_cut": "所选文字的开头",
       "context_selection_too_long": "未附上所选内容：文字太多",
-      "context_leave_out": "不附带 {{name}}"
+      "context_leave_out": "不附带 {{name}}",
+      "live_voice_not_ready": "实时对话尚未设置好。“设置 → Computer Use”会显示缺少什么。",
+      "live_voice_no_permission": "此 AWS 配置文件未获准使用 Amazon Nova Sonic。请为它添加 bedrock:InvokeModel 权限。",
+      "live_voice_no_answer": "按“重试”，或在“设置 → Computer Use”中关闭实时对话。"
     },
     "step": {
       "an_app": "某个应用",
@@ -23330,7 +23334,13 @@
       "live_voice_turn_off": "关闭 {{provider}}",
       "live_voice_unread": "无法加载实时对话",
       "live_voice_use": "使用 {{provider}}",
-      "state_failed": "无法加载下方的开关"
+      "state_failed": "无法加载下方的开关",
+      "nova_sonic_about": "你的声音和回复会发送到你 AWS 账户中的 Amazon Bedrock，对话频繁时每分钟约收费 1 美分。{{productName}} 不保存任何声音。",
+      "nova_sonic_languages": "Amazon 列出的语言有英语、法语、德语、印地语、意大利语、葡萄牙语和西班牙语。中文未列出，但在我们的测试中可用。",
+      "nova_sonic_profile_first": "请先填写 AWS 配置文件",
+      "nova_sonic_profile_guide": "如何获取配置文件",
+      "nova_sonic_profile_hint": "填写 aws --profile 所用名称。还没有配置文件？请在终端运行 aws configure，它会创建名为 default 的配置文件。",
+      "nova_sonic_withdraw": "它已关闭，不产生费用。撤回后，{{productName}} 会忘记这个 AWS 账户；再次使用时需要重新确认。"
     },
     "permissions": {
       "title": "权限",

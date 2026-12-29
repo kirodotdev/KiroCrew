@@ -2098,6 +2098,7 @@
       "provider_default": "(sağlayıcı varsayılanı)",
       "region": "Bölge",
       "retry": "Yeniden dene",
+      "sign_in_again": "AWS'de yeniden oturum açın, ardından “{{retry}}” düğmesine basın.",
       "service": "Hizmet",
       "status_failed": "Onay durumu okunamadı.",
       "unresolved_account": "çözümlenemedi",
@@ -23804,7 +23805,10 @@
       "context_selection": "Seçili metin",
       "context_selection_cut": "Seçili metnin başı",
       "context_selection_too_long": "Seçim eklenmedi: metin çok büyük",
-      "context_leave_out": "{{name}} eklenmesin"
+      "context_leave_out": "{{name}} eklenmesin",
+      "live_voice_not_ready": "Canlı konuşma ayarlanmamış. Neyin eksik olduğunu Ayarlar → Bilgisayar Kullanımı gösterir.",
+      "live_voice_no_permission": "Bu AWS profilinin Amazon Nova Sonic’i kullanma izni yok. Profile bedrock:InvokeModel iznini ekleyin.",
+      "live_voice_no_answer": "“Yeniden dene” düğmesine basın veya Ayarlar → Bilgisayar Kullanımı’nda canlı konuşmayı kapatın."
     },
     "step": {
       "an_app": "bir uygulama",
@@ -23864,7 +23868,13 @@
       "live_voice_turn_off": "{{provider}} hizmetini kapat",
       "live_voice_unread": "Canlı konuşma yüklenemedi",
       "live_voice_use": "{{provider}} kullan",
-      "state_failed": "Aşağıdaki ayarlar yüklenemedi"
+      "state_failed": "Aşağıdaki ayarlar yüklenemedi",
+      "nova_sonic_about": "Sesiniz ve yanıtlar, AWS hesabınızdaki Amazon Bedrock’a gider; yoğun konuşulan bir dakika için yaklaşık bir ABD senti ücretlendirilir. {{productName}} hiçbir ses saklamaz.",
+      "nova_sonic_languages": "Amazon şu dilleri listeliyor: Almanca, Fransızca, Hintçe, İngilizce, İspanyolca, İtalyanca ve Portekizce. Çince bu listede yok, ama testlerimizde çalıştı.",
+      "nova_sonic_profile_first": "Önce bir AWS profili girin",
+      "nova_sonic_profile_guide": "Profil nasıl alınır",
+      "nova_sonic_profile_hint": "aws --profile ile kullandığınız ad. Henüz profiliniz yok mu? Bir terminalde aws configure komutunu çalıştırın; default adlı bir profil oluşturur.",
+      "nova_sonic_withdraw": "Kapalı ve hiçbir maliyeti yok. Onayı geri çekerseniz {{productName}} bu AWS hesabını unutur; kullanmak için yeniden onaylamanız gerekir."
     },
     "permissions": {
       "title": "İzinler",
