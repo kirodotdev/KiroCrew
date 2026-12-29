@@ -799,8 +799,8 @@ held, so a file with many servers costs at most that many card checks per new ch
 are at most 4096 characters; server names and env/header keys are at most 256
 characters. The card and approve route use the same folder and server-name bounds.
 The fingerprint covers the whole entry except the fields that never change what a
-server launches or reaches (`mcp_cleanup.NOT_LAUNCH_KEYS`: `autoApprove`,
-`disabled`, `disabledTools`, `poolable`, `timeout`, `timeoutMs`), so adding or
+server launches or reaches (`mcp_cleanup.NOT_APPROVAL_KEYS`:
+`disabled`, `disabledTools`, `poolable`, `timeout`, `timeoutMs`; `autoApprove` counts, since it lets tools run unasked), so adding or
 changing any other field, one Crew does not know included, asks again. The card
 shows each such field outside the command, URL, env, headers, `type` and `cwd` rows
 in a row of its own, named by the field. The record keeps a digest of each of

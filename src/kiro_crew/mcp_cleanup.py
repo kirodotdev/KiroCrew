@@ -175,8 +175,8 @@ def mcp_entry_is_remote(entry: Any) -> bool:
 #: and the app-source stamp (:data:`~kiro_crew.mcp_provenance.SOURCE_KEY`), which
 #: records which app declared the entry. Every other key counts as launch input, so a
 #: key not named here is never ignored by a site that compares launches
-#: (``acp.kas_subagent_targets``,
-#: ``project_mcp_approvals.fingerprint``).
+#: (``acp.kas_subagent_targets``, and ``project_mcp_approvals.fingerprint`` through
+#: :data:`NOT_APPROVAL_KEYS`).
 NOT_LAUNCH_KEYS = frozenset(
     {
         "autoApprove",
@@ -188,6 +188,11 @@ NOT_LAUNCH_KEYS = frozenset(
         SOURCE_KEY,
     }
 )
+
+#: The keys a project MCP approval ignores: :data:`NOT_LAUNCH_KEYS` but ``autoApprove``.
+#: It launches nothing, but it lets the server's tools run without asking, so the
+#: approval covers it and a change to it asks again.
+NOT_APPROVAL_KEYS = NOT_LAUNCH_KEYS - {"autoApprove"}
 
 
 def mcp_entry_is_muted(entry: Any) -> bool:
