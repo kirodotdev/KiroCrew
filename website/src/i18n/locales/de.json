@@ -1250,6 +1250,13 @@
       "owned_by": "Einige {{productName}}-Dateien in {{home}} gehören {{owner}}, deshalb kann {{productName}} sie nicht lesen.",
       "unusable": "Einige {{productName}}-Dateien in {{home}} kann dieses Konto nicht nutzen, deshalb kann {{productName}} sie nicht lesen."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Datenträger voll: Neue Nachrichten werden nicht gespeichert",
+      "title_quota": "Speicherkontingent erreicht: Neue Nachrichten werden nicht gespeichert",
+      "title_read_only": "Datenordner ist schreibgeschützt: Neue Nachrichten werden nicht gespeichert",
+      "message_free_space": "Gib Speicherplatz auf dem Datenträger mit dem {{productName}}-Datenordner frei. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird.",
+      "message_read_only": "Mach den Datenträger mit dem {{productName}}-Datenordner wieder beschreibbar. Lass {{productName}} laufen, bis dieser Hinweis verschwindet: Nicht gespeicherte Nachrichten gehen verloren, wenn es beendet wird."
+    },
     "mateWorkers": {
       "approvals_label": "Tool-Freigaben aus den Sitzungen dieses Bot: {{n}}",
       "trust": "Dieser Sitzung vertrauen",
@@ -3830,6 +3837,7 @@
       "agent_restart_required_detail": "{{name}} ist auf dem Gateway-Host installiert. Drücke „Erneut prüfen“, damit es übernommen wird. Steht diese Zeile danach noch da, starte {{productName}} auf diesem Host neu.",
       "agent_unverified_detail": "{{productName}} konnte nicht bestätigen, dass {{name}} installiert ist. Drücke „Erneut prüfen“, um die Installation zu überprüfen, bevor du diesen Agenten verwendest. Die Einrichtung bleibt geöffnet, bis der gewählte Agent bereit ist. Du kannst den Agenten hier wechseln oder später unter Einstellungen > Agent-Harness.",
       "agent_ready_to_use": "{{name}} ist installiert und einsatzbereit.",
+      "agent_version_unreadable_detail": "{{name}} ist installiert, aber {{productName}} kann die Version hier nicht lesen. {{productName}} funktioniert nur mit Version {{version}}. Bei einer anderen wird die erste Nachricht abgelehnt.",
       "sandbox_blocked_agent_detail": "{{productName}} führt {{name}} in einer Sandbox aus, die deine Anmeldedaten außerhalb seiner Reichweite hält. Dieser Host kann diese Sandbox gerade nicht bereitstellen, daher bleibt {{name}} nicht verfügbar, bis er es kann.",
       "sandbox_windows_agent_detail": "{{productName}} führt {{name}} in einer Sandbox aus, die deine Anmeldedaten außerhalb seiner Reichweite hält. Unter nativem Windows kann {{productName}} diese Sandbox für {{name}} nicht aufbauen, daher läuft {{name}} hier nicht. Wähle hier einen Agenten, der unter Windows läuft, oder führe {{productName}} unter WSL, Linux oder macOS aus, um {{name}} zu nutzen.",
       "workload_pod_no_sandbox": "Dieser Host kann keine Sandbox aufbauen, etwa in einem Kubernetes-Restricted-Pod. Damit der Container die einzige Grenze ist, setze dies und starte {{productName}} neu.",
@@ -4320,7 +4328,13 @@
         "cron_deny_refused_body": "Regel {{rule}} hat abgelehnt: {{command}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_refused_body_about": "Regel {{rule}} hat abgelehnt: {{command}}. Zu dieser Regel: {{about}}. Diese Regel kann für einen Job nicht erlaubt werden.",
         "cron_deny_allow_once_action": "Einmal erlauben und neu ausführen",
-        "cron_deny_review_action": "Im Job prüfen"
+        "cron_deny_review_action": "Im Job prüfen",
+        "wake_waits_title": "Ein geschlossener Chat hat ein wartendes Wecken",
+        "wake_waits_named_title": "Wartendes Wecken in „{{chat}}“",
+        "wake_waits_body": "„{{text}}“ war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_waits_event_body": "Es war fällig am {{due}}. Es kommt, wenn du den Chat öffnest.",
+        "wake_chat_deleted_title": "Wecken eines gelöschten Chats",
+        "wake_chat_deleted_body": "„{{text}}“ war fällig am {{due}}. Der Chat ist gelöscht, deshalb kann es nicht kommen."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",
@@ -5032,7 +5046,8 @@
       "run": "Ausführen",
       "run_anyway": "Trotzdem ausführen",
       "title": "Im Terminal ausführen",
-      "title_copy": "Ins Terminal kopieren"
+      "title_copy": "Ins Terminal kopieren",
+      "written_for_linux_or_macos": "Dieser Block ist für Linux oder macOS geschrieben. Ein Windows-Terminal führt ihn möglicherweise anders aus."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Beginne mit einem vorgefertigten Zeitplan — du prüfst und speicherst, bevor etwas läuft.",
@@ -5836,7 +5851,8 @@
       "update_available": "Update verfügbar",
       "update_ready": "Update bereit",
       "update_when_i_restart": "Beim Neustart aktualisieren",
-      "installing": "Update wird installiert…"
+      "installing": "Update wird installiert…",
+      "did_not_install": "Update wurde nicht installiert"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc zum Abbrechen, Mikrofon klicken zum Beenden",
@@ -8517,7 +8533,7 @@
       "close": "Schließen",
       "confirm_uninstall": "Deinstallation bestätigen",
       "copy_command": "Befehl kopieren",
-      "cron_yes": "Cron: ja",
+      "cron_yes": "Nach Zeitplan laufen",
       "desktop_app_hint": "Aktivieren geht von hier aus, aber das eigene Fenster der App braucht die {{productName}}-Desktop-App.",
       "details": "Details",
       "disable": "Deaktivieren",
@@ -8564,7 +8580,7 @@
       "memory_value": "Gedächtnis: {{value}}",
       "memory_yes": "Gedächtnis: ja",
       "min_product_version": "Min. {{productName}}: v{{version}}",
-      "network_yes": "Netzwerk: ja",
+      "network_yes": "Das Netzwerk nutzen",
       "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, bleiben aus deiner Seitenleiste und Sitzungsliste heraus; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",
       "next": "Weiter",
       "once_launched_the_app_will_automatically_connect": "Nach dem Start verbindet sich die App automatisch mit dieser {{productName}}-Instanz und erscheint unter „Apps“.",
@@ -8593,7 +8609,7 @@
       "screenshots": "Screenshots",
       "self_managed": "Selbstverwaltet",
       "starting_install": "Installation wird gestartet…",
-      "storage_yes": "Speicher: ja",
+      "storage_yes": "Eigene Daten speichern",
       "sync": "Synchronisieren",
       "sync_app_from_its_source_directory": "App aus ihrem Quellverzeichnis synchronisieren",
       "trust_repository_and_update": "Repository vertrauen und aktualisieren",
@@ -10007,7 +10023,8 @@
         "tool_call_blocked": "Werkzeugaufruf blockiert",
         "tool_stopped_responding": "Werkzeug antwortet nicht mehr",
         "turn_interrupted": "Durchlauf unterbrochen",
-        "turn_stalled": "Durchlauf blockiert"
+        "turn_stalled": "Durchlauf blockiert",
+        "wake_up": "Geplantes Wecken"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Ändere deine Farbpalette in den Anzeigeeinstellungen",
@@ -11382,7 +11399,7 @@
         "stopped_session_close": "Gestoppt, als die Sitzung des Chats endete",
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
-        "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_trust_expired": "Gestoppt, weil der YOLO-Modus, der sie erlaubt hat, beendet ist",
         "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
         "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",
@@ -20991,7 +21008,7 @@
       "fresh_start": "Neu anfangen",
       "fresh_start_failed": "Neu anfangen hat nicht geklappt. Das Gespräch ist noch da.",
       "fresh_start_confirm_title": "Diesen Bot neu anfangen lassen?",
-      "fresh_start_confirm_body": "Woran er gerade arbeitet, stoppt, und er vergisst dieses Gespräch. Die Nachrichten bleiben hier, eingeklappt.",
+      "fresh_start_confirm_body": "Die laufende Antwort und seine Hintergrundjobs stoppen, und er vergisst dieses Gespräch. Von ihm gestartete Worker laufen weiter. Die Nachrichten bleiben hier, eingeklappt.",
       "fresh_start_confirm_action": "Neu anfangen",
       "fresh_start_failed_queued": "Es warten noch Nachrichten. Warte, bis sie fertig sind, und versuche Neu anfangen dann erneut.",
       "fresh_start_failed_busy": "Der Bot arbeitet noch und hat nicht gestoppt. Stoppe ihn zuerst und versuche es dann erneut.",
