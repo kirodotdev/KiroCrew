@@ -32,4 +32,4 @@ jobs:
           python-version: "3.12"
 
       - name: Run the probe
-        run: python -I -B scripts/win_pipe_probe.py
+        run: python -I -B -u scripts/win_pipe_probe.py

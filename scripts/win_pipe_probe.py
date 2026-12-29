@@ -307,7 +307,10 @@ def client(pipe, mode):
 # ---------------------------------------------------------------- server side
 
 class PipeServer:
-    def __init__(self, sddl):
+    """One pipe instance. Read label/owner before start(): a query on a synchronous
+    handle waits behind a ConnectNamedPipe blocked on that handle."""
+
+    def __init__(self, sddl, start=True):
         self.name = r"\\.\pipe\kcprobe-" + secrets.token_hex(8)
         psd = LPVOID()
         if not ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(psd), None):
@@ -323,7 +326,8 @@ class PipeServer:
             raise OSError(f"CreateNamedPipeW err={err}")
         self.seen = {}
         self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
+        if start:
+            self.thread.start()
 
     def label(self):
         psd = LPVOID()
@@ -368,6 +372,9 @@ class PipeServer:
         DisconnectNamedPipe(self.h)
 
     def close(self):
+        if not self.thread.ident:
+            CloseHandle(self.h)
+            return
         if self.thread.is_alive():
             # Nobody connected: connect once ourselves so ConnectNamedPipe returns.
             h = CreateFileW(self.name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, 0, None)
@@ -426,10 +433,10 @@ def checks(password, out):
         out.append(line)
 
     say(f"server_integrity={level_name(my_rid)}")
-    probe = PipeServer(sddl_l)
+    probe = PipeServer(sddl_l, start=False)
     say(f"labelled_pipe label={probe.label()} owner={probe.owner_kind(me)}")
     probe.close()
-    probe = PipeServer(sddl_u)
+    probe = PipeServer(sddl_u, start=False)
     say(f"unlabelled_pipe label={probe.label()} owner={probe.owner_kind(me)}")
     probe.close()
 
@@ -471,25 +478,36 @@ def checks(password, out):
     return gate
 
 
+class _Echo(list):
+    def append(self, line):
+        print(line, flush=True)
+
+
 def make_password():
     alphabet = string.ascii_letters + string.digits
     core = "".join(secrets.choice(alphabet) for _ in range(20))
     return core + "aZ9!"
 
 
+def _watchdog():
+    print("RESULT FAIL watchdog: probe still running after 480 s", flush=True)
+    os._exit(3)
+
+
 def orchestrate():
+    dog = threading.Timer(480, _watchdog)
+    dog.daemon = True
+    dog.start()
     os.makedirs(WORKDIR, exist_ok=True)
     shutil.copyfile(os.path.abspath(__file__), os.path.join(WORKDIR, "win_pipe_probe.py"))
     subprocess.run(["icacls", WORKDIR, "/grant", "*S-1-5-32-545:(OI)(CI)RX"], capture_output=True, check=False)
     password = make_password()
     r = subprocess.run(["net", "user", OTHER_USER, password, "/add"], capture_output=True, check=False)
-    print(f"setup create_local_user rc={r.returncode}")
+    print(f"setup create_local_user rc={r.returncode}", flush=True)
     gate = True
     try:
-        lines = []
-        gate &= checks(password, lines)
-        print("== server at the job's own integrity level")
-        print("\n".join(lines))
+        print("== server at the job's own integrity level", flush=True)
+        gate &= checks(password, _Echo())
 
         tok = own_token()
         rid = token_rid(tok)
@@ -507,7 +525,7 @@ def orchestrate():
             finally:
                 os.environ.pop("KCPROBE_PW", None)
                 CloseHandle(med)
-            print("== server lowered to Medium")
+            print("== server lowered to Medium", flush=True)
             if os.path.exists(outfile):
                 with open(outfile, encoding="utf-8") as f:
                     print(f.read().rstrip())
