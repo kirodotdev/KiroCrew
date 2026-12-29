@@ -881,9 +881,10 @@ async def _handle_restart(
         # A planned restart: record the chats with a running turn that close_all() is
         # about to cut, so the next start tries to resume them, and wait for Owner
         # approval records still being written.
-        from kiro_crew.dashboard import restart_resume
+        from kiro_crew.dashboard import background_stop_notices, restart_resume
 
         await restart_resume.record_running_slots(orch.dashboard_state)
+        await background_stop_notices.threads_told(orch.dashboard_state)
         if orch.sessions:
             # Bound the cleanup: a session close can hang waiting on a remote peer
             # or on a task that outlives its cancel, and os._exit() below would
