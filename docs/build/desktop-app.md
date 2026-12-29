@@ -1982,7 +1982,8 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The Windows owner probe
+two failed runs still give `null`. A row is the listener's when its foreign port is
+0, whatever host stands before it. The Windows owner probe
 (`probeGatewayPortOwner`) reads the listener the same way
 (`winListenPidsRetrying`), because the restart hand-over's successor check and
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
