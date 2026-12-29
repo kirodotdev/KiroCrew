@@ -48,6 +48,16 @@ def behind(provider: Any) -> bool:
     )
 
 
+def loading(provider: Any) -> bool:
+    """Whether a turn of *provider* is applying a change now, before its prompt.
+
+    The mark is consumed when that begins and set again when a background command keeps
+    the change waiting, so :func:`behind` answers for the session only after it.
+    """
+    inner = getattr(provider, "_client", None) or provider
+    return getattr(inner, "_mcp_reinject_applying", False) is True
+
+
 def runs_command(provider: Any) -> bool:
     """Whether *provider*'s session runs a command in the background now."""
     return background_tasks.provider_running_jobs(provider) > 0
@@ -81,4 +91,4 @@ def settle(self: AcpSessionProvider) -> None:
     self._mcp_reinject_pending = True
 
 
-__all__ = ["behind", "held", "owe", "runs_command", "settle"]
+__all__ = ["behind", "held", "loading", "owe", "runs_command", "settle"]

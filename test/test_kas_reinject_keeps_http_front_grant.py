@@ -289,10 +289,13 @@ async def test_only_an_added_server_waits_for_a_background_job(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")
-async def test_a_lost_grant_waits_for_no_job(world, monkeypatch) -> None:
+@pytest.mark.parametrize("change", [None, _server_added], ids=["alone", "with an added server"])
+async def test_a_lost_grant_waits_for_no_job(world, monkeypatch, change) -> None:
     """Nothing the front serves answers the session until it reloads."""
     resident = await world.start()
     _hold_a_job(monkeypatch, world.provider.session_id)
+    if change is not None:
+        change(world)
     http_session._GRANTED.pop(resident)
 
     await world.reinject()

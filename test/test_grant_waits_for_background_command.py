@@ -125,6 +125,49 @@ async def test_servers_a_turn_has_loaded_are_not_said_to_wait_for_its_command():
     assert w.slot.told == [TEXT]
 
 
+@pytest.mark.parametrize("loads", [True, False], ids=["loaded", "waits for the command"])
+async def test_a_turn_that_is_still_loading_them_is_not_said_to_have_loaded_them(
+    monkeypatch, loads
+):
+    """A settings change takes the grant's mark with its own, before its load is composed; one
+    that only adds servers then waits for the command, and sets the mark again."""
+    w = _world()
+    _job()
+    await _grant(w)
+    waits = TEXT + grant.WAITS_TEXT
+    await async_wait_until(lambda: w.slot.told == [waits])
+
+    inner, begun, go = w.provider, asyncio.Event(), asyncio.Event()
+
+    async def _apply(provider: Any) -> None:
+        provider._mcp_reinject_pending = False
+        begun.set()
+        await go.wait()
+        provider._mcp_reinject_pending = not loads
+
+    from kiro_crew.acp import session_provider_mcp_reinject as reinject
+
+    monkeypatch.setattr(reinject, "_apply_pending_mcp_reinjection", _apply)
+    inner.mark_mcp_config_changed()
+    turn = asyncio.ensure_future(inner.apply_pending_mcp_reinjection())
+    await begun.wait()
+    await _looked_again(w)
+    assert w.slot.told == [waits]
+
+    go.set()
+    await turn
+    if loads:
+        await asyncio.gather(*w.state._background_tasks)
+        assert w.slot.told == [waits, TEXT + grant.LOADED_TEXT]
+        return
+    await _looked_again(w)
+    assert w.slot.told == [waits]
+    _job(bt.STATUS_COMPLETED)
+    _reported()
+    await asyncio.gather(*w.state._background_tasks)
+    assert w.slot.told == [waits, TEXT + grant.LOADED_TEXT]
+
+
 async def test_the_turn_that_reports_the_command_is_not_cut():
     w = _world()
     _job()

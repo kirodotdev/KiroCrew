@@ -2192,9 +2192,9 @@ priority are normalized out, since both differ on every start without changing
 what a server runs, and with the Runtime Fabric on so is the composition's own
 HTTP grant token, whose grant a declined load revokes through
 `revoke_on_failed_start`; the grant's `servers`, each front-served stub's argv that
-no HTTP element shows, are digested in its place, and an equal digest still loads
-when the resident session held a grant and the gateway no longer records one under
-its stub token, `http_session.grant_lost`). The apply composes its load first and hands `load_session`
+no HTTP element shows, are digested in its place, and a session whose grant the
+gateway no longer records under its stub token, `http_session.grant_lost`, loads
+whatever the digest says and waits for no job). The apply composes its load first and hands `load_session`
 a `before_send` hook: an equal digest sends nothing, closes nothing and spends the
 mark (the composition's launch-snapshot holds pass to the kept handle and its
 stub claim is pushed again); a different one clears the old handle's digest,
