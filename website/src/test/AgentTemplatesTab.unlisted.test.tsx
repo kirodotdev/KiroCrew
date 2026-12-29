@@ -82,7 +82,7 @@ const section = () => screen.findByRole('region', { name: 'Files not shown' })
 const deleteFrom = async (region: HTMLElement, file: string, answer: 'Delete file' | 'Cancel') => {
   fireEvent.click(within(region).getByRole('button', { name: `Delete “${file}”` }))
   const ask = await screen.findByRole('dialog', { name: `Delete the file “${file}”?` })
-  expect(ask).toHaveTextContent('a backup ending in .bak stays beside it')
+  expect(ask).toHaveTextContent('a backup with .bak in its name stays beside it')
   fireEvent.click(within(ask).getByRole('button', { name: answer }))
 }
 
@@ -161,7 +161,7 @@ describe('AgentTemplatesTab: files not shown', () => {
     expect(region).toHaveTextContent('These files in /srv/kiro-home/agents are not in the list')
     fireEvent.click(within(region).getByRole('button', { name: 'Delete “broken.json”' }))
     const plain = await screen.findByRole('dialog', { name: 'Delete the file “broken.json”?' })
-    expect(plain).toHaveTextContent('It is removed from “/srv/kiro-home/agents”, and a backup ending in .bak stays beside it')
+    expect(plain).toHaveTextContent('It is removed from “/srv/kiro-home/agents”, and a backup with .bak in its name stays beside it')
     fireEvent.click(within(plain).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete the file “broken.json”?' })).toBeNull())
     fireEvent.click(within(region).getByRole('button', { name: 'Delete “atlas_v2.json”' }))
