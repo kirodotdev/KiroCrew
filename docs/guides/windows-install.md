@@ -88,13 +88,13 @@ Current status:
   After the download the app starts the same installer in the background with
   `--prepare`. It unpacks the new version into a folder of its own inside the
   install folder (`.0` to `.9`), has Windows write all of it to the disk, counts the
-  files, checks that the app, the gateway's Python and its launcher are among them, and
-  lets the new version's own programs open what its first start needs, so that Windows
-  Defender is done with them. Settings → About says "Preparing the update." meanwhile, and
-  only then offers the restart. Restart now, or your next quit, runs the installer a
-  second time: it renames the old version out of the way and the new one into place, which
-  takes about a tenth of a second, and shows no window. On a 4-processor machine with
-  Defender on,
+  files, checks that the app, the gateway's Python, its launcher and the archives of its
+  modules are among them, and lets the new version's own programs open what its first
+  start needs, so that Windows Defender is done with them. Settings → About says
+  "Preparing the update." meanwhile, and only then offers the restart. Restart now, or
+  your next quit, runs the installer a second time: it renames the old version out of the
+  way and the new one into place, which takes about a tenth of a second, and shows no
+  window. On a 4-processor machine with Defender on,
   the first session row is back about 10 seconds after Restart now. Five minutes after
   its start the new version deletes the old one. If you shut Windows down with the app
   open, the update is not installed, and what was unpacked serves the next day.
@@ -111,14 +111,16 @@ Current status:
   as `%LOCALAPPDATA%\<package-name>-updater\installer.exe`. The installer puts itself
   there, except for all users: with administrator rights it writes nothing into a folder
   that a person can fill with links, and the app keeps the file after each download. So
-  only the first update after an install for all users is downloaded whole (about 420 MB).
+  only the first update after an install for all users is downloaded whole (about 370 MB).
 - **You can open the app again while an update is unpacked.** The version you had
   opens, and the installer leaves it alone. The new one goes in at your next quit,
   within a second or two. An install for all users is unpacked again then.
 - **An update that cannot go in leaves the version you have.** If another program
   holds a file of the install open, the installer tries for 10 seconds, puts
   everything back each time, and starts the old version again if you asked for a
-  restart; About then says that the update did not install. A shell that works inside
+  restart; About then says that the update did not install. Programs of the app that have
+  ended but not yet closed their files, as on a computer whose processors are all busy, are
+  given the processor for that. A shell that works inside
   the install folder does not stop it. After a plain quit, and in an update with a
   progress window, a box also says for half a minute why it did not go in and what you
   can do. If the installer is ended half way, or the power
@@ -173,7 +175,7 @@ Current status:
   and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
-  (about 420 MB) that nothing else would ever reclaim. An install for all users keeps that
+  (about 370 MB) that nothing else would ever reclaim. An install for all users keeps that
   cache, because its uninstaller runs with administrator rights and deletes nothing in
   a folder that a person can fill with links. Two things scope the removal.
   It is guarded on `isUpdated`, because an installer of an earlier release runs the
@@ -203,7 +205,9 @@ Current status:
   controls remain on the right.
 - **Precompiled Windows gateway startup** — packaging traces the real
   `kiro_crew.cli_server` import after pruning and ships hash-based (unchecked) bytecode for
-  that import closure beside its sources. It also traces the MCP stub
+  that import closure beside its sources, most of both in two archives
+  ([desktop-app: Windows: packed](../build/desktop-app.md)), because every single file costs
+  an install and an update time. It also traces the MCP stub
   (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
   stub start on a per-machine install the user cannot write to compiles nothing.
   The gateway itself reads its modules from one file, the boot image the build

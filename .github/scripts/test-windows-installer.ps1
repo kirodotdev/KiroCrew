@@ -338,6 +338,23 @@ if (-not (Test-Path -LiteralPath $bundledPython -PathType Leaf)) {
 $startupPycCount = @(
   Get-ChildItem -LiteralPath $backendRoot -Recurse -File -Filter "*.pyc"
 ).Count
+# Most modules lie in two archives, each .pyc beside its source (kiro_crew.packed_modules).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$moduleArchives = @(
+  "Lib\site-packages\_kirocrew_packed", "Lib\site-packages\kiro_crew\_packed_modules" |
+    ForEach-Object { Join-Path $backendRoot $_ }
+)
+foreach ($archive in $moduleArchives) {
+  if (-not (Test-Path -LiteralPath "$archive.idx" -PathType Leaf)) {
+    throw "The archive of Python modules has no index: $archive.idx"
+  }
+  $zip = [IO.Compression.ZipFile]::OpenRead("$archive.zip")
+  try {
+    $startupPycCount += @($zip.Entries | Where-Object { $_.Name -like "*.pyc" }).Count
+  } finally {
+    $zip.Dispose()
+  }
+}
 if ($startupPycCount -lt $MinStartupPycs) {
   throw "Expected at least $MinStartupPycs precompiled startup modules; found $startupPycCount."
 }
