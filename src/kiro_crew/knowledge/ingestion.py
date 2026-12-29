@@ -12,8 +12,9 @@ import logging
 import os
 import sys as _sys
 import time as _time
+import weakref
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -37,6 +38,7 @@ from .entity_resolution import resolve_entity, resolve_or_add_entity, sqlite_tex
 from .extractor import EntityExtractor, _is_harness_refusal, extraction_failed, extraction_source
 from .ingestion_budget import ImportChunkBudget, _import_chunk_budget
 from .ingestion_jobs import record_failed_extractions
+from .partial_index import mark_partial
 from .readers import FileReader
 from .store import AUTO_ADDED_PROP, MAX_ENTITY_ALIAS_LEN, MAX_ENTITY_ALIASES, KnowledgeStore
 
@@ -410,6 +412,12 @@ class IngestionPipeline:
         # config on each ingest, so it is 0/unbounded by default and a config
         # change takes effect without a restart.
         self._import_budget = ImportChunkBudget()
+        # One lock per source whose whole item group an ingest replaces. The group is
+        # read before the extraction and deleted after it, so two overlapping ingests
+        # of one source would each miss the other's items and store the text twice.
+        self._source_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     async def reserve_import_budget(self) -> int | None:
         """Reserve explicit-import admission BEFORE the caller accepts the work.
@@ -430,6 +438,14 @@ class IngestionPipeline:
         :meth:`ingest_file` not to enter the budget a second time.
         """
         return await self._enter_import_budget(True)
+
+    def _whole_source(
+        self, source_id: str, old_item_ids: list[str] | None
+    ) -> AbstractAsyncContextManager[None]:
+        """The source's lock for an ingest that replaces its whole item group."""
+        if not source_id or old_item_ids is not None:
+            return nullcontext()
+        return self._source_locks.setdefault(source_id, asyncio.Lock())
 
     def release_import_budget(self, token: int | None) -> None:
         """Reclaim a token from :meth:`reserve_import_budget` that never reached
@@ -796,6 +812,7 @@ class IngestionPipeline:
         on_committed_in_txn: bool = False,
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
+        expected_real: str | None = None,
         keep_edited_group: bool = False,
         read_stamps: dict[str, str] | None = None,
     ) -> str | None:
@@ -881,7 +898,7 @@ class IngestionPipeline:
         # holding transfers here -- the finally below settles or releases it.
         # The ingestion gate brackets the budget reservation and the whole impl,
         # so the deferred orphan sweep waits for every write this call performs.
-        async with self._ingestion_in_flight():
+        async with self._ingestion_in_flight(), self._whole_source(source_id, old_item_ids):
             budget_token = (
                 import_budget_token
                 if import_budget_token is not None
@@ -894,7 +911,7 @@ class IngestionPipeline:
                     namespace=namespace, source_id=source_id, old_item_ids=old_item_ids,
                     on_committed=on_committed, on_duplicate=on_duplicate,
                     embed_priority=embed_priority, on_committed_in_txn=on_committed_in_txn,
-                    include_paths=include_paths, included=included,
+                    include_paths=include_paths, included=included, expected_real=expected_real,
                     keep_edited_group=keep_edited_group, read_stamps=read_stamps,
                 )
             finally:
@@ -922,6 +939,7 @@ class IngestionPipeline:
         on_committed_in_txn: bool = False,
         include_paths: frozenset[str] | None = None,
         included: set[str] | None = None,
+        expected_real: str | None = None,
         keep_edited_group: bool = False,
         read_stamps: dict[str, str] | None = None,
     ) -> str | None:
@@ -989,8 +1007,20 @@ class IngestionPipeline:
         # python-docx, etc. -- which must not block the event loop on a large file)
         if on_progress:
             on_progress('reading', 0, 1)
-        text, meta = await asyncio.to_thread(
-            self.reader.read, path, include_paths=include_paths, included=included)
+        try:
+            text, meta = await asyncio.to_thread(
+                self.reader.read, path, include_paths=include_paths, included=included,
+                **({"expected_real": expected_real} if expected_real is not None else {}))
+        except PermissionError:
+            # The reader's refusal of the open descriptor (sensitive, unnamed, or
+            # not the approved path) is a permission decision too, so it is audited
+            # like the name-level refusal above.
+            sel().log_tool_invocation(
+                session_key="ingestion", agent="knowledge-ingest",
+                tool_name="knowledge.ingest_denied", outcome="denied",
+                resources=f"source_id={source_id} file={log_name} reason=descriptor_path",
+            )
+            raise
         if original_name and meta.get('title') == p.stem:
             # The reader titles a document by the stem of the path it read. An
             # upload is read from a staging copy (``kn_<hex>``), so its title is
@@ -1223,6 +1253,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",
@@ -1532,6 +1563,7 @@ class IngestionPipeline:
                         extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
+                    mark_partial(self.store, new_id, chunk.get('partial'))
                     self.store.add_source_location(
                         item_id=new_id, source_id=source_id,
                         chunk_range=f"{chunk.get('line_start', 0)}-{chunk.get('line_end', 0)}",

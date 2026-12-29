@@ -23,7 +23,11 @@ def _normalize_to_kebab(name: str) -> str:
     """
     # Insert hyphen before uppercase runs: "DeleteStack" → "Delete-Stack" → "delete-stack"
     s = _re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name)
-    s = _re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", s)
+    # Between two capitals when a lowercase letter follows: "HTTPSProxy" → "HTTPS-Proxy".
+    # Zero-width on purpose: a pattern that consumes the run of capitals rescans it
+    # from every offset when no lowercase letter follows, which is quadratic in a
+    # name the agent supplies, and this runs on the event loop.
+    s = _re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "-", s)
     return s.lower()
 
 

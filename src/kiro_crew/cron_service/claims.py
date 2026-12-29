@@ -16,6 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -77,6 +78,9 @@ class _RunClaim:
     #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
     #: stops them before it (``held_fires.background_jobs_until``). None until armed.
     deadline_awake: float | None = None
+    #: The run waits for the app that owns the job to start, which has no bound: the
+    #: reaper leaves it alone. Nothing of the run is on record yet.
+    waits_for_app: bool = False
     #: Epoch time the run's jitter wait ends, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.
@@ -107,6 +111,9 @@ class _RunClaim:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
     reaped: bool = False
+    #: Set by ``stop()`` before it cancels the run's task: the service is going away, so
+    #: a script or command run still being prepared in the cron pool starts no child.
+    stopped: bool = False
     #: Set as the run's ``finally`` begins. ``stop()`` cancels a run, and cancels
     #: it again when a bound cuts the stop, only while this is unset: a cancel
     #: landing in the finally would end its settle before its row and its merge.
@@ -120,6 +127,12 @@ class _RunClaim:
     #: set after the claim is released, so a run that reads it before the write ends
     #: writes a row of its own.
     history_written: bool = False
+    #: The check made when this run's wait for a cron worker ends, whether it got one or not:
+    #: why the run is withdrawn, or "" (``run_execution._withdraw_at_worker``). None until the
+    #: run executes.
+    withdraw: Callable[[], str] | None = field(default=None, repr=False)
+    #: That check's answer, set by the hand-off that asked, and only when it came in time.
+    withdrawn: str = ""
 
 
 #: The job id and claim of the run whose callback this task is in (``_execute``): a

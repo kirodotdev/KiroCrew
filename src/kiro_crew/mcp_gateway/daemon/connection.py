@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import time
 from collections import deque
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import hazards, socketsec
+from kiro_crew.mcp_gateway import hazards, owned_targets, socketsec
 from kiro_crew.mcp_gateway.admission import QUEUED_KEEPALIVE_SECS, Admission
 from kiro_crew.mcp_gateway.backend import (
     INTERNAL_STUB_PREFIXES,
@@ -57,6 +58,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _peer_admitted,
     _record_session_mount,
     _resolve_register_identity,
+    _sent_by_owner,
     _StubConn,
 )
 from kiro_crew.mcp_gateway.daemon.launch import TargetResolver, bound_to_owner_port
@@ -73,6 +75,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
@@ -151,6 +154,18 @@ def _should_leave_unshareable(backend: Any, stub_uuid: str, msg: Any) -> bool:
     if any(p.stub_uuid == stub_uuid for p in backend._pending_requests.values()):
         return False
     return not _holds_answer_off_the_table(backend, stub_uuid)
+
+
+def _stale_call_refusal(backend: Any, stub_uuid: str, msg: Any) -> str:
+    """The error for *msg* when it calls a tool a replacement moved under this
+    stub (``Backend.stale_tool_refusal``), else ``""``.
+
+    Read through ``getattr`` like ``unshareable_reason`` above: a backend double
+    that predates the record has nothing to refuse.
+    """
+    if not isinstance(getattr(backend, "_stale_tools", None), dict):
+        return ""
+    return str(backend.stale_tool_refusal(stub_uuid, msg))
 
 
 def _holds_answer_off_the_table(backend: Any, stub_uuid: str) -> bool:
@@ -557,6 +572,22 @@ async def _handle_connection(
         facade._audit_reserved_stub_prefix_denied(stub_uuid)
         return
 
+    if pool_key.server_name in owned_targets.offered_names():
+        # A server the gateway owns (``owned_targets``): only the gateway's own events
+        # holder registers it, with the module's constants. A chat's process that names
+        # it is refused with no fallback, so it never reaches the owned backend.
+        owned_refusal = owned_targets.owned_register_refusal(
+            register,
+            pool_key,
+            holder=register.get(RESOURCE_HOLDER_FIELD) is True,
+            from_owner=await _sent_by_owner(writer),
+        )
+        if owned_refusal:
+            logger.warning("rejected Register for %r: %s", pool_key.server_name, owned_refusal)
+            facade._audit_peer_denied(f"stub {stub_uuid}: {owned_refusal}")
+            await _write_json_line(writer, {"type": "rejected", "reason": owned_refusal})
+            return
+
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
     if _confined(conn):
         try:
@@ -652,7 +683,12 @@ async def _handle_connection(
                 "capabilities": list(REGISTERED_CAPABILITIES),
             },
         )
-        logger.info(
+        # One line per stub, which grows mcp-gatewayd.stdout for as long as the
+        # daemon runs, and the mcp-gateway.connect row below already records the
+        # accept. So it is DEBUG for a stub the daemon named, and stays INFO for
+        # one it could not.
+        logger.log(
+            logging.DEBUG if caller is not None else logging.INFO,
             "registered stub_uuid=%s pool=%s",
             stub_uuid,
             pool_key.human_readable(),
@@ -1038,6 +1074,14 @@ async def _handle_connection(
                     # session moves to a private backend between calls, so no
                     # call in flight is lost; the request is replayed there.
                     raise BackendGone(backend.unshareable_reason)
+                if stale := _stale_call_refusal(backend, stub_uuid, msg):
+                    # A replacement adopted under this stub moved the tool this
+                    # call names, and the session has not read the list again.
+                    # A frame with no ``id`` is a notification: never sent, and
+                    # JSON-RPC gives it no answer.
+                    if msg.get("id") is not None:
+                        await _write_json_line(writer, _jsonrpc_error(msg, stale))
+                    continue
                 # ``caller`` itself stays tokenless for the life of the
                 # connection: the token is attached to a per-forward copy,
                 # decided against the backend that receives THIS frame. A
@@ -1173,6 +1217,9 @@ async def _handle_connection(
                         writer,
                         _jsonrpc_error(msg, f"backend restarted mid-call, retry: {exc}"),
                     )
+                elif is_request and (stale := _stale_call_refusal(replacement, stub_uuid, msg)):
+                    # Built against a tool the replacement moved: never sent.
+                    await _write_json_line(writer, _jsonrpc_error(msg, stale))
                 elif is_request:
                     try:
                         await replacement.forward_from_stub(

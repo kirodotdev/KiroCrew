@@ -1,5 +1,6 @@
 """The approval-mode change (``POST /api/chat/mode`` and its core ``apply_approval_mode``),
-and the caller gates and card readers it shares with the approve route (``slot_approve``).
+and the caller gates and card readers it shares with the approve route (``slot_approve``);
+and the turn-start sweep of approvals no turn waits on (``_sweep_stale_permissions``).
 """
 
 from __future__ import annotations
@@ -137,6 +138,22 @@ def _shared_crew_teammate(request: web.Request) -> bool:
     return is_shared_crew_teammate(request)
 
 
+def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
+    """Whether *request* is a teammate's on a slot that is not a session (no slot, or a Bot's).
+
+    In a session a teammate's pick is the owner's own, Trust's owner marker included
+    (the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
+    in a Bot's chat it stays a teammate's, as before.
+    """
+    if not _shared_crew_teammate(request):
+        return False
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+    # A teammate whose access is not live is outside every session.
+    return not is_teammate_session(slot) or not still_admitted(sender_of(request))
+
+
 def _pending_elicitation_ids(slot: Any) -> set[str]:
     """Request ids of this slot's elicitation rows that a person has not answered.
 
@@ -162,7 +179,11 @@ def _pending_elicitation_ids(slot: Any) -> set[str]:
     return ids
 
 
-async def _end_trust_scopes(slots: list[Any], audit_caller: Callable[[str], str]) -> None:
+async def _end_trust_scopes(
+    slots: list[Any],
+    audit_caller: Callable[[str], str],
+    still: Callable[[], bool] | None = None,
+) -> bool:
     """End the app-armed scoped grants these slots carry, when a person picks Normal or Reads.
 
     The header shows a live ``_trust_scope`` as Trust, so any choice narrower
@@ -174,12 +195,18 @@ async def _end_trust_scopes(slots: list[Any], audit_caller: Callable[[str], str]
 
     Only the grants: the caller clears every slot flag and stored policy after
     this returns, in one pass with no await, so a concurrent mode change cannot
-    land between a slot's flags and its session's policy.
+    land between a slot's flags and its session's policy. *still*, the caller's fence
+    (a teammate's admission among it), is asked in the worker right before each
+    grant ends: a no ends none after it and returns False, and the caller refuses before
+    any flag, since a cleared ``_trust_scope`` would leave a live grant no chat names.
     """
     for slot in slots:
         scope = str(getattr(slot, "_trust_scope", "") or "")
-        if scope:
-            await _end_trust_scope(scope, audit_caller(f"dashboard:{slot.key}"))
+        if scope and not await _end_trust_scope(
+            scope, audit_caller(f"dashboard:{slot.key}"), still
+        ):
+            return False
+    return True
 
 
 def _still_owning(state: Any, slots: list[Any], key: str) -> list[Any]:
@@ -192,8 +219,19 @@ def _still_owning(state: Any, slots: list[Any], key: str) -> list[Any]:
     return [s for s in slots if state._slots.get(s.key) is s and effective_session_key(s) == key]
 
 
-async def _end_trust_scope(scope: str, caller: str) -> None:
-    await asyncio.to_thread(safety_override().deactivate_scope, scope)
+async def _end_trust_scope(
+    scope: str, caller: str, still: Callable[[], bool] | None = None
+) -> bool:
+    """End *scope*'s grant unless *still* says no first. Returns whether it ended."""
+
+    def _end_if_still() -> bool:
+        if still is not None and not still():
+            return False
+        safety_override().deactivate_scope(scope)
+        return True
+
+    if not await asyncio.to_thread(_end_if_still):
+        return False
     try:
         await asyncio.to_thread(
             sel().log_api_access,
@@ -204,6 +242,7 @@ async def _end_trust_scope(scope: str, caller: str) -> None:
         )
     except Exception:
         logger.warning("SEL audit failed for scope clear on %s", scope, exc_info=True)
+    return True
 
 
 async def api_chat_mode(request: web.Request) -> web.Response:
@@ -246,7 +285,12 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         SEL history stays comparable across releases."""
         if request_app:
             return f"app:{request_app}"
-        return cron_creator or dashboard_label
+        if cron_creator:
+            return cron_creator
+        # A teammate's pick names them, so the record says who changed the chat.
+        if _shared_crew_teammate(request):
+            return ":".join((dashboard_label, str(request.get("user") or "teammate")))
+        return dashboard_label
 
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
@@ -299,6 +343,27 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             status=400,
         )
 
+    from kiro_crew.dashboard import tab_waits
+
+    order: int | None = None
+    if slot_key is None and mode != "yolo":
+        # A pick for every chat that lets more run waits until every chat is back: one
+        # that came back later would not have it. One that lets less run acts at once on
+        # the chats that are back, and ends what the others kept (``note_mode_pick``).
+        from kiro_crew.dashboard import late_press, mode_scope
+
+        order = late_press.arrive()
+        if mode in mode_scope.WIDENING_MODES:
+            picks = dict(mode_scope._pick_gens(state))
+            loading = await tab_waits.hold_for_every_chat(state)
+            if loading is not None:
+                return loading
+            if picks != mode_scope._pick_gens(state) or late_press.every_chat_since(
+                state, order, all_chats=True
+            ):
+                # A mode picked in a chat, or for all of them, while this one waited is newer.
+                return mode_scope.superseded_response()
+
     # Refuse an unresolvable slot key BEFORE anything mutates: a slot-scoped
     # request that names a slot which does not exist — or which is not a string
     # at all — must neither widen to every slot nor revoke the global
@@ -320,7 +385,10 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         elif slot_key is not None:
             # An absent key is the documented "all slots" request; a present
             # key must name a live slot or the whole request is refused here,
-            # before any mutation.
+            # before any mutation. One still coming back after a restart is waited for.
+            loading = await tab_waits.hold_for_chat(request, slot_key)
+            if loading is not None:
+                return loading
             slot = state._slots.get(slot_key)
             if slot is None:
                 denied = web.json_response({"ok": False, "error": "unknown slot"}, status=400)
@@ -350,9 +418,13 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
 
-    owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
+    owner_set = (
+        not request_app and not cron_creator and not _teammate_outside_session(request, slot)
+    )
     from kiro_crew.dashboard import mode_scope
 
+    if await mode_scope.overtaken(request, state, slot, mode):
+        return mode_scope.superseded_response()
     # No await before ``begin_pick``: it fixes this pick's place in the order.
     # The slot check above already read the scope on the loop.
     if mode == "yolo" and chat_yolo.pick_refused_off():
@@ -369,17 +441,44 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
     wake_since = (
         wake_foreign_writes(slot)
-        if owner_set and slot is not None and slot_is_owners(slot)
+        if owner_set
+        and not _shared_crew_teammate(request)
+        and slot is not None
+        and slot_is_owners(slot)
         else None
     )
     # Before this pick's first write: an All chats press in flight yields to it.
-    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    # A teammate's admission, apart from the pick order: asked before the pick takes its
+    # place, and once more at the grant write (``apply_approval_mode``'s *admitted*). One
+    # made in a session also ends once the chat closes or stops being one.
+    still: Callable[[], bool] | None = None
+    if _shared_crew_teammate(request):
+        from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+        still = (
+            (lambda: teammate_still_acting(request, slot))
+            if owner_set
+            else (lambda: still_admitted(sender_of(request)))
+        )
+    if still is not None and not still():
+        return teammate_access_ended()
+    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set, order=order)
     answer = await mode_scope.before_pick(
-        state, mode, slot, owner_set=owner_set, audit_caller=audit_caller, pick=undo_pick
+        state,
+        mode,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=undo_pick,
+        admitted=still,
     )
     if answer is not None:
         if answer.status != 200:
             undo_pick()
+            if still is not None and not still():
+                return teammate_access_ended()
         return answer
     try:
         answer = await apply_approval_mode(
@@ -393,6 +492,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             owner_set=owner_set,
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
             clears_wake_mark=wake_since,
+            admitted=still,
         )
     except BaseException:
         undo_pick()
@@ -401,6 +501,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
     else:
         undo_pick()
+        if still is not None and not still():
+            return teammate_access_ended()
     return answer
 
 
@@ -417,6 +519,8 @@ async def apply_approval_mode(
     cascade_may_raise: bool = True,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
+    ends_yolo: bool = True,
+    admitted: Callable[[], bool] | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -437,14 +541,22 @@ async def apply_approval_mode(
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
 
-    *owner_set* is True only for the machine owner's own dashboard request: a
-    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
-    False.
+    *owner_set* marks ``_trust_owner_set`` for the machine owner's request or a
+    teammate's pick in a session. It does not grant permission to clear wake marks.
+
+    *admitted*, a teammate's admission, is asked with *still_live* at each grant write
+    and in the worker that arms YOLO: False changes nothing and answers 403.
 
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also
     clears *slot*'s job-wake mark, unless a foreign write came since.
+
+    *ends_yolo* False leaves the gateway's YOLO on, for a mode chosen before it was turned
+    on and written only now: the chat has that mode once YOLO ends.
     """
+    if admitted is not None:
+        fence, admitted_now = still_live, admitted
+        still_live = lambda: admitted_now() and (fence is None or fence())  # noqa: E731
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
     if mode in ("trust", "trust_reads") and not session_mode_permitted(mode):
@@ -457,7 +569,7 @@ async def apply_approval_mode(
     # An explicit pick wins over a kept mode the boot restore has not applied yet.
     from kiro_crew.dashboard.chat_trust_restart import note_mode_pick
 
-    note_mode_pick(state, slot)
+    note_mode_pick(state, slot, mode)
     #: Channels this request turned trusted, so a late refusal can undo just those.
     _granted_channels: list[object] = []
     # The safety override (YOLO) is PROCESS-GLOBAL while an approval mode is
@@ -487,7 +599,8 @@ async def apply_approval_mode(
     # documented action that ends the operator's grant everywhere else.
     slot_scoped_trust = slot_key is not None and mode in _SLOT_SCOPED_TRUST_MODES
     if (
-        not request_app
+        ends_yolo
+        and not request_app
         and not cron_creator
         and mode != "yolo"
         and (
@@ -500,8 +613,38 @@ async def apply_approval_mode(
         # deactivate() writes a SEL event, so it is offloaded exactly like the
         # sibling activate() — never run on the gateway loop. Safe after
         # the resolution above: every branch mutates the captured slot, never
-        # re-indexing state._slots.
-        await asyncio.to_thread(safety_override().deactivate, "dashboard")
+        # re-indexing state._slots. A pick past its fence (a newer one, a teammate
+        # whose access ended) ends nothing either.
+        if still_live is not None and not still_live():
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "the approval is no longer waiting",
+                    "code": "approval_not_waiting",
+                },
+                status=409,
+            )
+
+        def _deactivate_if_still() -> bool:
+            # Asked in the worker, right before the grant ends.
+            if still_live is not None and not still_live():
+                return False
+            safety_override().deactivate("dashboard")
+            return True
+
+        from kiro_crew.dashboard.background_grant_end import ends_wait_for_pick
+
+        with ends_wait_for_pick(mode):
+            ended_yolo = await asyncio.to_thread(_deactivate_if_still)
+        if not ended_yolo:
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "the approval is no longer waiting",
+                    "code": "approval_not_waiting",
+                },
+                status=409,
+            )
 
     if still_live is not None and mode != "yolo" and not still_live():
         return web.json_response(
@@ -523,9 +666,15 @@ async def apply_approval_mode(
 
         def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
             stops = _deny_scope.rule_stops_now()
+            if admitted is not None and not admitted():
+                return stops, None
             return stops, safety_override().activate("dashboard")
 
         _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
+        if result is None:
+            from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+            return teammate_access_ended()
         if not result.active:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
@@ -557,10 +706,10 @@ async def apply_approval_mode(
             _reads_sharing = [
                 s for s in list(state._slots.values()) if effective_session_key(s) == _reads_key
             ]
-            await _end_trust_scopes(_reads_sharing, audit_caller)
+            ended = await _end_trust_scopes(_reads_sharing, audit_caller, still_live)
             # Asked again past that await: no yield between it and the writes
             # (the flags, the policy, then the creator-mode cascade).
-            if still_live is not None and not still_live():
+            if not ended or (still_live is not None and not still_live()):
                 return web.json_response(
                     {
                         "ok": False,
@@ -577,7 +726,22 @@ async def apply_approval_mode(
             if _reads_live:
                 state.sessions.set_approval_policy(_reads_key, "")
         else:
-            await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            ended = await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
+            if not ended or (still_live is not None and not still_live()):
+                # A grant it did not end keeps its slot's scope, so no flag moves.
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = True
@@ -661,9 +825,9 @@ async def apply_approval_mode(
             _revoked = [
                 s for s in list(state._slots.values()) if effective_session_key(s) == _revoked_key
             ]
-            await _end_trust_scopes(_revoked, audit_caller)
+            ended = await _end_trust_scopes(_revoked, audit_caller, still_live)
             # Asked again past that await, as the ``trust_reads`` branch does.
-            if still_live is not None and not still_live():
+            if not ended or (still_live is not None and not still_live()):
                 return web.json_response(
                     {
                         "ok": False,
@@ -690,7 +854,22 @@ async def apply_approval_mode(
                 mgr._channels[linked_ch].trusted = False
                 mgr._channels[linked_ch]._save()
         else:
-            await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            ended = await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
+            if not ended or (still_live is not None and not still_live()):
+                # A grant it did not end keeps its slot's scope, so no flag moves.
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = False
@@ -858,7 +1037,12 @@ async def apply_approval_mode(
 
     # Any mode set through here, from every entry point (the dashboard picker, a
     # Slack code channel, a crewmate profile, a workflow), ends approve-for-me on
-    # the slots it names, every slot for YOLO or an unnamed request.
+    # the slots it names, every slot for YOLO or an unnamed request. For YOLO that takes in
+    # the chats a restart has not brought back: what they kept, and a press still on its way.
+    if mode == "yolo":
+        from kiro_crew.dashboard.chat_trust_restart import end_in_missing_chats
+
+        end_in_missing_chats(state, frozenset({"approve_for_me"}))
     await end_approve_for_me(
         state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
     )
@@ -969,6 +1153,7 @@ def _sweep_pending_approvals(
         return
     from kiro_crew import web_ask_rule
     from kiro_crew.aws_vend.state import note_answered_by
+    from kiro_crew.dashboard.background_grant_end import note_denied_call
     from kiro_crew.dashboard.deny_override import (
         DENY_OVERRIDE_KEY_SHOWN_AS,
         DENY_OVERRIDE_META_KEY,
@@ -1008,7 +1193,7 @@ def _sweep_pending_approvals(
             if _is_deny_override_card(slot, aid) and (
                 stop_of is None
                 or deny_scope.applies_in(
-                    override_card_stop(
+                    _stop := override_card_stop(
                         stop_of,
                         fut,
                         _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
@@ -1023,7 +1208,11 @@ def _sweep_pending_approvals(
                 # was not read: the card stays open for a person.
                 continue
             _swept = True
-            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+            if _is_deny_override_card(slot, aid):
+                answer = DENY_OVERRIDE_ONCE
+                _call = _get_pattern_from_pending(slot, aid, "tool_call_id")
+                _rule = _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY)
+                note_denied_call(slot, _call, _rule, _stop)
         elif (
             mode == "trust"
             and aid not in _elicitations
@@ -1084,8 +1273,9 @@ def _apply_inherited_postures(
     *,
     may_raise: bool,
     audit_caller: Callable[[str], str],
+    only: frozenset[str] | None = None,
 ) -> set[str]:
-    """Hand *slot*'s new mode to the sessions it created.
+    """Hand *slot*'s new mode to the sessions it created, or to those *only* names.
 
     *slot* just had its own mode set, which is an explicit choice, so it stops
     following its own creator. Its inheriting descendants then take its carried
@@ -1101,12 +1291,19 @@ def _apply_inherited_postures(
     """
     from kiro_crew.dashboard.approval_inheritance import plan_descendant_postures
 
+    if only is None:
+        from kiro_crew.dashboard import early_posture
+
+        # A worker the startup restore has not built yet takes it at the end of the restore.
+        early_posture.note_walk(state, slot.key, may_raise=may_raise, audit_caller=audit_caller)
     target_key = effective_session_key(slot)
     if may_raise:
         for _sharing in state._slots.values():
             if effective_session_key(_sharing) == target_key:
                 _sharing._posture_inherited = False
     plan = plan_descendant_postures(list(state._slots.values()), slot, may_raise=may_raise)
+    if only is not None:
+        plan = [change for change in plan if change.slot.key in only]
     trusted: set[str] = set()
     for change in plan:
         key = effective_session_key(change.slot)
@@ -1188,3 +1385,44 @@ def _deny_approval_mode(
 def _is_deny_override_card(owner: Any, request_id: str) -> bool:
     """Whether *owner*'s pending card for *request_id* is a deny-rule override card."""
     return is_deny_override_card(owner.messages, request_id)
+
+
+def _sweep_stale_permissions(slot: "_ChatSlot") -> None:
+    """Mark unresolved permissions from prior turns as stale.
+
+    Called once at turn-start, before the new user message is appended.
+    Safe: if we're starting a new turn, any prior unresolved permission
+    is definitionally orphaned — the LLM that requested it is gone.
+
+    Note: if the same slot is open in multiple tabs, an in-flight pending
+    approval in tab A may be marked stale by a turn-start in tab B. The
+    failure mode is benign (user re-clicks approve); single-tab use is
+    unaffected.
+    """
+    for msg in slot.messages:
+        if msg.get("role") != "permission":
+            continue
+        try:
+            cls = json.loads(msg.get("cls", "{}"))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(cls, dict):
+            # Valid JSON but not an object (e.g. [], "x", 123, null) — cannot
+            # carry a "resolved" key; skip rather than raise TypeError and
+            # abort the whole sweep. Mirrors parse_cls_meta() in state_parts/transcript_rows.py.
+            continue
+        if "resolved" in cls:
+            continue
+        if slot.approval_instance(str(cls.get("request_id") or ""), msg):
+            # Still open: its turn went on without the answer (``deferred_approvals``).
+            continue
+        cls["resolved"] = "stale"
+        msg["cls"] = json.dumps(cls)
+        slot._dirty = True
+        sel().log_api_access(
+            caller="gateway",
+            operation="permission.resolve_stale",
+            outcome="allowed",
+            source="turn_start_sweep",
+            resources=cls.get("request_id", ""),
+        )

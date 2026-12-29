@@ -9,6 +9,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { markSlotUnread, sseSlots } from '../../store/dashboardSlice'
+import { setActiveId } from '../../store/instancesSlice'
+import { setSheetCoversTranscript } from '../../lib/sheetCover'
 import { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../../store/chatSlice'
 import { PILL_ACTIVITY_MAX_CHARS } from './pillActivity'
 import { i18next } from '../../i18n/all'
@@ -292,22 +294,6 @@ vi.mock('./MembersPageThread', async (orig) => {
   return { ...actual, MembersPageThreadColumn: (p: Parameters<typeof actual.MembersPageThreadColumn>[0]) => { renders.column += 1; return createElement(actual.MembersPageThreadColumn, p) } }
 })
 
-/* A Bot's home channel, for the read cases below: off (the real hook, which
- * answers "no home" with the preview off) unless a case turns it on. On, the
- * page shows the home stream (a stub) in place of the Bot's chat, or the
- * loader while the open is out. */
-const homeStub = vi.hoisted(() => ({ on: false, pending: false, transcript: false }))
-vi.mock('./botMessaging/BotHomeStream', async (orig) => {
-  const actual = await orig<typeof import('./botMessaging/BotHomeStream')>()
-  return {
-    ...actual,
-    useBotHomeStream: (bot: string) => (homeStub.on
-      ? { channel: homeStub.pending ? null : `home-${bot}`, pending: homeStub.pending, transcript: !homeStub.pending && homeStub.transcript, error: null, retry: () => {} }
-      : actual.useBotHomeStream(bot)),
-    BotHomeStream: ({ channelId }: { channelId: string }) => <div data-testid="bot-home-stream-stub">{channelId}</div>,
-  }
-})
-
 /** Records every navigate() call AND performs it against the MemoryRouter, so
  *  the history tests below drive real entries (push/replace/pop) instead of
  *  asserting on a spy alone. */
@@ -372,9 +358,6 @@ beforeEach(() => {
   // Module-level "thread on screen" registration; a case that unmounted
   // mid-effect would otherwise leave its slot registered for the next one.
   _resetViewedThreadForTests()
-  homeStub.on = false
-  homeStub.pending = false
-  homeStub.transcript = false
 })
 
 // Real timers back after every case: the status-strip and bounded-create cases
@@ -478,44 +461,6 @@ describe('MembersPage viewed-thread registration', () => {
   })
 })
 
-describe('MembersPage read rule with a home channel', () => {
-  // The Bot's own chat is read only while it is on screen (its chat or its
-  // Working transcript). The home stream does not draw the chat's rows, so
-  // viewing it leaves the chat's unread flag for the roster's dot.
-  it('the home stream on screen leaves the Bot chat\'s unread flag', async () => {
-    homeStub.on = true
-    const { store } = await renderPage()
-    fireEvent.click(await rosterRow('oncall'))
-    await screen.findByTestId('bot-home-stream-stub', undefined, PANE_READY)
-    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
-    await act(async () => {})
-    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
-  })
-
-  it('the Working transcript on screen drains it', async () => {
-    homeStub.on = true
-    homeStub.transcript = true
-    const { store } = await renderPage()
-    fireEvent.click(await rosterRow('oncall'))
-    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
-    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
-    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
-  })
-
-  it('the loader while the home open is out reads nothing', async () => {
-    homeStub.on = true
-    homeStub.pending = true
-    const { store } = await renderPage()
-    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
-    fireEvent.click(await rosterRow('oncall'))
-    await screen.findByText(i18next.t('pages.membersPage.opening_thread'), undefined, PANE_READY)
-    // Settle the page's effects: the flag must still be there after them.
-    await act(async () => {})
-    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
-    expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
-  })
-})
-
 describe('MembersPage unread drain', () => {
   // A flag set while the thread was NOT on screen (closed, or this window
   // hidden) is drained when it opens or is revealed -- the page itself must
@@ -547,6 +492,34 @@ describe('MembersPage unread drain', () => {
     await waitFor(() =>
       expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'),
     )
+  })
+
+  type PageStore = Awaited<ReturnType<typeof renderPage>>['store']
+  it.each([
+    ['an SSH Crew in front', (store: PageStore, on: boolean) => store.dispatch(setActiveId(on ? 'ssh-1' : null))],
+    ["the bell's detail card a banner tap opened from under it", (_store: PageStore, on: boolean) => setSheetCoversTranscript(on, on)],
+  ] as const)('%s covers the thread: its flag stays lit until the cover goes', async (_name, cover) => {
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await waitFor(() => expect(getViewedThreadSlot()).toBe('member-oncall'), PANE_READY)
+    act(() => { cover(store, true) })
+    expect(getViewedThreadSlot()).toBeNull()
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    expect(store.getState().dashboard.unreadSlots).toContain('member-oncall')
+    act(() => { cover(store, false) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+    expect(getViewedThreadSlot()).toBe('member-oncall')
+  })
+
+  it("with Local in front, the bell's detail card leaves the thread read, as on main", async () => {
+    const { store } = await renderPage()
+    fireEvent.click(await rosterRow('oncall'))
+    await waitFor(() => expect(getViewedThreadSlot()).toBe('member-oncall'), PANE_READY)
+    act(() => { setSheetCoversTranscript(true) })
+    expect(getViewedThreadSlot()).toBe('member-oncall')
+    act(() => { store.dispatch(markSlotUnread('member-oncall')) })
+    await waitFor(() => expect(store.getState().dashboard.unreadSlots).not.toContain('member-oncall'))
+    act(() => { setSheetCoversTranscript(false) })
   })
 
   it('drains ONLY the mounted thread — other slots keep their unread flags', async () => {
@@ -721,6 +694,12 @@ describe('MembersPage identity pill and Profile entry', () => {
       store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 2 }] as never))
     })
     expect(line).toHaveAttribute('data-activity', 'idle')
+  })
+
+  it('the pill of a paused mate reads Paused, not Idle', async () => {
+    await renderPage([row({ bound: true, slot_key: 'member-oncall', last_active_ts: 1_798_000_000, paused: true })])
+    fireEvent.click(await rosterRow('oncall'))
+    expect((await screen.findByTestId('member-pill-activity')).textContent).toBe('Paused')
   })
 
   it('the pill prioritizes an approval on the second concurrent wake', async () => {

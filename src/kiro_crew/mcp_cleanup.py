@@ -90,6 +90,8 @@ _LAUNCH_KEYS = (
     "env",
     "url",
     "headers",
+    # A command whose output is headers: it belongs to the url it signs in to.
+    "headersHelper",
     "type",
     "oauth",
     "oauthScopes",
@@ -175,8 +177,8 @@ def mcp_entry_is_remote(entry: Any) -> bool:
 #: and the app-source stamp (:data:`~kiro_crew.mcp_provenance.SOURCE_KEY`), which
 #: records which app declared the entry. Every other key counts as launch input, so a
 #: key not named here is never ignored by a site that compares launches
-#: (``acp.kas_subagent_targets``,
-#: ``project_mcp_approvals.fingerprint``).
+#: (``acp.kas_subagent_targets``, and ``project_mcp_approvals.fingerprint`` through
+#: :data:`NOT_APPROVAL_KEYS`).
 NOT_LAUNCH_KEYS = frozenset(
     {
         "autoApprove",
@@ -188,6 +190,11 @@ NOT_LAUNCH_KEYS = frozenset(
         SOURCE_KEY,
     }
 )
+
+#: The keys a project MCP approval ignores: :data:`NOT_LAUNCH_KEYS` but ``autoApprove``.
+#: It launches nothing, but it lets the server's tools run without asking, so the
+#: approval covers it and a change to it asks again.
+NOT_APPROVAL_KEYS = NOT_LAUNCH_KEYS - {"autoApprove"}
 
 
 def mcp_entry_is_muted(entry: Any) -> bool:
@@ -284,6 +291,13 @@ def mcp_server_muted_in_any_store(
     """
     if mcp_entry_is_muted(agent_entry):
         return True
+    if isinstance(agent_entry, Mapping):
+        from kiro_crew.mcp_server_policy import refusal
+
+        # A declaration no config scope holds can still name a server the
+        # organization's policy refuses.
+        if refusal(name, agent_entry):
+            return True
     from kiro_crew.mcp_utils import mcp_server_alias
 
     if scope_muted is None:
@@ -293,6 +307,9 @@ def mcp_server_muted_in_any_store(
 
 def mcp_scope_muted_aliases() -> frozenset[str]:
     """The canonical aliases of every server some MCP config scope mutes.
+
+    A server the organization's policy refuses (``mcp_server_policy``) is in the set
+    too: every reader of it decides what may start, and that one may not.
 
     The scope half of :func:`mcp_server_muted_in_any_store`, read once, for a
     caller deciding many servers in one pass (the gateway rewriter). Same files,
@@ -308,7 +325,9 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
     except Exception:
         logger.debug("could not read the MCP scopes for the mute check", exc_info=True)
         return frozenset()
-    return frozenset(
+    from kiro_crew.mcp_server_policy import refused_aliases
+
+    return refused_aliases(by_source) | frozenset(
         mcp_server_alias(key)
         for servers in by_source.values()
         if isinstance(servers, dict)
@@ -689,8 +708,11 @@ def clean_stale_managed_mcp() -> list[str]:
     return removed
 
 
-def _replace_mcp_json(content: str) -> None:
+def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     """Publish *content* as the global mcp.json by temp file + rename, never in place.
+
+    *path* names the file when the caller holds its own spelling of it (the app
+    bridge's legacy scrub); by default it is :func:`_kiro_mcp_json`.
 
     An in-place rewrite truncates first, and a reader that lands in that window
     sees a 0-byte file -- which the session-start reader deliberately treats as
@@ -711,7 +733,7 @@ def _replace_mcp_json(content: str) -> None:
     folder's inherited one: an owner-only file stays owner-only and a broadly
     inherited one is narrowed. kiro-cli runs as the same user.
     """
-    target = _kiro_mcp_json().resolve()
+    target = (path or _kiro_mcp_json()).resolve()
     src_fd = open_access_control_source(target)
     try:
         info = os.fstat(src_fd) if src_fd is not None else target.stat()

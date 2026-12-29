@@ -170,6 +170,8 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
         <Btn
           type="button"
           data-testid="approval-title-toggle"
+          // Local disclosure of loaded text: the offline guard lets it through.
+          data-offline-local=""
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => setExpanded(v => !v)}
@@ -230,7 +232,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -293,7 +295,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
   const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
-  const canShowInChat = showGhost && !!approvalToolCallId
   // An override card states the refused command in its own warning below.
   // A browser site grant's `full_command` is the site's host, the grant's
   // scope, not what Allow once runs: the call itself is its input, below, and
@@ -439,6 +440,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               baseCommand={approvalBaseCommand}
               isShell={approvalIsShell && approvalTrustBaseGrantable}
               hasCommand={approvalTrustCommandGrantable}
+              hasBase={approvalTrustBaseGrantable}
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}

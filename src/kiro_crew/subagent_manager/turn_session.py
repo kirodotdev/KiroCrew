@@ -3,10 +3,11 @@
 ``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
 inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
-sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
-(``acquire_session``, which holds a new session until its agent spec's MCP servers report,
-at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the judgement
-of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
+sharing plan they follow (``start_kwargs``, which reads ``takes_focused_prefix``, the test
+by which ``task_message`` puts ``_SYSTEM_PREFIX`` on the task), the session it runs on, shared
+or dedicated (``acquire_session``, which holds a new session until its agent spec's MCP servers
+report, at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the
+judgement of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
 the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
 child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
@@ -43,7 +44,11 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.tool_permission import Evidence, Hit, ParentPolicyAuto
 
+from .pid_record import pid_incarnation
+
 if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.capabilities import SubagentRun
+
     from ..subagent import SubagentInfo
     from .run import RunEventCoordinator
 
@@ -273,7 +278,8 @@ async def restore_memory_mode(info: SubagentInfo) -> None:
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:
     """The approval policy the child's tool calls inherit, and the session its prompts are
     asked under: the parent session's policy, else ``auto`` from the spawn's own
-    ``approval_mode``, yolo, the global config (only with no live parent) or
+    ``approval_mode``, yolo, the global config (only with no live parent, and not where the
+    parent is an open chat whose own mode asks: ``slot_approval_seed.open_chat_policy``) or
     ``auto_approve_subagent_tools``, each fallback audited. A continuation from another
     session keeps the parent's ``auto`` only when the session that started the
     conversation has it too. Otherwise its prompts are asked under that founder when the
@@ -347,19 +353,37 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
         # Apply global config as fallback only when parent is absent or
         # confirmed garbage-collected (absent from the session store).
         # If parent session still exists but returned no policy, deny by
-        # default — the session is alive and intentionally non-auto.
+        # default — the session is alive and intentionally non-auto. So is an open
+        # chat that has no session yet (after a restart, or before its first turn) and
+        # whose own mode asks.
+        denied = ""
         if not info.parent_session_key:
             _parent_gone = True  # no_parent
         elif self._manager._sessions.has_session(info.parent_session_key) is False:
-            _parent_gone = True  # parent_gc
+            from kiro_crew.dashboard.deny_override import SPAWN_DASHBOARD_STATE
+            from kiro_crew.dashboard.slot_approval_seed import open_chat_policy
+
+            state = SPAWN_DASHBOARD_STATE.get() or getattr(
+                self._manager, "spawn_dashboard_state", None
+            )
+            chat = await open_chat_policy(state, info.parent_session_key)
+            if chat == "auto" and founder_lineage is None:
+                # As under a live session: the founder's own mode has to allow it too.
+                chat = await open_chat_policy(state, founder)
+                ask_key = founder if chat == "" else ask_key
+            if chat == "":
+                denied = "parent_chat_open"
+            _parent_gone = not denied  # parent_gc
         else:
             _parent_gone = False  # parent alive or store error → deny
+            denied = "parent_alive_or_store_error"
+        if denied:
             _sa.sel().log_api_access(
                 caller=f"subagent:{info.id}",
                 operation="subagent.config_policy_fallback",
                 outcome="denied",
                 source="subagent",
-                resources=f"subagent_id={info.id},reason=parent_alive_or_store_error",
+                resources=f"subagent_id={info.id},reason={denied}",
             )
         if _parent_gone:
             parent_policy = "auto"
@@ -392,6 +416,36 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
     info._auto_rests_on_owner_grant = rests_on_owner and parent_policy == "auto"
     return parent_policy, ask_key
+
+
+def takes_focused_prefix(info: SubagentInfo) -> bool:
+    """Whether the run's task goes out under ``_SYSTEM_PREFIX``: a focused sub-agent.
+
+    Every run but one whose spawn named a registered agent: an unnamed ``spawn_run``,
+    a ``spawn_sub_agents`` child, a Bot's own worker, and a member dispatch whose name
+    ``is_registered_agent_name`` rejects. It reads ``info.agent``, the name the spawn
+    asked for, never the agent the run resolved to, so only an explicitly requested
+    agent skips the prefix (defense-in-depth). A workflow's ``ctx.agent()`` step never
+    comes here: it runs on ``workflows/agent_exec.py``.
+    """
+    return not (info.agent and _facade().is_registered_agent_name(info.agent))
+
+
+def subagent_run_kind(info: SubagentInfo) -> SubagentRun:
+    """The kind of run its session is started for (``agent_sdk.capabilities.SubagentRun``)."""
+    return "focused" if takes_focused_prefix(info) else "named"
+
+
+def task_message(info: SubagentInfo, raw_task: str) -> str:
+    """The run's task as its model reads it, before any notice goes ahead of it.
+
+    A focused sub-agent's goes out under ``_SYSTEM_PREFIX`` (``takes_focused_prefix``). A
+    run that continues an earlier run's conversation opens with ``_NEXT_TASK_NOTE``, a named
+    agent's too.
+    """
+    facade = _facade()
+    message = facade._SYSTEM_PREFIX + raw_task if takes_focused_prefix(info) else raw_task
+    return facade._NEXT_TASK_NOTE + message if info.conversation_key else message
 
 
 async def start_kwargs(
@@ -491,6 +545,9 @@ async def start_kwargs(
     # A run that withholds memory keeps the harness's own memory out too.
     if not info.include_memory:
         extra_kwargs["include_memory"] = False
+    # The claude session leaves out the built-ins this kind of run has no use for
+    # (``_claude_session_meta``).
+    extra_kwargs["subagent_run"] = subagent_run_kind(info)
     # A dedicated process joins its parent's session tree: the parent's
     # ``$KIROCREW_SCRATCH`` is mounted beside the child's own scratch and is
     # what the child's ``$KIROCREW_SCRATCH`` names, so a brief the parent
@@ -1096,7 +1153,11 @@ async def persist_spawn_records(
             # may start now (``_note_startup_progress``).
             self._manager._note_startup_progress(info)
             await self._manager._write_state_off_loop(
-                info, "PID record", pid=pid, pid_recorded_at=_sa.time.time()
+                info,
+                "PID record",
+                pid=pid,
+                pid_recorded_at=_sa.time.time(),
+                pid_incarnation=pid_incarnation(pid),
             )
     except Exception:
         _sa.logger.debug("Failed to record PID for %s", info.id, exc_info=True)

@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.mcp_refs import entry_grants
 from kiro_crew.config import live
+from kiro_crew.dashboard import yolo_lineage
 from kiro_crew.platform.governance import may_skip_gate_now
 from kiro_crew.shared_crew.turn_gate import admission_active
 
@@ -305,6 +306,7 @@ async def take(
                     detail={"ready_worker": "taken", "lineage_recorded": str(recorded).lower()},
                 )
                 state.push_slots_update()
+                yolo_lineage.opened(slot)
                 return {**ready.reply, "title": renamed["title"]}
     if held.get(caller_key) is not ready:
         return None

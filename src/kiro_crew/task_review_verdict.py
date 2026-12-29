@@ -12,6 +12,36 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.llm_helpers import _extract_json_of_type, parse_llm_json, read_llm_flag
+from kiro_crew.task_models import Task
+
+
+def no_diff_review_prompt(task: Task) -> str:
+    """The review of a step that has no diff to read: a run without git, or a failed commit."""
+    return (
+        "You are a review agent verifying the execution agent's work.\n"
+        f"Task {task.index}: {task.title}\n\n"
+        f"## Task Description\n{task.description}\n\n"
+        "There is no diff of this step. Look at the files yourself. Do not run the\n"
+        "step's own commands again. A step that only runs a command, or that acts\n"
+        "outside this folder, can leave no file here: that alone is not an issue.\n\n"
+        "Check:\n"
+        "1. Did it modify the correct files, if the task asks for a file change?\n"
+        "2. Any obvious bugs or typos?\n"
+        "3. Anything missing from the task description?\n\n"
+        'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
+    )
+
+
+def rejected_step_hint(issue: str) -> str:
+    """``Task.resume_hint`` for the re-run of a rejected step whose work was not undone."""
+    return (
+        "This step already ran once, and nothing it did was undone. A review of it said: "
+        f"{issue}\n"
+        "Do NOT start again: first look at what is already done. Never run a command or an "
+        "action a second time when it already took effect, also when the review saw no trace "
+        "of it. Do only what is still missing. When nothing is missing, change nothing and "
+        "report the result."
+    )
 
 
 def _is_answer(value: Any) -> bool:
@@ -68,11 +98,14 @@ def read_review_verdict(text: str) -> dict | None:
     ``parse_llm_json`` reads it, and so does a pure-JSON reply, except that an object
     whose ``ok`` cannot be read comes before a first object with no boolean ``ok``. An ``ok`` sent as the text ``true`` or ``false``
     is that boolean throughout, and in the object returned.
+
+    ``self_review`` passes a step whose reply holds no object, so a reply that ends
+    inside a JSON value is still searched (``search_cut_off``): a rejection in it counts.
     """
-    first = _read_ok(parse_llm_json(text))
+    first = _read_ok(parse_llm_json(text, search_cut_off=True))
     readable = isinstance(first, dict) and isinstance(first.get("ok"), bool)
     for wanted in (_is_rejection, _is_answer) if readable else _KINDS:
-        found = _read_ok(_extract_json_of_type(text, dict, _first_of(wanted)))
+        found = _read_ok(_extract_json_of_type(text, dict, _first_of(wanted), search_cut_off=True))
         if wanted(found):
             return found
     return first

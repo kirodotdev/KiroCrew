@@ -93,7 +93,9 @@ class TestEmptyResponseRetryLadder:
             assert marker_save.args == (state, slot)
             # Both marker saves are pinned to this slot incarnation so a
             # cancelled runner outliving a same-key replacement writes nothing.
-            assert marker_save.kwargs == {
+            kwargs = dict(marker_save.kwargs)
+            assert kwargs.pop("best_effort", True) is True  # no inbox delivery here
+            assert kwargs == {
                 "force": True,
                 "expected_history_key": "dashboard:empty-resp-slot",
                 "expected_slot_name": "empty-resp-slot",

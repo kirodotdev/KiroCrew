@@ -263,13 +263,11 @@ def install_relay_route(orch: GatewayOrchestrator) -> None:
     from kiro_crew.relay_client.services import host_credential
     from kiro_crew.slack.web_api import RelayRoute, relay_api_url, use_relay
 
-    def api_url() -> str:
+    def answer_door() -> tuple[str, str]:
         credential = host_credential()
-        return relay_api_url(credential.host_url or "") if credential is not None else ""
-
-    def host_token() -> str:
-        credential = host_credential()
-        return credential.token if credential is not None else ""
+        if credential is None:
+            return "", ""
+        return relay_api_url(credential.host_url or ""), credential.token
 
     def admitted() -> bool:
         door = getattr(orch, "_slack_relay_door", None)
@@ -277,8 +275,7 @@ def install_relay_route(orch: GatewayOrchestrator) -> None:
 
     use_relay(
         RelayRoute(
-            api_url=api_url,
-            host_token=host_token,
+            door=answer_door,
             gate_channel=lambda: _gate(orch),
             workspace_admitted=admitted,
         )

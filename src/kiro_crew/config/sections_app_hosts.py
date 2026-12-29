@@ -28,6 +28,10 @@ MAX_LIVE_PER_APP_MAX = 20
 DEFAULT_LIFETIME_HOURS = 4
 LIFETIME_HOURS_MIN = 1
 LIFETIME_HOURS_MAX = 72
+#: ``app_hosts.max_attached_per_app`` default: the most machines the owner attaches for one app.
+DEFAULT_MAX_ATTACHED_PER_APP = 3
+MAX_ATTACHED_PER_APP_MIN = 0
+MAX_ATTACHED_PER_APP_MAX = 20
 #: ``app_hosts.sizes`` default: the two cheapest EC2 size tiers (``cloud/sizes.py``).
 DEFAULT_SIZES: tuple[str, ...] = ("light", "light-x86")
 #: The most size keys the list keeps, and the longest key.
@@ -69,6 +73,15 @@ class AppHostsConfig:
             "each launch: a host keeps the lifetime it was launched with.",
         ),
     )
+    max_attached_per_app: int = field(
+        default=DEFAULT_MAX_ATTACHED_PER_APP,
+        metadata=_meta(
+            "Attached machines per app",
+            "The most machines you already have, reached over SSH, that you may attach "
+            "for one app. They cost nothing here and have no lifetime, so they do not count "
+            "against Hosts per app. 0 stops attaching. Default 3; loads clamped to [0, 20].",
+        ),
+    )
     sizes: list[str] = field(
         default_factory=lambda: list(DEFAULT_SIZES),
         metadata=_meta(
@@ -98,6 +111,12 @@ class AppHostsConfig:
             lifetime_hours=reader.read(
                 "lifetime_hours", _safe_int, LIFETIME_HOURS_MIN, LIFETIME_HOURS_MAX
             ),
+            max_attached_per_app=reader.read(
+                "max_attached_per_app",
+                _safe_int,
+                MAX_ATTACHED_PER_APP_MIN,
+                MAX_ATTACHED_PER_APP_MAX,
+            ),
             sizes=sizes,
         )
 
@@ -120,7 +139,7 @@ def fail_closed_app_hosts(data: dict) -> None:
     Validation drops a value of the wrong type and the load then takes the default,
     which may allow more than the owner wrote (a quoted ``"0"`` hosts would read as 2).
     So, as for ``telemetry`` and ``resource_limits``: a section that is not an object
-    reads as no app launches, a limit that is not a whole number reads as its lowest
+    reads as no app launches or attachments, a limit that is not a whole number reads as its lowest
     value, and ``sizes`` that is not a list reads as none. An absent section, or an
     absent key, still takes the default.
     """
@@ -131,15 +150,22 @@ def fail_closed_app_hosts(data: dict) -> None:
     section = data["app_hosts"]
     if not isinstance(section, dict):
         logger.warning(
-            "app_hosts is %s, not an object; apps may launch no hosts until it is fixed.",
+            "app_hosts is %s, not an object; apps may launch or attach no hosts until it "
+            "is fixed.",
             type(section).__name__,
         )
-        data["app_hosts"] = asdict(AppHostsConfig(max_live_per_app=MAX_LIVE_PER_APP_MIN))
+        data["app_hosts"] = asdict(
+            AppHostsConfig(
+                max_live_per_app=MAX_LIVE_PER_APP_MIN,
+                max_attached_per_app=MAX_ATTACHED_PER_APP_MIN,
+            )
+        )
         return
     tight = dict(section)
     for key, lowest in (
         ("max_live_per_app", MAX_LIVE_PER_APP_MIN),
         ("lifetime_hours", LIFETIME_HOURS_MIN),
+        ("max_attached_per_app", MAX_ATTACHED_PER_APP_MIN),
     ):
         if key in tight and not _reads_as_int(tight[key]):
             logger.warning(

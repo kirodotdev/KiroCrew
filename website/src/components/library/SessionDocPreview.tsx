@@ -187,6 +187,7 @@ export default function SessionDocPreview({ doc, onClose, onMaterialize, materia
               isRichType={false}
               fileType={isMarkdown ? 'markdown' : 'code'}
               filePath={doc.path}
+              placeholder={missing}
               content={content}
               editing={false}
               lang={langFor(ext)}

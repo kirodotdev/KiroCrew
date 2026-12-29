@@ -326,6 +326,21 @@ def may_pin(session_key: str) -> bool:
     return True
 
 
+def is_told(session_key: str) -> bool:
+    """Whether a prompt built for *session_key* now says pinned memory is on.
+
+    Only while the switch is on and the chat may pin. An unreadable chat is not told,
+    since the tool refuses it too.
+    """
+    if configured_mode() == MODE_OFF:
+        return False
+    try:
+        return may_pin(session_key)
+    except Exception:
+        logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        return False
+
+
 class HeaderFull(Exception):
     """The metadata line cannot hold these pins; nothing was written."""
 

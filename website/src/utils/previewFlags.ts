@@ -23,12 +23,7 @@
  * Retiring a flag is the goal, not an afterthought: when the surface is
  * polished, delete its `previewFlag` from the registry entry and its card from
  * Settings > Developer > Feature Previews. The stale localStorage key then reads as an
- * ordinary unused key and no longer gates anything. The card's "See what it
- * looks like" intro goes with it: its builder in `FeaturePreviewsSection.tsx`,
- * its captures under `public/app-assets/feature-previews/`, its
- * `pages.developer.featurePreviewsTab.intro.*` keys in every catalog, and its
- * `shoot` step in `scripts/capture-feature-previews.mjs` — the media is the
- * heaviest thing a flag ships, so it must not outlive the flag.
+ * ordinary unused key and no longer gates anything.
  */
 import { LOCKED_FEATURE_PREVIEWS, controlLocked } from './editionLocks'
 import { safeGetItem, safeSetItem } from './safeStorage'
@@ -76,9 +71,6 @@ export const PREVIEW_CONNECTED_COMPUTERS = `${PREVIEW_FLAG_PREFIX}connected-comp
  *  app's servers in its own chat. Gateway-side toggle; per-app tick on the app page. */
 export const PREVIEW_BOT_CHAT_APP_TOOLS = `${PREVIEW_FLAG_PREFIX}bot-chat-app-tools`
 
-/** Inbound webhooks (`/webhooks`): functional, not yet polished enough to ship. */
-export const PREVIEW_WEBHOOKS = `${PREVIEW_FLAG_PREFIX}webhooks`
-
 /**
  * Artifact Deploy (`/deploy`): publishing an artifact to a public HTTPS URL in
  * the operator's own AWS account.
@@ -124,12 +116,21 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * WeCom v2: each Bot's own WeCom AI bot, served as a channel MCP server
+ * (`kirocrew_channel_wecom`, `channel_host/app_previews.py`). Requires
+ * {@link PREVIEW_MCP_EVENTS}. Server-only and read at gateway start. Default OFF,
+ * and OFF starts no WeCom server; the built-in WeCom works as before either way.
+ */
+export const PREVIEW_WECOM_V2 = `${PREVIEW_FLAG_PREFIX}wecom-v2`
+
+/**
  * Bot messaging: channels in the Bot list where the owner and Bots talk
  * (`channel_host/bot_messaging.py`). The gateway reads
  * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
  * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
  * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
- * key to show the Channels section. Default OFF.
+ * key to show the Channels section. Default OFF, and OFF starts no chat server and
+ * keeps the stored channels and messages.
  */
 export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
 
@@ -142,6 +143,7 @@ export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
  */
 export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
   [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+  [PREVIEW_WECOM_V2]: [PREVIEW_MCP_EVENTS],
 }
 
 /** The prerequisites of *flag* that are off, by the *isOn* reading. */
@@ -289,17 +291,6 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 
 /**
- * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
- * conversation summary is written in the background before the context fills up,
- * and the chat moves to a fresh session between two turns; Crew's own threshold
- * compaction does not run on those chats. Server-only: the gateway reads
- * `dashboard.feature_previews.background_compaction` through
- * `edition_locks.preview_on("background_compaction")`. Default OFF, and OFF is
- * compaction as before.
- */
-export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
-
-/**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
  * the browser tabs of its own slots, and the backend's `ctx.browser`. Has SERVER
  * behavior: off, the gateway builds no `ctx.browser` and an approved verb has no
@@ -365,6 +356,16 @@ export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
 
 /**
+ * First-run cards: a new chat's start screen shows three cards and a "Show more
+ * ideas" button in place of the grid of four to six (`WelcomeView`). With no
+ * suggestions from Crew the three are the first-run cards. It also shows the page
+ * guides of Schedule, Artifacts and Discover (`usePageIntro`). Has SERVER behavior:
+ * on, the gateway answers `GET /api/suggestions` with an empty list until a first
+ * message is sent. Default OFF, and OFF is these pages as they are on `main`.
+ */
+export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
+
+/**
  * Ask Kiro Crew, the desktop agent on macOS: its panel, shortcut, menu bar item
  * and setup. Has SERVER behavior: off, the gateway refuses a new ask
  * (`dashboard/handlers/computer_use_desktop_agent.py`), and the desktop app, which
@@ -384,7 +385,6 @@ export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
 export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BOT_CHAT_APP_TOOLS,
   PREVIEW_CONNECTED_COMPUTERS,
-  PREVIEW_WEBHOOKS,
   PREVIEW_ARTIFACT_DEPLOY,
   PREVIEW_REMOTE_CREW_CHAT,
   PREVIEW_FOLDER_CONDUCTOR,
@@ -396,6 +396,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
+  PREVIEW_WECOM_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
@@ -406,8 +407,8 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
-  PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
+  PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_ASK_KIRO_CREW,
 ]
 

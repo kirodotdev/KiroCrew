@@ -28,9 +28,10 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
-from kiro_crew import project_mcp_files
+from kiro_crew import project_mcp_files, security
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
+from kiro_crew.security.paths_resolver import _WIN_LOCAL_NS_RE
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -55,10 +56,11 @@ def _claude_root_pattern(path: str, *, windows: bool = os.name == "nt") -> str:
     """*path* as a Claude Code ``//`` rule pattern: absolute from the filesystem root.
 
     Claude Code matches POSIX spellings, and writes a Windows drive path as
-    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``.
+    ``/c/Work/...``, so ``C:\\Work\\a`` becomes ``//c/Work/a``. A local-namespace drive
+    (``\\\\?\\C:\\Work\\a``) is that drive and gets the same rule; a share keeps its spelling.
     """
     if windows:
-        win = PureWindowsPath(path)
+        win = PureWindowsPath(_WIN_LOCAL_NS_RE.sub("", path, count=1))
         path = win.as_posix()
         if len(win.drive) == 2 and win.drive[1] == ":":
             path = f"/{win.drive[0].lower()}{path[2:]}"
@@ -85,6 +87,23 @@ def _claude_write_ask_rules() -> tuple[str, ...]:
         rel = name.replace("\\", "/")
         rules.append(f"Edit(//**/{rel}**)" if rel.endswith("/") else f"Edit(//**/{rel})")
     return tuple(dict.fromkeys(rules))
+
+
+def _claude_cut_first_write_asks() -> frozenset[str]:
+    """The write-protected ask rules of the ``native_allow_stores.ASK_CUT_FIRST_*`` rows.
+
+    Their targets are the ones only those leaves add. Blocking (resolves the roots); call
+    it off the loop.
+    """
+    leaves = native_allow_stores.ASK_CUT_FIRST_LEAVES
+    later = set(security.write_protected_home_targets()) - set(
+        security.write_protected_home_targets(leaves)
+    )
+    patterns = [_claude_root_pattern(target) for target in later]
+    rules = {rule for p in patterns for rule in (f"Edit({p})", f"Edit({p}/**)")}
+    return frozenset(
+        rules | {f"Edit(//**/{n})" for n in native_allow_stores.ASK_CUT_FIRST_PROJECT_STORES}
+    )
 
 
 def _respelled_home_asks(rules: Collection[str]) -> frozenset[str]:
@@ -124,6 +143,7 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
     repeat another (``_claude_respelled_asks``); with that unread, none counts as one.
     """
     client._claude_write_asks = ()
+    client._claude_write_asks_cut_first = frozenset()
     client._claude_respelled_asks = frozenset()
     try:
         rules = await asyncio.wait_for(
@@ -131,6 +151,7 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        client._claude_file_asks_incomplete = True
         logger.warning(
             "the write-protected ask rules of a claude session could not be built "
             "(%s), so this session's file-edit tools reach those files without asking Crew",
@@ -139,12 +160,38 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
         rules = ()
     client._claude_write_asks = rules
     try:
+        cut_first = await asyncio.wait_for(
+            asyncio.to_thread(_claude_cut_first_write_asks),
+            timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
+        )
+        client._claude_write_asks_cut_first = cut_first
+    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
+        logger.debug("the asks to cut first could not be read (%s)", type(exc).__name__)
+    try:
         client._claude_respelled_asks = await asyncio.wait_for(
             asyncio.to_thread(_respelled_home_asks, _own_claude_file_asks(client)),
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
         logger.debug("the home folder's spellings could not be read (%s)", type(exc).__name__)
+
+
+def _log_cut_first_write_asks_over_argv_budget() -> None:
+    logger.warning(
+        "the write-protected ask rules would make this claude session's options too "
+        "long for the command line, so its options go without those cut first"
+    )
+
+
+def _cut_first_too(warn: Callable[[], None] | None) -> Callable[[], None]:
+    """*warn*, after the warning that the write-protected asks cut first are left out."""
+
+    def both() -> None:
+        _log_cut_first_write_asks_over_argv_budget()
+        if warn:
+            warn()
+
+    return both
 
 
 def _log_write_asks_over_argv_budget() -> None:
@@ -178,11 +225,14 @@ def _carry_own_file_asks(
     settings: dict[str, Any],
     fits: _Fits,
     log_credential_over: Callable[[], None],
+    *,
+    own: _OwnAsks | None = None,
 ) -> dict[str, Any]:
     """Envelope *settings* with as many of the session's own file asks as *fits* allows.
 
     Both sets if they fit the command line; else the first of :func:`_ask_cuts` that
-    fits, or the last one, with its warning.
+    fits, or the last one, with its warning. *own* is what the cuts read (by default
+    :func:`_own_ask_sets`).
     """
     asks = (
         *getattr(client, "_claude_credential_asks", ()),
@@ -192,7 +242,7 @@ def _carry_own_file_asks(
     if fits(carried):
         return carried
     warn: Callable[[], None] | None = None
-    for cut, warn in _ask_cuts(_own_ask_sets(client), log_credential_over):
+    for cut, warn in _ask_cuts(own or _own_ask_sets(client), log_credential_over):
         kept = [rule for rule in asks if rule not in cut]
         carried = _with_asks(settings, kept) if kept else settings
         if fits(carried):
@@ -202,9 +252,11 @@ def _carry_own_file_asks(
     return carried
 
 
-#: ``(credential-path, write-protected, repeats)``: a session's own ask rules, and those of
-#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`).
-_OwnAsks = tuple[set[str], set[str], Collection[str]]
+#: ``(credential-path, write-protected, repeats, cut first)``: a session's own ask rules,
+#: those of either set that only spell the home folder a second way
+#: (:func:`_respelled_home_asks`) or otherwise protect nothing the session mounts, which the
+#: cuts drop first, and the write-protected ones they drop before the rest of that set.
+_OwnAsks = tuple[set[str], set[str], Collection[str], Collection[str]]
 
 
 def _own_ask_sets(client: object) -> _OwnAsks:
@@ -213,6 +265,7 @@ def _own_ask_sets(client: object) -> _OwnAsks:
         set(getattr(client, "_claude_credential_asks", ())),
         set(getattr(client, "_claude_write_asks", ())),
         getattr(client, "_claude_respelled_asks", frozenset()),
+        getattr(client, "_claude_write_asks_cut_first", frozenset()),
     )
 
 
@@ -220,17 +273,28 @@ def _ask_cuts(
     own: _OwnAsks, log_credential_over: Callable[[], None]
 ) -> list[tuple[set[str], Callable[[], None] | None]]:
     """What to leave out of settings past the command-line budget: each cut to try, in
-    order, with the warning it needs. The last one is taken whether or not it fits.
+    order, with the warning it needs. The last one is taken whether or not it fits,
+    unless its warning (*log_credential_over*) refuses the session instead.
 
     The write-protected asks go before the credential-path ones, and a set's repeats
     before the set. A set is cut to its repeats only where it would otherwise go whole.
     So the credential-path asks keep both spellings while they fit alone, even where
     cutting both sets' repeats would make room for the write-protected ones: a Claude Code
     that matched only the spelling in a rule still asks for every path it did before.
+    The write-protected asks to cut first go, repeats first, before any other cut, and
+    stay out of each later one, so each later cut keeps what it keeps without them. Each
+    cut past their repeats warns that they go, then as the same cut warns without them.
     """
-    credential, write, respelled = own
-    write_repeats, credential_repeats = write & set(respelled), credential & set(respelled)
+    credential, write, respelled, cut_first = own
+    first = write & set(cut_first)
     cuts: list[tuple[set[str], Callable[[], None] | None]] = []
+    if first:
+        if first & set(respelled):
+            cuts.append((first & set(respelled), None))
+        cuts.append((first, _log_cut_first_write_asks_over_argv_budget))
+        rest = _ask_cuts((credential, write - first, respelled, ()), log_credential_over)
+        return [*cuts, *((cut | first, _cut_first_too(warn)) for cut, warn in rest)]
+    write_repeats, credential_repeats = write & set(respelled), credential & set(respelled)
     if write_repeats:
         cuts.append((write_repeats, None))
     if write:
@@ -314,3 +378,39 @@ def _note_own_asks_past_budget(
         log_credential_over=log_credential_over,
     )
     client._claude_own_asks_past_budget = not fits(settings) and fits(least)
+
+
+def _refuse_settings_past_arg_limit(
+    client: ClaudeAcpClient, options: dict[str, Any], version: str, within_limit: _Fits
+) -> None:
+    """Raise ``AcpToolGateUnroutable`` where *options*' ``settings`` would fail the spawn.
+
+    That is past the argument limit (*within_limit*), where the spawn fails (``E2BIG`` on
+    Linux), on an adapter whose *version* is plain x.y.z below 0.114.0, for a CLI that a
+    per-session launch (``_claude_restarts_on_stdin_refusal``, False on the shared
+    runtime) names in ``CLAUDE_CODE_EXECUTABLE`` (``_claude_cli_named``): there Crew
+    never names stdin, and
+    the adapter's own choice is ``--settings``. A version that is not plain x.y.z, the
+    shared runtime and the adapter's own bundled CLI, for which it picks stdin
+    (``cliDelivery`` in 0.113.0), keep the delivery left to the adapter.
+    """
+    from kiro_crew.acp.harness.claude import settings_go_over_stdin
+    from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+
+    settings = options.get("settings")
+    if (
+        isinstance(settings, dict)
+        and getattr(client, "_claude_cli_named", False)
+        and getattr(client, "_claude_restarts_on_stdin_refusal", False)
+        and re.fullmatch(r"\d{1,9}\.\d{1,9}\.\d{1,9}", version)
+        and not settings_go_over_stdin(version)
+        and not within_limit(settings)
+    ):
+        raise AcpToolGateUnroutable(
+            "this claude session's settings are too long for the command line, where "
+            "claude-agent-acp below 0.114.0 puts them; the session was not started. To "
+            "start it, upgrade claude-agent-acp to 0.114.0 or later, which takes the "
+            "settings over stdin, or shorten the project's .claude settings files",
+            transient=False,
+            user_worded=True,
+        )

@@ -19,7 +19,13 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import control_proof, folder_scope, launch_approval, socketsec
+from kiro_crew.mcp_gateway import (
+    control_proof,
+    folder_scope,
+    launch_approval,
+    owned_targets,
+    socketsec,
+)
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -612,6 +618,12 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
     successor an in-app restart through a supervising launcher leaves running.
     Every connection already passed the same-uid peer gate, which any process at
     this uid passes too, so that gate alone does not say who sent a frame.
+
+    A pid number is recycled by the kernel, so when the owner's start time was
+    read before the bind (``_OWNER_START_TIME``) the owner pid must still carry
+    it: another process that took the number after the owner exited is not the
+    owner, and neither is anything it starts. An owner whose start time could
+    not be read keeps the pid-only rule, as the owner-liveness sweeper does.
     """
     owner = facade._OWNER_PID
     peer_pid = socketsec.get_peer_pid(writer)
@@ -623,6 +635,13 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
         return None, (
             "the sender's pid cannot be read (this host's socket layer reports no peer pid)"
         )
+    baseline = facade._OWNER_START_TIME
+    if baseline is not None:
+        now = await asyncio.to_thread(facade._get_process_start_id, owner)
+        if now != baseline:
+            return peer_pid, (
+                f"owner pid {owner} no longer runs the process that started this daemon"
+            )
     if peer_pid != owner and not await asyncio.to_thread(
         platform_compat.is_exec_supervisor_of, owner, peer_pid
     ):
@@ -1156,7 +1175,14 @@ async def _serve_control_frame(
     # Register and initialize of one session's live stub for one server.
     # Read-only; same uid-gated socket.
     if register.get("type") == "describe-session":
-        await _write_json_line(writer, describe_session_reply(register))
+        # A server the gateway owns is described only to the owning gateway itself, the
+        # one sender whose holder may register it (``owned_targets``).
+        from_owner = False
+        server = register.get("server")
+        if isinstance(server, str) and server in owned_targets.offered_names():
+            _peer, owner_refusal = await _owner_sender_refusal(writer)
+            from_owner = not owner_refusal
+        await _write_json_line(writer, describe_session_reply(register, from_owner=from_owner))
         return True
 
     if register.get("type") == "session-mounts":

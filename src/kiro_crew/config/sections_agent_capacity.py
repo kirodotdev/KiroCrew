@@ -13,6 +13,13 @@ from __future__ import annotations
 from kiro_crew.config.fields import _meta
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
 
+# ``agent.subagent_max_depth``: the deepest sub-agent a spawn may create (a root
+# session's child is depth 1). The default is the cap that was fixed before the key
+# existed; a stored value outside [MIN, MAX] is refused at load, never clamped.
+DEFAULT_SUBAGENT_MAX_DEPTH = 4
+SUBAGENT_MAX_DEPTH_MIN = 1
+SUBAGENT_MAX_DEPTH_MAX = 10
+
 #: Field metadata by ``AgentConfig`` field name, in the class's order.
 CAPACITY_META: dict[str, dict] = {
     "session_sharing": _meta(
@@ -69,9 +76,9 @@ CAPACITY_META: dict[str, dict] = {
         "Resource Pressure Threshold (GB)",
         "Available memory (GB) at or below which the agent is told host memory is 'tight' via "
         "a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work "
-        "(targeted tests, smaller sub-agent waves). On macOS the line also fires while the "
-        "kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this "
-        "is a floor under resource_pressure_pct; any other value is used exactly, and "
+        "(targeted tests, smaller sub-agent waves). On macOS the kernel's own memory pressure "
+        "level decides instead, and this figure only when that level cannot be read. Advisory "
+        "only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and "
         "resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case "
         "included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB "
         "pod) so the advisory only fires under genuine pressure.",
@@ -79,7 +86,9 @@ CAPACITY_META: dict[str, dict] = {
     "resource_critical_gb": _meta(
         "Resource Critical Threshold (GB)",
         "Available memory (GB) at or below which the [RESOURCES] context line escalates to "
-        "'critically low' and advises against starting heavy work at all. At the default 2.0 "
+        "'critically low' and advises against starting heavy work at all; on macOS critical "
+        "kernel memory pressure with too little room left for swap to grow decides that "
+        "instead, and this figure only when the level cannot be read. At the default 2.0 "
         "this is a floor under resource_critical_pct; any other value is used exactly, and "
         "resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture "
         "lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host "
@@ -442,6 +451,16 @@ CAPACITY_META: dict[str, dict] = {
         f"Wall-clock deadline per subagent; 0 is none. Under {_SUBAGENT_TIMEOUT_MIN}s is raised.",
     ),
     "subagent_max_credits": _meta("SubAgent Max Credits", "Credit budget per subagent; 0 is off."),
+    "subagent_max_depth": _meta(
+        "SubAgent Max Depth",
+        "How deep sub-agents may nest: a chat's own sub-agent is depth 1, its "
+        "sub-agent depth 2. A spawn whose child would sit deeper is refused. "
+        f"Accepted range {SUBAGENT_MAX_DEPTH_MIN}-{SUBAGENT_MAX_DEPTH_MAX}; a value "
+        "outside it is refused at load with a warning and the default applies. The "
+        "concurrency cap and the memory floor still apply at every depth.",
+        min=SUBAGENT_MAX_DEPTH_MIN,
+        max=SUBAGENT_MAX_DEPTH_MAX,
+    ),
     "subagent_stall_idle_secs": _meta(
         "SubAgent Stall Idle (seconds)",
         "Seconds with no stream activity before a running subagent is surfaced "

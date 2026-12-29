@@ -56,6 +56,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(h.made.length, 1);
   const win = h.panel();
   assert.equal(win.options.type, "panel");
+  assert.equal(win.options.acceptFirstMouse, true, "one click acts while another app has the keys");
   assert.equal(win.options.show, false);
   assert.equal(win.options.frame, false);
   assert.equal(win.options.alwaysOnTop, true);
@@ -67,6 +68,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.transparent, true);
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
+  assert.equal(win.options.roundedCorners, false, "the shadow follows the page's round shapes, not a rounded square");
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
   // The orb, until the page reports what it shows.
   assert.equal(win.options.width, PANEL_ORB_SIZE);
@@ -104,6 +106,37 @@ test("a press on the visible, idle panel makes it key again without showing it a
   press();
   assert.equal(count("showInactive"), 1);
   assert.equal(count("focus"), 2, "typing after the press reaches the panel again");
+});
+
+test("while only sub-agents work the first press opens the field with the keys, and the next one stops, whatever the panel did", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  await report(h, win.webContents, { live: true, askFirst: true });
+  const focusBefore = win.calls.filter(([call]) => call === "focus").length;
+  press();
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focusBefore + 1);
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  assert.deepEqual(h.gateway.seen(), [], "nothing is stopped");
+  // The page says the same again: it did not open, or its report was on its way.
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  await h.agent.whenStopSettled();
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
+  // Opened, then folded again: a press opens it once more.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  // Behind a locked screen nothing opens: a press stops at once.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  h.powerMonitor.emit("lock-screen");
+  press();
+  await h.agent.whenStopSettled();
+  assert.equal(h.gateway.seen().length, 2);
 });
 
 test("a press during a run is the shell's one stop: the panel shows if hidden, keeps off the keys, and hears it", BOUNDED, async () => {
@@ -315,6 +348,7 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+  assert.equal("acceptFirstMouse" in made[0].options, false);
 });
 
 // --- the Dock ---------------------------------------------------------------
@@ -378,6 +412,8 @@ test("the panel is admitted to the local gate while it is open, and only then", 
 const labels = (h) => h.agent.trayItems().map((item) => item.label);
 const LIVE = ["Ask Kiro Crew", "Stop"];
 const IDLE = ["Ask Kiro Crew"];
+/** Nothing live, and the panel on screen: the item hides it. */
+const SHOWN = ["Hide Ask Kiro Crew"];
 
 /** A panel whose document has loaded and reported a live run, with the gateway held. */
 async function liveRun(options) {
@@ -491,7 +527,7 @@ test("closing the panel or navigating its main frame during a run stops it; an i
   assertSignedIn(stop, "POST", STOP_PATH);
   stop.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN, "the window stayed on screen");
 });
 
 test("a panel that goes away with nothing live sends nothing", BOUNDED, async () => {
@@ -539,7 +575,7 @@ test("a live report is answered once the shell holds the run: a crash right afte
   });
   await holding;
   assert.equal(answered, false, "no answer while the gate still probes, so the panel asks for nothing yet");
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
   release();
   assert.equal(await took, true);
   assert.deepEqual(labels(h), LIVE, "live from the answer on");
@@ -585,7 +621,7 @@ test("a newer panel's report is not overwritten by the lost panel's stop", BOUND
   await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), LIVE, "the open panel owns the run's state now");
   await report(h, next.webContents, { live: false, listening: false });
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
 });
 
 test("a newer panel lost while the first stop is in flight gets a stop of its own", BOUNDED, async () => {
@@ -735,6 +771,8 @@ test("the stopper never rejects and never logs the token", BOUNDED, async () => 
 test("only an idle or stopped run counts as not going", () => {
   assert.equal(runNotGoing({ run: { state: "idle" } }), true);
   assert.equal(runNotGoing({ run: { state: "stopped" } }), true);
+  // Its sub-agents are still being ended, and no request is taken meanwhile.
+  assert.equal(runNotGoing({ run: { state: "stopped", helpers: true } }), false);
   for (const body of [
     { run: { state: "running" } }, { run: { state: "paused" } }, { run: { state: "" } }, { run: { state: "IDLE" } },
     { run: "stopped" }, { run: null }, {}, null, undefined, "stopped", { state: "stopped" },
@@ -788,7 +826,7 @@ test("the tray's Ask shows the panel and its Stop reaches the panel and the gate
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
   assert.deepEqual(h.agent.trayItems().map((item) => item.label), LIVE, "the open panel says when the run ended");
   await report(h, wc, { live: false });
-  assert.deepEqual(h.agent.trayItems().map((item) => item.label), ["Ask Kiro Crew"]);
+  assert.deepEqual(labels(h), SHOWN);
   await items[1].click();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "a Stop with nothing live sends nothing");
 });

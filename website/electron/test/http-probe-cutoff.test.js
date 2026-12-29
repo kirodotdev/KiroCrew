@@ -10,7 +10,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const Module = require("node:module");
 const { EventEmitter } = require("node:events");
 
 const { createSuccessorHandoff } = require("../runtime/gateway/successor-handoff");
@@ -52,29 +51,10 @@ test("fetchGatewayReadiness settles unknown when the body is cut off", async () 
   assert.deepEqual(await outcome(handoff.fetchGatewayReadiness()), { value: "unknown" });
 });
 
-test("the companion's enabled probe settles unknown when the body is cut off", async () => {
-  const index = path.join(__dirname, "..", "crew-companion", "index.js");
-  const originalLoad = Module._load;
-  Module._load = function (request, parent, isMain) {
-    if (request === "node:http" || request === "http") return cutOffHttp();
-    return originalLoad(request, parent, isMain);
-  };
-  let companion;
-  try {
-    delete require.cache[require.resolve(index)];
-    companion = require(index);
-  } finally {
-    Module._load = originalLoad;
-    delete require.cache[require.resolve(index)];
-  }
-  assert.deepEqual(await outcome(companion.probeEnabled({ value: "tok" })), { value: "unknown" });
-});
-
 // Every shell module that reads a gateway response body to `end` also settles
 // on the response's `error`, so a new probe cannot reintroduce the stall.
 test("every response read to end also settles on the response's error", () => {
   const files = [
-    "crew-companion/index.js",
     "local-token.js",
     "mochi/index.js",
     "runtime/gateway/successor-handoff.js",

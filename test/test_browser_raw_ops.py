@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from test_browser_harness_ops import FakeBrowser
 from kiro_crew import browser_host_trust
 from kiro_crew.apps import browser_sites
 from kiro_crew.browser_harness import helper_worker, op_classes, ops, raw_ops
+from kiro_crew.browser_harness.supervisor import HelperError
 from kiro_crew.browser_harness.url_gate import url_allowed
 from kiro_crew.mcp_tools import browser as browser_tool
 from kiro_crew.security import redaction_switch
@@ -41,9 +43,13 @@ def fake(tmp_path: Path) -> RawBrowser:
 
 
 @pytest.fixture
-def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    rows: list[tuple[str, str]] = []
-    monkeypatch.setattr(raw_ops, "_audit", lambda op, resource: rows.append((op, resource)))
+def audits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    rows: list[tuple[str, ...]] = []
+
+    def record(op: str, resource: str, outcome: str = "invoked") -> None:
+        rows.append((op, resource) if outcome == "invoked" else (op, resource, outcome))
+
+    monkeypatch.setattr(raw_ops, "_audit", record)
     return rows
 
 
@@ -77,6 +83,37 @@ def test_js_returns_the_value_on_the_current_tab(fake: RawBrowser, audits: list)
     assert out == {"ok": True, "result": "Example Domain"}
     assert _raw_calls(fake) == [("js", {"expression": "document.title", "target_id": None})]
     assert audits == [("js", "")]
+
+
+def test_an_approved_js_checks_the_page_in_the_script_itself(fake: RawBrowser) -> None:
+    seen: list[str] = []
+
+    def page(expression: str, target_id: Any) -> Any:
+        seen.append(expression)
+        head, script = expression.split(";", 1)
+        said = head.partition("throw")[2].strip('"')
+        if script == "moved":
+            raise HelperError(f"JavaScript evaluation failed at line 0: {said}; expression: {head}")
+        if script == "bad":
+            raise HelperError(f"JavaScript evaluation failed: no x; expression: {expression}")
+        return 1
+
+    fake.helpers["raw_js"] = page
+    ctx = fake.ctx()
+    ctx.approved_host = "shop.example:8443"
+    ok = run(ops.run_op("js", {"expression": "fine"}, ctx))
+    assert ok == {"ok": True, "result": "1"}
+    assert seen == [
+        'if(location.host!=="shop.example:8443"&&location.host!=="shop.example.:8443")'
+        'throw"kc-page-moved";fine'
+    ]
+    strict = run(raw_ops._js_on_host(ctx, "'use strict';x=1", "a.example"))
+    assert strict == 1 and seen[-1].startswith('"use strict";if(location.host!=="a.example"')
+    moved = run(ops.run_op("js", {"expression": "moved"}, ctx))
+    assert moved["code"] == browser_host_trust.SCOPE_CHANGED_CODE
+    # A script's own error reads as if the check were not there.
+    with pytest.raises(HelperError, match="failed: no x; expression: bad$"):
+        run(raw_ops.js(ctx, {"expression": "bad"}))
 
 
 def test_js_runs_on_another_tab_of_the_caller_only(fake: RawBrowser, audits: list) -> None:
@@ -131,14 +168,126 @@ def test_cdp_sends_the_method_on_the_current_tab(fake: RawBrowser, audits: list)
         ({"method": "Target.exposeDevToolsProtocol", "params": {}}, "local_path"),
         ({"method": "Runtime.evaluate; x"}, "bad_method"),
         ({}, "bad_method"),
+        # An earlier refusal wins over another chat's context id, and writes no row.
+        (
+            {"method": "evaluate", "params": {"browserContextId": "CTX-other"}},
+            "bad_method",
+        ),
+        (
+            {
+                "method": "Target.closeTarget",
+                "params": {"targetId": "T-person", "browserContextId": "CTX-other"},
+            },
+            "not_agent_tab",
+        ),
+        (
+            {
+                "method": "Runtime.evaluate",
+                "params": {"sessionId": "S1", "browserContextId": "CTX-other"},
+            },
+            "not_agent_tab",
+        ),
+        (
+            {
+                "method": "Browser.setDownloadBehavior",
+                "params": {"behavior": "allow", "browserContextId": "CTX-other"},
+            },
+            "local_path",
+        ),
     ],
 )
 def test_cdp_refuses_before_sending(
     fake: RawBrowser, audits: list, args: dict[str, Any], code: str
 ) -> None:
-    out = run(ops.run_op("cdp", args, fake.ctx()))
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    out = run(ops.run_op("cdp", args, ctx))
     assert out["code"] == code
     assert _raw_calls(fake) == [] and audits == []
+
+
+@pytest.mark.parametrize(
+    ("method", "extra"),
+    [
+        ("Storage.getCookies", {}),
+        ("Storage.setCookies", {"cookies": []}),
+        ("Target.createTarget", {"url": "about:blank"}),
+        ("Target.disposeBrowserContext", {}),
+    ],
+)
+def test_cdp_refuses_another_chat_s_context_and_logs_the_refusal(
+    fake: RawBrowser, audits: list, method: str, extra: dict[str, Any]
+) -> None:
+    # ``browser.isolation: per_session``: every method that takes the id is held at
+    # once. The SEL row names the method and the code, never the id or the params.
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    args = {"method": method, "params": {"browserContextId": "CTX-other", **extra}}
+    out = run(ops.run_op("cdp", args, ctx))
+    assert out["ok"] is False and out["code"] == "not_agent_tab"
+    assert _raw_calls(fake) == []
+    assert audits == [("cdp", f"method={method} code=not_agent_tab", "denied")]
+
+
+def test_cdp_refuses_another_chat_s_context_when_the_log_cannot_be_written(
+    fake: RawBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import sel as sel_module
+
+    def broken() -> Any:
+        raise OSError("the security log is unavailable")
+
+    monkeypatch.setattr(sel_module, "sel", broken)
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    args = {"method": "Storage.getCookies", "params": {"browserContextId": "CTX-other"}}
+    out = run(ops.run_op("cdp", args, ctx))
+    assert out["ok"] is False and out["code"] == "not_agent_tab"
+    assert _raw_calls(fake) == []
+
+
+def test_the_security_log_row_says_denied_for_the_refusal_and_invoked_for_a_send(
+    fake: RawBrowser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The op's own helper, with only the log's writer recorded: the row carries the
+    # outcome word the helper was handed.
+    from kiro_crew import sel as sel_module
+
+    rows: list[dict[str, Any]] = []
+    writer = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
+    monkeypatch.setattr(sel_module, "sel", lambda: writer)
+    fake.helpers["cdp"] = {}
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    for context in ("CTX-other", "CTX-own"):
+        args = {"method": "Storage.getCookies", "params": {"browserContextId": context}}
+        run(ops.run_op("cdp", args, ctx))
+    assert [(row["operation"], row["outcome"], row["resources"]) for row in rows] == [
+        ("browser.cdp", "denied", "method=Storage.getCookies code=not_agent_tab"),
+        ("browser.cdp", "invoked", "method=Storage.getCookies"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"browserContextId": "CTX-own"},  # the caller's own, or one no chat holds
+        {"browserContextId": ""},
+        {"browserContextId": 7},  # not an id: the browser's to refuse, as before
+        {"browserContextId": ["CTX-other"]},
+        {"filter": {"browserContextId": "CTX-other"}},  # CDP reads the id at the top only
+    ],
+)
+def test_cdp_sends_a_context_id_no_other_chat_holds(
+    fake: RawBrowser, audits: list, params: dict[str, Any]
+) -> None:
+    fake.helpers["cdp"] = {}
+    ctx = fake.ctx()
+    ctx.other_contexts = lambda: ["CTX-other"]
+    out = run(ops.run_op("cdp", {"method": "Storage.getCookies", "params": params}, ctx))
+    assert out["ok"] is True
+    assert _raw_calls(fake) == [("cdp", {"method": "Storage.getCookies", "params": params})]
+    assert audits == [("cdp", "method=Storage.getCookies")]
 
 
 def _targets(*rows: tuple[str, str, str, str | None]) -> dict[str, Any]:

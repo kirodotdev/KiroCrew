@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import type { ChatMessage } from '../types'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext, type MessageRenderer } from '../app-sdk/messageRenderers'
+import { createCrewWindowRenderers } from '../pages/chat/crew-window/crewWindowRenderers'
 import RecoveryCard, { INJECT_KIND_OPENS_TURN, injectOpensTurn, parseRecoveryMessage, resolveInjectCard } from '../pages/chat/RecoveryCard'
 
 // Verbatim prefixes from src/kiro_crew/dashboard/state.py. The separator is an
@@ -234,6 +235,32 @@ describe('parseRecoveryMessage', () => {
     expect(promise?.body.startsWith('[')).toBe(false)
   })
 
+  it('labels the prompt that passes on a late approval answer', () => {
+    const answered = parseRecoveryMessage('[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy')
+    expect(answered?.kind).toBe('approval_answered')
+    expect(answered?.title).toBe('Approved')
+    expect(answered?.chip).toBe('make deploy')
+    expect(answered?.body.startsWith('[')).toBe(false)
+    const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
+    expect(refused?.title).toBe('Rejected')
+    const closed = parseRecoveryMessage('[Approval answered]\nThe approval card for this call closed when Kiro Crew restarted:\nmake deploy')
+    expect(closed?.title).toBe('Approval card closed')
+    expect(closed?.chip).toBe('make deploy')
+  })
+
+  it('opens a late approval answer on the call and the note, not on the words for the agent', () => {
+    const refused = parseRecoveryMessage(
+      '[Approval answered]\nThe person rejected the call that was waiting for approval:\nList Directory\n'
+      + 'It is a further question about this call: make deploy\n{"command": "make deploy"}\n\n'
+      + 'It did not run.\nThey wrote: use staging\nnot production\nDo not make it again.',
+    )
+    expect(refused?.body).toBe('List Directory\nmake deploy\nuse staging\nnot production')
+    const approved = parseRecoveryMessage(
+      '[Approval answered]\nThe person approved the call that was waiting for approval:\nmake deploy\n\nIt has not run.',
+    )
+    expect(approved?.body).toBe('make deploy')
+  })
+
   it('labels a post-compaction continuation without blaming a backend fault', () => {
     // Verbatim opener from chat_utils._COMPACTION_CONTINUE_MSG.
     const compaction = parseRecoveryMessage(
@@ -413,6 +440,21 @@ describe('recovery card in the shared row registry', () => {
     expect(resolveRenderer(row(HOOK), mergeRenderers([hostBubble]))?.id).toBe('recovery_inject')
   })
 
+  it('folds a wake-up, a user row, and shows the reminder without the gateway line', () => {
+    const line = '[Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] '
+    const wake = { role: 'user', content: `${line}Water the plants.`, ts: 't1', meta: { wake: { envelope: [[0, line.length]] } } } as unknown as ChatMessage
+    const crewWindow = createCrewWindowRenderers({ instanceId: 'i', key: 'k', name: 'n', canRewind: () => false, onRewind: () => {}, regenerateRow: null, onRegenerate: () => {} })
+    for (const list of [mergeRenderers(undefined), mergeRenderers([hostBubble]), mergeRenderers(crewWindow)]) {
+      const entry = resolveRenderer(wake, list)
+      expect(entry?.id).toBe('recovery_inject')
+      const { parsed } = (entry!.render(wake, ctx) as ReactElement).props as { parsed: { kind: string; detail: string; body: string } }
+      expect(parsed).toMatchObject({ kind: 'wake', detail: 'Water the plants.', body: wake.content })
+    }
+    // Typed text that only looks like one stays the person's bubble.
+    const typed = { ...wake, meta: {} } as ChatMessage
+    expect(resolveRenderer(typed, mergeRenderers([hostBubble]))?.id).toBe('host_bubble')
+  })
+
   it('draws nothing for a re-routed automation refusal on either mount', () => {
     const m = row('[Automation notice] loop NOT updated.', { injectKind: 'automation_notice' })
     for (const list of [mergeRenderers(undefined), mergeRenderers([hostBubble])]) {
@@ -579,7 +621,7 @@ describe('injectOpensTurn – which inject rows begin a turn of their own', () =
 
   it('classifies every stamped kind, and the table is the union', () => {
     // A kind missing here fails to compile, so this pins the VALUES only.
-    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true })
+    expect(INJECT_KIND_OPENS_TURN).toEqual({ cron: true, mcp_app: true, resource: true, synthesis: true, recovery: false, user_replay: false, automation_notice: true, workflow: true, heartbeat: true, subagent_health: true, terminal_run: true, approval_answered: true, webhook: true })
     for (const [kind, opens] of Object.entries(INJECT_KIND_OPENS_TURN)) expect(injectOpensTurn(row({ injectKind: kind })), kind).toBe(opens)
   })
 

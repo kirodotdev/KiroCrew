@@ -84,9 +84,11 @@ from kiro_crew.acp.runtime_models import (
 from kiro_crew.acp.structured_error_data import (
     CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
+    UNEXPLAINED_INTERNAL_ERROR_TEXT,
     _error_kind_from_frame,
     frame_is_unknown_session,
     frame_names_authentication_failure,
+    is_unexplained_internal_error,
     provider_data_text,
     structured_data_prose,
 )
@@ -377,6 +379,7 @@ class AcpAuthRequired(AcpError):  # noqa: N818
 
     def __init__(self, message: str = "", *, backend: str = "") -> None:
         super().__init__(message)
+        self.backend = backend
         self.auth_required = backend in ACP_BACKENDS_HOST_AUTH_CALLBACK
         self.kiro_cli_sign_in = backend == ACP_BACKEND_KIRO
 
@@ -898,9 +901,12 @@ _RE_STREAM_ENVELOPE = re.compile(
 )
 # Trailing "(request_id: ...)" is stripped from the detail because every branch
 # re-appends it via req_id_suffix; leaving it would print the id twice. It takes
-# every spelling the suffix reader takes ("(Request ID: ...)" included).
+# every spelling the suffix reader takes ("(Request ID: ...)" included). The
+# pattern starts at the "(": with a leading `\s*` each character of a whitespace
+# run was a start that rescanned the rest of the run. `_provider_detail` strips
+# the whitespace left in front of the suffix.
 _RE_TRAILING_REQ_ID = re.compile(
-    r"\s*\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
+    r"\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
 )
 
 
@@ -1325,6 +1331,8 @@ def _format_acp_error_worded(
             # branch below and reached the user as a raw -32603 frame that names
             # no fix; the declared message names the one that works.
             formatted = f"{host_auth.signed_out_message(backend)}{req_id_suffix}"
+        elif is_unexplained_internal_error(error):
+            formatted = UNEXPLAINED_INTERNAL_ERROR_TEXT
         else:
             worded = False
             # Unrecognised failure mode. Show the PROVIDER'S OWN message when

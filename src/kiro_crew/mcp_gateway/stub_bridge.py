@@ -30,6 +30,7 @@ from typing import Any, Optional
 
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -154,6 +155,27 @@ async def _safe_close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
+def client_init_line(line: bytes, msg: dict) -> bytes:
+    """*line*, an ``initialize`` answer, with ``tools.listChanged`` on when it has tools.
+
+    The daemon itself sends ``notifications/tools/list_changed`` when it replaces a
+    backend whose tools changed (``daemon.replacement``), and a client ignores that
+    notification from a server that did not declare it. Only the client's copy says so:
+    :attr:`StubSession.init_result` keeps the server's own words, which a reconnect
+    compares with the next daemon's answer.
+    """
+    result = msg.get("result")
+    capabilities = result.get("capabilities") if isinstance(result, dict) else None
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if not isinstance(result, dict) or not isinstance(capabilities, dict):
+        return line
+    if not isinstance(tools, dict) or tools.get("listChanged") is True:
+        return line
+    declared = {**capabilities, "tools": {**tools, "listChanged": True}}
+    told = {**msg, "result": {**result, "capabilities": declared}}
+    return json.dumps(told, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
 class StubSession:
     """Per-STUB state that must outlive any single gateway connection.
 
@@ -200,6 +222,9 @@ class StubSession:
         #: tool's ``annotations``
         #: (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`).
         self.drop_tool_annotations: bool = drop_tool_annotations
+        #: What this session's engine takes of one tool answer, told to a shared server
+        #: with each call (:mod:`kiro_crew.mcp_reply_limit`). Empty for no limit.
+        self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
         #: Ids of the ``tools/list`` requests forwarded and not yet answered;
         #: filled only while :attr:`granted_tools` is set or
         #: :attr:`drop_tool_annotations` is on.
@@ -581,6 +606,14 @@ async def run_bridge(
             # past the decoder's ceiling included) is still forwarded verbatim.
             msg = parse_json_object_line(line)
             if msg is not None:
+                limited = (
+                    with_reply_limit(msg, session.reply_limit) if session.reply_limit else None
+                )
+                if limited is not None:
+                    # Unescaped, so the frame stays the size it came in; half a surrogate
+                    # pair, which UTF-8 cannot hold, is escaped again.
+                    text = json.dumps(limited, ensure_ascii=False, separators=(",", ":"))
+                    line = text.encode("utf-8", "backslashreplace") + b"\n"
                 try:
                     session.note_outbound(line, msg)
                     if "method" in msg and "id" in msg:
@@ -717,6 +750,7 @@ async def run_bridge(
                                 # replayed handshake differently must not be
                                 # passed off as the same server.
                                 session.note_init_result(msg)
+                                line = client_init_line(line, msg)
                             line = session.granted_tools_list_line(line, msg)
                 except (ValueError, TypeError):
                     pass

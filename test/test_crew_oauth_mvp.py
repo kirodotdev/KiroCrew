@@ -790,6 +790,7 @@ def test_a_vendor_status_is_reported_as_the_providers_and_never_quoted():
     from kiro_crew import kas_connection_bridge
 
     assert kas_connection_bridge.REFUSAL_HEADER == crew_oauth_proxy.REFUSAL_HEADER
+    assert kas_connection_bridge.PROVIDER_HEADER == crew_oauth_proxy.PROVIDER_HEADER
     bridge = ConnectionBridge("http://x/", {}, server="github", out=io.BytesIO(), err=io.StringIO())
     for status in (403, 429, 503):
         exc = urllib.error.HTTPError(
@@ -1113,6 +1114,37 @@ async def test_a_refused_call_without_an_id_is_never_forwarded(proxy_env):
 
 
 @pytest.mark.asyncio
+async def test_only_a_relayed_answer_is_marked_as_the_providers(proxy_env):
+    seen: list = []
+    async with TestServer(_upstream_app(seen, [])) as upstream:
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key=SESSION,
+            server="github",
+            slug="github",
+            mcp_url=str(upstream.make_url("/mcp")),
+        )
+        async with TestClient(TestServer(_proxy_app())) as client:
+            body = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "x"}}
+            refused = await _post(client, body)
+            assert refused.status == 200
+            assert crew_oauth_proxy.PROVIDER_HEADER not in refused.headers
+            assert (await refused.json())["error"]["message"].startswith("kirocrew:")
+            assert seen == []
+            relayed = await _post(client, {"jsonrpc": "2.0", "id": 8, "method": "ping"})
+            assert relayed.status == 200
+            assert relayed.headers[crew_oauth_proxy.PROVIDER_HEADER] == "1"
+            assert (await relayed.json())["result"] == {"ok": True}
+            # A tool list is rewritten before it is relayed, and is still the provider's.
+            listed = await _post(client, {"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+            assert listed.status == 200
+            assert listed.headers[crew_oauth_proxy.PROVIDER_HEADER] == "1"
+            assert crew_oauth_proxy.REFUSAL_HEADER not in listed.headers
+    assert len(seen) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_large_approved_call_is_read_whole_before_it_is_judged(proxy_env):
     seen: list = []
     big = {"blob": "x" * (3 * 1024 * 1024)}
@@ -1161,16 +1193,21 @@ def test_only_setup_and_listing_pass_without_an_approval():
         assert refused and errors[0]["id"] == 9
 
 
-def test_a_tool_search_envelope_binds_the_inner_arguments():
+@pytest.mark.parametrize("tool_id", ["github::get_me", "tool::github::get_me"])
+def test_a_tool_search_envelope_binds_the_inner_arguments(tool_id):
+    # ``tool::<server>::<tool>`` is the resource-v2 loader's spelling of the same call.
     _register()
-    envelope = {"tool_id": "github::get_me", "arguments": {"a": 1}}
+    envelope = {"tool_id": tool_id, "arguments": {"a": 1}}
     crew_oauth_proxy.note_approval(SESSION, _event(raw_tool_params=envelope))
     assert crew_oauth_proxy.consume_approval(SESSION, "github", "get_me", {"a": 1})
 
 
-def test_an_envelope_naming_another_tool_is_not_unwrapped():
+@pytest.mark.parametrize(
+    "tool_id", ["github::delete_repo", "tool::github::delete_repo", "x::github::get_me"]
+)
+def test_an_envelope_naming_another_tool_is_not_unwrapped(tool_id):
     _register()
-    envelope = {"tool_id": "github::delete_repo", "arguments": {"a": 1}}
+    envelope = {"tool_id": tool_id, "arguments": {"a": 1}}
     crew_oauth_proxy.note_approval(SESSION, _event(raw_tool_params=envelope))
     assert not crew_oauth_proxy.consume_approval(SESSION, "github", "get_me", {"a": 1})
 

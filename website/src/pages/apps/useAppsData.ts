@@ -18,6 +18,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { startingRereadMs } from '../../utils/backendStatus'
 import type { EditorialArtwork } from '../../components/appstore/useEditorialArt'
 import type { SourceRow } from '../../components/appstore/CategoryRail'
 import { orderByReview } from '../../components/appstore/registryOrder'
@@ -497,11 +498,15 @@ export async function registryQueryFn(): Promise<{
     }
 }
 
-export default function useAppsData(): AppsData {
+/** `rereadOnMount` is for a page that shows each app's own server: nothing says when one ends or
+ *  has started, so the list is read again on each mount, and until no server is starting. */
+export default function useAppsData({ rereadOnMount = false }: { rereadOnMount?: boolean } = {}): AppsData {
   const libraryViewRef = useRef(new Map<string, LibrarySlot>())
   const { data: apps = [], isLoading: appsLoading, error: appsError } = useQuery<InstalledApp[]>({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),
+    refetchOnMount: rereadOnMount ? 'always' : true,
+    refetchInterval: query => rereadOnMount && startingRereadMs(query.state.data),
     // The ['apps'] cache is shared with observers that fetch it raw
     // (MigrationCheck, the command palette's apps provider), and React Query
     // keeps one queryFn per key — whichever observer registered last fetches.

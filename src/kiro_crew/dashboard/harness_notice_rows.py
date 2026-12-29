@@ -21,6 +21,8 @@ in the reader's language). A failed task and a retry are warnings.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
@@ -34,9 +36,15 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     SEVERITY_WARNING,
     title_ends_sentence,
 )
+from kiro_crew.agent_sdk.tool_gate import label_for
+from kiro_crew.apps.agent_launch import launch_provider_backend
+from kiro_crew.context_assembly.tool_names import windows_write_limit
 from kiro_crew.dashboard import gateway_notice as gn
+from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.system_notices import HARNESS_ADVISORY_KIND
 from kiro_crew.security import redact
+
+logger = logging.getLogger(__name__)
 
 #: The glyph ``NoticeCard`` reads a tone from (``parseNotice``).
 _GLYPH_WARNING = "⚠️"
@@ -86,6 +94,67 @@ def notice_row(notice: Any) -> tuple[str, dict[str, Any] | None] | None:
             gn.gateway_notice_meta(gn.GATEWAY_NOTICE_HARNESS_MODE_CHANGED, mode=name),
         )
     return None
+
+
+#: Tool kinds that write nothing, so their approval says nothing about the write limit.
+_READ_ONLY_KINDS = frozenset({"read", "search", "fetch", "think"})
+#: The metadata-line field naming the harness whose write limit this chat was last told about.
+WRITE_LIMIT_NOTICE_FIELD = "harness_write_limit_notice"
+
+
+def claim_write_limit_notice(conversation_log: Any, session_key: str, backend: str) -> bool:
+    """Record that *session_key* is told about *backend*. True only for the first claim.
+
+    A session with no transcript, or a line that cannot be written, claims
+    nothing, so it is told nothing. Blocking file I/O.
+    """
+    return bool(
+        conversation_log.update_metadata_if(
+            session_key,
+            {WRITE_LIMIT_NOTICE_FIELD: backend},
+            lambda metadata: metadata.get(WRITE_LIMIT_NOTICE_FIELD) != backend,
+            require_existing=True,
+            require_write=True,
+        )
+    )
+
+
+async def note_write_limit(
+    slot: Any, provider: Any, event: Any, conversation_log: Any, *, read_only: bool
+) -> None:
+    """Say once per chat, before the card for *event*, what approval cannot unlock.
+
+    Only for a harness the Windows harness mask covers: Windows refuses its writes to
+    a folder without a Low label whatever the person answers. The row names the project
+    folder as prepared, never as the only writable one: labels are not per chat and
+    stay, so another chat's project folder is writable too. Silent for a call that
+    writes no file by its kind (*read_only* is a read-only shell command) and for an
+    MCP tool. "Once" is a compare-and-set of :data:`WRITE_LIMIT_NOTICE_FIELD` on the
+    session's metadata line, so a restart does not repeat it, and a chat moved to
+    another masked harness is told again. A claim that fails never stops the card.
+    """
+    if read_only or event.mcp_server_name or event.tool_kind in _READ_ONLY_KINDS:
+        return
+    backend = launch_provider_backend(provider)
+    if backend is None or not windows_write_limit(backend):
+        return
+    key = slot_history_key(slot)
+    try:
+        if not await asyncio.to_thread(claim_write_limit_notice, conversation_log, key, backend):
+            return
+    except Exception:  # noqa: BLE001 - an informational notice must never fail a turn
+        logger.warning("write-limit notice for %s could not be claimed", slot.key, exc_info=True)
+        return
+    harness = label_for(backend)
+    meta = gn.gateway_notice_meta(gn.GATEWAY_NOTICE_HARNESS_WRITE_LIMIT, harness=harness)
+    slot.append(
+        "notice",
+        f"{_GLYPH_WARNING} On Windows, {harness} is set up to write in this chat's project "
+        "folder. Approving can't make a protected folder, such as your user folder, writable. "
+        "To put a file elsewhere, move it there yourself or pick another project folder.",
+        "msg msg-warn",
+        meta=meta,
+    )
 
 
 def _task_row(notice: Any) -> tuple[str, dict[str, Any]] | None:

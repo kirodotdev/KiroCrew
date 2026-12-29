@@ -25,11 +25,14 @@ dashboard owner can already make, the create's ``start_mode`` aside.
 from __future__ import annotations
 
 import argparse
+import errno
 import http.cookies
 import json
 import math
 import os
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -109,6 +112,15 @@ _DETACH_START_SECS = 180.0
 #: How long each sign-in request waits: as long as ``kirocrew token`` waits for the
 #: same mint, since a gateway that is up but busy can take 12-14 s to answer.
 _SIGN_IN_TIMEOUT_SECS = 20.0
+#: How long a request is asked again while the gateway still brings back the chats it needs,
+#: and how often. A chat still missing then has a problem of its own.
+_LOADING_WAIT_SECS = 60.0
+_LOADING_POLL_SECS = 1.0
+#: How long the session list may take: after a start the gateway answers it once every saved
+#: chat is back, however long that takes.
+_LIST_TIMEOUT_SECS = 300.0
+_clock = time.monotonic
+_sleep = time.sleep
 
 #: A turn that ends with an option list is asking the person to pick.
 _OPTIONS_MARK = "[OPTIONS:"
@@ -155,6 +167,8 @@ class Options:
     continue_slot: str = ""
     #: Return once the seed's turn has started and leave the run to the gateway.
     detach: bool = False
+    #: Seconds a detached run waits for the seed turn to start.
+    detach_start_secs: float = _DETACH_START_SECS
 
 
 @dataclass
@@ -253,6 +267,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
             "--continue-slot takes no --folder or --title: they apply to a new chat only"
         )
     detach = bool(getattr(args, "detach", False))
+    detach_start_secs = _DETACH_START_SECS
     if detach:
         # Supplied is what counts, a zero (`--timeout 0`) included: each of these
         # parses to None, False or "" when it was not given. Compared by identity,
@@ -267,6 +282,18 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError(
                 f"--detach takes no --{owned.replace('_', '-')}: the run is not watched"
             )
+        raw_start_secs = os.environ.get("KIROCREW_HEADLESS_DETACH_START_SECS") or ""
+        if raw_start_secs:
+            try:
+                detach_start_secs = float(raw_start_secs)
+            except ValueError:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                ) from None
+            if not math.isfinite(detach_start_secs) or detach_start_secs <= 0:
+                raise UsageError(
+                    "KIROCREW_HEADLESS_DETACH_START_SECS must be a positive finite number"
+                )
     return Options(
         message=message,
         mode=mode,
@@ -284,6 +311,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         keep_open=bool(getattr(args, "keep_open", False)),
         continue_slot=continue_slot,
         detach=detach,
+        detach_start_secs=detach_start_secs,
     )
 
 
@@ -365,6 +393,21 @@ def resolve_conductor_agent(cfg: Any, gateway_resolved: str = "") -> dict[str, s
 
 
 # ---------- gateway client ----------
+class _StillLoading(RuntimeError):
+    """The gateway did nothing: chats the request needs are not back since its start."""
+
+
+def _says_loading(status: int, detail: str) -> bool:
+    """Whether a refused request's body *detail* says so."""
+    if status != 409:
+        return False
+    try:
+        body = json.loads(detail)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("code") == "session_loading"
+
+
 class GatewayClient:
     """Owner requests to the local gateway over the peer-verified transport."""
 
@@ -382,14 +425,14 @@ class GatewayClient:
     def base(self) -> str:
         from kiro_crew import cli_server_peer as peer
 
-        return f"http://{peer._CLI_LOOPBACK}:{self.port}"
+        return f"http://{peer.loopback_url_host(self.port)}:{self.port}"
 
     def sign_in(self) -> None:
         """Mint a one-minute owner link token and trade it for the session cookie."""
         from kiro_crew import cli_server_peer as peer
         from kiro_crew.config.loader import read_local_secret
 
-        secret = read_local_secret(self.port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(self.port, dial_host=peer.loopback_dial_host(self.port))
         if not secret:
             raise NoGateway(f"no gateway secret for port {self.port}")
         try:
@@ -416,7 +459,23 @@ class GatewayClient:
             raise NoGateway(f"gateway on port {self.port} not reachable: {exc}") from None
 
     def call(self, method: str, path: str, body: dict | None = None, timeout: float = 60) -> Any:
-        """One owner request; JSON answer. Re-signs once when the session lapsed.
+        """One owner request; JSON answer.
+
+        Asked again, for :data:`_LOADING_WAIT_SECS`, while the answer is
+        ``409 session_loading``: the chats the request needs are there, the gateway still
+        brings them back, and it did nothing.
+        """
+        deadline = _clock() + _LOADING_WAIT_SECS
+        while True:
+            try:
+                return self._send(method, path, body, timeout)
+            except _StillLoading:
+                if _clock() >= deadline:
+                    raise
+                _sleep(_LOADING_POLL_SECS)
+
+    def _send(self, method: str, path: str, body: dict | None, timeout: float) -> Any:
+        """:meth:`call`, once. Re-signs once when the session lapsed.
 
         The session cookie lives as long as the one-minute sign-in token, so a run
         longer than that re-signs on every lapse. The gateway answers a lapsed
@@ -455,7 +514,8 @@ class GatewayClient:
                     self.sign_in()
                     continue
                 detail = exc.read(2000).decode(errors="replace")
-                raise RuntimeError(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
+                refused = _StillLoading if _says_loading(exc.code, detail) else RuntimeError
+                raise refused(f"{method} {path}: HTTP {exc.code} {detail[:300]}") from None
             except (urllib.error.URLError, OSError) as exc:
                 raise NoGateway(f"lost the gateway on port {self.port}: {exc}") from None
         raise RuntimeError(f"{method} {path}: session could not be renewed")
@@ -1035,22 +1095,64 @@ def _own_run(
     body: Callable[[], Result],
 ) -> Result:
     """Run *body* on a chat the run owns: any way out stops what it started."""
+    held = _hold_stop_signals()
     try:
         res = body()
     except KeyboardInterrupt:
+        _quiet_stop_signals()
         res = _stop(client, run_slots, res, "interrupted")
     except NoGateway as exc:
+        _quiet_stop_signals()
         res.error = str(exc)
         res = _stop(client, run_slots, res, "no_gateway")
     except Exception as exc:  # noqa: BLE001 - every failure ends the run cleanly
+        _quiet_stop_signals()
         res.error = f"{type(exc).__name__}: {exc}"[:500]
         res = _stop(client, run_slots, res, "error")
+    finally:
+        for sig, handler in held.items():
+            signal.signal(sig, handler)
     # Closing a chat saves the stopped turn's usage, and `_stop` may have found
     # more chats: count the spend again now that it is all on disk.
     res.credits = max(res.credits, run_spend(client, run_slots, since, settled))
     # From the final count: a turn's spend is written only when it ends or is stopped.
     res.started = res.started or res.credits > 0
     return res
+
+
+def _raise_interrupt(signum: int, frame: Any) -> None:
+    _quiet_stop_signals()
+    raise KeyboardInterrupt
+
+
+def _quiet_stop_signals() -> None:
+    """Ignore further held hangups and SIGTERMs, so a second one cannot cut `_stop` short.
+
+    A closed terminal can deliver SIGHUP more than once (the shell, then the kernel).
+    `_own_run` puts the original handlers back once its stop has run.
+    """
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is _raise_interrupt:
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _hold_stop_signals() -> dict[int, Any]:
+    """Make a hangup (closed terminal) or SIGTERM end the run the way Ctrl-C does.
+
+    Their default action ends the process at once, so the run's chats and workers
+    would keep running. Only a signal still at its default is taken: one inherited
+    as ignored (``nohup``) stays ignored. Returns the handlers to put back; none off
+    the main thread, where Python cannot set a handler.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    held: dict[int, Any] = {}
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is signal.SIG_DFL:
+            held[sig] = signal.signal(sig, _raise_interrupt)
+    return held
 
 
 def _seed_and_poll(
@@ -1107,7 +1209,18 @@ def _seed_and_poll(
         },
     )
     if opts.detach:
-        return _detach(client, res, run_slots, t0, clock, sleep, poll)
+        seed_t0 = clock()
+        return _detach(
+            client,
+            res,
+            run_slots,
+            t0,
+            seed_t0,
+            clock,
+            sleep,
+            poll,
+            opts.detach_start_secs,
+        )
     return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled)
 
 
@@ -1116,9 +1229,11 @@ def _detach(
     res: Result,
     run_slots: set[str],
     t0: float,
+    seed_t0: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     poll: float,
+    start_secs: float,
 ) -> Result:
     """Hand the started run to the gateway and return without owning it.
 
@@ -1145,8 +1260,8 @@ def _detach(
             # Once the same slot read is idle, the gateway refused or failed the seed.
             res.error = text[:300]
             return _stop(client, run_slots, res, classify_failure(text))
-        if res.wall_s >= _DETACH_START_SECS:
-            res.error = f"the seed's turn did not start within {int(_DETACH_START_SECS)} s"
+        if clock() - seed_t0 >= start_secs:
+            res.error = f"the seed's turn did not start within {start_secs:g} s"
             return _stop(client, run_slots, res, "error")
 
 
@@ -1262,7 +1377,7 @@ def _poll(
 
 def _slot_rows(client: GatewayClient) -> dict[str, dict[str, Any]]:
     """Every chat row by key, Crew Mode workers included."""
-    raw = client.call("GET", "/api/chat/slots?crew=all")
+    raw = client.call("GET", "/api/chat/slots?crew=all", timeout=_LIST_TIMEOUT_SECS)
     rows = raw.get("slots", []) if isinstance(raw, dict) else raw or []
     return {str(r.get("key")): r for r in rows if isinstance(r, dict)}
 
@@ -1375,6 +1490,9 @@ def main(args: argparse.Namespace) -> int:
 
     cfg = KiroCrewConfig.load()
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
+    # Read before the run: a hangup can leave the terminal unreadable by then.
+    out = sys.stdout if opts.json else sys.stderr
+    to_terminal = bool(getattr(out, "isatty", lambda: False)())
     try:
         res = run(opts, GatewayClient(resolve_client_port(getattr(args, "port", None))), cfg)
     except NoGateway as exc:
@@ -1384,13 +1502,21 @@ def main(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - --json always prints one object
         res.status, res.error = "error", f"{type(exc).__name__}: {exc}"[:500]
     payload = res.to_json()
-    if opts.json:
-        print(json.dumps(payload))
-    else:
-        print(
-            f"{res.status}: asks={res.asks} wall={payload['wall_s']}s credits={payload['credits']} "
-            f"slot={res.slot} transcript={res.transcript}"
-            + (f" error={res.error}" if res.error else ""),
-            file=sys.stderr,
-        )
+    try:
+        if opts.json:
+            print(json.dumps(payload), flush=True)
+        else:
+            print(
+                f"{res.status}: asks={res.asks} wall={payload['wall_s']}s "
+                f"credits={payload['credits']} slot={res.slot} transcript={res.transcript}"
+                + (f" error={res.error}" if res.error else ""),
+                file=sys.stderr,
+                flush=True,
+            )
+    except OSError as exc:
+        if exc.errno != errno.EIO or not to_terminal:
+            raise
+        # The terminal is gone (EIO after a hangup): the run is already stopped, so
+        # keep its exit code, and give the interpreter's exit flush a stream that works.
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     return payload["exit_code"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 
+from kiro_crew.config.sections_agent_capacity import DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_MAX_CREDITS,
     DEFAULT_SUBAGENT_MAX_TURNS,
@@ -24,7 +25,23 @@ _MAX_CONCURRENT = 3
 # child depth 2, and so on. A spawn whose child would sit deeper is refused at
 # admission. Without a cap a recursive chain keeps spawning, and the child
 # reserve hands nested rows the last slots, so one runaway tree can hold them.
-_MAX_SPAWN_DEPTH = 4
+# The cap is ``agent.subagent_max_depth``; this is its fallback before config loads.
+_MAX_SPAWN_DEPTH = DEFAULT_SUBAGENT_MAX_DEPTH
+
+
+def _max_spawn_depth() -> int:
+    """The nesting cap in force now: the live ``agent.subagent_max_depth``.
+
+    Read at the admission gate, so a change applies to the next spawn without a
+    restart. The loader already refused a value outside its range; this falls back
+    to ``_MAX_SPAWN_DEPTH`` when no config watcher is running (a bare manager).
+    """
+    from kiro_crew.config import live
+
+    snap = live.snapshot()
+    if snap is None:
+        return _MAX_SPAWN_DEPTH
+    return int(snap.agent.subagent_max_depth)
 
 
 # Width of a run id, in hex characters. 16 characters is 8 bytes, and every one
@@ -375,11 +392,22 @@ _RSS_SAMPLES_TO_SETTLE = 2
 _SETTLE_AFTER_SECS = 2 * _REAPER_INTERVAL
 
 
+# A task may ask its run for helpers of its own. The exception settles that case: against a
+# bare ban, a run read two orders that clash, followed this one and returned with nothing done.
 _SYSTEM_PREFIX = (
     "You are a focused sub-agent. Complete the following task concisely. "
-    "Do NOT create other agents. Report your result directly.\n"
+    "Do NOT create other agents unless the task tells you to. Report your result directly.\n"
     "IMPORTANT: Do NOT narrate your own process, failures, retries, or "
     "orchestration decisions. The user does not care how you got the answer. "
     "Do NOT include [OPTIONS: ...] tags. Do NOT use the AskUserQuestion tool. "
     "Only output meaningful, actionable results. Never output greetings or filler.\n\n"
+)
+
+# Opens the task of a run that continues an earlier run's conversation. The earlier task is in
+# the restored history, where a limit it put on its own reply ("do not name the file") reads as
+# still in force: without this note the run can refuse to report what the new task asks for. The
+# condition keeps it true for a run that a restart or a turn limit cut off before it replied.
+_NEXT_TASK_NOTE = (
+    "This is your next task in the same conversation. If the one before it is finished, its "
+    "limits on its reply were for that reply only, and what you learned in it carries over.\n"
 )

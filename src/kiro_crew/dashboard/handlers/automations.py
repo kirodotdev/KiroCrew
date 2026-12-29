@@ -111,6 +111,10 @@ def _snapshot(live: dict[str, Any]) -> dict:
         workspace_dir(),
         legacy_webhook_token=bool(hooks._legacy_hook_token()),
         subscriptions_running=_subscriptions_running(resource_subscriptions._service()),
+        subscriptions_wakes_per_day=getattr(
+            resource_subscriptions._service(), "wakes_per_day", None
+        ),
+        subscriptions_dormant=getattr(resource_subscriptions._service(), "dormant_reasons", dict)(),
         bot_names=_bot_names(),
         **live,
     )

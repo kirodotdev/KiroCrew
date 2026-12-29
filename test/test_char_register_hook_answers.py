@@ -60,7 +60,8 @@ def test_a_blank_hook_id_is_refused_by_the_schema_check() -> None:
     assert _hooks_file_bytes() == before
 
 
-def test_an_unidentified_caller_registers_a_global_hook() -> None:
+def test_an_unidentified_caller_registers_a_global_hook(monkeypatch) -> None:
+    monkeypatch.setattr(control.mcp_core, "_api_base", lambda: "http://[::1]:6776")
     with patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=""):
         result = control.register_hook(
             "register_hook", {"hook_id": "review:pr-1", "context_summary": "wait for review"}
@@ -68,10 +69,22 @@ def test_an_unidentified_caller_registers_a_global_hook() -> None:
     lines = result.splitlines()
     assert lines[0] == "Hook registered: review:pr-1"
     assert lines[1] == "Session key: hook:review:pr-1"
-    assert lines[2].startswith("Webhook URL: ") and lines[2].endswith("/api/hooks/agent")
+    assert lines[2] == "Webhook URL: http://[::1]:6776/api/hooks/agent"
     entry = json.loads(_hooks_path().read_text(encoding="utf-8"))["review:pr-1"]
     assert entry["session_key"] == "hook:review:pr-1"
     assert entry["context_summary"] == "wait for review"
+
+
+def test_the_answer_sends_the_user_to_the_kind_of_token_this_url_takes() -> None:
+    """A connection's token, the first kind Settings offers, is refused at the callback URL."""
+    with patch.object(control.mcp_core, "_resolve_session_key_strict", return_value=""):
+        result = control.register_hook(
+            "register_hook", {"hook_id": "review:pr-1", "context_summary": "wait for review"}
+        )
+    assert "Settings > Webhooks > Advanced" in result
+    assert "403 token_has_a_target" in result
+    tool = next(t for t in control.schemas() if t["name"] == "register_hook")
+    assert "use webhook_connection" in tool["description"]
 
 
 @pytest.mark.parametrize("mode", ["incognito", "temporary"])

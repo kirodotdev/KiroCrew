@@ -12,7 +12,7 @@ from typing import Any
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META, DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.config.sections_agent_env import (
     STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
@@ -55,7 +55,7 @@ from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
 from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
-from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
+from kiro_crew.crewmate_branch import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -189,7 +189,9 @@ class AgentConfig:
             "exhausted (throttle/capacity). Default 'auto' defers to the "
             "backend's availability-aware routing; a concrete model id (as "
             "advertised by the provider, e.g. 'claude-opus-4.8') is tried "
-            "first with 'auto' as the final fallthrough; empty ('') disables "
+            "first with 'auto' as the final fallthrough, except that a chat "
+            "whose own model is that model stays on it and never moves to "
+            "'auto'; empty ('') disables "
             "fallback entirely (fail loudly, pre-feature behavior). A fallback "
             "swap is announced in chat, sticks until the primary recovers, and "
             "the serving model is recorded in every turn's stats — never "
@@ -264,6 +266,18 @@ class AgentConfig:
             "this threshold MCP discovery stops spawning it for probes; the count survives "
             "a gateway restart and holds until it is cleared (the dashboard offers a "
             "one-click reset) or the server's command, args, env or url changes. 0 turns it off.",
+        ),
+    )
+    scratch_rescue_cap_gb: int = field(
+        default=10,
+        metadata=_meta(
+            "Scratch Rescue Size Cap (GB)",
+            "Total size, in GB, of <data home>/rescue, where the hourly scratch sweep saves "
+            "the unpushed commits (a git bundle) and uncommitted changes (a patch) of a dead "
+            "agent's git repositories before it deletes them. Each saved entry is deleted 14 "
+            "days after it was saved; while the folder is over this size, the oldest entries "
+            "are deleted first. Work larger than this on its own is moved whole into the "
+            "scratch quarantine instead. Values below 1 count as 1.",
         ),
     )
     acp_backend: str = field(
@@ -1187,7 +1201,9 @@ class AgentConfig:
         metadata=_meta(
             "Tool Approval Timeout (secs)",
             "How long a chat turn waits for a human to answer a tool-approval "
-            "prompt before declining it and telling the user to resend. Kept "
+            "prompt before declining it and telling the user to resend. In your "
+            "own chat the card then stays open instead, and the agent goes on: "
+            "after 30s while this holds its default, else after this long. Kept "
             "well below the chat-turn ceiling on purpose: a window at or above "
             "it can never fire, so an unattended turn burns the whole ceiling "
             "and is then misreported as a turn timeout. Clamped to 30s..7200s, "
@@ -1420,6 +1436,10 @@ class AgentConfig:
     subagent_max_credits: float = field(
         default=_DEFAULT_SUBAGENT_MAX_CREDITS,
         metadata=CAPACITY_META["subagent_max_credits"],
+    )
+    subagent_max_depth: int = field(
+        default=DEFAULT_SUBAGENT_MAX_DEPTH,
+        metadata=CAPACITY_META["subagent_max_depth"],
     )
     subagent_stall_idle_secs: int = field(
         default=120,

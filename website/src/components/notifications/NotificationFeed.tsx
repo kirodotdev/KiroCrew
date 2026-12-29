@@ -2,9 +2,9 @@ import { safeSetItem } from '../../utils/safeStorage'
 import { useState, useMemo, useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { Bell, BellOff, Check, CheckCheck, Layers, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'framer-motion'
-import { useNavigate } from 'react-router-dom'
 import { shallowEqual } from 'react-redux'
 import { useGuardedLeave } from '../NavigationLeaveGuard'
+import { useOpenNoteLink } from './openNoteLink'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { clearNotifications, ackAllNotifications, deleteNotification, decideApprovalRow, dismissLocalApprovalRow, approvalMarks, rowPhase } from '../../store/notificationsSlice'
 import { api } from '../../api/client'
@@ -14,6 +14,7 @@ import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
 import MessageErrorBoundary from '../MessageErrorBoundary'
+import SkillDraftingStatus from '../SkillDraftingStatus'
 import StatusNotice from '../StatusNotice'
 import type { Notification } from '../../types'
 import {
@@ -21,12 +22,17 @@ import {
   MAC_ACTION_BTN_CLASS, decisionFailedCopy, decidedClearFailedCopy, noteActionLabel,
 } from './notifMeta'
 import NotificationPermissionHint from './NotificationPermissionHint'
+import { useShownNotes } from './useShownNotes'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
 import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { NoteFeedbackReadError, NoteFeedbackRow } from './LazyNoteFeedback'
+import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
+import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
-import { sessionAllowLabel } from '../chat-input/sessionAllow'
+import { approveLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
 import { i18nT } from '../../i18n/t'
@@ -77,7 +83,7 @@ function loadSeenChannels(): Set<string> {
  * detail panel; deleting the selected row clears it naturally because the host
  * derives `selected` from the items list by ts.
  */
-export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null }: {
+export default function NotificationFeed({ selectedTs, onSelect, variant = 'panel', header, footer, revealTs = null, notes }: {
   selectedTs: string | null
   onSelect: (n: Notification) => void
   /** 'mac' renders rows as floating Notification Center-style cards. */
@@ -90,10 +96,13 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
    *  collapsed group_key stack hiding it, then scrolls it into view. Each
    *  distinct value is revealed once; selection/ack stay the host's job. */
   revealTs?: string | null
+  /** The notes to list, when the host draws the others itself; every shown note otherwise. */
+  notes?: readonly Notification[]
 }) {
   const dispatch = useAppDispatch()
   const reduceMotion = useReducedMotion()
-  const items = useAppSelector(s => s.notifications.items)
+  const shown = useShownNotes()
+  const items = notes ?? shown
   const [filter, setFilter] = useState('')
   // Silenced (muted-channel) rows are ghosts behind an explicit disclosure --
   // mute keeps history but should not clutter the default view. This is NOT a
@@ -139,6 +148,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   }, [markChannelSeen])
 
   const silencedCount = useMemo(() => items.filter(n => n.silenced).length, [items])
+  const smart = useSmartNotificationKept()
 
   const languageGeneration = useLanguageGeneration()
   const filtered = useMemo(() => {
@@ -156,6 +166,9 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     }
     return list
   }, [items, filter, showMuted, languageGeneration])
+  // What Clear all and Mark all read act on: with Smart notification on, the rows shown.
+  const bulk = smart ? filtered : items
+  const listed = useMemo(() => filtered.map(n => n.ts), [filtered])
 
   // Only a feed showing a crewmate's note reads the roster, so only that feed
   // can report the roster read failing. While a crewmate note is selected its
@@ -163,6 +176,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   const showsCrewmate = useMemo(() => filtered.some(n => noteMember(n)), [filtered])
   const detailReportsRoster = useMemo(
     () => !!selectedTs && items.some(n => n.ts === selectedTs && noteMember(n)),
+    [items, selectedTs],
+  )
+  // The same once-per-surface rule for the reads behind the answer control.
+  const showsLearnable = useMemo(() => filtered.some(n => noteLearnBot(n)), [filtered])
+  const detailReportsLearnable = useMemo(
+    () => !!selectedTs && items.some(n => n.ts === selectedTs && (noteLearnBot(n) || noteLearnedRule(n))),
     [items, selectedTs],
   )
 
@@ -197,7 +216,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     return map
   }, [filtered])
 
-  const navigate = useNavigate()
+  // A note's link navigates as written; a local chat link selects its session first.
+  const openNoteLink = useOpenNoteLink()
   // Same gate as the detail panel: a note's action button navigates away from
   // whatever page the feed is floating over, and the ask belongs in front of the
   // handler rather than around its navigate call.
@@ -249,6 +269,14 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     }
     return out
   }, [groups, expandedStacks])
+
+  // Mark all read flips the rows at once and a refused one flips them back: said, or
+  // the unread rows would seem to return on their own.
+  const [readAllFailed, setReadAllFailed] = useState(false)
+  const markAllRead = useCallback(() => {
+    setReadAllFailed(false)
+    void dispatch(ackAllNotifications({ listed })).then(result => { if (ackAllNotifications.rejected.match(result)) setReadAllFailed(true) })
+  }, [dispatch, listed])
 
   const [clearFailed, setClearFailed] = useState(false)
   // Counts failures. A clear that succeeds removes the notice only when no
@@ -303,12 +331,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   const clearAll = useCallback(async () => {
     const seqAtStart = failSeq.current
     try {
-      await dispatch(clearNotifications()).unwrap()
+      await dispatch(clearNotifications({ listed })).unwrap()
       settleClear(false, seqAtStart)
     } catch {
       settleClear(true, seqAtStart)
     }
-  }, [dispatch, settleClear])
+  }, [dispatch, settleClear, listed])
 
   // Deep-link reveal. The feed owns this (rather than the host querying the
   // document) because only the feed knows about group_key stacking, and a
@@ -484,7 +512,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     row?.querySelector<HTMLElement>('[data-testid="notif-approval-notice"]')?.scrollIntoView?.({ block: 'nearest' })
   }, [decideFailed])
 
-  const unread = items.filter(n => !n.acked).length
+  const unread = bulk.filter(n => !n.acked).length
   const mac = variant === 'mac'
 
   // Extracted so the two variants can order them differently: panel puts the
@@ -495,29 +523,16 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   // disappears entirely on a normal feed.
   const mutedRow = silencedCount > 0 ? (
     <div className={`flex gap-1 ${mac ? 'mb-1.5' : 'mb-2'} flex-wrap shrink-0`}>
-      <button
-        type="button"
-        aria-pressed={showMuted}
-        className={`px-2 py-1 rounded-md text-[12px] font-medium cursor-pointer border border-dashed transition-all font-body ${showMuted ? 'bg-bg-hover text-text border-border-strong' : 'bg-transparent text-muted border-border hover:text-text hover:border-border-strong'}`}
-        onClick={() => setShowMuted(v => !v)}
-      >
-        {/* The label names the ACTION the press performs, not the state the rows
-            are in: "Muted (3)" left it ambiguous whether pressing reveals muted
-            rows or mutes something. Both halves keep the count in parentheses so
-            neither needs a plural form. */}
-        <BellOff className="lucide-inline" /> {showMuted
-          ? i18nT('components.notifications.notificationFeed.hide_muted_count', { count: silencedCount })
-          : i18nT('components.notifications.notificationFeed.show_muted_count', { count: silencedCount })}
-      </button>
+      <MutedToggle count={silencedCount} shown={showMuted} onToggle={() => setShowMuted(v => !v)} />
     </div>
   ) : null
   const searchRow = (
     <div className="flex gap-2 mb-2 items-center shrink-0">
       <div className="flex-1"><SearchInput className="[&>input]:!bg-bg-elevated/40 [&>input]:!border-border/60" placeholder={i18nT('components.notifications.notificationFeed.search')} value={filter} onChange={e => setFilter(e.target.value)} /></div>
-      {!mac && unread > 0 && <button {...uiLocation('notifications.page-mark-all-read')} className="px-2 py-1 rounded-md border border-ok/40 bg-ok/10 text-ok-text text-[12px] font-semibold cursor-pointer hover:bg-ok/20 transition-all font-body whitespace-nowrap" onClick={() => dispatch(ackAllNotifications())}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.all')}</button>}
+      {!mac && unread > 0 && <button {...uiLocation('notifications.page-mark-all-read')} className="px-2 py-1 rounded-md border border-ok/40 bg-ok/10 text-ok-text text-[12px] font-semibold cursor-pointer hover:bg-ok/20 transition-all font-body whitespace-nowrap" onClick={markAllRead}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.all')}</button>}
       {/* The bell's trash can and "Clear all", not "✕ Clear": beside the
           search field an ⓧ "Clear" reads as "clear the search". */}
-      {!mac && items.length > 0 && <NotificationClearButton {...uiLocation('notifications.page-clear-all')} icon="trash" confirmText={i18nT('components.notifications.notificationFeed.clear_all')} onClick={clearAll}>{i18nT('components.notifications.notificationFeed.clear_all')}</NotificationClearButton>}
+      {!mac && bulk.length > 0 && <NotificationClearButton {...uiLocation('notifications.page-clear-all')} icon="trash" confirmText={i18nT('components.notifications.notificationFeed.clear_all')} onClick={clearAll}>{i18nT('components.notifications.notificationFeed.clear_all')}</NotificationClearButton>}
     </div>
   )
 
@@ -567,10 +582,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 aria-label={i18nT('components.notifications.notificationFeed.mark_all_as_read')}
                 {...uiLocation('notifications.mark-all-read')}
                 className="w-6 h-6 rounded-md flex items-center justify-center text-ok hover:text-ok-text bg-transparent border-none cursor-pointer hover:bg-ok/10 transition-colors shrink-0"
-                onClick={() => dispatch(ackAllNotifications())}
+                onClick={markAllRead}
               ><CheckCheck className="lucide-inline" /></button>
             )}
-            {items.length > 0 && (
+            {bulk.length > 0 && (
               <NotificationClearButton
                 aria-label={i18nT('components.notifications.notificationFeed.clear_all_notifications')}
                 {...uiLocation('notifications.clear-all')}
@@ -590,15 +605,24 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
               alerted about. Lives in the controls card so it reads as part
               of the inbox's own settings, not as a notification row. */}
           <NotificationPermissionHint hasNotes={items.length > 0} />
+          {/* No hand-off: the bell floats over a page that may hold an unsaved draft, such as a skill edit. */}
+          <SkillDraftingStatus reportsFailure className="px-1 pb-1.5" />
           {footer}
         </Glass>
       ) : (
         <>
           {mutedRow}
           {searchRow}
+          <SkillDraftingStatus reportsFailure askAgent className="mb-2" />
         </>
       )}
 
+      <ErrorNotice
+        message={readAllFailed ? i18nT('app.app_rail_mark_read_failed') : null}
+        askAgent
+        actionPlacement="below"
+        className="mb-2 shrink-0"
+      />
       <ErrorNotice
         message={clearFailed ? i18nT('components.notifications.notificationFeed.clear_failed') : null}
         askAgent
@@ -614,6 +638,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a named group that delegates Up/Down from the rows' own buttons; the list itself is not a control */}
       <div ref={listRef} role="group" aria-label={i18nT('app.notifications')} tabIndex={-1} onKeyDown={stepSelectionWithArrowKeys} data-testid="notification-feed-list" className={`flex-1 overflow-y-auto focus:outline-none ${mac ? 'px-4 -mx-4 pb-2' : 'scroll-shadow'}`}>
         {showsCrewmate && !detailReportsRoster && <CrewmateRosterError className="mb-2 px-1" />}
+        {showsLearnable && !detailReportsLearnable && <NoteFeedbackReadError className="mb-2 px-1" />}
         {filtered.length === 0 ? (
           <EmptyState testId="notification-feed-empty" icon={<Bell className="lucide-inline" />} title={i18nT('components.notifications.notificationFeed.no_notifications')} subtitle={filter ? i18nT('components.notifications.notificationFeed.try_a_different_search') : undefined} />
         ) : (
@@ -682,7 +707,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                   .filter(a => typeof a?.id === 'string' && typeof a?.label === 'string' && typeof a?.url === 'string')
                   .map(a => ({ ...a, label: noteActionLabel(n, a), safeUrl: safeInternalUrl(a.url) }))
                   .filter(a => a.safeUrl)
-                const approveLabel = sessionAllowLabel(n.session_allow) || i18nT('components.notifications.notificationFeed.approve')
+                const allow = approveLabel(n.soft_confirm, n.session_allow, i18nT('components.notifications.notificationFeed.approve'))
                 const rejectLabel = i18nT('components.notifications.notificationFeed.reject')
                 // A settled row (retired, or decided with a failed DELETE) has
                 // no Approve/Reject to retry with, so a retryable failure from
@@ -711,7 +736,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     <MessageErrorBoundary rawContent={bodyText}>
                       <MarkdownRenderer content={bodyText} readOnlyCode />
                     </MessageErrorBoundary>
-                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} className="mt-1 text-[12px]" />}
+                    {isApproval && <SessionRiskLine sessionAllow={n.session_allow} softConfirm={n.soft_confirm} className="mt-1 text-[12px]" />}
                   </div>
                 ) : undefined
                 // Outside the row's Clickable in both variants: that control is
@@ -775,6 +800,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     />
                   </div>
                 ) : null
+                // A Bot's note that can teach: Sooner / Later / Not needed and
+                // the rule its answer made, under the row's controls and outside
+                // its open control, in both variants (never on the banner).
+                const feedbackRow = noteLearnBot(n)
+                  ? <NoteFeedbackRow n={n} className={`mt-1.5 ${mac ? 'pl-[36px]' : 'pl-6'}`} />
+                  : null
                 // A read, retired or passive row recedes through its title and
                 // controls only. Its notice keeps full contrast (that sentence
                 // is the row's one remaining message), and so does a retired
@@ -797,10 +828,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // controls and the ghost/selected material.
                 const macActions: NotificationCardAction[] = [
                   ...(isApproval ? [
-                    { id: 'approve', label: approveLabel, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
+                    { id: 'approve', label: allow, tone: 'ok' as const, onClick: () => resolveApprovalNote(n, 'approve') },
                     { id: 'reject', label: rejectLabel, tone: 'danger' as const, onClick: () => resolveApprovalNote(n, 'reject') },
                   ] : []),
-                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => navigate(a.safeUrl!), a.safeUrl!) })),
+                  ...urlActions.map(a => ({ id: a.id, label: a.label, tone: 'text' as const, onClick: () => leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) })),
                 ]
                 // An expanded stack gets a header row above its newest note,
                 // as macOS Notification Center does: who sent it on the left,
@@ -893,7 +924,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         dismissLabel={dismissLabel}
                         actions={macActions}
                         body={approvalBody}
-                        footer={rowNotice ?? undefined}
+                        footer={feedbackRow || rowNotice ? <>{feedbackRow}{rowNotice}</> : undefined}
                         timeNote={editedLabel ?? undefined}
                         trailing={silenced ? (
                           <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
@@ -951,7 +982,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                                 type="button"
                                 className={`${actionBtn} text-ok`}
                                 onClick={e => { e.stopPropagation(); resolveApprovalNote(n, 'approve') }}
-                              >{approveLabel}</button>
+                              >{allow}</button>
                               <button
                                 type="button"
                                 className={`${actionBtn} text-danger`}
@@ -964,7 +995,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                               key={a.id}
                               type="button"
                               className={`${actionBtn} text-text`}
-                              onClick={e => { e.stopPropagation(); leave(() => navigate(a.safeUrl!), a.safeUrl!) }}
+                              onClick={e => { e.stopPropagation(); leave(() => openNoteLink(a.safeUrl!), a.safeUrl!) }}
                             >{a.label}</button>
                           ))}
                           <span className="flex-1" />
@@ -980,6 +1011,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           )}
                         </div>
                       )}
+                      {feedbackRow}
                       {rowNotice}
                     </div>
                     )}

@@ -109,7 +109,7 @@ class _Host:
         self.sel = MagicMock()
 
         def read_secret(port, dial_host=None):
-            assert (port, dial_host) == (_PORT, cli_server._CLI_LOOPBACK)
+            assert (port, dial_host) == (_PORT, cli_server.loopback_dial_host(_PORT))
             self.reads += 1
             if self.boot_after_reads is not None and self.reads > self.boot_after_reads:
                 self.secret = _NEW
@@ -193,6 +193,14 @@ class _Host:
         self.spawn.assert_not_called()
 
 
+def _point_sel_key(monkeypatch, tmp_path, data: "bytes | None") -> None:
+    """Make the SEL key path this test's own file; the live singleton's path is shared state."""
+    path = tmp_path / "own-sel-key"
+    if data is not None:
+        path.write_bytes(data)
+    monkeypatch.setattr("kiro_crew.sel.sel_hmac_key_path", lambda: path)
+
+
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
@@ -206,7 +214,10 @@ class TestInPlace:
         host.assert_not_stopped_or_spawned()
         req, port, timeout, operation = host.sent[0]
         assert len(host.sent) == 1
-        assert req.full_url == f"http://{cli_server._CLI_LOOPBACK}:{_PORT}/api/restart/when-idle"
+        assert (
+            req.full_url
+            == f"http://{cli_server.loopback_url_host(_PORT)}:{_PORT}/api/restart/when-idle"
+        )
         assert req.get_method() == "POST"
         assert json.loads(req.data) == {"restart": True}
         assert req.get_header("X-internal-secret") == _OLD
@@ -349,6 +360,25 @@ class TestInPlace:
         out = capsys.readouterr().out
         assert "applying an update" in out
         assert _SUCCESS in out.splitlines()
+        host.assert_not_stopped_or_spawned()
+
+    def test_the_start_after_an_apply_that_just_ended_has_its_own_window(self, host, capsys):
+        """The apply ends a moment before the deadline; the new version then starts."""
+        host.boot_after_reads = None
+        host.applying = host.clock.wall()
+
+        def boot_after_the_apply(secs: float) -> None:
+            host.clock.t += secs
+            if host.clock.t > _BUDGET - 2:
+                host.applying = None
+            if host.clock.t > _BUDGET + _READY_TIMEOUT / 2:
+                host.boot_after_reads = 0
+
+        host.on_sleep = boot_after_the_apply
+
+        cli_server._restart(_PORT)
+
+        assert _SUCCESS in capsys.readouterr().out.splitlines()
         host.assert_not_stopped_or_spawned()
 
     def test_a_wait_the_apply_extended_names_the_seconds_it_waited(self, host, capsys):
@@ -524,6 +554,47 @@ class TestFallback:
         assert host.sent == []
         host.assert_stopped_and_spawned()
 
+    def test_a_restart_inside_a_routed_backend_stops_nothing_and_spawns_nothing(
+        self, host, monkeypatch, capsys, tmp_path
+    ):
+        # Its sandbox hides the audit signing key (an empty stand-in is what it reads), so a
+        # replacement started from here would lose every audit write: the refusal comes
+        # before the running gateway is stopped.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        _point_sel_key(monkeypatch, tmp_path, b"")
+        host.secret = ""  # the gateway cannot restart in place, so the fallback would run
+        host.boot_after_reads = None
+
+        with pytest.raises(SystemExit) as exc:
+            cli_server._restart(_PORT)
+
+        assert exc.value.code == 1
+        host.assert_not_stopped_or_spawned()
+        err = capsys.readouterr().err
+        assert "Nothing was stopped" in err and "from outside the backend" in err
+
+    @pytest.mark.parametrize("key", [b"K" * 32, None], ids=["key-readable", "no-key-file"])
+    def test_a_routed_backend_that_can_read_the_key_stops_and_spawns(
+        self, host, monkeypatch, tmp_path, key
+    ):
+        # An unconfined host leaves the key readable, so the replacement can sign rows.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        _point_sel_key(monkeypatch, tmp_path, key)
+        host.secret = ""
+        host.boot_after_reads = None
+
+        cli_server._restart(_PORT)
+
+        host.assert_stopped_and_spawned()
+
+    def test_a_restart_inside_a_routed_backend_still_restarts_in_place(self, host, monkeypatch):
+        # The gateway re-execs itself, so no replacement is started in the backend's sandbox.
+        monkeypatch.setenv("KIROCREW_SEL_ROUTE", "1")
+        cli_server._restart(_PORT)
+
+        host.assert_not_stopped_or_spawned()
+        assert len(host.sent) == 1
+
     def test_no_secret_sends_nothing_and_falls_back(self, host):
         host.secret = ""
         host.boot_after_reads = None
@@ -560,6 +631,7 @@ _HELD_OFF_SENTENCE = {
     "cutover_in_progress": (
         "Cannot restart: a cutover is in progress. Restart again once it has finished."
     ),
+    "restart_policy_unusable": "The security policy is unreadable; fix it, then restart.",
 }
 
 
@@ -642,8 +714,11 @@ class TestWhenIdle:
         assert json.loads(host.sent[0][0].data) == {"restart": True}
         host.assert_not_stopped_or_spawned()
 
-    def test_a_removal_after_the_idle_answer_releases_the_hold_and_stops_nothing(self, host, asks):
-        host.answer = _held_off("removal_in_progress")
+    @pytest.mark.parametrize("code", ["removal_in_progress", "restart_policy_unusable"])
+    def test_a_refusal_after_the_idle_answer_releases_the_hold_and_stops_nothing(
+        self, host, asks, code
+    ):
+        host.answer = _held_off(code)
 
         with pytest.raises(SystemExit) as exited:
             idle_cli._restart_when_idle(_PORT, max_wait_secs=0)

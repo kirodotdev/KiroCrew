@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, memo } from 'react'
 import { AnimatePresence, motion, useMotionValue, useSpring } from 'framer-motion'
-import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen, ListX } from 'lucide-react'
+import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen, ListX, Webhook } from 'lucide-react'
 import type { ChatMessage } from '../types'
 import type { QueuedCancelFailure } from '../hooks/useQueuedMessageActions'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -12,8 +12,10 @@ import { clipboardFiles, hasPlainClipboardText } from './composerPastePolicy'
 import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps, type OfflineProps } from '../utils/offline'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
-import { stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import { hasSubagentCompletionPrefix } from '../lib/subagentCompletion'
 import { prependQuote, quoteBlock, quoteExcerpt, readMessageQuote, stripQuoteBlock } from '../chat-core/composer/messageQuote'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -39,8 +41,9 @@ export function isSystemDelivery(m: ChatMessage): boolean {
  *      the transcript once dequeued, and
  *    - the gateway's own prompts, a collapsed note once dequeued: the
  *      follow-up after a workflow result (`meta.kind` `workflow_followup`)
- *      a heartbeat task's prompt (`heartbeat_prompt`), and a sub-agent health
- *      notice (`subagent_health_prompt`).
+ *      a heartbeat task's prompt (`heartbeat_prompt`), a sub-agent health
+ *      notice (`subagent_health_prompt`), and the turn a finished terminal
+ *      command starts (`terminal_run`).
  *  Editing or cancelling any of them would corrupt an automatic effect, so they are
  *  filtered out of the QueueStack (sub-agent deliveries are still counted for
  *  the progress line via isSystemDelivery). */
@@ -50,7 +53,8 @@ export function isNonInteractiveQueued(m: ChatMessage): boolean {
     parseRecoveryMessage(m.content || '') !== null ||
     m.meta?.kind === 'workflow_followup' ||
     m.meta?.kind === 'heartbeat_prompt' ||
-    m.meta?.kind === 'subagent_health_prompt'
+    m.meta?.kind === 'subagent_health_prompt' ||
+    m.meta?.kind === 'terminal_run'
   )
 }
 
@@ -64,9 +68,15 @@ export function isAppMessageQueued(m: ChatMessage): boolean {
   return m.meta?.kind === 'mcp_app_message'
 }
 
-/** Queue-entry kinds whose text the server wrote: an MCP-App message and a
- *  resource wake. The same set `queue_edit_by_id` refuses to edit. */
-const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_message', 'resource_wake'])
+/** A program's message on a webhook connection, waiting its turn: shown under the
+ *  connection's name, read-only for the reason an app message is. */
+export function isWebhookMessageQueued(m: ChatMessage): boolean {
+  return m.meta?.kind === 'webhook_message'
+}
+
+/** Queue-entry kinds whose text the person did not type: an MCP-App message, a
+ *  resource wake and a webhook message. The same set `queue_edit_by_id` refuses to edit. */
+const SERVER_WRITTEN_QUEUED_KINDS: ReadonlySet<string> = new Set(['mcp_app_message', 'resource_wake', 'webhook_message'])
 
 /** A queued entry the server wrote, not the person. Its card offers no edit,
  *  and a cancel never puts its text in the composer: the next send would
@@ -104,6 +114,7 @@ function splitQueuedContent(m: ChatMessage): {
   pastes: PasteBlock[]
 } {
   if (isAppMessageQueued(m)) return { quote: null, envelope: '', own: stripAppEnvelope(m.content), pastes: [] }
+  if (isWebhookMessageQueued(m)) return { quote: null, envelope: '', own: stripWebhookFrame(m.content), pastes: [] }
   const carried = readMessageQuote(m.meta as Record<string, unknown> | undefined)
   const quote = carried && m.content.startsWith(quoteBlock(carried)) ? carried : null
   const afterQuote = quote ? stripQuoteBlock(m.content, quote) : m.content
@@ -333,8 +344,11 @@ const SPRING = { type: 'spring' as const, stiffness: 400, damping: 30 }
  *  ordinary edit would glue the markers together and the queue edit's
  *  whitespace-bounded marker match would prune every attachment but the last.
  *  Enter commits (the composer's own contract); Shift+Enter inserts a line. */
-function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [] }: {
+function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [], saveHeld }: {
   initial: string
+  /** Offline in an embedded pane: a save cannot reach the gateway, so Save,
+   *  Enter and blur leave the editor open with its text, and Save says why. */
+  saveHeld?: Partial<OfflineProps>
   /** A file was pasted. A queue edit carries text only, so the file is not
    *  added; the host says so. Text on the same clipboard wins, as in the
    *  composer, and goes into the textarea. */
@@ -406,6 +420,8 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
     // put back; nothing is sent and nothing is lost. Focus is left where the
     // user put it: a blur that pulled focus back would trap the pointer.
     if (hasBrokenToken(value, initial, pastes)) return
+    // Offline the edit is kept in the editor, unsaved, until the pane is back.
+    if (saveHeld?.['aria-disabled']) return
     committedRef.current = true
     const trimmed = value.trim()
     if (trimmed && trimmed !== initial.trim()) onCommit(value, blocks)
@@ -483,6 +499,7 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
       )}
       <button className="shrink-0 p-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors text-[var(--text)]"
         title={i18nT('components.queueStack.save')} aria-label={i18nT('components.queueStack.save_edit')}
+        {...saveHeld}
         // mousedown commits before the input's blur can fire with the same value.
         onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
         onClick={e => { e.stopPropagation(); commit() }}>
@@ -635,6 +652,10 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
   // The cancels that did not go through. The line names those still shown, so
   // it goes once each has left the stack (run, cancelled, or a lost answer the
   // gateway did act on).
+  // Reorder, edit, Send now, cancel and Discard all write to the gateway, so an
+  // embedded pane holds them offline; expanding and reading the stack stay.
+  const paneOnline = usePaneOnline()
+  const heldOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies'))
   const [discardFailure, setDiscardFailure] = useState<{ ids: readonly string[]; message: string } | null>(null)
   const failedStillShown = discardFailure
     ? messages.filter(m => discardFailure.ids.includes(m.meta?.queueId as string)).length
@@ -926,6 +947,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           commitEdit(queueId!, wire, queuedPastes(opened).length ? live : undefined)
                         }}
                         onCancel={cancelEdit}
+                        saveHeld={heldOffline}
                         onFilesRefused={() => setPasteRefusedId(queueId!)}
                         // Blank typed words report no draft, checked before the
                         // reglue: the card's quote or knowledge envelope would
@@ -955,6 +977,13 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           <span className="truncate">{i18nT('components.mcpApp.from_app', { app: String((m.meta?.appLabel as string) || 'app').split('/')[0] })}</span>
                         </span>
                       )}
+                      {isWebhookMessageQueued(m) && (
+                        <span className="min-w-0 shrink text-muted text-[11px] inline-flex items-center gap-1" data-testid="queue-card-webhook">
+                          <span className="shrink-0 uppercase tracking-wide opacity-70">{i18nT('components.queueStack.queued')}</span>
+                          <Webhook size={11} className="shrink-0" aria-hidden="true" />
+                          <span className="truncate">{String(m.meta?.webhookLabel || i18nT('nav.webhooks'))}</span>
+                        </span>
+                      )}
                       {/* `min-w-16` only when a chip shares the row: the chip
                           gives way (truncates) before the typed words do. */}
                       <span className={`truncate flex-1${knowledgeChip || notDurable ? ' min-w-16' : ''}`}>{displayText}</span>
@@ -980,6 +1009,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                             title={i18nT('components.queueStack.run_sooner')}
                             aria-label={i18nT('components.queueStack.run_sooner')}
                             disabled={i === 0}
+                            {...heldOffline}
                             onClick={(e) => { e.stopPropagation(); onReorder(queueId!, 'next') }}
                           >
                             <ArrowDown size={13} />
@@ -989,6 +1019,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                             title={i18nT('components.queueStack.run_later')}
                             aria-label={i18nT('components.queueStack.run_later')}
                             disabled={i === messages.length - 1}
+                            {...heldOffline}
                             onClick={(e) => { e.stopPropagation(); onReorder(queueId!, 'later') }}
                           >
                             <ArrowUp size={13} />
@@ -1001,6 +1032,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT('components.queueStack.edit_queued_message')}
                           aria-label={i18nT('components.queueStack.edit_queued_message')}
                           disabled={isPending}
+                          {...heldOffline}
                           onMouseDown={(e) => { if (e.button === 0 && !e.ctrlKey) preHoldEdit(queueId!) }}
                           onMouseLeave={() => dropPreHold(queueId!)}
                           onClick={(e) => { e.stopPropagation(); editingRow.current = m; openEdit(queueId!) }}
@@ -1014,6 +1046,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT('components.queueStack.interrupt_current_turn_and_send_this_now')}
                           aria-label={i18nT('components.queueStack.send_now')}
                           disabled={isPending}
+                          {...heldOffline}
                           onClick={(e) => { e.stopPropagation(); onInterrupt(queueId!) }}
                         >
                           <Zap size={13} fill="currentColor" />
@@ -1025,6 +1058,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT(isServerWritten || withdrawable ? 'components.queueStack.cancel_queued_message' : 'components.queueStack.cancel_and_move_back_to_input')}
                           aria-label={i18nT('components.queueStack.cancel_queued_message')}
                           disabled={isPending}
+                          {...heldOffline}
                           onClick={(e) => { e.stopPropagation(); onCancel(queueId!) }}
                         >
                           <X size={13} />
@@ -1040,6 +1074,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           // tooltip, read out as the description.
                           title={i18nT('components.queueStack.discard_all_queued_messages')}
                           disabled={!discardableIds().length}
+                          {...heldOffline}
                           // The stack's own Enter/Space toggles it open; this key
                           // press belongs to the button.
                           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation() }}

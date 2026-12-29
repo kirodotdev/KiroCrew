@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import source_corpus
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
 from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
@@ -66,6 +67,9 @@ READERS = {
     ("mcp_gateway/read_limits.py", "config_read_buffer_limit"): "default",
     ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
     ("resource_status.py", "_xdist_cap_config"): "default",
+    ("sandbox_roots_answer.py", "_configured_hooks_as_written"): "default",
+    ("sandbox_seals.py", "_configured_kiro_hooks_dirs"): "default",
+    ("security/paths.py", "_configured_kiro_hooks_targets"): "default",
     ("slack/handler_runtime/commands.py", "_bang_voice"): "default",
     ("slack/handler_runtime/voice.py", "load_voice_reply_config"): "default",
     ("slack/handler_runtime/voice.py", "apply_voice_reply_change"): "default",
@@ -82,9 +86,10 @@ def _raw_config_readers() -> set[tuple[str, str]]:
     without ``strict=True``. ``_load_crew_config``, the reader that raises, is the fix.
     """
     found: set[tuple[str, str]] = set()
-    for path in sorted((_REPO / "src" / "kiro_crew").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(_REPO / "src" / "kiro_crew").as_posix()
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=("_load_json", "read_merged_config_files"), skip_syntax_errors=False
+    ):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -481,6 +486,16 @@ def test_the_import_reads_an_unreadable_overlay_as_absent(tmp_path: Path) -> Non
     assert onboarding_apply._overlay_document(tmp_path) == {"timezone": "Europe/Berlin"}
     with _unreadable(overlay):
         assert onboarding_apply._overlay_document(tmp_path) == {}
+
+
+def test_a_put_back_reads_an_unreadable_overlay_as_absent() -> None:
+    """The template a put back names: an unreadable overlay sets nothing, as on load."""
+    from kiro_crew.config import config_local_path, config_put_back
+
+    overlay = _write(config_local_path(), {"agent": {"default_agent": "mine"}})
+    assert config_put_back.local_overlay() == {"agent": {"default_agent": "mine"}}
+    with _unreadable(overlay):
+        assert config_put_back.local_overlay() == {}
 
 
 def test_the_channel_presets_are_the_built_ins_from_an_unreadable_config() -> None:

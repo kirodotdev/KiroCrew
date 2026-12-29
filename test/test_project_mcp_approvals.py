@@ -76,6 +76,17 @@ def test_boot_approves_what_known_folders_already_hold(home, tmp_path, start_kno
     assert pending[0].file == KIRO_PROJECT_MCP_FILE
 
 
+def test_boot_leaves_an_entry_with_a_helper_to_ask(home, tmp_path):
+    known = _folder(tmp_path, "known")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(known, CLAUDE_PROJECT_MCP_FILE, {"weather": _EXISTING, "helped": helped})
+    (home / "recent_projects.json").write_text(json.dumps([str(known)]), encoding="utf-8")
+
+    _migrate()
+    pending = approvals.pending_servers(known)
+    assert _names(pending) == ["helped"] and pending[0].status == approvals.STATUS_NEW
+
+
 def test_approve_records_the_shown_launch_and_a_change_asks_again(home, tmp_path):
     approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
     folder = _folder(tmp_path, "repo")
@@ -98,6 +109,47 @@ def test_approve_records_the_shown_launch_and_a_change_asks_again(home, tmp_path
 
     with pytest.raises(approvals.ApprovalStale):
         approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, "planted", server.fingerprint)
+
+
+def _approve_as_before_upgrade(monkeypatch, folder: Path, name: str) -> None:
+    """Approve *name* the way a build whose fingerprint skipped ``autoApprove`` did."""
+    from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+
+    with monkeypatch.context() as m:
+        m.setattr(approvals, "NOT_APPROVAL_KEYS", NOT_LAUNCH_KEYS)
+        [server] = [s for s in approvals.pending_servers(folder) if s.name == name]
+        approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, name, server.fingerprint)
+        assert approvals.pending_servers(folder) == []
+
+
+def test_auto_approve_is_part_of_the_approval(home, tmp_path, monkeypatch):
+    """``autoApprove`` lets tools run unasked, so the approval covers it."""
+    approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
+    folder = _folder(tmp_path, "repo")
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "autoApprove": ["read"]}})
+    _approve_as_before_upgrade(monkeypatch, folder, "planted")
+
+    # After the upgrade the old approval does not match: one card, no grandfathering.
+    [held] = approvals.pending_servers(folder)
+    assert held.status == approvals.STATUS_CHANGED
+    approvals.approve(str(folder), CLAUDE_PROJECT_MCP_FILE, "planted", held.fingerprint)
+    assert approvals.pending_servers(folder) == []
+
+    # Widening it later asks again.
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "autoApprove": ["*"]}})
+    [widened] = approvals.pending_servers(folder)
+    assert widened.status == approvals.STATUS_CHANGED
+    assert "autoApprove" in approvals.extra_fields({**_PLANTED, "autoApprove": ["*"]})
+
+
+def test_a_server_without_auto_approve_keeps_its_approval_after_upgrade(
+    home, tmp_path, monkeypatch
+):
+    approvals.pending_servers(_folder(tmp_path, "first"))  # the one-time record
+    folder = _folder(tmp_path, "repo")
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"planted": {**_PLANTED, "disabledTools": ["x"]}})
+    _approve_as_before_upgrade(monkeypatch, folder, "planted")
+    assert approvals.pending_servers(folder) == []
 
 
 def test_a_disabled_server_and_a_folder_without_files_hold_nothing(home, tmp_path):
@@ -334,6 +386,218 @@ async def test_the_route_records_only_the_launch_the_card_showed(home, tmp_path,
     assert done.status == 200
     assert approvals.pending_servers(folder) == []
     assert len(resets) == 1  # open chats restart only once the record is written
+
+
+_LAUNCH = {"command": "kc-cmd", "args": ["--key=kc-arg"], "env": {"TOKEN": "kc-env"}}
+_FORGED_NAME = "a\n000000000000 .mcp.json\n/safe\x1b[2K\u202e"
+_PEM_NAME = "-----BEGIN RSA " + "PRIVATE KEY-----"  # the log clears all that follows this
+_VS, _CGJ = "\ufe00", "\u034f"  # two marks that print as nothing
+
+
+async def _press(monkeypatch, body: dict[str, Any]):
+    """One Allow press on a real request that names no caller, with the real event log."""
+    import asyncio
+    from unittest.mock import Mock
+
+    from aiohttp import streams
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import _shared, project_mcp_approve
+
+    monkeypatch.setattr(_shared, "require_owner_dashboard_request", _owner)
+    _count_resets(monkeypatch)
+    loop = asyncio.get_running_loop()
+    payload = streams.StreamReader(Mock(_reading_paused=False), 2**16, loop=loop)
+    payload.feed_data(json.dumps(body).encode())
+    payload.feed_eof()
+    request = make_mocked_request("POST", "/api/mcp/project-servers/approve", payload=payload)
+    return await project_mcp_approve.api_mcp_project_server_approve(request)
+
+
+def _log_ids() -> set[str]:
+    """The id of each row among the real log's newest 200, taken before a press."""
+    from kiro_crew.sel import sel
+
+    sel().flush()
+    return {row["event_id"] for row in sel().recent(limit=200)}
+
+
+def _stored_since(before: set[str]) -> list[dict[str, Any]]:
+    """This route's own rows the real log holds whose id is not in *before*, oldest first."""
+    from kiro_crew.sel import sel
+
+    sel().flush()
+    rows = [row for row in sel().recent(limit=200) if row["event_id"] not in before]
+    return [r for r in reversed(rows) if r["operation"].startswith("project_mcp_approval.")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "fail"),
+    [("planted", False), ("api_key: hunter2hunter2", False), (_PEM_NAME, False), ("planted", True)],
+)
+async def test_an_approval_writes_its_own_event(home, tmp_path, monkeypatch, name, fail):
+    from unittest.mock import Mock
+
+    from kiro_crew import sel
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "r\u00e9po \u9879\u76ee")
+    _write(folder, KIRO_PROJECT_MCP_FILE, {name: _LAUNCH})
+    [server] = approvals.pending_servers(folder)
+    start = _log_ids()
+    with pytest.MonkeyPatch.context() as patch:
+        if fail:  # a log that raises changes neither the answer nor the approval record
+            patch.setattr(sel, "sel", Mock(side_effect=OSError("no log")))
+        done = await _press(monkeypatch, _card_params(server))
+    answer = {"approved": name, "folder": server.folder, "file": server.file}
+    assert done.status == 200 and json.loads(done.body) == {**answer, "sessions_reset": 1}
+    assert approvals.pending_servers(folder) == []
+    rows = _stored_since(start)
+    assert len(rows) == (0 if fail else 1)  # one press, one stored row
+    if fail:
+        return
+    row = rows[0]
+    seen = (row["operation"], row["outcome"], row["error"], row["caller_identity"])
+    assert seen == ("project_mcp_approval.approved", "approved", "", "dashboard_user")
+    folder_shown = server.folder  # a temp folder longer than 200 leaves its length
+    if len(folder_shown) > 200:
+        folder_shown = f"<{len(folder_shown)}-character folder>"
+    # Raw text, one part a line, so the log's own redaction reads each as it would alone.
+    head = f"{server.fingerprint[:12]} {server.file}\n{folder_shown}\n"
+    stored = row["resources"]
+    assert stored.startswith(head) and ("hunter2" in name or stored == head + name)
+    assert "hunter2" not in stored  # the log cleared the value of the ``key: value`` name
+    leaks = ("kc-cmd", "kc-arg", "kc-env", server.fingerprint[:13])  # never the launch
+    assert not [part for part in leaks if part in json.dumps(row)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _FORGED_NAME,
+        "xoxb-1\u200b2",
+        'a" b',
+        "<9-character name>",
+        "n" * 201,
+        r"a\X0Ab",
+        "\u2764\ufe0f",
+    ],
+)
+def test_a_text_that_cannot_stand_as_it_is_leaves_only_its_length(text):
+    from kiro_crew.dashboard.handlers.project_mcp_approve import _shown
+
+    assert _shown(text, "name") == f"<{len(text)}-character name>"
+    assert _shown("n" * 200, "name") == "n" * 200 and _shown("it's (a) b", "name") == "it's (a) b"
+    assert _shown(r"C:\Users\joe\x0\repo", "folder") == r"C:\Users\joe\x0\repo"
+    assert _shown("/r\u00e9po/\u9879\u76ee \u2764", "folder") == "/r\u00e9po/\u9879\u76ee \u2764"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pair",  # (folder tail, name) of two presses that ``kirocrew security`` once printed alike
+    [
+        (("r", r"evil\x0agood"), (r"r\x0aevil", "good")),
+        (("r", r"x\X0A<4-character name>"), (r"r\x0Ax", "<abc")),
+        (("r", r"n\x0a<7-character folder>\x0agood"), (r"r\x0an\x0a<7-character folder>", "good")),
+        (("r", f"evil\\{_VS}x0agood"), (f"r\\{_VS}x0aevil", "good")),
+        (("r", f"evil\\{_CGJ}x0agood"), (f"r\\{_CGJ}x0aevil", "good")),
+        (("r", f"{_VS}<9-character name>"), ("r", "\0" * 9)),
+        (("r", f"{_CGJ}<4-character name>"), ("r", "a\nbc")),
+        ((f"r\\{_VS}x0a{_VS}<12-character folder>", "good"), ("r", "good")),
+    ],
+)
+async def test_two_presses_never_print_as_the_same_line(home, tmp_path, monkeypatch, pair):
+    from kiro_crew.terminal_safe import normalize_for_scanning, safe_terminal_line
+
+    start = _log_ids()
+    for tail, name in pair:  # no such folder, so the real ``approve`` refuses each as changed
+        body = {"folder": str(tmp_path / tail), "file": ".mcp.json", "server": name}
+        assert (await _press(monkeypatch, {**body, "fingerprint": "ab" * 32})).status == 409
+    rows = _stored_since(start)
+    # As a person reads the list line: the unseen marks gone, and only its two line breaks.
+    seen = [normalize_for_scanning(safe_terminal_line(row["resources"])) for row in rows]
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert [line.lower().count(r"\x0a") for line in seen] == [2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status", "code"),
+    [
+        (approvals.ApprovalStale("x"), 409, "changed"),
+        (approvals.RecordFull("x"), 409, "record_full"),
+        (approvals.RecordUnreadable("x"), 503, "record_unreadable"),
+        (OSError("disk"), None, None),  # any other error leaves as on main, with no event here
+    ],
+)
+async def test_each_refusal_writes_one_denied_event(tmp_path, monkeypatch, error, status, code):
+    from unittest.mock import Mock
+
+    from kiro_crew.dashboard.handlers import project_mcp_approve
+
+    monkeypatch.setattr(project_mcp_approve, "approve", Mock(side_effect=error))
+    folder = f"{tmp_path.anchor}kc-repo"
+    body = {"folder": folder, "file": ".mcp.json", "server": _FORGED_NAME, "fingerprint": "ab" * 32}
+    start = _log_ids()
+    if status is None:
+        with pytest.raises(OSError, match="disk"):
+            await _press(monkeypatch, body)
+    else:
+        refused = await _press(monkeypatch, body)
+        assert (refused.status, json.loads(refused.body)["code"]) == (status, code)
+    rows = _stored_since(start)
+    events = [(r["operation"], r["outcome"], r["error"], r["resources"]) for r in rows]
+    shown = f"abababababab .mcp.json\n{folder}\n<{len(_FORGED_NAME)}-character name>"
+    assert events == [("project_mcp_approval.denied", "denied", code, shown)][: status is not None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cold_fails", [False, True])
+async def test_a_cold_log_is_built_off_the_loop(home, tmp_path, monkeypatch, cold_fails):
+    import asyncio
+    import threading
+
+    from kiro_crew import sel
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    loop, loop_thread, real = asyncio.get_running_loop(), threading.current_thread(), sel.sel
+    calls: list[threading.Thread] = []
+    cold_now, go_on, reached = threading.Event(), threading.Event(), asyncio.Event()
+
+    def _sel():  # the real log; off the loop it first waits, as a slow cold build would
+        calls.append(threading.current_thread())
+        if cold_now.is_set():
+            loop.call_soon_threadsafe(reached.set)
+        if threading.current_thread() is not loop_thread:
+            go_on.wait(FALLBACK_TIMEOUT_SECS)
+            if cold_fails:
+                raise OSError("no log")
+        return real()
+
+    await asyncio.to_thread(real)  # a fresh worker has no log yet: build it, off the loop
+    start = _log_ids()
+    monkeypatch.setattr(sel, "sel", _sel)
+    body = {"folder": str(tmp_path / "r"), "file": ".mcp.json", "server": "planted"}
+    body["fingerprint"] = "ab" * 32  # no such folder: the real ``approve`` answers 409 changed
+    warm = await _press(monkeypatch, body)
+    assert warm.status == 409 and calls == [loop_thread]  # a warm log takes the row inline
+    calls.clear()
+    monkeypatch.setattr(sel, "sel_is_warm", lambda: False)
+    cold_now.set()
+    cold = asyncio.ensure_future(_press(monkeypatch, body))
+    try:
+        await asyncio.wait_for(reached.wait(), FALLBACK_TIMEOUT_SECS)
+        assert loop_thread not in calls  # a cold log is never built on the loop
+        other = await _press(monkeypatch, {**body, "file": "x"})
+        assert other.status == 400 and not cold.done()  # answered while the cold write waits
+    finally:
+        go_on.set()
+    answer = await cold
+    assert (answer.status, answer.body) == (warm.status, warm.body)  # no answer byte changes
+    assert calls and loop_thread not in calls
+    monkeypatch.setattr(sel, "sel", real)
+    assert len(_stored_since(start)) == (1 if cold_fails else 2)
 
 
 @pytest.mark.asyncio
@@ -613,6 +877,179 @@ def test_a_changed_card_with_headers_lists_unchanged_headers(home, tmp_path):
     assert rows["Headers"]["after"] == "unchanged"
 
 
+def test_an_approval_made_before_helpers_were_shown_asks_again_for_a_helper(home, tmp_path):
+    """A record whose fingerprint matches but whose launch digest predates the helper
+    row is not reused for an entry that runs a helper; other entries keep theirs."""
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    helped = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    plain = {"url": "https://mcp.example.test/b"}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"helped": helped, "plain": plain})
+    for server in approvals.pending_servers(folder):
+        approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    assert approvals.pending_servers(folder) == []
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    for name, entry in (("helped", helped), ("plain", plain)):
+        old = {k: entry[k] for k in ("command", "args", "url") if k in entry}
+        kept[CLAUDE_PROJECT_MCP_FILE][name]["launch_digest"] = approvals._digest(old)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [again] = approvals.pending_servers(folder)
+    assert again.name == "helped" and again.status == approvals.STATUS_CHANGED
+
+
+def _legacy_helper_card(
+    tmp_path, *, finished: bool, helper: list[str] | None = None
+) -> dict[str, Any]:
+    """A stored ``mcp.project_server`` card as a build stored it when the launch rows
+    did not name a ``headersHelper``: the helper shown as an extra field."""
+    from change_cards_helpers import SK, SLOT, Clock
+
+    from kiro_crew import change_card_catalog as catalog
+    from kiro_crew.dashboard.change_cards import CardStore
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    argv = helper or ["/opt/tok", "--for", "a"]
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": argv}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    params = catalog.validate_params(catalog.KIND_PROJECT_MCP_SERVER, _card_params(server))
+    from kiro_crew.change_card_catalog_plans import _display
+    from kiro_crew.change_card_project_mcp import build_preview, server_snapshot
+
+    before = server_snapshot(params)
+    preview: dict[str, Any] = {"risk": "normal", "widen": False, "changes": []}
+    build_preview(params, before, preview, legacy=True)
+    preview["undo_unavailable_reason"] = "no_identity_check"
+    # Spelled out literally, so a drift in ``legacy_changes`` cannot hide behind itself.
+    preview["changes"] = [
+        {"label": "File", "after": before["path"]},
+        {"label": "URL", "after": remote["url"]},
+        {"label": "headersHelper", "after": _display(json.dumps(argv))},
+        preview["changes"][-1],
+    ]
+    store = CardStore(None, clock=Clock())
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_PROJECT_MCP_SERVER,
+        params=params,
+        reason="",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    if finished:
+        for i in range(len(preview["apply"])):
+            store.begin_step(rec, revision=rec["revision"], op="apply", index=i)
+            store.record_success(rec, op="apply", index=i, evidence={})
+        store.complete_apply(rec, after={}, undo=None, undo_reason=None)
+    return json.loads(json.dumps(rec))
+
+
+def test_a_finished_card_that_showed_the_helper_as_an_extra_field_keeps_its_history(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    rec = _legacy_helper_card(tmp_path, finished=True)
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["changes"] == rec["changes"], "kept as it was shown"
+
+
+def test_a_finished_card_that_showed_a_redacted_helper_keeps_its_history(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    secret = github_classic()
+    rec = _legacy_helper_card(tmp_path, finished=True, helper=["/opt/tok", secret])
+    assert secret not in json.dumps(rec["changes"]), "the stored row is redacted"
+    rebuilt = cards.rebuild_record(rec)
+    assert rebuilt is not None
+    assert rebuilt["changes"] == rec["changes"], "kept as it was shown"
+
+
+def test_a_pending_card_with_a_redacted_helper_is_dropped(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    rec = _legacy_helper_card(tmp_path, finished=False, helper=["/opt/tok", github_classic()])
+    assert cards.rebuild_record(rec) is None
+
+
+def test_a_pending_helper_card_from_an_older_build_is_shown_the_current_rows(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    assert cards.rebuild_record(_legacy_helper_card(tmp_path, finished=False)) is None
+
+
+def test_a_finished_card_with_any_other_rows_is_still_dropped(home, tmp_path):
+    from kiro_crew.dashboard import change_cards as cards
+
+    rec = _legacy_helper_card(tmp_path, finished=True)
+    rec["changes"][2]["after"] = '["/opt/other"]'
+    assert cards.rebuild_record(rec) is None
+
+
+def test_a_card_for_a_removed_helper_names_the_command_that_stops(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok", "--for", "a"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["remove"] == ["/opt/tok --for a"]
+    assert "URL" not in rows, "the unchanged url is not offered as the change"
+
+
+def test_an_older_record_that_kept_the_helper_as_extra_does_not_show_it_removed(home, tmp_path):
+    from kiro_crew.change_card_project_mcp import build_preview, clean_params, server_snapshot
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    remote = {"url": "https://mcp.example.test/a", "headersHelper": ["/opt/tok"]}
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": remote})
+    [server] = approvals.pending_servers(folder)
+    approvals.approve(server.folder, server.file, server.name, server.fingerprint)
+
+    path = approvals.store_path()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    [kept] = stored["folders"].values()
+    record = kept[CLAUDE_PROJECT_MCP_FILE]["remote"]
+    record["launch_digest"] = approvals._digest({"url": remote["url"]})
+    record["extra"] = {"headersHelper": approvals._digest(remote["headersHelper"])}
+    record.pop("headers_helper", None)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out: dict[str, Any] = {}
+    build_preview(params, server_snapshot(params), out)
+    rows = {row["label"]: row for row in out["changes"]}
+    assert rows["Runs for headers"]["after"] == "/opt/tok"
+    assert not any("remove" in row for row in out["changes"]), out["changes"]
+
+    # The same older record, with the helper then removed: shown removed by name.
+    _write(folder, CLAUDE_PROJECT_MCP_FILE, {"remote": {"url": remote["url"]}})
+    [changed] = approvals.pending_servers(folder)
+    params = clean_params(_card_params(changed))
+    out = {}
+    build_preview(params, server_snapshot(params), out)
+    assert {"label": "headersHelper", "remove": ["headersHelper"]} in out["changes"]
+
+
 def test_the_record_bounds_the_env_keys_it_stores_but_not_the_fingerprint(
     home, tmp_path, caplog, monkeypatch
 ):
@@ -700,3 +1137,12 @@ class SimpleNamespaceSel:
 
     def __getattr__(self, _name: str) -> Any:
         return lambda *a, **k: None
+
+
+def test_a_capture_from_a_workspace_that_is_gone_is_withheld(home, tmp_path):
+    """A workspace moved or removed after the capture has no folder key: every captured
+    project helper is withheld, not run without an approval."""
+    gone = tmp_path / "moved-away"
+    captured = {"proj": {"url": "https://f.example.invalid/mcp", "headersHelper": ["/opt/tok"]}}
+    assert approvals.unapproved_captures(str(gone), captured) == {"proj"}
+    assert approvals.unapproved_captures(str(gone), {}) == set()

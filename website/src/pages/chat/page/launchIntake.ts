@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import type { SetURLSearchParams } from 'react-router-dom'
+import type { ChatAddress } from '../useChatAddress'
 
 import type { LaunchOrigin } from '../../../api/client/chat'
 import type { ChatLaunchOptions } from '../../../app-sdk'
@@ -38,7 +38,7 @@ interface PendingInputIntakeOptions {
   activeSlot: string | null
   embedded: boolean | undefined
   searchParams: URLSearchParams
-  setSearchParams: SetURLSearchParams
+  writeAddress: ChatAddress['writeAddress']
   dispatch: AppDispatch
   autoSendRef: MutableRefObject<string | null>
   newSessionRef: MutableRefObject<boolean>
@@ -57,7 +57,7 @@ export function usePendingInputIntake({
   activeSlot,
   embedded,
   searchParams,
-  setSearchParams,
+  writeAddress,
   dispatch,
   autoSendRef,
   newSessionRef,
@@ -79,7 +79,7 @@ export function usePendingInputIntake({
       const external = takeExternalPendingInput(pendingInput)
       const shouldAutoSend = embedded || external ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
       const wantNew = embedded ? false : searchParams.get('newSession') === '1'
-      if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) setSearchParams({}, { replace: true })
+      if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) writeAddress('?', { replace: true })
       if (shouldAutoSend) {
         autoSendRef.current = pendingInput
         newSessionRef.current = wantNew
@@ -105,7 +105,7 @@ export function usePendingInputIntake({
         raisePrefillHint()
       }
     }
-  }, [pendingInput, pendingInputSend, connected, activeSlot, dispatch, searchParams, setSearchParams, saveDraftsDebounced, embedded, raisePrefillHint, setInput,
+  }, [pendingInput, pendingInputSend, connected, activeSlot, dispatch, searchParams, writeAddress, saveDraftsDebounced, embedded, raisePrefillHint, setInput,
     autoSendRef, newSessionRef, setAutoSendTick, drafts])
 
   // Consume a session link's ?sid=&prefill= and a popout's ?sid=&prefillFrom=
@@ -242,6 +242,7 @@ export function useErrorHandoffIntake({
       dispatch(addNotification({
         ts: uniqueNotificationTs(),
         kind: 'agent',
+        _local: true,
         priority: 'critical',
         title: restageTitle,
         body: restageBody,

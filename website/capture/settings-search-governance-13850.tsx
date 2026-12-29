@@ -5,6 +5,7 @@
  * Shows the in-page Settings search box with query "which judge" in two states:
  *   enabled  — `decisions_enabled: true`  → "Which judge answers" appears
  *   disabled — `decisions_enabled: false` → no results / entry is absent
+ * and `phone-access`, which types that query itself.
  *
  * The `decisions_enabled` answer comes from `/api/dashboard/config`. This
  * harness intercepts that call so no gateway is required.
@@ -26,7 +27,7 @@ import '../src/index.css'
 // can render both states from the same HTML entry point.
 const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
-/** 'enabled' | 'disabled' — whether decisions_enabled is true */
+/** 'enabled' | 'disabled' (whether decisions_enabled is true) | 'phone-access' */
 const scene = params.get('scene') || 'disabled'
 
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
@@ -74,6 +75,7 @@ createRoot(document.getElementById('root')!).render(
           data-capture-root
           style={{
             width: 320,
+            marginLeft: scene === 'phone-access' ? 160 : 0,
             padding: 16,
             background: 'var(--bg)',
             color: 'var(--text)',
@@ -95,3 +97,13 @@ createRoot(document.getElementById('root')!).render(
     </QueryClientProvider>
   </Provider>,
 )
+
+if (scene === 'phone-access') {
+  const type = () => {
+    const input = document.querySelector('input')
+    if (!input) return void requestAnimationFrame(type)
+    input.focus()
+    document.execCommand('insertText', false, 'phone access')
+  }
+  type()
+}

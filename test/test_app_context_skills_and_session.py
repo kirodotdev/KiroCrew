@@ -125,7 +125,8 @@ def test_both_halves_of_the_host_gate_run_in_its_order(
 
     calls: list[tuple] = []
 
-    async def recognize(state, sk, operation, *, blocks_persisted_mode):
+    async def recognize(state, sk, operation, *, blocks_persisted_mode, memory_write):
+        assert memory_write is True
         calls.append(("recognize", state, sk, operation, blocks_persisted_mode))
         return None
 
@@ -179,7 +180,7 @@ def test_an_allowed_session_writes_no_denial(monkeypatch, tmp_path: Path, audit_
 def test_a_session_the_host_does_not_recognise_is_restricted(
     monkeypatch, tmp_path: Path, audit_rows
 ) -> None:
-    async def refuse(state, sk, operation, *, blocks_persisted_mode):
+    async def refuse(state, sk, operation, *, blocks_persisted_mode, memory_write):
         return object()
 
     monkeypatch.setattr(_RECOGNIZE, refuse)
@@ -213,7 +214,7 @@ def test_a_made_up_session_key_is_restricted(monkeypatch, tmp_path: Path, audit_
 def test_a_check_that_raises_is_restricted_with_one_denial(
     monkeypatch, tmp_path: Path, audit_rows
 ) -> None:
-    async def broken(state, sk, operation, *, blocks_persisted_mode):
+    async def broken(state, sk, operation, *, blocks_persisted_mode, memory_write):
         raise RuntimeError("state unreadable")
 
     monkeypatch.setattr(_RECOGNIZE, broken)

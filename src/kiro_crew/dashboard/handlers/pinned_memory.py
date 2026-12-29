@@ -25,6 +25,7 @@ from aiohttp import web
 
 from kiro_crew import pinned_memory as pm
 from kiro_crew import pinned_memory_upkeep
+from kiro_crew.dashboard.external_turns import EXTERNAL_TURN_CODE, external_turn_active
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
 if TYPE_CHECKING:
@@ -464,6 +465,8 @@ async def _answer(
     if op == "remember_and_pin" and binding.mode != "persistent":
         # Incognito may list, pin and unpin existing memories; it saves none.
         return _refusal("restricted_session")
+    if op == "remember_and_pin" and external_turn_active(state, starter or session_key):
+        return _refusal(EXTERNAL_TURN_CODE)
     store = binding.store
     try:
         current = await asyncio.to_thread(pm.load, session_key, log)

@@ -1,3 +1,4 @@
+import OwnerOnly from '../../components/OwnerOnly'
 import { useCallback, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { KeyRound } from 'lucide-react'
@@ -64,22 +65,24 @@ export function DeepSeekKeyCard() {
       {(configQ.isError || secretsQ.isError) && (
         <ErrorNotice message={i18nT('pages.developer.deepseekKey.read_failed')} variant="inline" />
       )}
-      <VaultEnvField
-        target={{
-          configKey: DEEPSEEK_ENV_KEY,
-          env: DEEPSEEK_KEY_ENV,
-          vaultName: DEEPSEEK_KEY_VAULT_NAME,
-          label: DEEPSEEK_KEY_ENV,
-          description: i18nT('pages.developer.deepseekKey.desc_api_key'),
-          missingText: i18nT('pages.developer.deepseekKey.value_missing'),
-          readEnv: readDeepSeekEnv,
-          testIdPrefix: 'deepseek',
-        }}
-        env={readDeepSeekEnv(configQ.data)}
-        vaultNames={secretsQ.data?.names ?? []}
-        known={configQ.isSuccess && secretsQ.isSuccess}
-        serial={serial}
-      />
+      <OwnerOnly action="config.security">
+        <VaultEnvField
+          target={{
+            configKey: DEEPSEEK_ENV_KEY,
+            env: DEEPSEEK_KEY_ENV,
+            vaultName: DEEPSEEK_KEY_VAULT_NAME,
+            label: DEEPSEEK_KEY_ENV,
+            description: i18nT('pages.developer.deepseekKey.desc_api_key'),
+            missingText: i18nT('pages.developer.deepseekKey.value_missing'),
+            readEnv: readDeepSeekEnv,
+            testIdPrefix: 'deepseek',
+          }}
+          env={readDeepSeekEnv(configQ.data)}
+          vaultNames={secretsQ.data?.names ?? []}
+          known={configQ.isSuccess && secretsQ.isSuccess}
+          serial={serial}
+        />
+      </OwnerOnly>
     </section>
   )
 }

@@ -14,8 +14,8 @@ hands in is backend-authored, so text is folded to one printable line and redact
 here, once, before it is stored.
 
 The store is per gateway process and bounded: at most :data:`MAX_TASKS_PER_SESSION`
-records per session (the oldest ended one goes first) and :data:`MAX_SESSIONS`
-sessions (the one with nothing running and the oldest change goes first).
+records per session (the oldest ended one goes first, a running KAS job's never) and
+:data:`MAX_SESSIONS` sessions (the one with nothing running and the oldest change first).
 
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
@@ -31,7 +31,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
+from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk import background_job_moves
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +46,11 @@ METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
 METHOD_JOB_MOVE = "_kiro/job/moveToBackground"
 JOB_CLIENT_METHODS = (METHOD_JOB_CANCEL, METHOD_JOB_OUTPUT, METHOD_JOB_MOVE)
-
-#: Most running KAS jobs one gateway keeps; a job past it is stopped at once.
-MAX_RUNNING_JOBS = 20
+#: The note on a stopped job, whose id is this prefix and a random part.
+METHOD_STEER = "_session/steer"
+NOTE_ID_PREFIX = "notify-crew-stop-"
+#: What a job call may send: the engine's job methods and that note.
+JOB_CALL_METHODS = (*JOB_CLIENT_METHODS, METHOD_STEER)
 
 BACKEND_KAS = "kas"
 BACKEND_CLAUDE = "claude"
@@ -79,10 +87,10 @@ STATUSES = frozenset(
 )
 LIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_LAUNCHED})
 
-#: Who stopped a cancelled task. The first four are KAS's own words; the rest are
-#: Kiro Crew's own stops. A job has no run-time limit of its own; a cron run or a
-#: sub-agent that waits for its jobs stops the ones left at its deadline
-#: (``run_deadline``, ``agent_sdk.background_settle``).
+#: Who stopped a cancelled task. The first four are KAS's own words; the rest are Kiro
+#: Crew's own: ``time_limit`` (``dashboard.background_job_limits``), ``run_deadline`` when
+#: the run that waits for its jobs ended or reached any limit of its own
+#: (``agent_sdk.background_settle.stop_running``).
 STOP_REASONS = frozenset(
     {
         "user",
@@ -91,15 +99,16 @@ STOP_REASONS = frozenset(
         "shutdown",
         "memory_watchdog",
         "trust_expired",
-        "job_cap",
+        "time_limit",
         "run_deadline",
     }
 )
 STOP_MEMORY_WATCHDOG = "memory_watchdog"
-CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap", "run_deadline"})
+CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit", "run_deadline"})
 STOP_TRUST_EXPIRED = "trust_expired"
-STOP_JOB_CAP = "job_cap"
+STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
+STOP_SESSION_CLOSE = "session_close"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -136,8 +145,11 @@ MAX_SESSIONS = 512
 DESCRIPTION_MAX = 200
 NOTICE_MAX = 300
 _ID_MAX = 256
-#: Queued job-wake origins kept per session; far past the gateway's job cap. Past it
-#: the oldest origin is dropped and its chat is told (``take_wake``).
+#: A wake's reason from KAS's ``notification-rewake``: a job's end once its start was
+#: taken for a job (:meth:`note_wake_start`), else a check-in.
+WAKE_REASON_REWAKE = "rewake"
+#: Queued job-wake origins kept per session. Past it the oldest origin is dropped and its
+#: chat is told (``take_wake``).
 _WAKES_MAX = 256
 #: Job-wake frames kept per session. Each is read at once, so only a stalled reader
 #: holds many; kept past the origins so a dropped frame never shifts which origin
@@ -157,6 +169,13 @@ _NATIVE_SLACK_PREFIX = "slack:"
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def awake_now() -> float:
+    """Now on a clock that stands still while the host sleeps (``platform_compat``)."""
+    from kiro_crew import platform_compat
+
+    return float(platform_compat.awake_now())
 
 
 def one_line(value: Any, limit: int) -> str:
@@ -280,12 +299,19 @@ class BackgroundTask:
     updated_at: str = field(default_factory=_now_iso)
     #: Monotonic start, for picking the oldest running task; not on the wire.
     started_mono: float = field(default_factory=time.monotonic)
-    #: It moved to the background while a time-limited Trust grant was on; not on
-    #: the wire. Such a job stops when that grant ends.
+    #: Start on :func:`awake_now`, which a host sleep does not move: the run-time limit
+    #: counts on it (``dashboard.background_job_limits``); not on the wire.
+    started_awake: float = field(default_factory=awake_now)
+    #: It moved to the background while a time-limited Trust grant was on, and stops when
+    #: that grant ends; held by the chat whose YOLO a note or answered card named (``""``:
+    #: the gateway's alone; None: no note). Neither is on the wire.
     under_timed_grant: bool = False
+    timed_grant_holder: str | None = None
+    #: Trust approves its call with no card (``dashboard.background_grant_end``). Not on the wire.
+    trusted_call: bool = False
     #: The gateway-wide limits have judged it once (``first_running``); not on the wire.
     limits_seen: bool = False
-    #: A stop Kiro Crew asked for failed; no limit asks again. Not on the wire.
+    #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
     stop_failed: bool = False
 
     @property
@@ -331,8 +357,8 @@ class _Session:
     #: The engine process that runs it, so its exit can end its jobs (``runtime_exited``).
     runtime_tag: str = ""
     touched: float = field(default_factory=time.monotonic)
-    #: The job whose end notification came last, until a wake turn starts.
-    pending_wake_task: str | None = None
+    #: The job notices whose turn the engine has not started yet.
+    pending: PendingWakes = field(default_factory=PendingWakes)
     #: The origin (``reason``, ``task_id``) of the wake turn the chat reads now or read last.
     wake: dict[str, Any] | None = None
     #: Wake turns the engine started that no chat turn has taken yet, oldest first, so
@@ -369,6 +395,8 @@ class _Session:
     #: A job's wake turn runs in the engine now, whoever reads it (or nobody yet): from
     #: its ``turn_start`` to its ``turn_end``, the engine's exit or the session's end.
     wake_running: bool = False
+    #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
+    over_bound_logged: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -411,6 +439,12 @@ def _retire_wakes(sess: _Session) -> None:
     sess.wakes.clear()
     sess.wake_frames.clear()
     sess.wake_current = None
+    sess.pending = PendingWakes()
+
+
+def never_stops(_session_id: str, _tool_call_id: str) -> bool:
+    """:attr:`BackgroundTaskStore.stops_at_once` while no limit is installed."""
+    return False
 
 
 class BackgroundTaskStore:
@@ -431,8 +465,17 @@ class BackgroundTaskStore:
         #: out; and how many chats the chat bound left out (``interrupted_snapshot``).
         self._interrupted_omitted: dict[str, int] = {}
         self._interrupted_chats_omitted = 0
-        #: Called after every change of any session (the gateway-wide job cap).
+        #: Called after every change of any session (the gateway-wide limits).
         self._global: list[Listener] = []
+        #: ``(session id, tool call id)`` -> whether Kiro Crew's own limits would stop the
+        #: job that call moves to as it starts. Installed with the limits themselves
+        #: (``dashboard.background_tasks``); with none, no job is stopped.
+        self.stops_at_once: Callable[[str, str], bool] = never_stops
+        #: Call and job ids a person moved to the background, when each running call began,
+        #: and how many of those starts the bound dropped (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, background_job_moves.Move] = OrderedDict()
+        self.calls_running: OrderedDict[str, float] = OrderedDict()
+        self.calls_dropped = 0
 
     # ── writes, from adapters ──
 
@@ -461,7 +504,7 @@ class BackgroundTaskStore:
         if task is None:
             task = BackgroundTask(id=task_id, backend=backend)
         status = fields.pop("status", None)
-        resumed = fields.pop("resumed", False) is True
+        resumed, was_live = fields.pop("resumed", False) is True, task.live
         if resumed and not task.live:
             # A resumed task's new run: the earlier run's end is not its own.
             task.ended_at = task.exit_code = task.duration_ms = None
@@ -481,14 +524,12 @@ class BackgroundTaskStore:
             if value is None or not hasattr(task, name) or getattr(task, name) == value:
                 continue
             if name in ("stop_reason", "notice") and task.stop_reason in CREW_STOP_REASONS:
-                # Kiro Crew's own stop asked KAS for it; KAS then names the stop
-                # ``user``. The record keeps why Crew stopped it.
+                # Kiro Crew's own stop, which KAS names ``user``: the record keeps why.
                 continue
             setattr(task, name, value)
             changed = True
         if changed and not task.live and task.ended_at is None:
-            # A backend that names no end time (Claude Code's notification): the
-            # record's own, so the dashboard keeps the ended task in its recent list.
+            # A backend that names no end time: the record's own, so the recent list keeps it.
             task.ended_at = _now_iso()
         if not changed:
             return task
@@ -500,6 +541,8 @@ class BackgroundTaskStore:
         sess.touched = time.monotonic()
         self._records.move_to_end(session_id)
         self._notify(session_id, sess, task)
+        if was_live and not task.live:
+            self._trim(sess, keep=task_id)  # after the notify; its end's turn is still read
         return task
 
     def end_running(
@@ -528,14 +571,14 @@ class BackgroundTaskStore:
             task.updated_at = _now_iso()
             ended.append(task)
             self._notify(session_id, sess, task)
+        if ended:
+            self._trim(sess)
         return ended
 
     def runtime_exited(self, runtime_tag: str, notice: str) -> dict[str, list[BackgroundTask]]:
-        """Set every running task of the engine *runtime_tag* to ``outcome_unknown``.
-
-        By session id, the tasks it ended. KAS itself records the end only at the
-        session's next load, so without this the list would show them running.
-        """
+        """Set every running task of the engine *runtime_tag* to ``outcome_unknown``; by
+        session id, those ended. KAS records the end only at the session's next load, so
+        without this the list would show them running."""
         out: dict[str, list[BackgroundTask]] = {}
         if not runtime_tag:
             return out
@@ -568,25 +611,26 @@ class BackgroundTaskStore:
         return True
 
     def clear_crew_stop(self, session_id: str, task_id: str) -> None:
-        """Undo :meth:`mark_crew_stop` for a stop that did not happen.
-
-        A job still running counts against every limit again, and no limit asks to
-        stop it again (``stop_failed``): a stop the engine refused once would only be
-        refused again, each time with two notice rows. An ended job keeps its record.
-        """
+        """Undo :meth:`mark_crew_stop` for a stop that did not happen. The memory relief
+        does not ask a job still running again (``stop_failed``): the engine would refuse
+        again, each time with two notice rows. The run-time limit still asks once. An ended
+        job keeps its record."""
         task = self.get(session_id, task_id)
         if task is None or task.status != STATUS_RUNNING:
             return
-        task.stop_reason = None
-        task.notice = None
+        task.stop_reason = task.notice = None
         task.stop_failed = True
         task.updated_at = _now_iso()
         self._notify(session_id, self._records[session_id], task)
 
-    def mark_under_timed_grant(self, session_id: str, task_id: str) -> None:
-        task = self.get(session_id, task_id)
+    def mark_under_timed_grant(
+        self, sid: str, task_id: str, holder: str | None = None, *, trusted: bool = False
+    ) -> None:
+        task = self.get(sid, task_id)
         if task is not None:
             task.under_timed_grant = True
+            task.trusted_call = trusted
+            task.timed_grant_holder = task.timed_grant_holder if holder is None else holder
 
     def under_timed_grant(self) -> list[tuple[str, BackgroundTask]]:
         """Running tasks that moved to the background under a time-limited grant."""
@@ -597,17 +641,30 @@ class BackgroundTaskStore:
             if t.under_timed_grant and t.stop_reason is None
         ]
 
-    def note_wake_notification(self, session_id: str, task_id: str) -> None:
-        """A job's end notification reached *session_id*: the very next frame may be its wake.
-
-        Not for a job the model stopped itself (``job_cancel``): KAS starts no wake
-        for it. Any other frame in between disarms it (:meth:`disarm_wake`).
-        """
+    def note_wake_notification(
+        self,
+        session_id: str,
+        task_id: str,
+        *,
+        check_in: bool = False,
+        notice_id: str | None = None,
+        held: bool = False,
+    ) -> None:
+        """A job's notification, its end or a *check_in* on it, reached *session_id*: a turn
+        KAS starts tells of it. *held*: KAS holds it for the running turn. Not for a job
+        the model stopped (``job_cancel``): KAS starts no wake for it."""
         task = self.get(session_id, task_id)
         if task is not None and task.stop_reason == "model":
-            self.disarm_wake(session_id)
             return
-        self._session(session_id, "").pending_wake_task = task_id
+        self._session(session_id, "").pending.add(
+            notice_id or task_id, PendingNotice(task_id, check_in=check_in, held=held)
+        )
+
+    def pending_wakes(self, session_id: str) -> PendingWakes:
+        """*session_id*'s notices whose turn has not started. A session no job was seen
+        on gets an empty record that is not kept: KAS reports a job before its notices."""
+        sess = self._records.get(session_id)
+        return PendingWakes() if sess is None else sess.pending
 
     def wake_may_follow(self, session_id: str) -> bool:
         """Whether a job's wake may still reach *session_id*: a job ended under
@@ -618,28 +675,28 @@ class BackgroundTaskStore:
         ended = sess.ended_awaiting_wake
         return bool(ended) and time.monotonic() - ended < WAKE_GRACE_SECS
 
-    def disarm_wake(self, session_id: str) -> None:
-        """A frame other than a job's notification or its wake reached *session_id*."""
-        sess = self._records.get(session_id)
-        if sess is not None:
-            sess.pending_wake_task = None
-
     def note_wake_start(self, session_id: str, frame: object = None) -> bool:
         """An engine-started ``turn_start`` *frame* reached *session_id*: a job's wake?
 
-        Only when it comes right after a job's end notification, the frame KAS sends
-        just before the wake it starts for that job. Any other turn the engine starts,
-        such as a Kiro Workflows step on the chat's session, is no job wake and stays
-        unread, as on main (:meth:`is_job_wake`). Its reason comes with its first chunk.
+        Only while a job's notification waits for its turn (``agent_sdk.pending_wakes``).
+        Any other, such as a Kiro Workflows step's, stays unread (:meth:`is_job_wake`).
+        Its reason comes with its first chunk.
         """
         sess = self._records.get(session_id)
-        if sess is None or sess.pending_wake_task is None:
+        told = sess.pending.note_turn_start(prompt=False) if sess is not None else []
+        if sess is None or not told:
             return False
-        sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
+        if told[0].check_in:
+            # KAS names its check-in turns ``job-end-wake`` too, so the mark says what
+            # the turn is (:meth:`wake_check_in`, :meth:`note_wake_reason`), and it names
+            # no job: the job, still running, has not ended.
+            sess.wake_current = {"reason": None, "task_id": None, "check_in": True}
+        else:
+            ended = [n.job_id for n in told if not n.check_in]
+            sess.wake_current = {"reason": None, "task_id": ended[0], "ended": ended}
         self._queue_wake(sess, sess.wake_current)
         sess.wake_starts += 1
         sess.wake_open += 1
-        sess.pending_wake_task = None
         sess.ended_awaiting_wake = 0.0
         if frame is not None:
             sess.wake_frames.append(frame)
@@ -704,14 +761,17 @@ class BackgroundTaskStore:
             sess.wake_starts += 1
             sess.wake_open += 1
         if wake.get("reason") is None:
-            wake["reason"] = reason
-            if reason != "job_end":
+            if reason == WAKE_REASON_REWAKE:
+                reason = "job_end" if wake.get("task_id") else "check_in"
+            wake["reason"] = "check_in" if wake.get("check_in") is True else reason
+            if wake["reason"] != "job_end":
                 wake["task_id"] = None
 
     def note_prompt_start(self, session_id: str) -> None:
         """A prompt's turn started on *session_id*: it reads every queued wake as its own."""
         sess = self._records.get(session_id)
         if sess is not None:
+            sess.pending.note_turn_start(prompt=True)
             sess.wakes.clear()
             sess.wakes_dropped = 0
             sess.wake_current = None
@@ -865,12 +925,30 @@ class BackgroundTaskStore:
         wake = None if sess is None else sess.wake
         return wake.get("task_id") if isinstance(wake, dict) else None
 
+    def wake_ended_ids(self, session_id: str) -> list[str]:
+        """Every job whose end the wake turn *session_id* reads now tells of."""
+        sess = self._records.get(session_id)
+        return list(sess.wake.get("ended") or ()) if sess is not None and sess.wake else []
+
     def wake_origin(self, session_id: str) -> dict[str, Any] | None:
         """``{"reason", "task_id"}`` of the wake turn *session_id*'s chat reads or read last."""
         sess = self._records.get(session_id)
-        if sess is None or sess.wake is None or sess.wake.get("reason") is None:
+        wake = None if sess is None else sess.wake
+        if wake is None:
             return None
-        return dict(sess.wake)
+        # A check-in is known from its notification, before (or without) a chunk.
+        reason = "check_in" if wake.get("check_in") is True else wake.get("reason")
+        if reason is None:
+            return None
+        return {"reason": reason, "task_id": wake.get("task_id")}
+
+    def wake_check_in(self, session_id: str) -> bool:
+        """Whether the wake turn *session_id*'s chat reads now is a check-in on a running
+        job, known from its notification before any chunk names a reason."""
+        sess = self._records.get(session_id)
+        return (
+            sess is not None and isinstance(sess.wake, dict) and sess.wake.get("check_in") is True
+        )
 
     def forget(self, session_id: str) -> bool:
         """Drop *session_id*'s tasks (its session was replaced); whether it had any."""
@@ -943,15 +1021,6 @@ class BackgroundTaskStore:
         sess = self._records.get(session_id)
         return [] if sess is None else sess.running()
 
-    def running_count(self, backend: str | None = None) -> int:
-        """Running tasks across the gateway, of *backend* or of every backend."""
-        return sum(
-            1
-            for s in self._records.values()
-            for t in s.running()
-            if (backend is None or t.backend == backend) and t.stop_reason is None
-        )
-
     def busy_session_keys(self) -> frozenset[str]:
         """The Kiro Crew session keys whose session has a running task: the idle hold.
 
@@ -994,6 +1063,15 @@ class BackgroundTaskStore:
         """The sessions with a task not yet ended: running, or Claude's ``launched``."""
         return frozenset(
             sid for sid, s in self._records.items() if any(t.live for t in s.tasks.values())
+        )
+
+    def live_session_keys(self) -> frozenset[str]:
+        """:meth:`live_session_ids` by session key, and those a job's wake runs in or may reach."""
+        live = self.live_session_ids()
+        return frozenset(
+            s.session_key
+            for sid, s in self._records.items()
+            if sid in live or s.wake_running or self.wake_may_follow(sid)
         )
 
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
@@ -1094,12 +1172,21 @@ class BackgroundTaskStore:
             sess.backend = backend
         return sess
 
-    def _trim(self, sess: _Session) -> None:
-        while len(sess.tasks) > MAX_TASKS_PER_SESSION:
-            victim = next((k for k, t in sess.tasks.items() if not t.live), None)
+    def _trim(self, sess: _Session, keep: str = "") -> None:
+        rows = sess.tasks
+        while len(rows) > MAX_TASKS_PER_SESSION:
+            # Ended rows bar *keep* go first, then live non-KAS ones: a KAS row times its job.
+            victim = next((k for k, t in rows.items() if not t.live and k != keep), None) or next(
+                (k for k, t in rows.items() if t.backend != BACKEND_KAS), None
+            )
             if victim is None:
-                victim = next(iter(sess.tasks))
-            del sess.tasks[victim]
+                if not sess.over_bound_logged:
+                    sess.over_bound_logged = True
+                    logger.warning("background tasks: over %d jobs run in one chat", len(rows) - 1)
+                return
+            if rows[victim].live:
+                logger.info("background tasks: dropped live task %s past the bound", victim)
+            del rows[victim]
 
     def _trim_sessions(self, *, keep: str = "") -> None:
         while len(self._records) > MAX_SESSIONS:
@@ -1121,6 +1208,8 @@ class BackgroundTaskStore:
                 )
             if victim is None:
                 victim = next((k for k, s in others if not s.wake_running), others[0][0])
+            if jobs := len(self._records[victim].running()):
+                logger.warning("background tasks: dropped a session with %d running jobs", jobs)
             self._drop(victim)
 
     def _drop(self, session_id: str) -> _Session | None:
@@ -1190,6 +1279,31 @@ def provider_running_jobs(provider: Any) -> int:
     return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
 
 
+def provider_jobs_held(provider: Any) -> bool:
+    """Whether *provider*'s live session runs a background job or holds or awaits its wake.
+
+    A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
+    a job whose wake never comes stops holding the session then. A turn the agent
+    started and nobody read yet (``agent_turn_pending``) holds it too. What ending
+    that session would lose. Unknown reads as held. Never raises; synchronous, so a
+    caller can read it in a lock hold.
+    """
+    if provider is None:
+        return False
+    try:
+        session_id = provider_session(provider)[0]
+        if session_id and (STORE.running(session_id) or STORE.wake_may_follow(session_id)):
+            return True
+    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
+        return True
+    probe = getattr(provider, "agent_turn_pending", None)
+    try:
+        return callable(probe) and probe() is True
+    except Exception:  # noqa: BLE001 -- unknown: no pending turn, as the runner reads it
+        logger.debug("agent_turn_pending probe failed", exc_info=True)
+        return False
+
+
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
@@ -1218,10 +1332,16 @@ async def provider_job_call(
         host_refused,
     )
     from kiro_crew.acp.transport_errors import AcpError
+    from kiro_crew.agent_sdk import background_job_moves
 
     call = getattr(provider, "kas_job_call", None)
-    if call is None or method not in JOB_CLIENT_METHODS:
+    if call is None or method not in JOB_CALL_METHODS:
         return None
+    moving = method == METHOD_JOB_MOVE
+    if moving:
+        background_job_moves.asking(STORE, params.get("toolCallId"))
+    result: Any = None
+    refused = False
     try:
         result = await call(method, params, timeout)
     except (AcpRuntimeError, AcpError) as exc:
@@ -1235,6 +1355,9 @@ async def provider_job_call(
         refused = host_refused(exc) or host_refused(exc.__cause__)
         message = one_line(str(exc), NOTICE_MAX) or "The engine refused it."
         raise JobCallError(message, refused=refused) from exc
+    finally:
+        if moving:
+            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
     return result if isinstance(result, dict) else None
 
 
@@ -1466,14 +1589,14 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     )
 
 
-#: Session key -> whether its KAS session's last start or load stated jobs on
+#: Session key -> what its KAS session's last start or load stated
 #: (``kas_background_jobs.kas_jobs_on``), newest last. Bounded: the oldest key goes.
-_STARTED_WITH_JOBS: dict[str, bool] = {}
+_STARTED_WITH_JOBS: dict[str, JobsStated] = {}
 _STARTED_WITH_JOBS_CAP = 1024
 _STARTED_WITH_JOBS_LOCK = threading.Lock()
 
 
-def record_session_jobs(session_key: str, on: bool) -> None:
+def record_session_jobs(session_key: str, on: JobsStated) -> None:
     """Record what the KAS session start for *session_key* stated; no key, nothing."""
     if not session_key:
         return
@@ -1481,16 +1604,16 @@ def record_session_jobs(session_key: str, on: bool) -> None:
         _STARTED_WITH_JOBS.pop(session_key, None)
         if len(_STARTED_WITH_JOBS) >= _STARTED_WITH_JOBS_CAP:
             _STARTED_WITH_JOBS.pop(next(iter(_STARTED_WITH_JOBS)), None)
-        _STARTED_WITH_JOBS[session_key] = on is True
+        _STARTED_WITH_JOBS[session_key] = MOVED_JOBS if on == MOVED_JOBS else on is True
 
 
-def session_jobs_record(session_key: str) -> bool | None:
+def session_jobs_record(session_key: str) -> JobsStated | None:
     """What :func:`record_session_jobs` holds for *session_key*; None when nothing."""
     with _STARTED_WITH_JOBS_LOCK:
         return _STARTED_WITH_JOBS.get(session_key)
 
 
-def restore_session_jobs(session_key: str, value: bool | None) -> None:
+def restore_session_jobs(session_key: str, value: JobsStated | None) -> None:
     """Put back *value* (from :func:`session_jobs_record`) for a start that was not applied."""
     if value is None:
         with _STARTED_WITH_JOBS_LOCK:
@@ -1502,10 +1625,12 @@ def restore_session_jobs(session_key: str, value: bool | None) -> None:
 def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
-    Only a KAS chat whose session start stated jobs on, the whole gate included
-    (``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
-    and its ``initialize`` answer). A session not started yet, or started with jobs off,
-    keeps today's contract.
+    Only a KAS session whose start stated jobs on, the whole gate included
+    (``agent.agent_started_turns``, a kind of chat jobs are for or a run that reads
+    its own jobs, the engine floor and its ``initialize`` answer). A session not
+    started yet, or started with jobs off, keeps today's contract; so does one whose
+    start left the person's Auto background switch off (:data:`MOVED_JOBS`): it can
+    start no job itself.
     """
     from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 
@@ -1518,7 +1643,6 @@ def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
 __all__ = [
     "CREW_STOP_REASONS",
     "JOB_CLIENT_METHODS",
-    "MAX_RUNNING_JOBS",
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",
@@ -1540,6 +1664,8 @@ __all__ = [
     "is_bot_thread",
     "note_slack_binding",
     "slack_thread_unbound",
+    "JobsStated",
+    "MOVED_JOBS",
     "contract_jobs_on",
     "jobs_need_cold_start",
     "JobCallError",
@@ -1561,10 +1687,12 @@ __all__ = [
     "STATUS_LAUNCHED",
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
-    "STOP_JOB_CAP",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_SESSION_CLOSE",
+    "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",
+    "awake_now",
     "iso_time",
     "one_line",
     "plain_id",

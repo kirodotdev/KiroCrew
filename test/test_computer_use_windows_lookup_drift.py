@@ -64,6 +64,7 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
 )
 from kiro_crew.computer_use.windows_driver import SUPPORTED_ACTIONS, WindowsBackend
+from kiro_crew.testing.synthetic_credentials import B64, synth
 
 #: Every native call that acts on an element or sends input.
 _ACTING = (
@@ -158,6 +159,73 @@ def _verbs(rec: ElementRec) -> "dict[str, Callable[[WindowsBackend], DriverResul
 
 
 _VERBS = sorted(_verbs(ElementRec(index=0, role="Button")))
+
+
+class TestARowOfALongList:
+    """A list past the child cap: which rows a walk reads depends on where it is scrolled."""
+
+    @staticmethod
+    def _scrolled(top: int, rows: _Node) -> None:
+        for place, row in enumerate(rows.children):
+            shown = top <= place < top + 3
+            row.rect = [0, 20 * (place - top), 100, 20] if shown else [0, 0, 0, 0]
+
+    def _shown_last(self, com: _FakeCom, monkeypatch: pytest.MonkeyPatch) -> tuple:
+        rows = _Node("List", "Log", rect=[0, 0, 100, 60])
+        rows.children = [_Node("ListItem", "same text") for _ in range(600)]
+        self._scrolled(550, rows)
+        bar = _Node("Group", "Bar", children=[_Node("Button", "OK")])
+        _window(com, _Node("Window", "root", children=[rows, bar]), monkeypatch)
+        records = S.build_snapshot(_APP, SnapshotRequest()).elements
+        return rows, records
+
+    def test_a_row_in_view_is_acted_on(self, com, acted, monkeypatch) -> None:
+        _, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 551))
+        with S.addressed(_APP, row, WindowsBackend._action_budget()) as element:
+            assert lookup_drift.fact_of(element) is None
+
+    def test_another_row_with_its_text_at_its_position_is_refused(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 551))
+        self._scrolled(551, rows)
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    @pytest.mark.parametrize(("before", "after", "place"), [(510, 509, 510), (510, 509, 511)])
+    def test_a_row_kept_beside_the_cap_is_known_by_its_own_place(
+        self, com, acted, monkeypatch, before: int, after: int, place: int
+    ) -> None:
+        rows, _ = self._shown_last(com, monkeypatch)
+        self._scrolled(before, rows)
+        records = S.build_snapshot(_APP, SnapshotRequest()).elements
+        row = next(rec for rec in records if rec.walk_place == (0, place))
+        self._scrolled(after, rows)
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    def test_a_list_cut_short_below_the_cap_still_refuses_its_old_row(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 550))
+        del rows.children[511:]
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    def test_scrolling_does_not_refuse_what_is_beside_the_list(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        button = next(rec for rec in records if rec.title == "OK")
+        self._scrolled(0, rows)
+        with S.addressed(_APP, button, WindowsBackend._action_budget()) as element:
+            assert lookup_drift.fact_of(element) is None
 
 
 class TestTheServiceMakesNoWalkForIt:
@@ -305,7 +373,8 @@ class TestThroughTheDispatcher:
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert out.startswith(ERROR_PREFIX), out
         assert f"element_index {index} changed since the last computer_get_state" in out
-        assert '(was Button "Save", now Button "Delete")' in out
+        assert '(was Button "Save", now another Button)' in out
+        assert '0 button "Delete"' in out
         assert acted == []
 
     def test_the_refusal_shows_and_caches_the_window_now(
@@ -317,6 +386,22 @@ class TestThroughTheDispatcher:
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert "\n\nCurrent state:\n" in out
         assert _index_of("Delete") == index
+        assert acted == []
+
+    def test_the_refusal_does_not_say_what_the_tree_withholds(
+        self, windows: _Node, acted: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The control is now one line of a key, which only the rows around it tell."""
+        index = _index_of("Save")
+        line = synth(64, B64, 5)
+        dashes, kind = "-" * 5, "RSA PRIVATE" + " KEY"
+        windows.children[0].name = line
+        windows.children.insert(1, _Node("Text", f"{dashes}END {kind}{dashes}"))
+        monkeypatch.setattr(ffi, "window_text", lambda hwnd: f"{dashes}BEGIN {kind}{dashes}")
+        out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
+        assert out.startswith(ERROR_PREFIX), out
+        assert line[8:30] not in out
+        assert "now another Button)" in out
         assert acted == []
 
     def test_a_secure_field_that_drifted_gets_the_secure_refusal(

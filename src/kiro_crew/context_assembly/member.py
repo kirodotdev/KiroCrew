@@ -429,6 +429,7 @@ def build_member_section(
     crew_text_out: list[str] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    session_key: str | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
@@ -444,6 +445,10 @@ def build_member_section(
     ``own_library`` is ``mate_worker.is_told_of_own_library`` for the turn: false when its
     documents go to the Global library, and for a delegate on another template.
     ``own_worker`` is ``mate_worker.is_own_worker_execution`` for the turn.
+
+    ``session_key`` is the chat the section is built for: the pinned-memory sentence is
+    left out of one that may not pin (``pinned_memory.is_told``). ``None`` names no chat,
+    as a Soul or profile save measures the largest section, and keeps the sentence.
 
     ``dashboard_state`` is the dashboard's state (``ContextBuilder.dashboard_state``),
     handed to the ``[DASHBOARD]`` block so it reads the session folds of the unit
@@ -653,10 +658,14 @@ def build_member_section(
             )
             + _MEMBER_DASHBOARD_ITEM
         )
-        # One sentence on pinned memory while it is on; nothing while it is off.
+        # One sentence on pinned memory while it is on and this chat may pin.
         from kiro_crew import pinned_memory
 
-        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+        if (
+            pinned_memory.configured_mode() != pinned_memory.MODE_OFF
+            if session_key is None
+            else pinned_memory.is_told(session_key)
+        ):
             parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
         parts.append(_prompt("conductor.crew_log_section"))
@@ -762,8 +771,13 @@ def build_v2_essentials(
     soul_override: tuple[str, bool] | None = None,
     own_library: bool = True,
     own_worker: bool = False,
+    recalls: bool = True,
+    session_key: str | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
+
+    ``recalls`` says whether the session's agent can call ``memory_recall``; the
+    on-demand memory note names it and is left out otherwise.
 
     ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
     built in place of the stored Soul so the save can be refused when it would
@@ -838,6 +852,7 @@ def build_v2_essentials(
         crew_text_out=crew_text,
         own_library=own_library,
         own_worker=own_worker,
+        session_key=session_key,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -983,15 +998,16 @@ def build_v2_essentials(
                 body = entry["content"]
             if body.strip() and body.strip() != empty.strip():
                 documents.append((str(path), body))
-        documents.append(
-            (
-                "on-demand memory",
-                "For a specific earlier fact, decision or experience, call memory_recall "
-                "with a precise question. Use only the returned relevant snippets and "
-                "their sources. No search runs automatically; skip recall when the "
-                "current conversation already answers the question.",
+        if recalls:
+            documents.append(
+                (
+                    "on-demand memory",
+                    "For a specific earlier fact, decision or experience, call memory_recall "
+                    "with a precise question. Use only the returned relevant snippets and "
+                    "their sources. No search runs automatically; skip recall when the "
+                    "current conversation already answers the question.",
+                )
             )
-        )
     # Guides first, then folder steering into what is left. Every guide
     # sits before ``folder_insert_at`` and the notice is appended last, so the
     # insertion point moves back by exactly the number left out.
@@ -1063,6 +1079,39 @@ def operating_mode_block(agent_label: str, *, ledger: bool = False) -> str:
     if ledger:
         block += ledger_rules_block("conductor.patrol")
     return block
+
+
+def operating_mode_part(
+    cfg: Any,
+    *,
+    mode: str,
+    session_key: str | None,
+    dispatch_mounted: bool | None,
+    agent_label: str,
+) -> str:
+    """:func:`operating_mode_block` for a turn that carries it, or ``""``.
+
+    One gate for both turns that do: the session start, and the first turn after a
+    compaction, which drops the block with the rest of the session start. A member's
+    pinned DM slot gets it while its session holds the dispatch tools
+    (``member_gates._member_dispatch_held``).
+
+    A crewmate's chat runs on the shared conductor template, so *agent_label* names
+    that template. The block must name the crewmate, by the same name its
+    ``[MEMBER IDENTITY]`` block uses: the config key, not the slug-like ``member_id``.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+    from kiro_crew.members import DM_SLOT_MODE
+
+    if mode != DM_SLOT_MODE:
+        return ""
+    crewmate = crewmate_for_session(cfg, session_key)
+    if not ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate):
+        return ""
+    ledger = binding_has_ledger_tools(cfg.agents.get(crewmate))
+    return operating_mode_block(crewmate or agent_label, ledger=ledger)
 
 
 def ledger_rules_block(key: str) -> str:

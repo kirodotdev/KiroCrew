@@ -814,6 +814,8 @@ SITES = {
     ],
     "dashboard/chat_turn/turn_ending.py": ["_turn_ending_chain -> build_infra_retry_prompt"],
     "dashboard/chat_turn/acp_recovery.py": [
+        # Fixed wording after an oversized conversation was made smaller.
+        "_on_acp_context_overflow -> marker POSTTOKEN_RECOVERY_PREFIX",
         "_on_acp_retryable -> build_recovery_requeue",
         "_on_acp_session_not_found -> build_recovery_requeue",
         "_on_process_died -> build_recovery_requeue",
@@ -844,13 +846,28 @@ SITES = {
     # marks them injected under its prefixes (``chat_runner._segment_user_span``).
     "dashboard/chat_turn/prompt_assembly.py": [
         "_checklist_resync -> todo_recovery_prompt",
-        "_turn_build_prompt -> build_interrupted_turn_preamble",
     ],
+    "dashboard/cut_turn.py": ["cut_turn_preamble -> build_interrupted_turn_preamble"],
     # Steers, text only; and the in-band refusal card, a transcript row only.
     "dashboard/chat_turn/deny_chokepoints.py": [
         "_steer_policy_notice -> build_refusal_steer_notice",
         "_steer_policy_notice -> marker REFUSAL_INBAND_RECOVERY_PREFIX",
     ],
+    # A steer; the turn queued in its place is enqueued as injected text.
+    "dashboard/chat_turn/approval_defer.py": [
+        "_pass_on_answer -> steer_notice_into_refused_turn",
+    ],
+    # The turn, started or queued as injected text, and the notes, which join the next
+    # prompt's own injected lines.
+    "dashboard/approval_news.py": ["<module> -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX"],
+    # The text of both: the turn above, and a sub-agent run's next prompt.
+    "dashboard/deferred_approvals.py": [
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+    ],
+    # A steer; the run's next prompt is sent as injected context, like its others.
+    "late_approvals.py": ["_tell -> steer_notice_into_refused_turn"],
     "deny_notice.py": [
         "build_refused_turn_resume_prompt -> build_refusal_steer_notice",
         "steer_refusal_notice -> build_refusal_steer_notice",

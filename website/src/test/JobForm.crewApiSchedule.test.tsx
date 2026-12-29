@@ -10,7 +10,7 @@ import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { renderWithProviders } from './helpers'
-import JobForm from '../components/JobForm'
+import JobForm, { buildBody, parseJobDefaults } from '../components/JobForm'
 import type { CronJob } from '../types'
 import { api } from '../api/client'
 
@@ -29,11 +29,13 @@ vi.mock('../api/client', () => ({
 const UNUSED_CONTROLS = [
   'Model', 'Channel ID', 'Approval', 'Hide in chat', 'Start each run in a new chat',
   'Reopen the chat tab empty after you close it', 'Chat folder', 'Minimal context',
+  'Fresh session each run',
 ]
 /** The fields those controls save. */
 const UNUSED_FIELDS = [
   'model', 'channel', 'channel_type', 'target_id', 'approval_mode', 'hide_in_chat',
   'new_chat_per_run', 'on_tab_close', 'chat_folder_id', 'minimal_context',
+  'persistent_session',
 ]
 
 function makeJob(overrides: Partial<CronJob> = {}): CronJob {
@@ -43,7 +45,9 @@ function makeJob(overrides: Partial<CronJob> = {}): CronJob {
   } as CronJob
 }
 
-async function saveBody(job: CronJob): Promise<Record<string, unknown>> {
+/** Saves after turning on each named switch: an edit sends only what moved. */
+async function saveBody(job: CronJob, switches: string[]): Promise<Record<string, unknown>> {
+  for (const name of switches) await userEvent.click(screen.getByLabelText(name))
   await userEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(api.updateCron).toHaveBeenCalledOnce())
   const [id, body] = vi.mocked(api.updateCron).mock.calls[0]
@@ -69,19 +73,29 @@ describe('the job form on a Crew API schedule', () => {
     // What the run does read stays.
     expect(screen.getByLabelText('Message')).toBeInTheDocument()
     expect(screen.getByLabelText('Strict schedule')).toBeInTheDocument()
-    const body = await saveBody(job)
+    const body = await saveBody(job, ['Strict schedule'])
     for (const field of UNUSED_FIELDS) expect(body).not.toHaveProperty(field)
-    expect(body).toHaveProperty('strict_schedule', false)
+    expect(body).toHaveProperty('strict_schedule', true)
   })
 
-  it('keeps every one of them on an ordinary job', async () => {
+  it('sends none of them from an edit that moved every one', () => {
+    const job = makeJob({ crew_api_schedule: true })
+    const opened = parseJobDefaults(job)
+    const moved = {
+      ...opened, model: 'other-model', channel: 'C1', approvalMode: 'auto', hideInChat: true,
+      newChatPerRun: true, freshTab: true, chatFolderId: 'f1', minimalContext: true, freshSession: true,
+    }
+    const body = buildBody(moved, null, () => {}, { ...opened, tz: null })
+    expect(body).not.toBeNull()
+    for (const field of UNUSED_FIELDS) expect(body).not.toHaveProperty(field)
+  })
+
+  it('offers every one of them on an ordinary job, and sends those that moved', async () => {
     const job = makeJob()
     renderWithProviders(<JobForm layout="vertical" agents={[]} onSaved={() => {}} job={job} />)
     expect(await screen.findByLabelText('Name')).toBeInTheDocument()
     for (const name of UNUSED_CONTROLS) expect(screen.getByLabelText(name)).toBeInTheDocument()
-    const body = await saveBody(job)
-    for (const field of ['model', 'channel', 'approval_mode', 'hide_in_chat', 'new_chat_per_run', 'on_tab_close', 'chat_folder_id', 'minimal_context']) {
-      expect(body).toHaveProperty(field)
-    }
+    const body = await saveBody(job, ['Minimal context', 'Hide in chat'])
+    expect(body).toMatchObject({ minimal_context: true, hide_in_chat: true })
   })
 })

@@ -18,7 +18,8 @@
  * pick in this window. Only those switches record `ChatState.userOpen`, which
  * marks the chat's cron notes read (#23564). Every gesture site also
  * announces, but not every announced site is a gesture: the late `?sid=`
- * recovery in useChatPageSessionController and the two forwarded deep-link
+ * recovery and the return to a spent `?new=1` link in
+ * useChatPageSessionController and the two forwarded deep-link
  * and nav-intent suppliers in appShell are the page's own switches.
  *
  * The table below pins the per-file counts. Adding a `dispatch(switchSlot(`
@@ -36,8 +37,6 @@ type Counts = { gesture: number; announced: number; keepTarget: number; plain: n
 /** file -> pinned counts. `reason` documents why the PLAIN sites stay silent. */
 const PINNED: Record<string, Counts> = {
   'src/shell/appShell.tsx': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'the popout nav-intent supplier announces; a forwarded intent is not a gesture in this window, so it marks none' },
-  'src/shell/nav/openInAppPath.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'a native deep link or in-app link switches first and announces a failed open; a full key the server 404s goes quietly to the shared probe-and-resume outcome instead; it arrives from the shell or a link handler, not a gesture this site sees, so it marks none' },
-  'src/apps/auto-improvement/lib/agentSession.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'awaited unwrap() flows with their own catch/recovery' },
   'src/components/commandBar/CommandBarOverlayRootRows.tsx': { gesture: 2, announced: 2, keepTarget: 0, plain: 0, reason: 'attention row and recent row announce' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { gesture: 0, announced: 0, keepTarget: 1, plain: 0, reason: 'create path keeps target on the create/fetch race' },
   'src/components/AgentSwitchNoticeBanner.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the Open session button on a background follow-up run announces' },
@@ -45,6 +44,8 @@ const PINNED: Record<string, Counts> = {
   'src/components/ImportSessionItem.tsx': { gesture: 1, announced: 1, keepTarget: 1, plain: 0, reason: 'on upload the just-imported slot is new, so a 404 is a create/fetch race (#6309); the shell notice\'s later Open is a click, so it announces and is a gesture' },
   'src/components/commandPalette/providers/recentsProvider.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'palette recents row announces' },
   'src/components/notifications/NotificationDetailPanel.tsx': { gesture: 3, announced: 3, keepTarget: 0, plain: 0, reason: 'go-to-chat buttons announce; the two to-chat hand-offs open through openCreatedSlot' },
+  'src/components/notifications/useInboxLeaves.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'Open chat on a bell card announces' },
+  'src/lib/openClosedSession.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'the shared link opener (switchOrResumeLinkedSession) switches first and announces a failed open; a full key or cron tab the server 404s goes quietly to the probe-and-resume outcome instead; a link from the shell (useOpenInAppPath) is a pick, not a gesture this site sees, while a note link (useOpenNoteLink) is the person\'s own click and passes gesture' },
   'src/hooks/useOwnSlotChat.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'binds an embedded chat (artifact companion, app SDK ChatPanel) to a slot its host supplied; awaited unwrap() reports a 404 to the host and shows other failures' },
   'src/hooks/useKeyboardShortcuts.ts': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'keyboard session jump announces' },
   'src/hooks/useSessionActions.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to a just-created slot (data.key)' },
@@ -63,7 +64,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/PinnedMemoryTab.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'a pinned-memory line pressed in a split pane whose chat the side panel is not showing switches the panel to that chat: a click on a chat row, so it announces and is a gesture' },
   'src/pages/chat/memoryModeSwitch.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'switches to the just-created memory-mode replacement, awaited with in-page error UI: the main chat\'s switch, and a Split View pane\'s when the pane holds the main chat\'s own session' },
   'src/pages/chat/useChatPageResourcesController.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'a folder chip clicked in a split pane whose chat the side panel is not showing switches the panel to that chat: a click on a listed session, so it announces and is a gesture' },
-  'src/pages/chat/useChatPageSessionController.ts': { gesture: 3, announced: 4, keepTarget: 0, plain: 7, reason: 'tab-strip select + foreground open-in-tab + late-frame deep-link recovery + a short-name notice row announce, and all but the late-frame recovery are gestures; the plain sites are close-tab successor selection, URL deep-link restore (x2), the short-name deep link opening a slot it just found in the live roster, mount re-sync, tab fallback and app-launch activation with its own sidError notice' },
+  'src/pages/chat/useChatPageSessionController.ts': { gesture: 3, announced: 5, keepTarget: 0, plain: 7, reason: 'tab-strip select + foreground open-in-tab + late-frame deep-link recovery + a short-name notice row + Back to a `?new=1` link that already made its chat announce, and all but the late-frame recovery and that Back are gestures; the plain sites are close-tab successor selection, URL deep-link restore (x2), the short-name deep link opening a slot it just found in the live roster, mount re-sync, tab fallback and app-launch activation with its own sidError notice' },
   'src/pages/chat/usePromoteSlot.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'opening the kept copy announces; the copy is a slot the keep just created, not a session the user picked, so it is not a gesture' },
   'src/pages/overview/PromptsTab.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to a just-created slot' },
   'src/pages/useArtifactDetailPageCompanion.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'in-page nav intent + just-created slot; both self-handle within the page' },
@@ -154,8 +155,8 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     }
     expect(seen).toEqual({
       'src/lib/crewDeepLink.ts': 1,
+      'src/lib/openClosedSession.ts': 1,
       'src/shell/appShell.tsx': 1,
-      'src/shell/nav/openInAppPath.ts': 1,
     })
   })
 

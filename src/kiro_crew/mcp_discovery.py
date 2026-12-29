@@ -34,6 +34,7 @@ from kiro_crew.mcp_discovery_config import (
     _load_agent_config,
     _load_mcp_json,
     _load_mcp_json_by_source,
+    _runs_headers_helper,
     _spec_client_id,
     _spec_scopes,
     list_servers,
@@ -70,7 +71,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
 
     The count comes from ``mcp_quarantine``, not a second counter here: that
     store is already the per-server consecutive-probe-failure ledger, already
-    skips ``needs_auth``, and already has an operator reset. ``probe_all``'s
+    clears on ``needs_auth``, and already has an operator reset. ``probe_all``'s
     caller folds each round's verdicts back into it, so this sees the previous
     pass. Reads a file, so callers run it off the loop; an unreadable store
     probes everything, because refusing would make one bad file a fleet outage.
@@ -98,7 +99,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
         logger.warning(
             "MCP server %s failed %d consecutive probes, so discovery will no longer "
             "spawn it until its command, args, env or url changes. If you fix it "
-            "another way, select Retry server on its row in MCP Servers (POST "
+            "another way, press Reconnect in its details in MCP Servers (POST "
             "/api/mcp/quarantine/clear) — the exclusion outlives a gateway restart; "
             "or set agent.mcp_quarantine_after_failures to 0 to stop quarantining.",
             name,
@@ -677,6 +678,7 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             env=spec.get("env") or {},
             url=spec.get("url", ""),
             declared_type=_declared_type(spec),
+            runs_headers_helper=_runs_headers_helper(spec, "mcp.json"),
             headers=spec.get("headers") or {},
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
@@ -1047,9 +1049,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         managed_tool_names_for_policy,
     )
     from kiro_crew.mcp_discovery_probe import (  # noqa: F401
+        _CHECKS_CLOSED,
         _ENV_NOT_A_MAP_ERROR,
+        _ERROR_LINE,
         _EXIT_CODE_WAIT_SECS,
         _MAX_BANNER_LINES,
+        _RUNNING_CHECKS,
         _STDERR_FIRST_WAIT_SECS,
         _STDERR_QUIET_SECS,
         _STDERR_READ_BYTES,
@@ -1060,15 +1065,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _STDOUT_TAIL_LINES,
         _STDOUT_WITHHELD,
         _STOPPED_AFTER_LISTING,
+        _end_and_cause,
+        _end_running_check,
         _handlers_answer,
         _last_lines,
         _lists_before_handlers,
         _probe_on_private_loop,
         _read_stdio_jsonrpc_response,
+        _reap_posix_group,
         _reap_windows_tree,
         _redact_temp_refusal_text,
         _served_by_gateway,
         _stderr_text,
+        _stop_running_checks,
+        _stop_running_checks_off_loop,
         _stopped_or,
         _temp_refusal_records,
         _with_post_scrub_markers,
@@ -1076,6 +1086,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_discovery_probe_state import (  # noqa: F401
         _ISO_DATE,
+        _KEYS_SALT,
         _LOCAL_PROBE_TIMEOUT_FACTOR,
         _MAX_TOOL_PAGES,
         _MAX_TOOL_PAGES_CHARS,
@@ -1094,6 +1105,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _managed_in_process_warned,
         _node_hint,
         _probe_cache,
+        _probe_keys,
         _probe_sandbox_warned,
         _ProbeResult,
         _unresolvable_warned,
@@ -1116,15 +1128,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_REDIRECT_TARGET_LEN,
         _expand_header_placeholders,
         _header_reference_unresolved,
+        _hold_answer,
         _is_bearer_challenge,
         _needs_authorization,
+        _probe_over_sse,
         _probe_remote,
         _read_crew_custody,
         _read_jsonrpc_response,
         _record_crew_custody,
         _record_grant_presence,
+        _record_refusal,
         _redirect_error,
+        _refused_reply,
         _runtime_grant_present,
+        _take_tools,
         advertises_protected_resource,
     )
     from kiro_crew.mcp_discovery_server_info import (  # noqa: F401
@@ -1171,6 +1188,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.executors import (  # noqa: F401
         mcp_probe_executor,
+        subprocess_executor,
     )
     from kiro_crew.hooks import (  # noqa: F401
         safe_read_file,
@@ -1183,6 +1201,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         invalid_disabled_flag,
         mcp_entry_is_registry_governed,
         warn_invalid_disabled,
+    )
+    from kiro_crew.mcp_discovery_sse import (  # noqa: F401
+        MAX_STREAM_CHARS,
+        SSE_FALLBACK_STATUSES,
+        SseChannel,
+        answer_chunks,
+        note_transport,
+        open_sse_channel,
     )
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
@@ -1213,13 +1239,21 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         npm_sign_in_hint,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
+        MISSING_KEY,
         WITHHELD_KEY,
-        is_withheld_mute,
+        is_rebuild_mute,
+    )
+    from kiro_crew.mcp_server_policy import (  # noqa: F401
+        policy_refuses,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401
         kiro_entry_client_id,
         kiro_entry_scopes,
         mcp_server_alias,
+    )
+    from kiro_crew.pre_exec_stops import (  # noqa: F401
+        register_force_exit_stop,
+        register_pre_exec_stop,
     )
     from kiro_crew.sandbox import (  # noqa: F401
         CANONICAL_TEMP_KEYS,
@@ -1240,6 +1274,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
         NOT_UTF8_REASON,
+        jsonc_error_line,
         loads_user_jsonc,
         wide_bom_reason,
     )

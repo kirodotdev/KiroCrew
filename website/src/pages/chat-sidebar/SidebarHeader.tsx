@@ -2,6 +2,7 @@
  *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
  *  button with its create menu (folders, private chats, import, chat in a folder
  *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
+import { readsOffline } from '../../lib/offlineReading'
 import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2, Zap, ZapOff } from 'lucide-react'
 import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -19,6 +20,10 @@ import { loadChatConfig, saveChatConfig } from '../chat/ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { PrivateChatRow } from './PrivateChatRow'
+import { FavoriteChatMenu } from './FavoriteChatMenu'
+import { SESSION_FAVORITES_SETTINGS_PATH } from '../../lib/sessionFavoritesWire'
+import { isFramedOrEmbeddedPath } from '../../lib/framedWindow'
+import { appPathname, isRelayedPane } from '../../lib/basePath'
 import { createTabModeForClick } from './chrome'
 import type { SidebarScope } from './scope'
 import OfflineMenuReason from '../../components/OfflineMenuReason'
@@ -110,7 +115,7 @@ function InverseChatRow({ connected, gatewayConnecting, disabled, onPick }: { co
 
 /** The header row. */
 export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
-  const { boardColumnsLoading, boardLaneActive, cleanupOpen, columnsError, columnsReady, collapseAllFolders, collapsible, connected, gatewayConnecting, createAppSessionMutation, createChatInFolder, createChatMutation, createEphemeralChatMutation,
+  const { boardColumnsLoading, boardLaneActive, cleanupOpen, columnsError, columnsReady, collapseAllFolders, collapsible, connected, gatewayConnecting, createAppSessionMutation, createChatInFolder, createChatMutation, createEphemeralChatMutation, createFavoriteChatMutation,
     createRemoteChatMutation, creatingSlot, folderCleanupOpen, folderModeCompare, folderRowsDrawn, folders, isMobile,
     missingLanes, navigate, newChatMenuOpen, onMenuCloseAutoFocus, onOpenSlotInNewTab,
     paintedSidebarWidth, rawColumns, refuseCreateOffline, remoteCrewChatPreview, remoteCrewError, remoteCrewErrorId,
@@ -132,6 +137,12 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
   // A reader refused the columns can never turn the board on, so the toggle is
   // hidden rather than left disabled with no reason.
   const boardToggleShown = boardOn || !isPermissionRefusal(columnsError)
+  // The Sessions menu's trigger is held offline, and its rows write to the
+  // gateway (board lanes, PR status), so a menu left open closes on the drop:
+  // a row picked now would queue its write and run it on reconnect. Keyed on
+  // the state, so the drop remounts the menu closed (this is a render
+  // function, with no hooks of its own).
+  const heldOffline = readsOffline() && !connected && !gatewayConnecting
 
   return (
     <>
@@ -140,9 +151,9 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
           {!tinyHeader && <span className={LIST_TITLE_CLS}>{i18nT('pages.chatSidebar.sessions')}</span>}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <DropdownMenu guideScope="menu:sessions.list-menu">
+          <DropdownMenu key={heldOffline ? 'held' : 'live'} guideScope="menu:sessions.list-menu">
             <DropdownMenuTrigger asChild>
-              <button className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all" title={i18nT('pages.chatSidebar.more_options')} aria-label={i18nT('pages.chatSidebar.more_options')} {...uiLocation('sessions.list-menu')}><MoreVertical size={14} /></button>
+              <button className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all" title={i18nT('pages.chatSidebar.more_options')} aria-label={i18nT('pages.chatSidebar.more_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.use_session_menus')) : {})} {...uiLocation('sessions.list-menu')}><MoreVertical size={14} /></button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[180px]">
               <DropdownMenuItem onSelect={() => navigate('/session-dashboards')} {...uiLocation('sessions.list-menu.dashboards')}>
@@ -285,7 +296,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               <DropdownMenuTrigger asChild>
                 <button
                   className="mc-touch-hit-end flex items-center justify-center w-6 h-7 rounded-e-md cursor-pointer bg-transparent border-none text-accent-fg hover:bg-black/10 active:scale-95 transition-all focus-visible:outline-offset-[-2px] focus-visible:outline-accent-fg"
-                  title={i18nT('pages.chatSidebar.create')} aria-label={i18nT('pages.chatSidebar.more_create_options')} {...uiLocation('sessions.create-menu')}><ChevronDown size={13} /></button>
+                  title={i18nT('pages.chatSidebar.create')} aria-label={i18nT('pages.chatSidebar.more_create_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.create_sessions')) : {})} {...uiLocation('sessions.create-menu')}><ChevronDown size={13} /></button>
               </DropdownMenuTrigger>
               {/* max-w bounds the menu: the mode descriptions below are full
                *  sentences, and without an upper bound a flex item's automatic
@@ -319,6 +330,21 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
                 <DropdownMenuItem className="items-start" data-testid="new-temporary-chat" disabled={creatingSlot} {...offlineMenuRow(connected, i18nT('utils.offline.create_sessions'), i18nT('pages.chatSidebar.new_temporary_chat'), () => { createEphemeralChatMutation.mutate('temporary') }, gatewayConnecting)} {...uiLocation('sessions.create-menu.temporary')}>
                   <PrivateChatRow kind="temporary">{i18nT('pages.chatSidebar.new_temporary_chat')}</PrivateChatRow>
                 </DropdownMenuItem>
+                {/* Saved favorites, below the divider with the other kinds of
+                 *  session: each is a New chat that starts on its own agent,
+                 *  model, effort and mode. New chat and New folder stay the two
+                 *  everyday rows above it. Absent until a favorite is saved. */}
+                {!isRelayedPane() && <FavoriteChatMenu
+                  connected={connected}
+                  gatewayConnecting={gatewayConnecting}
+                  disabled={creatingSlot}
+                  isMobile={isMobile}
+                  // Cmd/Ctrl-click opens it as a tab, as on the New button.
+                  onPick={(favorite, click) => { createFavoriteChatMutation.mutate({ favorite, inNewTab: onOpenSlotInNewTab && click ? createTabModeForClick(click) : false }) }}
+                  // An embedded or framed pane's router sends the full Settings
+                  // page back into the pane, so there it offers no Manage row.
+                  onManage={isFramedOrEmbeddedPath(appPathname()) ? undefined : () => { navigate(SESSION_FAVORITES_SETTINGS_PATH) }}
+                />}
                 {/* Rows enabled apps contribute (`contributes.sessionCreateItems`):
                  *  host-rendered, each naming its app. */}
                 <AppSessionCreateRows connected={connected} gatewayConnecting={gatewayConnecting} disabled={creatingSlot || createAppSessionMutation.isPending} onPick={item => { createAppSessionMutation.mutate(item) }} />

@@ -436,6 +436,37 @@ describe('ChatInput approval flow', () => {
     })
   })
 
+  it('keeps the card open and says why when chats are still loading', async () => {
+    vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    openTrust()
+    clickTrustRow('Read-only commands')
+    await waitFor(() => {
+      expect(api.approveChatSlot).toHaveBeenCalled()
+    })
+    await waitFor(() => {
+      expect(screen.getByText(i18nT('components.approvalModePicker.chats_loading'))).toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
+  it.each([
+    ['Allow once', () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))],
+    ['Reject', () => rejectVia('Reject once')],
+  ])('tells %s on a loading chat to try again, not to pick a mode', async (_name, press) => {
+    vi.mocked(api.decideApproval).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    press()
+    expect(await screen.findByText('Chats are still loading. Try again in a moment.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
   it('keeps the approval row at three controls for a read-only command', () => {
     // The row that would have grown to four: Reject, Trust reads, Trust,
     // Allow once. Every standing grant lives in the dropdown instead.

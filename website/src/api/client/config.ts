@@ -127,6 +127,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Set only on a `'missing'` row whose `install_command` needs a tool the gateway
+   * host lacks (goose's needs `bzip2`): the card names it first. OPTIONAL: a
+   * gateway that predates it sends none.
+   */
+  install_tool_missing?: string
+  /**
    * Install steps as text, set only on a `'missing'` row that no one command
    * installs (Google Antigravity's archive download). Shown as text, never in the
    * copy block. OPTIONAL: a gateway that predates it sends none.
@@ -140,6 +146,12 @@ export interface AcpBackendProbe {
    * because a gateway that predates this field sends none.
    */
   found_version?: string
+  /**
+   * Set only on an `'installed'` row whose release the gateway could not read, for a
+   * harness that starts on one release line only (OpenCode): that line, `1.x`. The
+   * card then says so instead of "ready to use". OPTIONAL: an older gateway sends none.
+   */
+  required_version?: string
   /**
    * Set only on a `'missing'` row whose ACP adapter is the missing component: the
    * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
@@ -316,10 +328,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     saveAgentConfig: (config: object) => put('/api/agent/config', { config }).then(j),
     // One readout for both defaults: `default_agent` is the default crewmate,
     // `default_template` the template a session runs when nothing names one
-    // (the effective name, a deleted template's fallback included).
+    // (the effective name, a deleted template's fallback included), and
+    // `default_template_stamp` the name an agent-less slot is stamped with.
     // `overridden` says config.local.json pins the template, so a template
     // write is refused; `override_path` names that file (owner only).
-    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; overridden: boolean; override_path?: string }>,
+    defaultAgent: () => fetch('/api/config/default-agent').then(j) as Promise<{ default_agent: string; default_template: string; default_template_stamp?: string; overridden: boolean; override_path?: string }>,
     /** The default for NEW SESSIONS is a template (`agent.default_agent`); a
      *  crewmate alias sets the roster's default crewmate instead. `agent_kind`
      *  names which the caller means when a template and a crewmate share a name. */

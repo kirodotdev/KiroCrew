@@ -621,6 +621,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _running_gateway_refusal,
         _seed_env_file,
         _sudo_capture,
+        _sudo_install_stdin,
         _sudo_run_checked,
         _user_scope_remedy,
         _write_unit_via_sudo,
@@ -706,7 +707,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import shutil  # noqa: F401
     import subprocess  # noqa: F401
     import sys  # noqa: F401
-    import tempfile  # noqa: F401
     from pathlib import PurePosixPath  # noqa: F401
 
     from kiro_crew.gateway_lock import (  # noqa: F401

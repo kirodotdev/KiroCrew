@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
@@ -45,6 +46,8 @@ const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 // before it.
 beforeEach(() => {
   localStorage.removeItem('mc-onboarding-step')
+  sessionStorage.removeItem('mc-onboarding-step')
+  sessionStorage.removeItem('mc-onboarding-profile')
   localStorage.removeItem(LIQUID_GLASS_STORAGE_KEY)
   localStorage.removeItem(LIQUID_GLASS_SEEDED_KEY)
   document.documentElement.removeAttribute('data-reduce-transparency')
@@ -139,6 +142,268 @@ describe('OnboardingFlow — About You step', () => {
     expect(screen.queryByText('Pick your look')).not.toBeInTheDocument()
   })
 
+  it('a reload on About You keeps the unsaved answers, and Continue then saves them', async () => {
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    fireEvent.change(screen.getByLabelText('Describe your role'), { target: { value: 'founder' } })
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    first.unmount()
+    // An older saved answer must neither replace the picks nor hide them from the save.
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: '' } })
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await waitFor(() => expect(queryClient.getQueryData(['kirocrewConfig'])).toBeDefined())
+    expect(screen.getByRole('radio', { name: 'Other' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('founder')
+    expect(screen.getByRole('radio', { name: 'I write code' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role', 'other')
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', 'founder')
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_technical_level', 'codes')
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull()
+  })
+
+  it('a reload brings the answers back even when the config cannot be read, with no notice', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer', tech: 'codes' }))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await waitFor(() => expect(queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('error'))
+    await act(async () => {})
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: 'I write code' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('button', { name: /Skip/ })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_role', 'developer'], ['dashboard.user_technical_level', 'codes']])
+  })
+
+  it.each([
+    [{}, 'Pick your role again. Pick your technical level again.'],
+    [{ tech: 'codes' }, 'Pick your role again.'],
+    [{ role: 'other', tech: 'codes' }, 'Describe your role again.'],
+    [{ role: 'other', other: '' }, 'Pick your technical level again.'],
+    [{ role: 'developer' }, 'Pick your technical level again.'],
+  ])('a failed config read with only %j kept names what is missing', async (draft, notice) => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify(draft))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect((await screen.findByRole('alert')).textContent).toBe(notice)
+    expect(screen.getByRole('button', { name: /Skip/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  })
+
+  it('a failed config refresh says so and keeps the saved answers visible', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValueOnce({ dashboard: { user_role: 'developer' } }).mockRejectedValue(new Error('gateway down'))
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    const saved = await screen.findByRole('radio', { name: 'Developer', checked: true })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await act(() => queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] }))
+    expect((await screen.findByRole('alert')).textContent).toBe('We could not check for newer answers.')
+    expect(saved).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it.each(['replay', 'first run'])('discarded answers stay gone when the flow reopens as a %s with no config read', async how => {
+    sessionStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'other', other: 'founder', tech: 'codes' }))
+    kirocrewConfig.mockRejectedValue(new Error('gateway down'))
+    patchConfig.mockRejectedValue(new Error('gateway down'))
+    const onComplete = vi.fn()
+    const { rerender } = renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    expect(await screen.findByText(/Skip all to continue without saving/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    rerender(<OnboardingFlow initialOpen={false} onComplete={onComplete} />)
+    if (how === 'replay') act(() => { window.dispatchEvent(new Event('mc-start-onboarding')) })
+    else rerender(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    expect(screen.queryByRole('radio', { checked: true })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('')
+  })
+
+  it.each([['1', /Skip/], ['3', 'Skip'], ['5', 'Done']])('a double click that ends the tour on step %s saves and reports once', async (from, name) => {
+    sessionStorage.setItem('mc-onboarding-step', from)
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    let release: (v: unknown) => void = () => {}
+    patchConfig.mockReturnValue(new Promise(res => { release = res }))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    const button = screen.getByRole('button', { name })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await act(async () => { release({}) })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(onComplete).toHaveBeenCalledTimes(1)
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['Continue', false], [/Skip/, false], ['Continue', true], [/Skip/, true]])('%s saves a cleared "Other" text and keeps it until saved (config read as empty before: %s)', async (button, configRead) => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'other', other: '' }))
+    kirocrewConfig.mockReturnValue(configRead ? Promise.resolve({ dashboard: { user_role: 'other', user_role_other: '', user_technical_level: 'codes' } }) : new Promise(() => {}))
+    patchConfig.mockRejectedValue(new Error('gateway hiccup'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    if (configRead) await screen.findByRole('radio', { name: 'I write code', checked: true })
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', '')
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toContain('"other":""')
+    patchConfig.mockReset().mockResolvedValue({})
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull())
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', '')
+  })
+
+  it('a failed save keeps the "Other" text as typed for a reload', async () => {
+    sessionStorage.setItem('mc-onboarding-step', '2')
+    patchConfig.mockRejectedValue(new Error('gateway hiccup'))
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Other' }))
+    fireEvent.change(screen.getByLabelText('Describe your role'), { target: { value: 'solutions ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(patchConfig).toHaveBeenCalledWith('dashboard.user_role_other', 'solutions')
+    first.unmount()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByLabelText('Describe your role')).toHaveValue('solutions ')
+  })
+
+  it('a field the user did not change before the reload still shows its saved answer', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: 'codes' } })
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(await screen.findByRole('radio', { name: 'I write code', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('Continue saves the confirmed answer after another tab saved a different one', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_role_other: 'founder', user_technical_level: 'codes' } })
+    const { queryClient } = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('radio', { name: 'I write code', checked: true }))
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'developer', user_technical_level: 'somewhat-technical' } }) })
+    // The untouched role shows that the newer config was read.
+    expect(await screen.findByRole('radio', { name: 'Developer', checked: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
+  })
+
+  it('Skip after a Continue with nothing to save keeps the answers another tab saved since', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'developer', user_technical_level: 'codes' } })
+    const onComplete = vi.fn()
+    // The tour steps show no answer, so this says when the newer config was read.
+    const SavedRole = () => <p>saved: {useQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig(), staleTime: 60_000 }).data?.dashboard?.user_role}</p>
+    const { queryClient } = renderWithProviders(<><OnboardingFlow initialOpen onComplete={onComplete} /><SavedRole /></>)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Developer', checked: true }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'designer', user_technical_level: 'somewhat-technical' } }) })
+    expect(await screen.findByText('saved: designer')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('changing one answer before the config is read still lets the saved others appear', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    let release: (v: unknown) => void = () => {}
+    kirocrewConfig.mockReturnValue(new Promise(res => { release = res }))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    fireEvent.click(screen.getByRole('radio', { name: 'Product Manager' }))
+    release({ dashboard: { user_role: 'designer', user_role_other: 'founder', user_technical_level: 'codes' } })
+    expect(await screen.findByRole('radio', { name: 'I write code', checked: true })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Product Manager' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_role', 'product-manager']])
+  })
+
+  it.each(['1', '5'])('unsaved answers stay in this tab and resume on About You when another tab moved to step %s', async otherTabStep => {
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    first.unmount()
+    // Tabs share localStorage: the answers must not be there, a step is.
+    expect(localStorage.getItem('mc-onboarding-profile')).toBeNull()
+    localStorage.setItem('mc-onboarding-step', otherTabStep)
+    patchConfig.mockRejectedValueOnce(new Error('gateway hiccup'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    // A failed save is shown here and keeps the answers.
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBe('{"role":"developer"}')
+  })
+
+  it.each([['Continue', true], ['Continue', false], [/Skip/, true]])('a partly failed %s keeps only the failed answer, now and for a reload (config read before: %s)', async (button, configRead) => {
+    const designer = { dashboard: { user_role: 'designer', user_technical_level: '' } }
+    kirocrewConfig.mockReturnValue(configRead ? Promise.resolve(designer) : new Promise(() => {}))
+    const first = renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    if (configRead) await screen.findByRole('radio', { name: 'UX Designer', checked: true })
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    patchConfig.mockImplementation(async path => {
+      if (path === 'dashboard.user_technical_level') throw new Error('gateway hiccup')
+      return {}
+    })
+    // Another tab saves a newer role before this one reads the config again.
+    kirocrewConfig.mockResolvedValue(designer)
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    first.unmount()
+    patchConfig.mockReset().mockResolvedValue({})
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
+  })
+
+  it.each(['{not json', 'null', '{"role":"wizard","tech":7,"other":[]}'])('ignores an unusable answers draft: %s', draft => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    sessionStorage.setItem('mc-onboarding-profile', draft)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { checked: true })).not.toBeInTheDocument()
+  })
+
+  it('skipping forgets the answers draft', async () => {
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'Developer' }))
+    expect(sessionStorage.getItem('mc-onboarding-profile')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(sessionStorage.getItem('mc-onboarding-profile')).toBeNull()
+  })
+
+  it('a /onboarding replay ignores a leftover answers draft', async () => {
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    localStorage.setItem('mc-onboarded', '1')
+    try {
+      kirocrewConfig.mockResolvedValue({ dashboard: { user_role: 'designer', user_technical_level: '' } })
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      expect(await screen.findByRole('radio', { name: 'UX Designer', checked: true })).toBeInTheDocument()
+    } finally {
+      localStorage.removeItem('mc-onboarded')
+    }
+  })
+
   it('finishing the flow forgets the saved step', async () => {
     const onComplete = vi.fn()
     renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
@@ -146,6 +411,7 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(localStorage.getItem('mc-onboarding-step')).toBeNull()
+    expect(sessionStorage.getItem('mc-onboarding-step')).toBeNull()
   })
 
   it('forgets a saved step once the user is onboarded without finishing the tour', async () => {
@@ -196,6 +462,50 @@ describe('OnboardingFlow — About You step', () => {
     // Second Skip: explicit discard → dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it.each([
+    { from: '1', how: 'Skip', press: () => fireEvent.click(screen.getByRole('button', { name: /Skip/ })) },
+    { from: '1', how: 'Escape', press: () => fireEvent.keyDown(document.body, { key: 'Escape' }) },
+    { from: '5', how: 'Escape', press: () => fireEvent.keyDown(document.body, { key: 'Escape' }) },
+  ])('$how on step $from with a failing save of restored answers shows the error before a second press discards', async ({ from, press }) => {
+    const onComplete = vi.fn()
+    sessionStorage.setItem('mc-onboarding-step', from)
+    sessionStorage.setItem('mc-onboarding-profile', JSON.stringify({ role: 'developer' }))
+    patchConfig.mockRejectedValue(new Error('gateway down'))
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    expect(screen.queryByText('Tell Kiro about you')).not.toBeInTheDocument()
+    press()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip all to continue without saving/)
+    expect(screen.getByRole('radio', { name: 'Developer' })).toHaveAttribute('aria-checked', 'true')
+    // The same key still held down is not a second press.
+    fireEvent.keyDown(document.body, { key: 'Escape', repeat: true })
+    await waitFor(() => expect(screen.getByRole('button', { name: /Skip/ })).toHaveFocus())
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: /Skip/ }), { key: 'Enter', repeat: true })).toBe(false)
+    await act(async () => {})
+    expect(onComplete).not.toHaveBeenCalled()
+    press()
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it('a newer answer read while Continue saves another one is not undone by a later Escape', async () => {
+    localStorage.setItem('mc-onboarding-step', '2')
+    kirocrewConfig.mockResolvedValueOnce({ dashboard: { user_role: 'developer' } }).mockReturnValue(new Promise(() => {}))
+    let release: (v: unknown) => void = () => {}
+    patchConfig.mockReturnValueOnce(new Promise(res => { release = res }))
+    const onComplete = vi.fn()
+    const SavedRole = () => <p>saved: {useQuery({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig(), staleTime: 60_000 }).data?.dashboard?.user_role}</p>
+    const { queryClient } = renderWithProviders(<><OnboardingFlow initialOpen onComplete={onComplete} /><SavedRole /></>)
+    fireEvent.click(await screen.findByRole('radio', { name: 'Developer', checked: true }))
+    fireEvent.click(screen.getByRole('radio', { name: 'I write code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { user_role: 'designer' } }) })
+    expect(await screen.findByText('saved: designer')).toBeInTheDocument()
+    await act(async () => { release({}) })
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(patchConfig.mock.calls).toEqual([['dashboard.user_technical_level', 'codes']])
   })
 
   it.each([
@@ -792,6 +1102,219 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument()
+  })
+
+  // On a short screen (Zoom Level 200% on a phone) each popover's text box is
+  // capped and scrolls, and its scrollbar hides at rest. A fade at the bottom
+  // edge is the only sign more text is below. happy-dom does no layout, so the
+  // text box's heights are stubbed: 300px of text in a 120px box, or text that
+  // fits.
+  const stubPopTextHeights = (scroll: number, client: number) => {
+    const isPopText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    const real = (name: 'scrollHeight' | 'clientHeight') =>
+      Object.getOwnPropertyDescriptor(Element.prototype, name)?.get
+    const realScroll = real('scrollHeight')
+    const realClient = real('clientHeight')
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isPopText(this) ? scroll : (realScroll?.call(this) ?? 0)
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isPopText(this) ? client : (realClient?.call(this) ?? 0)
+    })
+  }
+
+  it.each([
+    { card: 'Schedule', title: 'Work that runs on time', nexts: 0 },
+    { card: 'Apps', title: /^Extend what you can do with/, nexts: 1 },
+    { card: 'Sessions', title: 'Start your first session', nexts: 2 },
+  ])('the $card card fades its text edge when the text runs below the fold', async ({ title, nexts }) => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    for (let i = 0; i < nexts; i++) fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(title)).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').className).toContain('mask-image'))
+  })
+
+  it('a short text box still shows that it scrolls: its fade stays, held to 40% of the box', async () => {
+    stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+    const cls = screen.getByTestId('onboarding-pop-text').className
+    expect(cls).toContain('mask-image')
+    expect(cls).toContain('min(32px,40%)')
+  })
+
+  it('sizes the text box from the card, not a flat allowance', async () => {
+    // The card is 200px tall with a 120px text box, so its padding and action row take 80.
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? 200 : isText(this) ? 120 : 0
+    })
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    const top = parseFloat((box.closest('.fixed') as HTMLElement).style.top)
+    await waitFor(() => expect(box.style.maxHeight).toBe(`${Math.max(48, window.innerHeight - top - 12 - 80)}px`))
+  })
+
+  // Heights for the card (200), its text box (120) and heading (60): the padding
+  // and action row take 80. jsdom gives the body no scrollHeight, so it counts as
+  // longer than three 21px lines: the heading, three lines and the fade need 155.
+  const stubPopCardHeights = (cardHeight: (card: HTMLElement) => number = () => 200) => {
+    const isText = (el: HTMLElement) => el.dataset.testid === 'onboarding-pop-text'
+    const isCard = (el: HTMLElement) => !!el.querySelector?.(':scope > div > [data-testid="onboarding-pop-text"]')
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isCard(this) ? cardHeight(this) : isText(this) ? 120 : this.id === 'onboarding-pop-title' ? 60 : 0
+    })
+  }
+  const withInnerHeight = async (h: number, run: () => Promise<void>) => {
+    const real = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: h })
+    try { await run() } finally { Object.defineProperty(window, 'innerHeight', { configurable: true, value: real }) }
+  }
+
+  it('takes the full visible height when beside its target the body cannot show three lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(300, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      const pop = screen.getByTestId('onboarding-pop')
+      await waitFor(() => expect(pop).toHaveAttribute('data-layout', 'full'))
+      // From the top margin, so the text box gets the page's height less the card's padding and buttons.
+      expect(pop.style.top).toBe('12px')
+      expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).toBe(`${300 - 12 - 12 - 80}px`)
+      // The buttons stay in the card.
+      expect(screen.getByRole('button', { name: 'Next' })).toBeInTheDocument()
+    })
+  })
+
+  it('decides again on the next step from that step\'s own buttons, not the last one\'s', async () => {
+    // The card sits 120px down. Step 3's padding and buttons take 140 (a wrapped
+    // row), leaving 128 of the 155 it needs, so it goes full. Step 4's take 80,
+    // leaving 188: room for three lines beside its target.
+    stubPopCardHeights(card => (card.textContent?.includes('Work that runs on time') ? 260 : 200))
+    await withInnerHeight(400, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'full'))
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+      expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored'))
+    })
+  })
+
+  it('stays beside its target when there is room for three body lines', async () => {
+    stubPopCardHeights()
+    await withInnerHeight(900, async () => {
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').style.maxHeight).not.toBe(''))
+      expect(screen.getByTestId('onboarding-pop')).toHaveAttribute('data-layout', 'anchored')
+    })
+  })
+
+  it('Skip and Next sit in one row, each kept whole', async () => {
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const skip = screen.getByRole('button', { name: 'Skip' })
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(skip.parentElement).toBe(next.parentElement)
+    expect(skip.parentElement!.className).toContain('whitespace-nowrap')
+    // The dots are not in the buttons' row, so on a narrow card they wrap above it.
+    expect(skip.parentElement!.querySelector('.rounded-full')).toBeNull()
+  })
+
+  it('Next opens the next card with its text scrolled to the top', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const first = screen.getByTestId('onboarding-pop-text')
+    first.scrollTop = 200
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+
+    const second = screen.getByTestId('onboarding-pop-text')
+    expect(second).not.toBe(first)
+    expect(second.scrollTop).toBe(0)
+  })
+
+  it('overflowing text is a Tab stop named by the card heading', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+  })
+
+  it('text that fits is not in the Tab order', async () => {
+    stubPopTextHeights(120, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    const box = screen.getByTestId('onboarding-pop-text')
+    expect(box).toHaveAttribute('tabindex', '-1')
+    expect(box).not.toHaveAttribute('role')
+  })
+
+  it('focus stays on the text box when it stops overflowing', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '0'))
+    box.focus()
+    expect(document.activeElement).toBe(box)
+
+    vi.restoreAllMocks()
+    stubPopTextHeights(120, 120)
+    fireEvent.scroll(box)
+
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '-1'))
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('the fade clears once the text fits', async () => {
+    stubPopTextHeights(300, 120)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    await waitFor(() => expect(box.className).toContain('mask-image'))
+
+    vi.restoreAllMocks()
+    stubPopTextHeights(120, 120)
+    fireEvent.scroll(box)
+
+    await waitFor(() => expect(box.className).not.toContain('mask-image'))
   })
 
   // The gateway's `chat_needs_sign_in` (`GET /api/kas-bundle`, the field the chat's

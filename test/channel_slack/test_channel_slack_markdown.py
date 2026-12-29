@@ -343,7 +343,7 @@ def test_a_markdown_link_with_balanced_parentheses_becomes_a_slack_link() -> Non
 def test_a_grant_revoked_during_the_conversation_check_stops_the_next_part(
     slack, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kirocrew_channel_slack.guard import Guard
+    from kirocrew_channel_kit.guard import Guard
 
     fake, mcp = slack
     posting = next(m for m in mcp.middleware if isinstance(m, Guard)).posting
@@ -406,6 +406,36 @@ def test_a_rate_limited_post_is_retried_only_while_posting_is_allowed(still_allo
         with pytest.raises(Exception, match="does not let this bot use this channel now"):
             anyio.run(call)
         assert len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "wait", ["\u00b2", "9" * 5000, "abc"], ids=["superscript-two", "5000-digits", "letters"]
+)
+def test_an_unusable_retry_after_waits_the_default(
+    monkeypatch: pytest.MonkeyPatch, wait: str
+) -> None:
+    # "\u00b2" passes ``str.isdigit`` and ``int`` refuses it, as it refuses 4300+ digits.
+    from kirocrew_channel_slack import server as slack_server
+    from kirocrew_channel_slack.server import SlackApi
+
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(slack_server.anyio, "sleep", sleep)  # flake-ok: delay recorder, no clock
+    replies = [
+        {"ok": False, "error": "ratelimited", "retry_after": wait},
+        {"ok": True, "ts": "2.0"},
+    ]
+    api = SlackApi(SimpleNamespace())  # type: ignore[arg-type]
+    api._post = lambda m, b: replies.pop(0)  # type: ignore[method-assign]
+    try:
+        result = anyio.run(lambda: api.web_call("chat.postMessage", channel="C1", text="x"))
+    except ValueError as exc:
+        pytest.fail(f"an unusable Retry-After raised {exc!r}")
+    assert result["ts"] == "2.0"
+    assert slept == [1]
 
 
 def test_a_post_whose_connection_drops_is_not_resent_once_posting_is_revoked(

@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import time
+import unicodedata
 import uuid
 from typing import Any
 
@@ -42,6 +43,18 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.sandbox import voice_runtime_workspace_conflict
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
+    def _jobs_refusal() -> str:
+        """Why the project cannot change now: the next message's restart would stop a job."""
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        jobs = provider_running_jobs(state.sessions.get_provider(effective_session_key(slot)))
+        if not jobs:
+            return ""
+        return (
+            f"Error: {jobs} background job(s) run in this chat, and changing the project would "
+            "stop them. Nothing changed. Wait for them to end or stop them, then try again."
+        )
+
     clear = bool(args.get("clear"))
     # Kept as given, like the project route: a folder name can end in a space.
     project = str(args.get("project") or "")
@@ -49,6 +62,8 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
         project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
+        if old_project and (jobs_refusal := _jobs_refusal()):
+            return jobs_refusal
         try:
             await state.sessions.aprepare_cwd_clear()
         except Exception:
@@ -122,6 +137,8 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     overlap = await asyncio.to_thread(voice_runtime_workspace_conflict, rp, backend=spawn_backend)
     if overlap is not None:
         return f"Error: {overlap}"
+    if rp != old_project and (jobs_refusal := _jobs_refusal()):
+        return jobs_refusal
     slot.project = rp
     if rp != old_project:
         slot._dirty = True
@@ -364,13 +381,21 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
         # Every tag id behind a name: a rename can give two tags one name.
         ids_by_name: dict[str, list[str]] = {}
         for t in state._tags:
-            tname = t.get("name")
-            if isinstance(tname, str) and tname.strip():
-                vocab_by_lower.setdefault(tname.lower(), t)
+            tname = str(t.get("name") or "").strip().lower()
+            if tname:
+                vocab_by_lower.setdefault(tname, t)
                 named_id = t.get("id")
-                named_ids = ids_by_name.setdefault(tname.lower(), [])
+                named_ids = ids_by_name.setdefault(tname, [])
                 if isinstance(named_id, str) and named_id not in named_ids:
                     named_ids.append(named_id)
+        # A tool's text arrives composed (NFC), so a name stored in another
+        # spelling is listed composed too. A name's own spelling goes first.
+        own = dict(ids_by_name)
+        for tname, named_ids in own.items():
+            composed = unicodedata.normalize("NFC", tname)
+            if composed not in own:
+                vocab_by_lower.setdefault(composed, vocab_by_lower[tname])
+                ids_by_name[composed] = ids_by_name.get(composed, []) + named_ids
         for t in state._tags:
             tid = t.get("id")
             if isinstance(tid, str):
@@ -378,8 +403,12 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
                 # The id wins, so a name spelled like it is not ambiguous.
                 ids_by_name.pop(tid.lower(), None)
 
+        def _handle(requested: str) -> str:
+            low = requested.lower()  # lowering can leave a composed text decomposed
+            return low if low in vocab_by_lower else unicodedata.normalize("NFC", low)
+
         def _resolve(requested: str) -> dict[str, Any] | None:
-            return vocab_by_lower.get(requested.lower())
+            return vocab_by_lower.get(_handle(requested))
 
         def _available() -> str:
             names = [str(t.get("name") or t.get("id")) for t in state._tags if isinstance(t, dict)]
@@ -398,7 +427,7 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             # A name two tags carry is refused, never guessed, as the board tools
             # do (``_resolve_chat_tag_ids``). It comes before every grant check:
             # those judge one tag, and the name does not say which.
-            sharing = ids_by_name.get(requested.lower(), [])
+            sharing = ids_by_name.get(_handle(requested), [])
             if len(sharing) > 1:
                 _sel_self_tag("denied", requested)
                 return (
@@ -816,15 +845,15 @@ async def _section_marker(slot: Any, session_key: str, args: dict[str, Any]) -> 
     """Hold a labelled chapter-break row for this slot's next turn boundary.
 
     DEFERRED, not appended here, and the reason is positional rather than about
-    teardown. When a turn builds its prompt it passes ``exclude_last_n=1`` so the
-    current turn's user message is not fed back as history, and that exclusion is
-    a RAW POSITIONAL SLICE applied BEFORE role filtering (``context._replay_rows``
-    / ``_recall_rows``, ``history.recent``). So a row appended after the
-    current-turn user row becomes the physical tail, absorbs the exclusion, and
-    the user's message survives the slice and is replayed — sending the request
-    twice. Keeping the role out of ``RECALL_ROLES`` does NOT rescue this:
-    membership governs whether the row itself is replayed, never which row the
-    positional slice removes.
+    teardown. When a turn builds its prompt it counts its own saved rows
+    (``turn_rows_on_disk``) and passes that as ``exclude_last_n``, so the user's
+    message is not fed back as history. That exclusion is a RAW POSITIONAL SLICE
+    applied BEFORE role filtering (``context._replay_rows`` / ``_recall_rows``,
+    ``history.recent``). So a row saved after the count but before the history is
+    read takes a place in the slice, and the user's message is replayed — sending
+    the request twice. Keeping the role out of ``RECALL_ROLES`` does NOT rescue
+    this: membership governs whether the row itself is replayed, never which row
+    the positional slice removes.
 
     That is the same hazard ``/note`` defers its visible line for, so this reuses
     ``/note``'s hold (``slot._deferred_notes``, flushed by

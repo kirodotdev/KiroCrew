@@ -227,6 +227,21 @@ describe('BrowserPanel - main card', () => {
     expect(screen.queryByTestId('browser-engine-install-error')).toBeNull()
   })
 
+  it('shows the gateway’s reason for falling back to Kiro’s Chromium, verbatim', async () => {
+    const reason = 'This gateway runs inside WSL, which uses a Linux Chrome only: the Windows Chrome and Edge are not used.'
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'kiro_chromium', headless: true, reason }, connection: 'disconnected' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect((await within(card).findByTestId('browser-choice-reason')).textContent).toBe(reason)
+  })
+
+  it('shows no fallback reason when the gateway gives none', async () => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'kiro_chromium', headless: true }, connection: 'disconnected' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect(within(card).queryByTestId('browser-choice-reason')).toBeNull()
+  })
+
   it('an interrupted install on an uninstalled engine reads as failed, with its detail', async () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ installed: false, version: null, connection: 'disconnected', browser: null, install_job: { status: 'interrupted', error_detail: 'interrupted: the gateway stopped this install' } }))
     renderWithProviders(<BrowserPanel />)
@@ -300,6 +315,32 @@ describe('BrowserPanel - main card', () => {
     const notice = await screen.findByTestId('browser-test-result')
     expect(notice.getAttribute('role')).toBe('alert')
     expect(notice.textContent).toContain('chrome refused the connection')
+  })
+
+  it('an install drops the failed Connect that asked for it', async () => {
+    const missing = {
+      browser: { kind: 'kiro_chromium' as const, headless: false },
+      chromium: { downloaded: false, version: null },
+    }
+    const detail = 'not downloaded yet: click Install in Settings > Browser'
+    mocked.getBrowserStatus.mockResolvedValue(status({ connection: 'disconnected', browser: null }))
+    mocked.testBrowser.mockImplementation(async () => {
+      mocked.getBrowserStatus.mockResolvedValue(status({ ...missing, connection: 'error', detail }))
+      return { ok: false, connection: 'error', detail }
+    })
+    const ready = status({ ...missing, chromium: { downloaded: true, version: '1' }, connection: 'disconnected' })
+    mocked.installBrowserHarness.mockImplementation(async () => {
+      mocked.getBrowserStatus.mockResolvedValue(ready)
+      return ready
+    })
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    fireEvent.click(within(card).getByTestId('browser-primary-action'))
+    await waitFor(() => expect(within(card).getByTestId('browser-primary-action').textContent).toContain('Install'))
+    fireEvent.click(within(card).getByTestId('browser-primary-action'))
+    await waitFor(() => expect(within(card).getByTestId('browser-primary-action').textContent).toContain('Connect'))
+    await waitFor(() => expect(screen.queryByTestId('browser-test-result')).toBeNull())
+    expect(screen.queryByText(new RegExp('click Install'))).toBeNull()
   })
 
   it('the explanation is an info tip on the title, not a line on the card', async () => {

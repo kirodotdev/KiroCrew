@@ -46,6 +46,7 @@ from kiro_crew.shared_crew.contracts import (
     principal_id_for,
 )
 from kiro_crew.shared_crew.identity import KIRO_ISSUER, PROVIDER_KIRO, ssm_principal
+from kiro_crew.shared_crew.teammate_rules import owner_rule_for
 
 pytestmark = pytest.mark.usefixtures("host_isolation")
 
@@ -241,7 +242,11 @@ async def test_the_owner_passes(method: str, path: str, handler, match_info: dic
 async def test_a_teammate_passes(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
+    """A teammate passes too, except on a route the owner-only rule table holds."""
     request = _request(_app(), who, method, path, match_info)
+    if owner_rule_for(method, path) is not None:
+        assert await _refused(handler, request)
+        return
     assert await _admitted(handler, request)
 
 
@@ -359,6 +364,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         # notification writes
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),
@@ -1098,6 +1104,7 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     # app tokens and internal callers too.
     ("GET", "/api/tasks/{task_id}/timeline"): "stricter owner check",
     ("GET", "/api/security/config-pending"): "stricter owner check",
+    ("GET", "/api/security/bots-missing"): "stricter owner check",
     ("GET", "/api/security/safety-switches"): "stricter owner check",
     ("GET", "/api/security/mcp-body-fields"): "stricter owner check",
     ("GET", "/api/sel/events"): "stricter owner check",
@@ -1110,6 +1117,8 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
     ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
     "app acks only its own notes",
+    ("POST", "/api/notifications/feedback"): "stricter owner check",
+    ("DELETE", "/api/notifications/bot-rules"): "stricter owner check",
     # The machine owner alone: teammates are refused too.
     ("GET", "/api/security/credential-redaction"): "the machine owner alone",
     ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",

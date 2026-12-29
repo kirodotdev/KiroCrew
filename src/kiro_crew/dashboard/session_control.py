@@ -121,6 +121,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         MAX_MANAGER_CHAIN,
         OWNER_CHAT_SLOT_PREFIX,
         UNATTENDED_SLOT_PREFIXES,
+        UNVERIFIED_CREATOR,
         WORKFLOW_SLOT_PREFIX,
         SessionControlError,
         _app_owned_cron_refusal,
@@ -133,6 +134,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _conductor_bypass,
         _conductor_fenced,
         _created_by_other,
+        _creation_parent,
         _cron_caller,
         _delegation_lineage_fenced,
         _dispatch_bypass,
@@ -326,6 +328,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _child_model_pin,
         _inherited_pin_foreign_to_child,
         _model_pin_refusal,
+        worker_start_pair,
     )
     from kiro_crew.dashboard.session_control_parts.session_handoff import (  # noqa: F401
         _HANDOFF_LOCK,
@@ -369,7 +372,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         MAX_HISTORY_FOLDER_ID_CHARS,
         MAX_HISTORY_LIST_ROWS,
         MAX_HISTORY_SCAN_ENTRIES,
-        UNVERIFIED_CREATOR,
         _archived_fence_refusal,
         _archived_link_and_mirror,
         _archived_session_is_channel_linked,
@@ -404,7 +406,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _bounded_summary,
         _created_history_roster,
         _created_tree_roster,
-        _creation_parent,
         _gone_slot_lifecycles,
         _lifecycle_is_closed,
         _pending_approval_fields,
@@ -544,7 +545,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.crew_log.session_tree_projection import projection  # noqa: F401
     from kiro_crew.dashboard import deferred_steer  # noqa: F401
     from kiro_crew.dashboard import session_managers  # noqa: F401
+    from kiro_crew.dashboard import yolo_lineage  # noqa: F401
     from kiro_crew.dashboard.approval_inheritance import inherit_posture  # noqa: F401
+    from kiro_crew.dashboard.background_tasks import creator_vouches  # noqa: F401
     from kiro_crew.dashboard.chat_delivery import sanitize_outbound  # noqa: F401
     from kiro_crew.dashboard.chat_delivery import start_queue_persist  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _folder_declared_project  # noqa: F401

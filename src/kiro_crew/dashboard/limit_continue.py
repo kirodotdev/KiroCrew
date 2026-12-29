@@ -38,14 +38,18 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
 from kiro_crew.dashboard.chat_utils import USAGE_LIMIT_KIND
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.system_notices import (
     SESSION_RELOAD_KIND,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
 )
+from kiro_crew.history_schema import transcript_sort_key
+from kiro_crew.usage_limit_pause import _LIMIT_MET_SECS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -153,26 +157,59 @@ def _instant(raw: object) -> float | None:
 _PERSON_CHANGE_KINDS = frozenset({SESSION_SWITCH_KIND, SESSION_RELOAD_KIND})
 
 
-def limit_reset_of(messages: list[dict]) -> float | None:
-    """When the limit the chat ends on resets (epoch seconds), else ``None``.
+def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
+    """The ``meta`` of the usage-limit row the chat ends on, else ``None``.
 
-    Walks back to the newest ``error`` row. It counts only when it is a usage-limit
-    row naming a readable ``reset_at``; a user or assistant row with content first
-    means the chat moved on. A system notice is not a turn and is walked past,
-    except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
-    a person's own change to the chat and still ends the wait.
+    Walks back to the newest ``error`` row, which counts only when it is a
+    usage-limit row; a user or assistant row with content first means the chat moved
+    on. A system notice, or a sub-agent card that carries the gateway's own tag
+    (``SUBAGENT_COMPLETION_META_KEY``), is not a turn and is walked past. A model's
+    reply worded like that card has no tag and is an answer. A session switch or
+    reload row (``_PERSON_CHANGE_KINDS``) follows a person's own change to the chat
+    and still ends the wait.
     """
     for m in reversed(messages):
         role = m.get("role")
         raw = m.get("meta")
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         if role == "error":
-            return _instant(meta.get("reset_at")) if meta.get("kind") == USAGE_LIMIT_KIND else None
+            return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
+            continue
+        if SUBAGENT_COMPLETION_META_KEY in meta and is_gateway_subagent_card(m):
             continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
+
+
+def limit_reset_of(messages: list[dict]) -> float | None:
+    """When the limit the chat ends on (:func:`usage_limit_row`) resets, in epoch
+    seconds; ``None`` with no such row or no readable ``reset_at``."""
+    meta = usage_limit_row(messages)
+    return None if meta is None else _instant(meta.get("reset_at"))
+
+
+def limit_card(messages: list[dict]) -> dict[str, Any] | None:
+    """The whole row :func:`usage_limit_row` reads: unlike its ``meta``, which the turn's
+    end replaces, it stays the same object."""
+    meta = usage_limit_row(messages)
+    return next((m for m in reversed(messages) if meta and m.get("meta") is meta), None)
+
+
+def limit_hold_left(messages: list[dict]) -> float:
+    """For how many more seconds a turn would meet the
+    usage limit the chat ends on (:func:`usage_limit_row`): until its reset or, when the row
+    names none or one already past when the row was written, until the row is
+    ``usage_limit_pause._LIMIT_MET_SECS`` old. ``0`` when none holds."""
+    row = limit_card(messages)
+    if row is None:
+        return 0.0
+    written = transcript_sort_key(str(row.get("ts") or ""))[1]
+    reset_at = _instant(row["meta"].get("reset_at"))
+    if reset_at is None or reset_at <= written:
+        reset_at = written + _LIMIT_MET_SECS
+    return max(0.0, reset_at - time.time())
 
 
 def cancel(slot_key: str) -> bool:
@@ -403,17 +440,27 @@ async def api_chat_slot_limit_continue(request: web.Request) -> web.Response:
     slot = state._slots.get(request.match_info["slot"])
     if slot is None:
         return slot_not_found()
-    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.crew_api_app_turn import (
+        app_replay_response,
+        app_request_replay_refused,
+        app_row_replay_refused,
+    )
 
-    latest_user = next((row for row in reversed(slot.messages) if row.get("role") == "user"), None)
-    for row in [latest_user, *slot._queue]:
-        refusal = app_row_replay_refusal(slot, row)
-        if refusal is not None:
-            return refusal
+    # Read first: from the check of the slot down to ``arm`` there is no await.
+    sent, dropped = await _sent_reset_at(request)
+    marks, _unread = await archived_prefix.continued_request_marks(
+        getattr(state, "conversation_log", None), slot, str(getattr(state, "owner_id", "") or "")
+    )
+    if state._slots.get(slot.key) is not slot:
+        return slot_not_found()  # closed or replaced during the read
+    if app_request_replay_refused(slot, marks) or any(
+        app_row_replay_refused(slot, item) for item in slot._queue
+    ):
+        return app_replay_response()
     reset_at = limit_reset_of(slot.messages)
     if reset_at is None:
         return _declined("this chat does not end on a usage limit that names a reset time")
-    sent, dropped = await _sent_reset_at(request)
     if sent is not None and abs(sent - reset_at) >= _SAME_INSTANT_SECS:
         return _declined("the reset time sent is not the one this chat's limit names")
     if reset_at <= time.time():

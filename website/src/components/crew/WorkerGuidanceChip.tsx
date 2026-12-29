@@ -218,7 +218,7 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
   const [open, setOpen] = useState(false)
   const titleId = useId()
   const contentRef = useRef<HTMLDivElement>(null)
-  const read = useQuery({ queryKey: workerGuidanceQueryKey(conductor), queryFn: () => api.workerGuidance(conductor) })
+  const read = useQuery({ queryKey: workerGuidanceQueryKey(conductor), queryFn: ({ signal }) => api.workerGuidance(conductor, signal) })
   const data = read.data
   // The count the conductor is offered: every usable file (`worker_guidance.offered`).
   const usable = data?.files.filter(file => !file.error).length ?? 0

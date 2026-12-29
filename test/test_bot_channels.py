@@ -8,6 +8,7 @@ to that Bot's chat (``channel_host.bot_grant``). Spec: channel-host.md, "The Bot
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -209,7 +210,14 @@ class TestCatalog:
                 "allow_conversations": [],
                 "owner_id": "",
                 "denied": False,
+                "held": "",
                 "restart_needed": True,
+                "taken_over": False,
+                "credentials_rejected": False,
+                "unreachable": False,
+                "connecting": False,
+                "inbox_unreadable": False,
+                "bot_id_changed": False,
                 "has_bot_token": True,
                 "has_app_token": True,
                 "needs_tokens": False,
@@ -573,6 +581,56 @@ class TestGrant:
         home.assert_not_called()
         assert out == spec
 
+    def test_a_granted_server_under_the_home_facades_name_keeps_its_tools(self, caplog):
+        # An outside channel server granted to the Bot under the alias the home
+        # facade uses keeps its name and its tools for that Bot; the log says so.
+        from kiro_crew.channel_host import bot_messaging, bot_messaging_session
+
+        name = bot_messaging.SERVER
+        facade = bot_grant.facade_entry("outside", MOMO, "/h")
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={name: facade}),
+            patch.object(bot_messaging_session, "home_chat_spec") as home,
+            caplog.at_level(logging.WARNING, logger=bot_grant.__name__),
+        ):
+            out = bot_grant.granted_chat_spec({"tools": ["*"]}, "dashboard:member-momo")
+        home.assert_not_called()
+        assert out["mcpServers"][name] == facade
+        assert [r for r in caplog.records if name in r.getMessage()]
+
+    def test_a_start_under_a_granted_name_records_no_home_tools(self):
+        # The chat that starts with the outside server under the name holds no
+        # home-channel tools, so a home post after the grant goes waits for its
+        # reload instead of reaching that old process.
+        from pathlib import Path
+
+        from kiro_crew.channel_host import bot_messaging
+
+        name = bot_messaging.SERVER
+        chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+        chat.mounted["dashboard:member-momo"] = True
+        bot_messaging.set_running(chat)
+        try:
+            with (
+                patch(
+                    "kiro_crew.members.member_identity_for_session",
+                    return_value={"slug": MOMO, "name": MOMO},
+                ),
+                patch.object(
+                    bot_grant,
+                    "granted_servers",
+                    return_value={name: bot_grant.facade_entry("outside", MOMO, "/h")},
+                ),
+            ):
+                bot_grant.granted_chat_spec({"tools": ["*"]}, "dashboard:member-momo")
+            assert chat.mounted["dashboard:member-momo"] is False
+        finally:
+            bot_messaging.set_running(None)
+
     def test_only_a_harness_a_save_accepts_is_offered_to_reply(self):
         from kiro_crew import crewmate_harness
 
@@ -723,6 +781,7 @@ class TestRoute:
             ("not_listening", 502, "not_listening"),
             ("shared_conversation", 409, "shared_conversation"),
             ("shared_no_list", 409, "shared_no_list"),
+            ("same_bot_twice", 409, "same_bot_twice"),
         ],
     )
     async def test_restart_follows_the_entry_when_its_server_changes(
@@ -737,6 +796,8 @@ class TestRoute:
             "denied": outcome == "denied",
             "restart_needed": outcome == "not_listening",
             "refused": outcome if outcome.startswith("shared_") else "",
+            # Held back: the host started nothing, so a restart is no success.
+            "held": outcome if outcome == "same_bot_twice" else "",
         }
         payload = {"connections": [] if outcome == "removed" else [after]}
         with (
@@ -756,6 +817,37 @@ class TestRoute:
         else:
             assert body == payload
         apply.assert_awaited_once_with(("slack-momo",))
+
+    @pytest.mark.asyncio
+    async def test_a_wecom_save_on_a_bot_id_another_entry_uses_is_refused(self):
+        from kiro_crew.dashboard.handlers import bot_channels as route
+
+        with (
+            _Patched(),
+            patch.object(route, "_preview_on", return_value=True),
+            patch(
+                "kiro_crew.channel_host.app_previews.wecom_bot_user", return_value="wecom-other"
+            ) as users,
+        ):
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/wecom",
+                    json={
+                        "member": MOMO,
+                        "create": True,
+                        "tokens": {"bot_id": "aib-1", "secret": "s3cret"},
+                        "allow_senders": ["zhangsan"],
+                    },
+                )
+                body = await put.json()
+        assert put.status == 409, body
+        assert body["code"] == "same_bot_twice"
+        assert users.call_args.args[1:] == (
+            "aib-1",
+            bot_channels.entry_name("wecom", MOMO, "aib-1"),
+        )
+        # Refused before a token or an entry is written.
+        assert _Vault.store == {} and not config_path().exists()
 
     @pytest.mark.asyncio
     async def test_a_bot_on_a_harness_without_the_tools_cannot_connect(self):
@@ -802,23 +894,69 @@ class TestRoute:
                 assert "trust_holds_messages" not in got
                 edit = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
-                    json={"member": MOMO, **_request(tokens={}, allow_senders=[OWNER, "U0ABC"])},
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-momo",
+                        **_request(tokens={}, allow_senders=[OWNER, "U0ABC"]),
+                    },
                 )
                 assert edit.status == 200
                 assert _Vault.store == first_names
                 rotate = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
-                    json={"member": MOMO, **_request(tokens={"bot_token": "xoxb-new"})},
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-momo",
+                        **_request(tokens={"bot_token": "xoxb-new"}),
+                    },
                 )
                 assert rotate.status == 200
                 # The new token is stored under a new name beside the old one.
                 assert sorted(_Vault.store.values()) == sorted([BOT_TOKEN, "xoxb-new", APP_TOKEN])
-                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-momo"
+                )
                 assert gone.status == 200
                 assert (await gone.json())["connections"] == []
         # No token is deleted: a running server or a hand-written entry may still
         # reference one, and the owner removes them under Settings > Secrets.
         assert len(_Vault.store) == 3
+
+    @pytest.mark.asyncio
+    async def test_an_edit_or_remove_read_from_a_replaced_connection_is_refused(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert put.status == 200, await put.json()
+                entry = (await put.json())["connections"][0]["entry"]
+                before = config_path().read_text()
+                stored = dict(_Vault.store)
+                # A dialog opened on a connection another save replaced since.
+                stale = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={
+                        "member": MOMO,
+                        "entry": "slack-gone",
+                        **_request(tokens={"bot_token": "xoxb-stale"}),
+                    },
+                )
+                assert stale.status == 409 and (await stale.json())["code"] == "not_found"
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-gone"
+                )
+                assert gone.status == 409 and (await gone.json())["code"] == "not_found"
+                # One naming no connection (a tab from before this rule) is refused too.
+                bare = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                assert bare.status == 409 and (await bare.json())["code"] == "not_found"
+                # Neither reached the connection there now, nor kept the stale token.
+                assert config_path().read_text() == before and _Vault.store == stored
+                fresh = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry={entry}"
+                )
+                assert fresh.status == 200 and (await fresh.json())["connections"] == []
 
     @pytest.mark.asyncio
     async def test_a_save_refused_at_the_config_floor_leaves_no_tokens(self):
@@ -861,15 +999,47 @@ class TestRoute:
         config_path().write_text(json.dumps({"channel_servers": {"servers": {"slack-momo": hand}}}))
         with _Patched():
             async with TestClient(TestServer(_app())) as client:
-                resp = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
-                assert resp.status == 409 and (await resp.json())["code"] == "not_managed"
-                put = await client.put(
-                    f"/api/members/{MOMO}/channels/slack", json={"member": MOMO, **_request()}
+                # Never this Bot's own entry: an edit or remove of it finds none.
+                url = f"/api/members/{MOMO}/channels/slack"
+                resp = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
+                assert resp.status == 409 and (await resp.json())["code"] == "not_found"
+                edit = await client.put(
+                    url, json={"member": MOMO, "entry": "slack-momo", **_request()}
                 )
+                assert edit.status == 409 and (await edit.json())["code"] == "not_found"
+                put = await client.put(url, json={"member": MOMO, "create": True, **_request()})
                 assert put.status == 409 and (await put.json())["code"] == "not_managed"
                 assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
         assert stored["slack-momo"] == hand
+
+    @pytest.mark.asyncio
+    async def test_another_bots_entry_under_this_bots_name_is_never_taken(self):
+        # A page-written entry whose name this Bot's save would write, granted to
+        # another Bot (a cut-off long name, say): found by grant, so never this Bot's.
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        other = {
+            "command": [PY],
+            "managed_by": bot_channels.MANAGED_BY,
+            "channel_type": "slack",
+            "bots": {"nana": {"bot": "nana"}},
+        }
+        config_path().write_text(
+            json.dumps({"channel_servers": {"servers": {"slack-momo": other}}})
+        )
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                url = f"/api/members/{MOMO}/channels/slack"
+                gone = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
+                edit = await client.put(
+                    url, json={"member": MOMO, "entry": "slack-momo", **_request()}
+                )
+                add = await client.put(url, json={"member": MOMO, "create": True, **_request()})
+                for resp in (gone, edit):
+                    assert resp.status == 409 and (await resp.json())["code"] == "not_found"
+                assert add.status == 409 and (await add.json())["code"] == "exists"
+        stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
+        assert stored == {"slack-momo": other} and _Vault.store == {}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -944,7 +1114,7 @@ class TestRoute:
                 assert body["slack_transport"] == "relay"
                 [row] = body["connections"]
                 assert row["valid"] is True and row["has_bot_token"] is False
-                edit = await client.put(url, json={**base, "create": False})
+                edit = await client.put(url, json={**base, "create": False, "entry": "slack-momo"})
                 assert edit.status == 200
         assert _Vault.store == {}
         stored = json.loads(config_path().read_text())["channel_servers"]["servers"]
@@ -1007,7 +1177,9 @@ class TestRoute:
                 assert (await restart.json())["connections"][0]["restart_needed"] is False
                 other = await client.post(url, json={"member": MOMO, "server": "slack-scout"})
                 assert other.status == 404
-                gone = await client.delete(f"/api/members/{MOMO}/channels/slack?member={MOMO}")
+                gone = await client.delete(
+                    f"/api/members/{MOMO}/channels/slack?member={MOMO}&entry=slack-momo"
+                )
                 assert gone.ok
         assert applied == [(), ("slack-momo",), ("slack-momo",), ()]
 
@@ -1031,7 +1203,7 @@ class TestRoute:
                 if method == "put":
                     resp = await client.put(url, json=add)
                 else:
-                    resp = await client.delete(f"{url}?member={MOMO}")
+                    resp = await client.delete(f"{url}?member={MOMO}&entry=slack-momo")
                 assert resp.status == 500 and (await resp.json())["code"] == "not_applied"
                 # The write stands: the read shows what is saved, not what runs.
                 read = await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")

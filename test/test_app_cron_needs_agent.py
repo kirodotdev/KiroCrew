@@ -684,7 +684,12 @@ async def test_an_apps_stored_reminder_with_no_agent_still_delivers() -> None:
     turn.assert_not_awaited()
     orch._alert_cron_failure.assert_not_awaited()
     orch.dashboard_state.notify.assert_called_once_with(
-        "cron", "Reminder: app reminder", "remember this", meta={"job_id": "jn3"}
+        "cron",
+        "Reminder: app reminder",
+        "remember this",
+        meta={"job_id": "jn3"},
+        # A reminder the person asked for waits on them (Smart notification).
+        waits_on_person=True,
     )
     orch.slack.post_message.assert_awaited_once()
     assert "remember this" in orch.slack.post_message.call_args.args[1]
@@ -1078,7 +1083,7 @@ def test_the_apps_lifecycle_leaves_a_released_child_running(
     # ``sel`` is a name several bridge owners bind, so it is patched through the facade.
     monkeypatch.setattr(bridges, "sel", lambda: sel_calls)
     monkeypatch.setattr(bridges_crons, "_admitted_app_cron_defs", lambda name: ([], Path()))
-    monkeypatch.setattr(bridges_crons, "list_apps", lambda: [{"name": APP, "enabled": False}])
+    monkeypatch.setattr(bridges_crons, "list_apps", lambda **_kw: [{"name": APP, "enabled": False}])
     removed = svc.add_job("removed", "task", every_secs=3600, created_by=f"app:{APP}")
     released = svc.add_job("released", "task", every_secs=3600, session_key=f"cron:{removed.id}")
     svc.remove_jobs_sync([removed.id], actor="cli", source="cli")

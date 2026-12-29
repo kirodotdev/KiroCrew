@@ -63,6 +63,13 @@ export const CompactImagesCtx = createContext<boolean>(false)
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
 
 /**
+ * When true, raw HTML in the subtree's messages shows as the characters that
+ * were typed (`remarkLiteralHtml`). For a user's own message
+ * (`renderUserContent`), whose `softBreaks` renderers read it. Default false.
+ */
+export const LiteralHtmlCtx = createContext<boolean>(false)
+
+/**
  * When true, the subtree is a copy of another row's text (the sent quote
  * card), so nothing in it may load or mount: widget blocks render nothing and
  * images render as their alt text. The original row's per-row checks
@@ -224,6 +231,9 @@ export type SessionActions = {
    *  (see `sessionKeyFromShort`). Absent on surfaces that render markdown with no
    *  message identity, and there NO short name resolves — the full key still does. */
   writtenAtEpoch?: number
+  /** Chat message text: offer a plain click on a chat link to a routed app page's
+   *  `useClaimChatLinks` claim before the session switcher opens it. */
+  claimChatLinks?: boolean
 }
 export const SessionActionCtx = createContext<SessionActions>({})
 

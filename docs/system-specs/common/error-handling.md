@@ -114,6 +114,7 @@ instead of the row simply disappearing.
 |----------|----------|
 | ACP → CLI | Catch `AcpError`, print user-friendly message, `sys.exit(1)`. A session start that the backend refuses can raise `AcpRuntimeError` instead (a KAS engine install that cannot fetch the engine, for one), which is outside the `AcpError` hierarchy, so `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (which imports both from `agent_sdk.drivers.acp_vocab`) catch both and print the refusal's own text as one line, with the stack trace only in the debug log |
 | Sandbox refusal → CLI and boot logs | `SandboxCeilingUnsealable` and `SandboxUnavailableError` sit outside the `AcpError` hierarchy, and each one's own text names the host's remedy. `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (a scenario or `--judge` session) print that text as one line through `safe_terminal_line` and exit 1; the built-in adoption STAGE pass logs a `SandboxUnavailableError` as one warning carrying it. None of them prints a stack trace outside debug logging |
+| Sandbox refusal → Telegram and Slack | A message for which the host can start no agent is answered with the fixed `host_sandbox_refusal.CHANNEL_TEXT` in place of "please try again" (`channel_text`; on Slack in both ways a turn is driven). It names no host detail and no command, only `gateway.log`, where the channel logs the refusal with its remedy. A momentary refusal keeps the retry wording |
 | JSON-RPC read | Non-JSON lines silently skipped (kiro-cli debug output) |
 | KAS HTTP MCP bridge (`kas_http_bridge.Bridge.send`) | A server it cannot reach, or that stops answering mid-answer, is reported on stderr and in each unanswered request's JSON-RPC error with the plain cause `asset_downloader.network_failure_cause` names (`could not be reached (connection refused)`, `stopped answering (timed out)`); on the older `sse` transport, each request still waiting when the event stream ends gets `stopped answering (its event stream closed)`; a 404 to a request other than the engine's own `initialize` that carries a session id is answered after one fresh `initialize` and one more try (on the Connection bridge, where each `tools/call` consumes one one-shot approval at the proxy, the new session is started but the call is not sent again: that call is reported as `answered HTTP 404 from the provider` and the next approved call runs on the new session), and that try's failure, if any, is reported with its own reason (`answered HTTP 404` when the new session is forgotten too); with no engine `initialize` recorded the first 404 is reported as it is; a fresh `initialize` or its `notifications/initialized` that fails or times out (each read waits at most `_REPEAT_SECS`, and an event stream that has not answered within `_REPEAT_SECS` is given up) is reported on that request with its own reason (`answered HTTP 503`, `could not be reached (...)`, `refused to start a new session`) and leaves the stale session id in place for the next request to renew; any other failure is named by its `reason`, its text or its type; on the Connection bridge (`kas_connection_bridge.ConnectionBridge._http_error_reason`) an HTTP error the proxy did not mark as its own refusal reads `answered HTTP <code> from the provider`, followed by `, which said: "<text>"` only when the body is the provider's own JSON-RPC error answering the one request sent (its `error.message`, cut to one line of at most 300 characters by `preview_text.clip_preview`, control and format characters and double quotes removed, a link with a query string left out; a body that is not JSON, nests too deep or was cut off counts as no such error), the text the same provider's error would carry in a 200 answer; any other body is never quoted |
 | Config load | Invalid JSON → log warning, return defaults |
@@ -122,7 +123,6 @@ instead of the row simply disappearing.
 | Process spawn | Backend-specific executable resolver, including trusted-path checks where required; clear error if missing |
 | Sandbox refusal → task run (`kirocrew run`, a dashboard plan) | `task_planner.decompose` lets `SandboxCeilingUnsealable` and `SandboxUnavailableError` through. A run (`run()`, a replan in `run()`, `execute_plan` or `retry_from_task`) reads it as an empty plan through `run_reporting.decompose_recording_refusal`, so `run.error`, its notices and every record built from them carry the text an empty plan always gave; the refusal's own text is stored nowhere. Only two live readers show it: `kirocrew run`'s stderr line (`run_reporting.live_error`, a context value of the task that awaited the run) and the plan route's answer to the machine owner (`PlanSandboxRefused.refusal`, through `host_sandbox_refusal.plan_error_text`); anyone else gets `Could not generate a plan. Try rephrasing.`. The stack trace is logged at DEBUG only |
 | A host that does not answer (`kirocrew kas login`, the KAS engine manifest fetch, `kirocrew update` (its release feed and the manifest and wheel fetch), `kirocrew memory forget`, the policy fetch, a pinned download) | The message names what it was reaching and leads with the cause in plain words. `asset_downloader.network_failure_cause` reads it from the exception types and errno (urllib's `URLError.reason`, aiohttp's `os_error`), never their text: `connection refused`, `the host name could not be resolved`, `timed out`, `the connection was reset`, `the connection was closed`, `the host is unreachable` or `the network is unreachable` (the last four from a socket error's errno, which on Windows is the Winsock number the `errno` names hold there). Any other failure keeps the library's own text, which is then the only clue there is, and so does an aiohttp exception with no `host` (a connect timeout names its host only in its text). A site that already had its own rule keeps it: the policy fetch passes that other text through its sanitizer, `kirocrew update` shows its manifest and wheel failure redacted (`wheel_apply.shown_failure_text`), `kirocrew memory forget` answers a refused or missing dashboard socket at the credential mint with its own sentence pointing at the dashboard Memory page, and a pinned download (`download_to`) reports only the exception's type, because the text can carry a credentialed url; when that failure is not one of the causes above, it also logs one WARNING naming the label, the step (`install rename` of a verified file, such as a Windows hold outlasting the retry or a directory at the name, or `transfer`, such as a refused body read), the `errno`, `winerror` and exception type, and the redacted url, with no exception text |
-| Auto-Improvement git step (`auto_improvement/backend/clone_setup.py`) | A failed clone, branch list, checkout or fetch reports git's last 2 stderr lines after dropping blank lines and git's access-rights advisory (`Please make sure you have the correct access rights` / `and the repository exists.`), redacted and then bounded (500 characters for the clone, so a checkout fatal that names a long tracked path fits). When the first `fatal:` line sits outside those last 2 lines, it is reported alone instead: a failed checkout ends on git's recovery hint, not on its cause. The advisory follows every transport or auth fatal, so keeping it reports a repository problem in place of the `Permission denied (publickey).` line above it. |
 | App Store install clone, pinned fetch and pull (`apps/registry_pipeline/checkout.py`) | A credential-free (catalog or `index`-tier registry) fetch of an ssh remote whose output holds ssh's own `ssh: Could not resolve hostname` line returns `git_clone_failed_strict_ssh_route` with a fixed sentence: the fetch ran in the strict sandbox, which hides `~/.ssh`, so neither `~/.ssh/config` nor the ssh-agent applied, and a host reachable only through an ssh config route is installed from the operator's own clone with `kirocrew app install <dir>`. A row from a hand-added registry that is not granted yet and not build-pinned adds one fixed sentence naming Settings > Security > Registry trust: the grant lets later installs from that registry clone with the operator's git and ssh setup and run their install scripts (`registry_pipeline/install.py` picks it through `sources._registry_grantable`; a catalog row cannot be granted). It carries no proxy hint, because ssh never reads `HTTPS_PROXY`; an owner-credentialed clone and an HTTPS remote keep the network hint. A clone the git host refused read access to (its `do not have sufficient permissions` line, on a line git or ssh printed, never a `remote:` line) returns `git_clone_failed` with the fixed sentence `Git clone failed: this account has no read access to the repository.`, from the marker behind the registry index fetch's `no_access` cause. |
 | asyncio loop callback | A Windows Proactor reset repeated by its `connection_lost` close callback is warning-only; task-level connection resets and other exceptions remain ERRORs with crash breadcrumbs |
 
@@ -168,6 +168,18 @@ installed navigator's own ask. Both reads are the same
 keeps the draft dirty until the page unmounts, so a second ask was a second live
 confirm — one whose "keep my draft" cancelled a hand-off the first ask had
 already accepted. An ungated caller still asks through the navigator.
+
+A notice that renders a caught request error passes
+`report={reportForError(error)}`: the transport pins each failure's report to its
+rejection (`attachReport`), and `findReport`'s message match is only the fallback
+for a rejection nothing pinned. A proxy answers every request it gives up on with
+one body, so a message match names whichever request failed last. The crew
+switcher's list-failure notice and Settings' remote crews list notice both pin.
+
+A proxy timeout (HTTP 504 or 524) whose body carries no JSON `error`/`detail`/
+`message` field reads "The gateway took too long to answer (HTTP <status>)"
+(`friendlyErrText`); the proxy's own text stays on `ApiError.body` and in the
+report's `detail`. A gateway JSON message on such a status still wins.
 
 A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
@@ -574,6 +586,12 @@ message after output or a nested turn cuts short can end on the give-up row, or 
 error row of its own, rather than the card. `test/test_terminal_throttle_error_kind.py`
 pins the card cases.
 
+An **internal error with an empty `data`** (`{"message": "Internal error", "data": {}}`,
+`structured_error_data.is_unexplained_internal_error`) is what KAS sends for a failure it has
+no name for, among them the EACCES that Windows gives a connection its firewall blocks. The
+turn ends with a sentence that says so and asks to send the message again, not with the raw
+frame. It is not retried: the frame does not say that nothing was done.
+
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
@@ -606,6 +624,25 @@ notice stays pending. Another re-queued recovery row (`kind: transient_retry`,
 such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
+
+The red rows that report a cut turn and ask the person to resume it settle too,
+once the turn has resumed: "Connection lost — please retry.", the transient
+give-ups, and "This turn was interrupted when the app restarted / its chat was
+closed … then resume to continue." The busy, stalled and tools-not-ready
+give-ups draw the same Resume button but stay red until they have past-tense
+copy of their own (#60458). When the next turn below such a row is a
+Continue (`[Continue — requested by the user]`, which both Resume and the
+resume after a restart send) and the model has started answering it, the
+dashboard draws the row as a muted past-tense line with no ask ("Connection
+interrupted", "Throttling cleared", "This turn was interrupted when the app
+restarted."), because
+there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
+the same give-up that `errorRuns.ts` folds into one card is judged by what
+followed its newest attempt. Any other turn first keeps the red row: a message
+the person typed instead, or an answer with no Continue above it (a job's end,
+a check-in), is not that turn resuming. If the Continue is cut too, its own row
+below asks again. The row itself is unchanged on disk, so a channel mirror and
+the model still read its text.
 
 A dead process is read by `llm_helpers.acp_error_is_pipe_death`: the client's
 own "process exited" / "not running" wording on an `AcpError` that carries no
@@ -799,8 +836,11 @@ each surface does what it did before.
    `usage_limit_cron_hold.usage_limit_wait` / `usage_limit_held_run`), and the board row carries
    `usage_limit_held_until`, so the Schedule list shows the wait in muted text
    instead of the red Failed badge and the rail does not flag it. The run's tab gets
-   one row naming the reset; the bell rings once per window (two resets within a
-   minute are one window), not once per job, and never for a silent job. A command
+   one row naming the reset, in the job's own zone as its run stamp and
+   schedule label are; a job that follows the host reads the host's clock. The
+   bell rings once per window (two resets within a minute are one window), not
+   once per job, and never for a silent job; it names the reset in the zone of the
+   job it rings for. A command
    or script job and a one-shot (`at`, `delete_after_run`) are not held: a
    one-shot never runs again after a failed run, so it keeps its failure alert.
 4. **Background passes wait.** Every surface that sees the limit records the

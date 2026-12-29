@@ -75,6 +75,7 @@ import {
   InsideLinkCtx,
   LinkOverrideCtx,
   LinkUnfurlCtx,
+  LiteralHtmlCtx,
   MdSourceCtx,
   MdBlockStartCtx,
   ParagraphNoticeSlotCtx,
@@ -94,6 +95,7 @@ import {
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
 import { artifactSlugFromHref, authoredLinkLabel, classifySessionLink, soleLinkInParagraph, useSessionChip, useUnfurlHref } from './markdown/linkTargets'
 import { dashboardPreviewRef, dashboardPreviewTargetFromHref } from '../utils/dashboardPreview'
+import { claimChatKey, claimChatLink } from '../app-sdk/chatLinkClaims'
 import { openInternalLink } from '../utils/internalNav'
 import { ClosedSessionNotice } from './markdown/ClosedSessionNotice'
 import { withPeerMarkdown } from './markdown/PeerMarkdown'
@@ -113,6 +115,7 @@ import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
+import { remarkLiteralHtml } from './markdown/literalHtml'
 import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
 import { directionProps, rehypeContentDirection } from './markdown/contentDirection'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
@@ -360,6 +363,9 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     // external link and keeps navigating as before, never a dead no-op.
     if (sessionLink) {
       e.preventDefault()
+      // Claim before switching: a pinned panel would switch straight back. Open
+      // chats only; a closed one keeps its click-time check and failure notice.
+      if (sessionActions.claimChatLinks && sessionActions.sessions?.has(sessionLink.key) && claimChatKey(sessionLink.key)) return
       sessionLink.open(sessionLink.key)
     } else if (sessionHrefNamesSession && sessionRouting) {
       e.preventDefault()
@@ -896,8 +902,14 @@ function withTextPreviews(list: PluggableList): PluggableList {
   const at = list.indexOf(remarkAutolinkRules)
   return [...list.slice(0, at + 1), remarkLinkPreviewText, ...list.slice(at + 1)]
 }
+/** A person's own message (`LiteralHtmlCtx`): raw HTML shows as typed. */
+function withLiteralHtml(list: PluggableList): PluggableList {
+  return list.map(plugin => plugin === remarkVerbatimUnknownTags ? remarkLiteralHtml : plugin)
+}
 const REMARK_PLUGINS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS)
 const REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS_WITH_BREAKS)
+const REMARK_PLUGINS_LITERAL_HTML = withLiteralHtml(REMARK_PLUGINS_WITH_BREAKS)
+const REMARK_PLUGINS_LITERAL_HTML_TEXT_PREVIEWS = withLiteralHtml(REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS)
 /** Set by `MarkdownRenderer`'s `textPreviews` prop (chat messages only): 0 when off,
  *  otherwise the text-pattern generation + 1, so a pattern change re-renders every
  *  block of the message after the message itself has re-armed its scan budget. */
@@ -1066,6 +1078,7 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // A change to an app's text patterns moves this context, which re-parses.
   const previewsGen = useContext(TextPreviewsCtx)
   const textPreviews = previewsGen > 0 && !sourcePos
+  const literalHtml = useContext(LiteralHtmlCtx) && !!softBreaks
   const baseRehype = sourcePos ? REHYPE_PLUGINS_WITH_SOURCEPOS : REHYPE_PLUGINS
   // Streaming tail block only (see MarkdownRenderer's `glow` prop):
   //   - in immediate mode: append the glow plugin for trailing-word shimmer;
@@ -1097,12 +1110,12 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, sourcePos, glow, smo
   // where every keystroke of an edit is a new text and nothing remounts).
   const cacheKey = glow || markers || sourcePos
     ? null
-    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}:${text}`
+    : `${languageGen}:${math ? katexGen : 0}:${textPreviews ? previewsGen : 0}:${autolinkRulesGeneration()}:${softBreaks ? 1 : 0}${literalHtml ? 'h' : ''}:${text}`
   // Not kept: a parse that ran out of the operator link rules' scan budget
   // (some text left unlinked), and math parsed before KaTeX loaded (that parse
   // is what starts a KaTeX retry, so the next mount must run it again).
   return parseMarkdown(cacheKey, () => !configScanBudgetExhausted() && !(math && katexGen === 0), {
-    remarkPlugins: textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
+    remarkPlugins: literalHtml ? (textPreviews ? REMARK_PLUGINS_LITERAL_HTML_TEXT_PREVIEWS : REMARK_PLUGINS_LITERAL_HTML) : textPreviews ? (softBreaks ? REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS : REMARK_PLUGINS_TEXT_PREVIEWS) : (softBreaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS),
     rehypePlugins,
     urlTransform,
     components: MD_COMPONENTS,
@@ -1128,8 +1141,10 @@ const MarkdownBlock = memo(function MarkdownBlock({ content, sourcePos, startLin
   const gatewayPlatform = useGatewayPlatform()
   // Strip any <mcwidget> or <tool_use> tags that leak through during
   // streaming transitions or when the agent emits protocol markup as text.
-  // Both passes preserve mentions inside inline-code spans.
-  let clean = stripStrayToolUseTags(stripStrayWidgetTags(content))
+  // Both passes preserve mentions inside inline-code spans. In a person's own
+  // message they are text the person typed, and stay.
+  const typed = useContext(LiteralHtmlCtx)
+  let clean = typed ? content : stripStrayToolUseTags(stripStrayWidgetTags(content))
   // Cap whitespace runs before parsing. Tree depth is bounded on the parsed
   // tree (see markdownDepthBound), but the parser's own per-line container
   // scan is O(depth), so a list indented to hundreds of levels costs seconds
@@ -1412,7 +1427,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string }) {
+export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, claimChatLinks = false }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** Chat message text only: offer a plain click on a chat link to a routed app page's `useClaimChatLinks` claim before the in-app navigator. Off everywhere else, so a link in a notification body or other overlay still navigates and closes that overlay. */ claimChatLinks?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a
@@ -1478,11 +1493,12 @@ export default withPeerMarkdown(memo(function MarkdownRenderer({ content, stream
     // handler above or on the anchor (a session link, a file path) took the
     // click. A plain click only: a modified or middle click keeps the anchor's
     // own new-tab target, and a link `openInternalLink` refuses keeps it too.
+    // In chat message text, a routed app page on screen may show a chat link itself (`useClaimChatLinks`).
     if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-      const anchor = el.closest('a[href]')
-      if (anchor && openInternalLink(anchor.getAttribute('href'))) e.preventDefault()
+      const href = el.closest('a[href]')?.getAttribute('href')
+      if (href && ((claimChatLinks && claimChatLink(href)) || openInternalLink(href))) e.preventDefault()
     }
-  }, [onArtifactOpen])
+  }, [onArtifactOpen, claimChatLinks])
 
   // Repeated headings get GitHub's -1/-2 suffixes so each `#` link has one target.
   // `ids` remembers each heading's [own slug, id written here]: an id that still
@@ -1546,9 +1562,10 @@ export default withPeerMarkdown(memo(function MarkdownRenderer({ content, stream
         sessions,
         activeSession,
         writtenAtEpoch: when ? Math.floor(when.getTime() / 1000) : undefined,
+        claimChatLinks,
       }
     },
-    [onSessionOpen, sessions, activeSession, messageTs],
+    [onSessionOpen, sessions, activeSession, messageTs, claimChatLinks],
   )
 
   // Index of the last markdown block — the streaming tail that gets the glow

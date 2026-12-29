@@ -57,6 +57,11 @@ from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import LLMEvent, LLMProvider
 from kiro_crew.recovery import ladder as lad
 
+# On one worker: this module grows a worker by about 15 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_recovery_l1_chat_runner")
+
 
 class _Runtime:
     def __init__(self, queue: asyncio.Queue) -> None:
@@ -172,8 +177,8 @@ class TestHandleClassifies:
     @pytest.mark.parametrize(
         "text",
         [
-            "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
-            "docs/x.md:12: if the backend is gone, the stub retries",
+            "src/kiro_crew/mcp_gateway/admission.py:41:class SpawnGateTimeout(RuntimeError):",
+            "docs/x.md:12: if the gateway daemon is unavailable, the stub retries",
             "test.py:3: ERR = -32001  # MCP gateway at capacity",
         ],
     )
@@ -196,9 +201,15 @@ class TestHandleClassifies:
     def test_gateway_recoverable_infra_marker(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
-        h._handle_update(_tool_result("t1", "BackendGone: the pooled backend exited"))
+        h._handle_update(_tool_result("t1", "spawn queue timed out after 600s"))
         assert h.last_infra_error is not None
         assert h.last_infra_error.error_class == lad.CLASS_RECOVERABLE_INFRA
+
+    def test_a_server_that_died_during_the_call_is_an_ordinary_failure(self):
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", "MCP error -32000: backend gone: exit rc=-9"))
+        assert h.last_infra_error is None
 
 
 class _BareProvider(LLMProvider):

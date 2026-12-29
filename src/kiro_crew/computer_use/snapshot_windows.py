@@ -46,7 +46,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Iterator
 
-from kiro_crew.computer_use import lookup_drift, render, stuck_windows, windows_ffi
+from kiro_crew.computer_use import (
+    credential_fields,
+    lookup_drift,
+    render,
+    stuck_windows,
+    windows_ffi,
+)
 from kiro_crew.computer_use.types import (
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
@@ -69,7 +75,8 @@ logger = logging.getLogger(__name__)
 #: Per-node child cap, the Windows twin of ``snapshot_macos.MAX_CHILDREN_PER_NODE``
 #: and the same value for the same reason: it bounds ONE pathological container (a
 #: data grid with 100k rows) before the global node budget notices, so a single
-#: element cannot make one walk materialise a huge list of COM pointers.
+#: element cannot make one walk materialise a huge list of COM pointers. Of a longer
+#: list the walk takes the first children and the ones in view, wherever it is scrolled.
 #:
 #: Declared here rather than imported from the macOS module: importing that module
 #: on Windows would pull in the whole Accessibility surface, and the two walks are
@@ -189,12 +196,13 @@ def _role_for(control_type: object) -> str:
     return _UNKNOWN_ROLE
 
 
-def _text(value: object, limit: int) -> str:
-    """A cached string property, clipped to *limit*."""
-    if not isinstance(value, str):
-        return ""
-    text = value.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
-    return text[:limit] if limit > 0 else text
+def _text(value: object) -> str:
+    """A cached string property as the app gave it, ``""`` for one with nothing to read.
+
+    With its line breaks, and whole but for the middle of a very long one: the renderer takes a credential out of it before it
+    cuts it and puts it on one line, and two names are compared as they are.
+    """
+    return credential_fields.ends(value) if isinstance(value, str) and value.strip() else ""
 
 
 def _local_frame(
@@ -451,8 +459,8 @@ class SecureTargetError(ComputerUseError):
     """
 
 
-def _role_and_name(element: Any, text_limit: int, reads: "_WalkReads") -> "tuple[str, str]":
-    """*element*'s role and its name clipped at *text_limit*.
+def _role_and_name(element: Any, reads: "_WalkReads") -> "tuple[str, str]":
+    """*element*'s role and its name.
 
     As the walk read them (:class:`_WalkReads`), or from the cache when it did not.
     """
@@ -463,22 +471,20 @@ def _role_and_name(element: Any, text_limit: int, reads: "_WalkReads") -> "tuple
             windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId),
         )
     role, name = named
-    return role, _text(name, text_limit)
+    return role, _text(name)
 
 
-def _read(element: Any, text_limit: int, reads: "_WalkReads") -> "tuple[str, str, str, bool]":
+def _read(element: Any, reads: "_WalkReads") -> "tuple[str, str, str, bool]":
     """*element*'s role, name, value and secure verdict, as :func:`build_snapshot` reads them.
 
     The secure flag is read LIVE, never from the cache (see the module docstring and
     ``windows_ffi.is_secure_element``), and a secure element's value is never read.
     """
-    role, name = _role_and_name(element, text_limit, reads)
+    role, name = _role_and_name(element, reads)
     secure = _secure_for_role(element, role)
     if secure:
         return role, name, "", True
-    value = _text(
-        windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId), text_limit
-    )
+    value = _text(windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId))
     return role, name, value or _toggle_value(element), False
 
 
@@ -582,7 +588,7 @@ class _WalkReads:
             logger.debug("depth read raised; the element spends a level", exc_info=True)
             return True
         self._read[id(element)] = (element, role, name)
-        return role not in ELIDABLE_WINDOWS_ROLES or bool(_text(name, 1))
+        return role not in ELIDABLE_WINDOWS_ROLES or bool(_text(name))
 
 
 def _containment_order(parents: "list[int | None]") -> list[int]:
@@ -627,7 +633,6 @@ def _chain(
     reads: _WalkReads,
     rec: ElementRec,
     secure: bool,
-    text_limit: int,
 ) -> "tuple[ChainElement, ...]":
     """The element at ``rec.walk_position``, then each container up to the window.
 
@@ -642,7 +647,7 @@ def _chain(
     at = walk.parents[rec.walk_position]
     while at is not None:
         element = walk.elements[at]
-        role, name, value, live = _read(element, text_limit, reads)
+        role, name, value, live = _read(element, reads)
         index = None
         # ``secure=`` as in :func:`build_snapshot`: a secure container is listed there.
         if not _is_elidable(role, name, value, secure=live):
@@ -718,9 +723,7 @@ def addressed(
     the position still holds: the walk is breadth-first, so a larger node or depth
     budget only adds nodes after every node a smaller one reached. The index could not
     be found that way: the tree lists elements in containment order, so a larger walk
-    lists more of them between two the model was shown. The text limit must be the
-    model's, because the name read here is compared with ``rec.title`` as the model's
-    walk clipped it.
+    lists more of them between two the model was shown.
 
     The walk stops at that position, through its ``stop`` callback, so the ceiling
     costs nothing past the addressed element: no later parent has its children read.
@@ -806,11 +809,15 @@ def _lookup(
                         raise stuck_windows.not_responding(app.bundle_id or app.name)
                     if rec.walk_position < len(walk.elements):
                         element = walk.elements[rec.walk_position]
-                        now = _now(element, rec.index, req.text_limit, reads)
+                        now = _now(element, rec.index, reads)
                         # Role AND name: a toolbar that swapped Save for Delete leaves both
                         # as ``Button`` at this position, so a role-only check would accept
                         # Delete and press it.
-                        if render.fingerprint(now) != render.fingerprint(rec):
+                        # In a long list, two rows of one name can take turns at a
+                        # position as it is scrolled, so a known place is compared too.
+                        if render.fingerprint(now) != render.fingerprint(rec) or (
+                            rec.walk_place and walk.places[rec.walk_position] != rec.walk_place
+                        ):
                             drift = lookup_drift.refused(rec.index, _secured(element, now))
                         else:
                             secure = (
@@ -833,7 +840,7 @@ def _lookup(
                             windows_ffi.add_ref(element)
                             found = element
                             if chain:
-                                links = _chain(walk, reads, rec, secure, req.text_limit)
+                                links = _chain(walk, reads, rec, secure)
                     try:
                         yield (drift if found is None else found), links
                     finally:
@@ -842,9 +849,9 @@ def _lookup(
                     windows_ffi.release_all(walk.elements)
 
 
-def _now(element: Any, index: int, text_limit: int, reads: _WalkReads) -> ElementRec:
+def _now(element: Any, index: int, reads: _WalkReads) -> ElementRec:
     """The record the lookup compares: *element*'s role and name, as the walk read them."""
-    role, name = _role_and_name(element, text_limit, reads)
+    role, name = _role_and_name(element, reads)
     # UIA has no subrole, as in :func:`build_snapshot`.
     return ElementRec(index=index, role=role, subrole="", title=name)
 
@@ -901,7 +908,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                         element = walk.elements[at]
                         parent = walk.parents[at]
                         containers = () if parent is None else inner[parent]
-                        role, name, value, secure = _read(element, req.text_limit, reads)
+                        role, name, value, secure = _read(element, reads)
                         if secure:
                             saw_secure = True
                         if _is_elidable(role, name, value, secure=secure):
@@ -946,6 +953,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                 )
                                 is True,
                                 walk_position=at,
+                                walk_place=walk.places[at],
                                 containers=containers,
                             )
                         )

@@ -226,6 +226,27 @@ def _is_python_interpreter_path(path: str) -> bool:
     return _PYTHON_INTERPRETER_NAME.fullmatch(name) is not None
 
 
+# The file a musl loader name resolves to: ``libc.so``, ``libc.musl-x86_64.so.1``.
+_MUSL_LIBC_NAME = re.compile(r"libc(?:\.musl-[\w-]+)?\.so(?:\.\d+)*")
+
+
+def _is_dynamic_loader_path(path: str) -> bool:
+    """Whether *path* is a Linux dynamic loader's file.
+
+    A program run through the loader (``ld-linux-x86-64.so.2 /path/python3 ...``)
+    reports the loader as its image, so the image says nothing about what the
+    process runs.
+    """
+    # Imported here, as session_pid_harness does: platform_compat loads at
+    # startup and does not pull in the process-spawn module.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    # musl's loader IS its libc, so the image can read as the libc file the
+    # loader name links to (Debian: ld-musl-x86_64.so.1 -> .../libc.so).
+    return is_dynamic_loader_name(name) or _MUSL_LIBC_NAME.fullmatch(name) is not None
+
+
 def is_exec_supervisor_of_this_process(pid: int) -> bool:
     """True when *pid* is a live ancestor whose image is not a Python interpreter.
 
@@ -241,8 +262,10 @@ def is_exec_supervisor_of_this_process(pid: int) -> bool:
     still running one is treated as a gateway. The same holds for every process
     BETWEEN this one and *pid*: a live Python process there may be the gateway
     *pid* supervises, which started this one, so the walk refuses as soon as it
-    passes one -- or one whose image it cannot read. False also for pid <= 1
-    (init is every process's ancestor), for an executable the host will not
+    passes one -- or one whose image it cannot read, or whose image is the
+    dynamic loader a program was run through, which may be running Python.
+    False also for pid <= 1 (init is every process's ancestor), for an
+    executable the host will not
     report (Windows, an unreadable process), and when the parent walk fails --
     each keeps the caller's pre-existing verdict.
     """
@@ -273,9 +296,11 @@ def _exec_supervisor_walk(pid: int, current: int) -> bool:
         if current <= 1 or current in seen:
             return False
         exe = process_executable_path(current)
-        if exe is None or _is_python_interpreter_path(exe):
+        if exe is None or _is_python_interpreter_path(exe) or _is_dynamic_loader_path(exe):
             # *pid* itself must be a non-Python image, and so must everything
-            # between: a Python process in between may be a live gateway.
+            # between: a Python process in between may be a live gateway. A
+            # process run through the dynamic loader may be running Python, so
+            # its image cannot tell, and an image that cannot tell refuses.
             return False
         if current == pid:
             return True
@@ -1149,7 +1174,11 @@ def process_command_line(pid: int) -> str:
 
     Linux: ``/proc/<pid>/cmdline`` (NUL-joined → spaces).
     macOS: ``ps -o command= -p <pid>``.
-    Windows: ``Win32_Process.CommandLine`` via WMI (PowerShell ``Get-CimInstance``).
+    Windows: ``NtQueryInformationProcess`` in this process
+    (:mod:`kiro_crew.windows_command_line`), then ``Win32_Process.CommandLine`` via
+    WMI (PowerShell ``Get-CimInstance``) when that read fails. WMI answers an empty
+    string for the user's own processes in a standard user's network logon (an SSH
+    session), which ``kirocrew stop`` would take as "not a gateway".
     It confirms a listener PID is actually a Kiro Crew gateway when the image
     name alone is ambiguous (the venv ``kirocrew.exe`` re-execs ``python.exe``).
     """
@@ -1173,8 +1202,11 @@ def process_command_line(pid: int) -> str:
             # top: the facade exports every top-level binding of this owner, and
             # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
             # module binding fails it.
-            from kiro_crew import process_command_line_log
+            from kiro_crew import process_command_line_log, windows_command_line
 
+            native = (windows_command_line.read_command_line(pid) or "").strip()
+            if native:
+                return native
             started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.

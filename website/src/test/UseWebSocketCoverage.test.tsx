@@ -23,7 +23,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { Provider } from 'react-redux'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import {
   useWebSocket,
@@ -39,6 +39,7 @@ import { sseSlots, addSlotOptimistic, armConfirmedCloseHold, removeSlotOptimisti
 import { addNotification, deleteNotification, approvalDecisionSettled } from '../store/notificationsSlice'
 import type { ChatSlot } from '../types'
 import { i18nT } from '../i18n/t'
+import { useCountOpenHistoryPane } from '../hooks/historyPaneOpen'
 import { ACTIVE, BACKGROUND, WS_INSTANCES, MockWebSocket, MockAudio } from './UseWebSocketCoverageTestUtils'
 
 vi.mock('../api/client', () => ({
@@ -370,6 +371,15 @@ describe('useWebSocket frame router', () => {
     // The overlap audit is refreshed too, so related-skill hints never go stale.
     expect(keys).toEqual(expect.arrayContaining([['skills-pending'], ['skills'], ['skills-audit']]))
     expect(dash().connected).toBe(true)
+  })
+
+  it('re-reads the queue when drafting starts during its first read', async () => {
+    const { ws } = mount()
+    const queryFn = vi.fn().mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ drafting: true })
+    const stop = new QueryObserver(testQueryClient, { queryKey: ['skills-pending'], queryFn }).subscribe(() => {})
+    act(() => { ws.simulateMessage({ type: 'skills.drafting_changed', data: { active: true } }) })
+    await waitFor(() => expect(testQueryClient.getQueryData(['skills-pending'])).toEqual({ drafting: true }))
+    stop()
   })
 
   it('acknowledges and un-acknowledges a delivered notification by timestamp', () => {
@@ -1356,15 +1366,21 @@ describe('useWebSocket frame router', () => {
     expect(chat().subagents['orphan']).toBeUndefined()
   })
 
-  it('re-fetches the session list when a refresh names history', () => {
+  it('re-fetches Older Sessions when a refresh names history, only while a pane shows them', () => {
     const { ws } = mount()
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
-    expect(api.sessions).toHaveBeenCalled()
+    expect(api.sessions).not.toHaveBeenCalled()
     expect(dash().refreshTrigger).toBeGreaterThan(0)
 
-    ;(api.sessions as ReturnType<typeof vi.fn>).mockClear()
+    const pane = renderHook(({ open }: { open: boolean }) => useCountOpenHistoryPane(open), { initialProps: { open: true } })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
     act(() => { ws.simulateMessage({ type: 'refresh', data: {} }) })
-    expect(api.sessions).not.toHaveBeenCalled()
+    expect(api.sessions).toHaveBeenCalledTimes(1)
+
+    pane.rerender({ open: false })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['history'] } }) })
+    expect(api.sessions).toHaveBeenCalledTimes(1)
   })
 
   it('clears the transcript only for the viewed slot on a slash-clear', () => {

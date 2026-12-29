@@ -172,6 +172,23 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedTrusted all tools until this chat ends')
   })
 
+  it('a command only its base grant covers is shown whole and offers no exact row', async () => {
+    // `./build.sh` refuses the exact grant every time; `git` still takes its own.
+    const state = stateWithApproval()
+    const meta = state.chat!.messages[1].meta!
+    delete meta.full_command
+    delete meta.trust_command_grantable
+    Object.assign(meta, { tool_input: '{"command":"git status && ./build.sh"}', shown_command: 'git status && ./build.sh', base_command: 'git,./build.sh', trust_base_grantable: '1' })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('git status && ./build.sh')
+    openTrust()
+    const rows = screen.getAllByRole('menuitem').map(rowLabel)
+    expect(rows).not.toContain('This exact command')
+    const base = rows.find(row => row?.startsWith('Any git'))
+    clickTrustRow(base!)
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledWith('slot-1', 'trust_base', expect.objectContaining({ request_id: 'ap-123', pattern: 'git *,./build.sh *' })))
+  })
+
   it('choosing a lifetime disarms the all-tools row', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()
@@ -443,7 +460,9 @@ describe('ChatInput approval Trust menu and receipts', () => {
 
   it('draws Show in chat as a live control, not in the muted look of a disabled one', async () => {
     // Its transcript row is out of view (no pill registered), so the chip shows.
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
+    const state = stateWithApproval()
+    ;(state.chat!.messages as unknown[]).push({ role: 'tool', content: 'Tool: Running: ls /tmp', meta: { tool_call_id: 'tc-1' } })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     const chip = await screen.findByRole('button', { name: 'Show pending tool call in chat' })
     expect(chip.className.split(/\s+/)).toContain('text-text')
     expect(chip.className.split(/\s+/)).not.toContain('text-muted')
@@ -626,6 +645,40 @@ describe('ChatInput approval Trust menu and receipts', () => {
     renderWithProviders(<>{result.current.approvalNotice}</>)
     expect(document.body.textContent).toContain('Allowed once')
     expect(document.body.textContent).not.toContain('Trusted')
+  })
+
+  it('a notice stands for eight seconds, which wait while nothing on screen can show it', () => {
+    vi.useFakeTimers()
+    try {
+      const store = createTestStore(stateWithApproval())
+      const waits = { now: true }
+      const { result, rerender } = renderHookWithProviders(() => useToolApproval({ slotId: 'slot-1', slotApprovalChrome: true, dispatch: store.dispatch, noticeWaits: waits.now }), { store })
+      act(() => { result.current.showApprovalError('failed') })
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(result.current.approvalNotice).toBe('failed')
+      waits.now = false
+      rerender()
+      act(() => { vi.advanceTimersByTime(7_900) })
+      expect(result.current.approvalNotice).toBe('failed')
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(result.current.approvalNotice).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the receipt of the person\'s own answer waits for nobody', async () => {
+    const store = createTestStore(stateWithApproval())
+    const { result } = renderHookWithProviders(() => useToolApproval({ slotId: 'slot-1', slotApprovalChrome: true, dispatch: store.dispatch, noticeWaits: true }), { store })
+    vi.useFakeTimers()
+    try {
+      await act(async () => { result.current.handleApprovalAction('approved'); await vi.advanceTimersByTimeAsync(0) })
+      expect(result.current.approvalNoticeKind).toBe('granted')
+      act(() => { vi.advanceTimersByTime(8_100) })
+      expect(result.current.approvalNotice).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('Reject all on a coordinator request sends reject, and its receipt says only that call was refused', async () => {

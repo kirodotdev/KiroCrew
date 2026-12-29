@@ -11,6 +11,7 @@ Every function here blocks: it reads ``config.json`` and the grant record.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -23,6 +24,8 @@ from kiro_crew.dashboard.local_authorization import BOTS_CHAT, LocalCredential
 
 #: What ``POST /v1/responses`` needs of an app credential (``crew_api_scopes``).
 RESPONSES_WRITE: Final = "responses:write"
+_NO_BOT: Final = "no agent or Bot has that name"
+_UNREADABLE: Final = "the Bot roster is unavailable"
 
 
 @dataclass(frozen=True)
@@ -88,13 +91,93 @@ def gives_folder(grant_id: str, workspace: session_mounts.SessionWorkspace) -> b
 def may_continue(turn: GrantTurn) -> bool:
     """Whether *turn*, a ``POST /v1/responses`` turn, may run on: its grant would still
     be given a turn with the same Bot (:func:`_may_run`), and still gives the folder the
-    turn works in (:func:`gives_folder`). A background turn's lease asks this
+    turn works in (:func:`gives_folder`). A turn's lease asks this
     (``crew_api_response_background``), and so does the sweep after an owner's change
     (``crew_api_response_cancel``). Raises when the roster or the grant record cannot
     be read."""
     if turn.member_id not in _may_run(turn.grant_id, RESPONSES_WRITE).values():
         return False
     return turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
+
+
+def standing(turn: GrantTurn) -> Callable[[], bool] | None:
+    """``None`` when *turn* may not run on now (:func:`may_continue`), else a check that
+    answers from memory alone whether that still holds. False once its grant ran out, was
+    stopped or gives something else, or, for an installed App's, once the feature preview
+    is off or the App's record is or was written. Raises as :func:`may_continue` does."""
+    # Deferred: the apps package and the decider's modules import dashboard modules.
+    from kiro_crew.apps.crew_api_grant import record_writes
+    from kiro_crew.dashboard.crew_api_unattended import app_unchanged
+
+    grant_id = turn.grant_id
+    store = local_authorization.gateway_local_authorization()
+    grant = store._working_grant(grant_id) or {}
+    installed = grant.get("kind") == local_authorization.KIND_INSTALLED
+    app = str(grant.get("app", "")) if installed else ""
+    # Both before the read they stand for, so a change during it is seen.
+    writes, then = record_writes(app), store.given_in_memory(grant_id)
+
+    def now() -> bool:
+        given = store.given_in_memory(grant_id)
+        return (
+            then is not None
+            and given is not None
+            and given[1] == then[1]
+            and given[0] > store._clock()
+            and not store.stopped_in_memory(grant_id)
+            and (not installed or app_unchanged(app, writes))
+        )
+
+    return now if may_continue(turn) and now() else None
+
+
+def _app_ticks_unread(grant_id: str) -> bool:
+    """Whether grant *grant_id* is an installed App's that may run Bots now, whose ticked
+    Bots cannot be read: that it then has no Bot does not say the owner ticked none."""
+    # Deferred: the apps package imports dashboard modules.
+    from kiro_crew.apps.bot_grants import read_app_granted_bots
+
+    grant = local_authorization.gateway_local_authorization()._working_grant(grant_id)
+    if (
+        grant is None
+        or grant.get("kind") != local_authorization.KIND_INSTALLED
+        or not local_authorization.may_run_bots(grant)
+    ):
+        return False
+    try:
+        read_app_granted_bots(str(grant.get("app", "")))
+    except Exception:  # noqa: BLE001 - the answer: it cannot be read
+        return True
+    return False
+
+
+def ticks_unread(turn: GrantTurn) -> bool:
+    """Whether :func:`may_continue` may say no to *turn* only because its App's ticked Bots
+    cannot be read. Never once its Bot is gone, or its grant ended, is paused or lost a
+    scope the turn needs. Raises as :func:`may_continue` does."""
+    if turn.member_id not in _bot_identities(KiroCrewConfig.load()).values():
+        return False
+    store = local_authorization.gateway_local_authorization()
+    return store.holds_scope(turn.grant_id, RESPONSES_WRITE) and _app_ticks_unread(turn.grant_id)
+
+
+def judge_again(turn: GrantTurn) -> None:
+    """Raise the :class:`TurnRefused` a request for *turn* would get now for its Bot or
+    its work folder, by the reads of :func:`may_continue`; nothing while it may go on."""
+    try:
+        bot = turn.member_id in _may_run(turn.grant_id, RESPONSES_WRITE).values()
+        folder = turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
+        unread = not bot and ticks_unread(turn)
+    except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE) from None
+    if unread:
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE)
+    if not bot:
+        raise TurnRefused(404, "model_not_found", _NO_BOT)
+    if not folder:
+        raise TurnRefused(
+            403, "workspace_not_granted", "the grant no longer gives this turn's work folder"
+        )
 
 
 def admit(credential: LocalCredential, model: str) -> GrantTurn:
@@ -123,9 +206,13 @@ def _admit(credential: LocalCredential, model: str, needs: str | None) -> GrantT
         memory = local_authorization.gateway_local_authorization().memory_setting(
             credential.grant_id
         )
+        # Asked whatever the name is, so the answer says nothing of any Bot.
+        unread = not allowed.get(model) and _app_ticks_unread(credential.grant_id)
     except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
-        raise TurnRefused(503, "instance_unavailable", "the Bot roster is unavailable") from None
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE) from None
+    if unread:
+        raise TurnRefused(503, "instance_unavailable", _UNREADABLE)
     member_id = allowed.get(model)
     if not member_id:
-        raise TurnRefused(404, "model_not_found", "no agent or Bot has that name")
+        raise TurnRefused(404, "model_not_found", _NO_BOT)
     return GrantTurn(credential.grant_id, member_id, memory)

@@ -74,10 +74,10 @@ from kiro_crew.acp.skill_projection_parts.view_sources import (
 )
 from kiro_crew.agent_discovery import (
     SCOPE_PROJECT,
-    WHOLE_CATALOG_TEMPLATES,
     _read_agent_spec,
     can_inherit_skills,
     inherited_skill_globs,
+    is_whole_catalog_template,
     list_agents,
     skill_search_refusal,
 )
@@ -302,13 +302,11 @@ def project_agent_view(
     # inherited skill trees. Where the block would refuse a mapped agent, this
     # one keeps the view it had and gets no search: it never relied on it, and
     # it is not a search agent, so no session of it is refused either.
+    whole_catalog = is_whole_catalog_template(agent_name)
     inherited_only = (
-        agent_name not in WHOLE_CATALOG_TEMPLATES
-        and not mapped
-        and inherits_skills
-        and can_inherit_skills(spec)
+        not whole_catalog and not mapped and inherits_skills and can_inherit_skills(spec)
     )
-    if not registry_ceiling and (agent_name in WHOLE_CATALOG_TEMPLATES or mapped or inherited_only):
+    if not registry_ceiling and (whole_catalog or mapped or inherited_only):
         refusal = skill_search_refusal(view)
         if refusal is not None:
             return None, False, refusal
@@ -462,6 +460,17 @@ def _pinned_source(
     if claim is None:
         return ""
     return claim.path.name if claim.pinned else ""
+
+
+def _recordable(text: str) -> str:
+    """*text* as valid Unicode, for the alias digest and the alias's record.
+
+    A file name that is not valid UTF-8 reaches Python with surrogates, which a
+    strict UTF-8 encode refuses. Those code points are spelled as ``\\xNN``
+    escapes instead, so the string stays stable per path; valid text is
+    returned as is.
+    """
+    return text.encode("utf-8", "surrogatepass").decode("utf-8", "backslashreplace")
 
 
 def prepare_native_skill_projection(
@@ -721,6 +730,15 @@ def prepare_native_skill_projection(
         for agent in [*rows, *mate_rows]:
             if not agent.filename:
                 continue
+            if _recordable(agent.name) != agent.name:
+                # A nameless spec is named by its file's stem, so an undecodable file
+                # name gives it a name kiro-cli cannot be sent. Only that agent loses
+                # its view; every other agent keeps its own.
+                errors[agent.name] = (
+                    "its name, taken from its file name, is not valid UTF-8; rename the "
+                    "file or give the spec a name"
+                )
+                continue
             if agent.scope == scope_mates:
                 source_dir = mate_dir
             elif agent.scope == SCOPE_PROJECT:
@@ -778,7 +796,7 @@ def prepare_native_skill_projection(
             if search:
                 search_agents.add(agent.name)
             specs[agent.name] = view
-            sources[agent.name] = source.absolute().as_posix()
+            sources[agent.name] = _recordable(source.absolute().as_posix())
 
     _warn_on_display_text(display_sizes)
     try:
