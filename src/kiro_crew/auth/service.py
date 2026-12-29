@@ -43,6 +43,7 @@ from kiro_crew.auth.login.endpoints import (
 from kiro_crew.auth.login.profile_listing import (
     ProfileListed,
     choice_answer,
+    choice_expired,
     lookup_context,
     lookup_failure,
 )
@@ -732,7 +733,7 @@ class KasLoginService:
                 return await self._poll_loopback(login_id, pending)
             if datetime.now(timezone.utc) >= _expires_at(pending):
                 await self._forget(login_id)
-                return {"status": "expired"}
+                return choice_expired()
             return await self._pick_profile(login_id, pending, held_loopback, profile_arn)
 
         if _poll_in_flight(pending):
@@ -742,7 +743,9 @@ class KasLoginService:
 
         if datetime.now(timezone.utc) >= _expires_at(pending):
             await self._forget(login_id)
-            return {"status": "expired"}
+            # A held token was approved in time: only the pick came too late.
+            held_token = None if isinstance(pending, _PendingLogin) else pending.held_token
+            return choice_expired() if held_token else {"status": "expired"}
 
         if isinstance(pending, _PendingProfileChoice):
             return await self._pick_profile(login_id, pending, pending.held_token, profile_arn)
@@ -991,7 +994,7 @@ class KasLoginService:
         if datetime.now(timezone.utc) >= deadline:
             # A first poll after the wait already ran out: nothing is offered.
             await self._forget(login_id)
-            return {"status": "expired"}
+            return choice_expired()
         async with self._lock:
             # A cancel or sign-out during the listing wins: nothing is held.
             if self._pending.get(login_id) is not pending:
@@ -1608,6 +1611,8 @@ class KasLoginService:
             viewer_cps_url=await _relay_viewer_cps_url(),
             token_type=token_type,
         )
+        newest = await asyncio.to_thread(self._store.signin_generation)
+        listed.superseded = newest != listed.signin_gen
         return listed.signin_gen
 
     async def _run_loopback(
@@ -1651,7 +1656,14 @@ class KasLoginService:
                 return token, await asyncio.to_thread(self._store.signin_generation)
             try:
                 return token, await self._list_profiles(listed, token, token.region or "")
-            except control_plane.ControlPlaneError as err:
+            except (
+                control_plane.ControlPlaneError,
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+            ) as err:
+                # A host that never answered names no status: only its kind is told.
+                if not isinstance(err, control_plane.ControlPlaneError):
+                    err = control_plane.ControlPlaneError(type(err).__name__)
                 logger.warning(
                     "could not resolve IdC profile ARN (%s): %s", lookup_context(token), err
                 )

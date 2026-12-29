@@ -30,6 +30,11 @@ def choice_answer(profiles: list[control_plane.KiroProfile], selected: str) -> d
     }
 
 
+def choice_expired() -> dict[str, Any]:
+    """The poll answer when the pick's time ran out. Coded: a new code cannot help."""
+    return {"status": "expired", "code": "profile_choice_expired"}
+
+
 def _profile_region(arn: str) -> str:
     try:
         return control_plane.profile_region(arn)
@@ -78,6 +83,8 @@ class ProfileListed:
     no_profile: bool = False
     # Kiro did not list a company sign-in's profiles: nothing is stored.
     failure: control_plane.ControlPlaneError | None = None
+    # A newer sign-in was saved during the lookup, so this one will not be.
+    superseded: bool = False
 
     async def read(
         self,
@@ -108,7 +115,7 @@ class ProfileListed:
     def page(self, token: KasToken) -> str:
         """The tab's words for an approved *token*; ``""`` for "Login complete"."""
         if token.profile_arn:
-            return ""
+            return portal.SEE_WHY_PAGE if self.superseded else ""
         if self.failure is not None:
             return portal.SEE_WHY_PAGE
         # Several profiles: the dashboard still asks which one.

@@ -6,9 +6,11 @@ scripted session, which records every host it is asked at.
 
 from __future__ import annotations
 
+import asyncio
 import urllib.parse
 from datetime import datetime, timezone
 
+import aiohttp
 import pytest
 from test_kas_login_builder_id_browser import _Aws, _come_back, _Resp
 from test_kas_login_external_idp import _client, owner  # noqa: F401 - owner is a fixture
@@ -42,13 +44,18 @@ class _Company(_Aws):
         host = urllib.parse.urlsplit(url).netloc
         self.hosts.append(host)
         if host.startswith("management."):
+            if isinstance(self.lookup, Exception):
+                raise self.lookup
             if self.lookup:
                 return _Resp(*self.lookup)
             region = host.split(".")[1]
             names = self.profiles.get(region, [])
             listed = [{"arn": _arn(region, n), "profileName": n} for n in names]
             return _Resp(200, {"profiles": listed})
-        if url.endswith("/device_authorization") and "device_authorization" not in self.answers:
+        answer = self.answers.get("device_authorization")
+        if url.endswith("/device_authorization") and isinstance(answer, Exception):
+            raise answer
+        if url.endswith("/device_authorization") and answer is None:
             self.calls.append((url, json))
             page = "https://stand-in.example/device"
             codes = {"deviceCode": "d", "userCode": "ABCD-EFGH"}
@@ -152,6 +159,8 @@ async def test_several_profiles_ask_which_one(tmp_path, loopback_shape):  # noqa
             "to see why",
             {"code": "profile_lookup_throttled", "refusal": {"status": 429}},
         ),
+        (aiohttp.ClientConnectionError("down"), "to see why", {"code": "profile_lookup_failed"}),
+        (asyncio.TimeoutError(), "to see why", {"code": "profile_lookup_failed"}),
     ],
 )
 @pytest.mark.asyncio
@@ -197,6 +206,29 @@ async def test_what_aws_would_not_take_opens_no_page(
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "answer, says",
+    [
+        ((429, {"error": "slow_down", "error_description": "private words"}), "HTTP 429 slow_down"),
+        ((401, {"error": "invalid_client"}), "HTTP 401 invalid_client"),
+        ((503, {}), "HTTP 503"),
+        ((200, {}), "missing 'deviceCode'"),
+        (asyncio.TimeoutError(), "TimeoutError"),
+        (aiohttp.ClientConnectionError("private words"), "ClientConnectionError"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_check_aws_does_not_answer_still_opens_the_page(
+    tmp_path, loopback_shape, caplog, answer, says  # noqa: F811
+):
+    aws = _Company({"us-east-1": ["Dev"]}, device_authorization=answer)
+    service, begin, host, query = await _begin(tmp_path, aws)
+    assert host == "oidc.us-east-1.amazonaws.com"
+    _, result = await _approve(service, begin, query)
+    assert result == {"status": "authorized", "provider": "Enterprise"}
+    assert says in caplog.text and "private words" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_a_start_url_with_its_own_profile_always_takes_a_code(
     tmp_path, loopback_shape, owner, monkeypatch  # noqa: F811
@@ -238,8 +270,9 @@ async def test_a_newer_sign_in_during_the_lookup_is_kept(tmp_path, loopback_shap
             return super().post(url, **kwargs)
 
     service, begin, _, query = await _begin(tmp_path, _Slow({"us-east-1": ["Dev"]}))
-    _, result = await _approve(service, begin, query)
-    assert result["status"] != "authorized"
+    tab, result = await _approve(service, begin, query)
+    assert "to see why" in tab and "Login complete" not in tab
+    assert result == {"status": "error", "code": "signed_in_during_login"}
     assert TokenStore(tmp_path).load("identity_center") is None
 
 
@@ -274,6 +307,8 @@ async def test_a_rule_of_the_organization_met_at_the_start_is_named(
     if rule:
         assert (resp.status, answer["code"]) == (400, "organization_blocked")
         assert answer["error"].startswith(_TEXT)
+    elif step == "device_authorization" and body["error"] != "invalid_request":
+        assert resp.status == 200  # it says nothing about the start URL: the page opens
     else:
         assert (resp.status, answer["code"]) == (409, "loopback_unavailable")
 

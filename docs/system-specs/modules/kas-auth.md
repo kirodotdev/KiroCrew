@@ -598,16 +598,21 @@ Company SSO adds:
 - **A device code is asked for first, and thrown away.** AWS registers a client for some
   portals that do not exist, and then says so only on its own page. A refused start URL or
   Region, malformed ones included, answers the same 409; the device sign-in the page then
-  begins, with the same start URL and Region, says what is wrong in the form.
+  begins, with the same start URL and Region, says what is wrong in the form. Any other
+  failure of that question (a 429, a 5xx, a timeout, a dropped line) says nothing about
+  the start URL: its status and error name are logged, and the page opens.
 - **The Region is the device flow's**, for every AWS host of the sign-in, and the profiles
   are read from that Region's partition only.
 - **Profiles are read in the listener task** (`auth/login/profile_listing.py`), so the tab
   says when one must be chosen, or when there is none. The poll then answers
   `choose_profile`, `no_kiro_profile`, `profile_lookup_failed` or
-  `profile_lookup_throttled` as on the device flow. No code takes over after those: it
-  would end the same way. The organization's own rule (`organization_blocked`) is named too,
-  whichever step meets it, and no code takes over: the registration and the device code
-  answer a coded 400, the token and the profiles the poll.
+  `profile_lookup_throttled` as on the device flow. A lookup
+  whose host never answers is `profile_lookup_failed` too. No code takes over after
+  those: it would end the same way. The organization's own rule (`organization_blocked`)
+  is named too, whichever step meets it, and no code takes over: the registration and the
+  device code answer a coded 400, the token and the profiles the poll.
+- **The sign-in generation is read again after the lookup**, for Work account too: when a
+  newer sign-in landed, the tab says to go back and see why, not "Login complete".
 - **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
   has `reason` `code_only`, so the code screen explains no switch.
 
@@ -817,7 +822,9 @@ sign-out generation; a moved one stores and removes nothing and answers
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
 expiry check and the stale-login sweep in `_register_pending` read it: a login nobody
-picks for is forgotten on its next poll or the next begin, with no timer. The dashboard
+picks for is forgotten on its next poll or the next begin, with no timer. That poll
+answers `expired` with `code` `profile_choice_expired`: the approval was in time, so the
+dashboard offers to start over and no code takes over a browser sign-in. The dashboard
 shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 `kirocrew kas login` never prompts and polls once more with `selected`, then names the
 profile it used. On an LTS build, picking a profile other than the one a running

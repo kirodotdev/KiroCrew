@@ -1328,6 +1328,16 @@ describe('KasLoginGate', () => {
     },
   )
 
+  it('Company SSO in the browser whose profile pick came too late starts over, not a code', async () => {
+    kasLoginPoll.mockResolvedValue({ status: 'expired', code: 'profile_choice_expired' })
+    await companySsoInTheBrowser()
+    expect(await screen.findByText('The code expired')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    await waitFor(() => expect(kasLoginBeginLoopback).toHaveBeenCalledTimes(2))
+    expect(kasLoginBeginLoopback).toHaveBeenLastCalledWith('idc', COMPANY)
+  })
+
   it('a loopback token-store failure is a real dead end, not a fallback', async () => {
     loopbackShape()
     kasLoginPoll.mockResolvedValue({ status: 'error', code: 'token_store_failed' })
