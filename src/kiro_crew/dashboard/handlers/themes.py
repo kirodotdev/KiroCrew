@@ -630,16 +630,18 @@ def _same_dir(seen: list[int] | None, recorded: list[int] | None) -> str:
     ``"unknown"``.
 
     Device and inode decide; the creation time is compared only when both sides
-    have one. One side with a creation time and the other without means it could
-    not be read on one of the two occasions (a failed ``statx``), which proves
-    nothing either way. No identity on either side is ``"unknown"`` too.
+    have one. The journal's *recorded* identity is fixed for its life, so only this
+    read can be the transient one: *seen* without a creation time the journal has
+    (a failed ``statx``) is ``"unknown"``, to try again; a journal written without
+    one is compared by device and inode alone, all it could know. No identity on
+    either side is ``"unknown"`` too.
     """
     if seen is None or recorded is None:
         return "unknown"
     if seen[:2] != recorded[:2]:
         return "no"
     if len(seen) != len(recorded):
-        return "unknown"
+        return "unknown" if len(seen) < len(recorded) else "yes"
     return "yes" if seen == recorded else "no"
 
 
@@ -694,11 +696,11 @@ def _recover_stashed_record_locked(slug: str) -> str:
         match = _same_dir(dest_id, want) if dest_state == "dir" else "no"
         if match == "unknown" and want is not None:
             return "inconclusive"
-        if match == "no" and dest_state == "dir" and backup_state == "dir":
-            if _same_dir(backup_id, want) == "yes":
-                # The displaced old pack of a promotion that landed: the swap
-                # deletes it, so recovery does too, bound to that identity.
-                rmtree_force(backup, expect=(want[0], want[1]))
+        if match == "no" and dest_state == "dir" and backup_state == "dir" and backup_id:
+            # Both are directories only once a promotion has landed, so the
+            # backup is its displaced old pack: the swap deletes it, and so does
+            # recovery, bound to the identity just read.
+            rmtree_force(backup, expect=(backup_id[0], backup_id[1]))
         original = match == "yes"
     outcome = theme_sources.settle_stashed_record(slug, restore=original)
     if outcome == "inconclusive":

@@ -796,6 +796,85 @@ class TestRecoveryOnUnreliableReads:
         assert _accent(themes_dir) == "#aaaaaa" and _backups(themes_dir) == []
         assert not _prior_file(themes_dir).exists() and not _journal_file(themes_dir).exists()
 
+    @staticmethod
+    def _journal_without_birth_time(monkeypatch: pytest.MonkeyPatch) -> None:
+        """Write the next journal as a failed creation-time read leaves it: device and
+        inode only."""
+        real_write = theme_sources.write_swap_journal
+
+        def _write(slug: str, backup: str, identity: list[int] | None) -> bool:
+            return real_write(slug, backup, identity[:2] if identity else identity)
+
+        monkeypatch.setattr(theme_sources, "write_swap_journal", _write)
+
+    def test_journal_written_without_birth_time_then_failed_swap(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A journal holding device and inode only is compared by them alone, so the
+        slug resolves: the failed install keeps the old record, leaves no journal, and
+        the next install answers 200, not 503."""
+        if not self._birth_time_available(tmp_path):
+            pytest.skip("this filesystem keeps no directory creation time")
+        a = _pack(tmp_path / "a", accent="#aaaaaa")
+        assert th._do_install("local", {"path": str(a)})[2] == 200
+        before = _record_file(themes_dir).read_bytes()
+        with monkeypatch.context() as m:
+            self._journal_without_birth_time(m)
+            m.setattr(th, "_tree_contains_directory", lambda root, st: True)
+            _, err, status = th._do_install(
+                "local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))}
+            )
+            assert status == 400 and "moved into the install destination" in (err or "")
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not _journal_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
+        c = _pack(tmp_path / "c", accent="#cccccc")
+        assert th._do_install("local", {"path": str(c)})[2] == 200
+        assert _record(themes_dir)["path"] == str(c.resolve())
+
+    def test_journal_without_birth_time_crash_then_reads(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stopped after the stash with such a journal: the next read restores the
+        record onto the same directory, and the next install answers 200."""
+        if not self._birth_time_available(tmp_path):
+            pytest.skip("this filesystem keeps no directory creation time")
+        with monkeypatch.context() as m:
+            self._journal_without_birth_time(m)
+            before = _crash_at(themes_dir, tmp_path, m, "stash-after")
+        assert len(json.loads(_journal_file(themes_dir).read_text("utf-8"))["identity"]) == 2
+        assert th._read_record_recovering("lcars") is not None
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not _journal_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
+        c = _pack(tmp_path / "c", accent="#cccccc")
+        assert th._do_install("local", {"path": str(c)})[2] == 200
+
+    @pytest.mark.parametrize("point", ["rename2-after", "rmtree-old"])
+    def test_a_backup_that_no_longer_proves_its_identity_after_landing_is_removed(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, point: str
+    ) -> None:
+        """A crash after landing, and the backup's creation time cannot be read now, so
+        it does not match the journal in full. A directory at the slug and one in the
+        backup at once only happen after landing, so the backup is the displaced old
+        pack and goes, as the swap would have removed it, bound to the identity read."""
+        if not self._birth_time_available(tmp_path):
+            pytest.skip("this filesystem keeps no directory creation time")
+        _crash_at(themes_dir, tmp_path, monkeypatch, point)
+        assert len(_backups(themes_dir)) == 1
+        real_birth = th.birth_time
+
+        def _birth(info: os.stat_result, *, path: str | None = None, **kw: Any) -> float | None:
+            return (
+                None
+                if path and Path(path).name.startswith(".lcars.old-")
+                else real_birth(info, path=path, **kw)
+            )
+
+        with monkeypatch.context() as m:
+            m.setattr(th, "birth_time", _birth)
+            assert th._read_record_recovering("lcars") is None
+        assert _accent(themes_dir) == "#bbbbbb" and _backups(themes_dir) == []
+        assert not _journal_file(themes_dir).exists() and not _prior_file(themes_dir).exists()
+
     @pytest.mark.asyncio
     async def test_delete_after_a_stop_between_the_renames_leaves_nothing(
         self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

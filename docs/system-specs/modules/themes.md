@@ -390,7 +390,8 @@ unchanged. The option is set at construction and a theme change only swaps
    directory: the record is removed and the pack stays unrecorded, never
    mis-recorded. A read that fails for a reason other than absence (an `lstat`,
    a creation time, the journal, the set-aside record), an identity read that
-   gives less than the journal holds, or something other than a directory at
+   gives less than the journal holds (a journal written without a creation time
+   is compared by device and inode alone), or something other than a directory at
    the slug while the backup is still there, is inconclusive: every file stays,
    a later read finishes the job, and an install meanwhile is refused with `503
    theme_source_record_stuck`. The list takes one listing of `.sources/` and
