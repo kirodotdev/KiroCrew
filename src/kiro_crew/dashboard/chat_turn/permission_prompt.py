@@ -252,9 +252,14 @@ async def _on_permission_prompt(
     _defer_key = deferred_approvals.deferral_key(
         slot, turn, event, getattr(getattr(turn, "_deny_override", None), "key", "")
     )
+    # The model speaks in this turn, so it read what the turn opened with.
+    deferred_approvals.note_heard(slot, turn.message)
     if deferred_approvals.is_waiting(slot, _defer_key):
         # The same call again while its card is open: that card answers both.
         await _decline_for_now(turn, event)
+        return _Flow.CONTINUE
+    if _warning := deferred_approvals.take_warning(slot, _defer_key):
+        await _decline_for_now(turn, event, _warning)
         return _Flow.CONTINUE
     # Interactive approval — send to frontend, wait for decision
     #
@@ -917,6 +922,7 @@ async def _on_permission_prompt(
     # would hold the turn as long again.
     _deferred = False
     _foreground = 0.0
+    _creates: list[str] = []
     # Whether turning YOLO on would have answered this prompt, for the timeout
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
@@ -1035,6 +1041,7 @@ async def _on_permission_prompt(
             turn._card_waited = (str(event.request_id), fut)
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
+                    _creates = deferred_approvals.look_for_new_files(event, client)
                     if not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(
@@ -1179,6 +1186,7 @@ async def _on_permission_prompt(
             session_kinds=tuple(_shared),
             settle_by_session=_answer_by_session,
             hold_loops_after=_approval_window - _foreground,
+            creates=_creates,
         )
         return _Flow.CONTINUE
     if (

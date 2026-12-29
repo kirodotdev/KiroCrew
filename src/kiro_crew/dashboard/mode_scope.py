@@ -1478,11 +1478,9 @@ async def chat_yolo_pick(
         lambda kept: None if (kept.session, kept.mode) == (session, "approve_for_me") else kept,
     )
     await end_approve_for_me(state, sharing)
-    # Each rule's stop as saved now, read off the loop before the check below: a
-    # YOLO sweep answers an override card by it (``_sweep_pending_approvals``).
-    from kiro_crew.security import deny_scope
-
-    stop_of = await asyncio.to_thread(deny_scope.rule_stops_now)
+    # Each rule's stop as saved now and the override switch, read off the loop before
+    # the check below: a YOLO sweep answers an override card by them.
+    stop_of, deny_enabled = await asyncio.to_thread(_stops_and_override_switch)
     if not chat_yolo.live(session) or not pick.is_newest():
         # A newer pick in this chat (or a deny) ended the grant while this one
         # awaited: its waiting cards are not YOLO's to answer. No await from this
@@ -1515,6 +1513,7 @@ async def chat_yolo_pick(
                 lambda aid: _audit_yolo_override(audit_caller, aid),
                 session=chats_session,
                 stop_of=stop_of,
+                enabled=deny_enabled,
             )
         sweep_subagent_approvals(state, chats_session, audit_caller)
 
@@ -1528,6 +1527,14 @@ async def chat_yolo_pick(
     await record_or_notify(state, yolo_saved.ok)
     await recheck_step_approvals(swept)
     return web.json_response({"ok": True, "mode": "yolo", "scope": chat_yolo.SCOPE_CHAT})
+
+
+def _stops_and_override_switch() -> tuple[Callable[..., str], bool]:
+    """Each deny rule's stop as saved now, and ``agent.deny_override``. Blocking."""
+    from kiro_crew.dashboard.deny_override import deny_override_enabled
+    from kiro_crew.security import deny_scope
+
+    return deny_scope.rule_stops_now(), deny_override_enabled()
 
 
 def _runs_under_follow_chat_mode(state: Any, session: str) -> bool:

@@ -221,6 +221,19 @@ def discard(state: Any, slot: Any) -> None:
     _drop_synthesis(slot)
 
 
+def settle_prompt_notices(state: Any, turn: Any) -> None:
+    """*turn* ended: settle what its prompt told the agent, if the model read it.
+
+    Otherwise the notices go back to the front, still owed, so they are announced again."""
+    if turn._consumed_reported:
+        deferred_approvals.note_heard(turn.slot, turn.message)
+    if notices := turn._drained_subagent_notices:
+        if turn._consumed_reported:
+            settle_drained_subagent_notices(state, turn.slot, notices)
+        else:
+            turn.slot._pending_subagent_failures[:0] = notices
+
+
 def _drop_synthesis(slot: Any) -> None:
     slot._pending_synthesis = False
     slot._synthesis_armers.clear()

@@ -77,7 +77,12 @@ with a fixed, window-independent allowance rather than a share of the budget
 base: every document in it is an every-session rule, and on a harness that does
 not load `.kiro/steering` itself that section is the only path the global and
 project trees have to the model. Past the allowance the section still names
-what it cut or left out.
+what it cut or left out. The `[Steering resources]` load on the backends above
+is bounded too, at 64 documents and 65,000 characters, the member-essentials
+limits: documents are kept whole in load order, one that does not fit is left
+out, and a closing `[STEERING RESOURCES OMISSION: ...]` line, counted inside the
+budget, names what was left out. The chat's Steering list marks a left-out file
+as not included.
 
 ### What a document declares
 
@@ -910,8 +915,12 @@ it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
-`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
-without `..`, to use the configured folder.
+`~/.kiro/hooks` folder instead and logs a warning. The Hooks page and
+`kirocrew doctor` name the unused folder and the reason. Write an encodable path to a folder,
+without `..`, to use the configured folder. Change the setting with
+`kirocrew config edit`: `kirocrew config set` does not change
+`agent.kiro_hooks_dir`, `agent.kiro_hooks` or
+`agent.kiro_hooks_autoimport`.
 A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
 from the new folder at its next turn, but its sandbox keeps sealing the folder it
 started with, so start a new chat after you change the setting.
