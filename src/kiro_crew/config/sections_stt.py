@@ -26,6 +26,36 @@ from kiro_crew.stt.models import valid_custom_sha256 as _valid_stt_custom_sha256
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
+#: The ``openai_compatible`` provider's name and model-id rule. They live here, on the
+#: config loader's path, and :mod:`kiro_crew.stt.openai_compat` re-exports them: that
+#: module is the provider itself and loads only when voice is used, so every chat
+#: helper server that reads config does not hold it.
+STT_PROVIDER_OPENAI_COMPATIBLE = "openai_compatible"
+#: ``stt.openai_model`` has no default. Which models a server serves is the
+#: server's business (a self-hosted one rarely serves OpenAI's ids), and the
+#: repository rule is that no concrete model id is a default
+#: (docs/system-specs/common/model-selection.md). Unset is "not configured".
+OPENAI_MODEL_UNSET = ""
+_OPENAI_MODEL_MAX = 128
+#: Hosted ids (``gpt-4o-transcribe``) and self-hosted ones (``Systran/faster-whisper-small``).
+_OPENAI_MODEL_RE = _re.compile(r"[0-9A-Za-z][0-9A-Za-z._:/@+-]*")
+
+
+def openai_model_name(value: object) -> str | None:
+    """The model id *value* names, or None when unusable. Surrounding space is dropped.
+
+    The one rule both writers apply: ``PUT /api/config/stt`` stores only a value
+    this accepts and the loader keeps only what this accepts. The id travels in a
+    JSON body and a form field, never in a path or a shell, so the shape check is
+    about keeping junk out of config rather than about injection.
+    """
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name or len(name) > _OPENAI_MODEL_MAX or not _OPENAI_MODEL_RE.fullmatch(name):
+        return None
+    return name
+
 
 #: The default provider, and the one a RETIRED ``stt.provider`` degrades to. It is
 #: the only recogniser with no precondition: recognition runs in this process on
@@ -56,9 +86,28 @@ STT_LANGUAGE_FALLBACK = "en-US"
 #: to AWS Transcribe (billed, and gated on the AWS consent prompt). All three
 #: produce partial results. ``codex`` adapts Codex's experimental voice transport
 #: using an existing ChatGPT login and the optional ``voice-codex`` extra.
+#: ``openai_compatible`` streams to any OpenAI-compatible server (Realtime
+#: transcription for live audio, ``/audio/transcriptions`` for files); its
+#: endpoint and key are vault entries, never config.
 #: ``off`` selects no recogniser; it is deliberately absent from
 #: ``stt_stream._STREAMING_PROVIDERS``, which grants by positive membership.
-_VALID_STT_PROVIDERS = (STT_PROVIDER_LOCAL, "apple", "transcribe", "codex", STT_PROVIDER_OFF)
+_VALID_STT_PROVIDERS = (
+    STT_PROVIDER_LOCAL,
+    "apple",
+    "transcribe",
+    "codex",
+    STT_PROVIDER_OPENAI_COMPATIBLE,
+    STT_PROVIDER_OFF,
+)
+
+
+def stt_provider_detects_language(provider: object) -> bool:
+    """Whether *provider* can pick the spoken language itself, so ``auto`` is meaningful.
+
+    ``local`` (multilingual Whisper) and ``openai_compatible`` (the request simply
+    omits the language). Apple and Transcribe need an explicit locale.
+    """
+    return provider in (STT_PROVIDER_LOCAL, STT_PROVIDER_OPENAI_COMPATIBLE)
 
 
 def voice_input_on(stt: Any) -> bool:
@@ -266,6 +315,36 @@ def _validated_stt_model(
         )
         return field_default(SttConfig, "model")
     return _resolve_stt_model(value).name
+
+
+_LAST_WARNED_OPENAI_MODEL: str | None = None
+
+
+def _validated_stt_openai_model(value: object) -> str:
+    """``stt.openai_model`` as stored: a usable model id, else unset, logged once.
+
+    There is no default model: unset (``""``) makes the provider report itself not
+    configured. Degrades rather than failing the load, like the provider and model
+    above. A ``null`` or a blank value is unset and says nothing. The rejected value
+    is described by its length, never quoted.
+    """
+    global _LAST_WARNED_OPENAI_MODEL
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return OPENAI_MODEL_UNSET
+    name = openai_model_name(value)
+    if name is not None:
+        return name
+    shape = f"str of length {len(value)}" if isinstance(value, str) else type(value).__name__
+    if shape != _LAST_WARNED_OPENAI_MODEL:
+        _LAST_WARNED_OPENAI_MODEL = shape
+        logger.warning(
+            "Unusable stt.openai_model (%s); the openai_compatible provider is not "
+            "configured until a model is chosen. A model id is up to 128 letters, "
+            "digits and . _ : / @ + -.",
+            shape,
+        )
+    return OPENAI_MODEL_UNSET
 
 
 def _validated_stt_threads(value: object) -> int:
@@ -491,6 +570,9 @@ class SttConfig:
             "`transcribe` sends your audio to AWS Transcribe, which bills your AWS "
             "account. `codex` sends audio to OpenAI through an existing Codex "
             "ChatGPT login (experimental; requires voice access and voice-codex). "
+            "`openai_compatible` sends audio to an OpenAI-compatible speech server "
+            "whose address and API key you store under Settings > Secrets as "
+            "OPENAI_STT_BASE_URL and OPENAI_STT_API_KEY. "
             "`off` runs no recogniser at all, the same as turning speech "
             "input off.",
             enum=list(_VALID_STT_PROVIDERS),
@@ -672,6 +754,19 @@ class SttConfig:
             "for pending audio after recording stops.",
         ),
     )
+    openai_model: str = field(
+        default=OPENAI_MODEL_UNSET,
+        metadata=_meta(
+            "OpenAI-compatible Model",
+            "The speech model the `openai_compatible` provider asks for, both for live "
+            "audio and for files: the id your server serves, such as `whisper-1` or "
+            "one of OpenAI's transcription models. There is no default; until one is "
+            "set the provider reports itself not configured. The server address and "
+            "API key are not settings: "
+            "store them under Settings > Secrets as OPENAI_STT_BASE_URL (empty for "
+            "OpenAI itself) and OPENAI_STT_API_KEY.",
+        ),
+    )
     transcribe_region: str = field(
         default="us-east-1",
         metadata=_meta("Transcribe Region", "AWS region for Transcribe API."),
@@ -716,7 +811,9 @@ class SttConfig:
     @property
     def effective_language_code(self) -> str:
         """Resolve a provider locale without changing the stored preference."""
-        if self.language_code == STT_LANGUAGE_AUTO and self.provider != STT_PROVIDER_LOCAL:
+        if self.language_code == STT_LANGUAGE_AUTO and not stt_provider_detects_language(
+            self.provider
+        ):
             return STT_LANGUAGE_FALLBACK
         return self.language_code
 

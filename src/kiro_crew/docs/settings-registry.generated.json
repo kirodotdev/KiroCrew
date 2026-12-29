@@ -3375,6 +3375,15 @@
       "guidable": true
     },
     {
+      "id": "voice.speech-model",
+      "label": "Speech model",
+      "tab": "voice",
+      "route": "/settings/voice?highlight=key%3Astt.openai_model",
+      "hint": "The speech model your server serves, for example whisper-1, for live audio and for files. Nothing is set by default: dictation stays off until you enter one.",
+      "configKey": "stt.openai_model",
+      "guidable": true
+    },
+    {
       "id": "voice.speed",
       "label": "Speed",
       "tab": "voice",

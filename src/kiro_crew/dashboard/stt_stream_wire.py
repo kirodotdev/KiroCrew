@@ -17,6 +17,7 @@ from aiohttp import WSMessage, web
 from kiro_crew.metrics import voice as voice_metrics
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.stt.openai_compat import PROVIDER as STT_PROVIDER_OPENAI
 
 logger = logging.getLogger("kiro_crew.dashboard.stt_stream")
 
@@ -31,7 +32,7 @@ PROVIDER_LOCAL = "local"
 # re-decodes a rolling window on a resident whisper.cpp model in this process,
 # `apple` streams on-device via SpeechAnalyzer (macOS 26+), and `transcribe`
 # streams from AWS. The default is first.
-_STREAMING_PROVIDERS = (PROVIDER_LOCAL, "apple", "transcribe", "codex")
+_STREAMING_PROVIDERS = (PROVIDER_LOCAL, "apple", "transcribe", "codex", STT_PROVIDER_OPENAI)
 
 
 def streaming_providers() -> tuple[str, ...]:

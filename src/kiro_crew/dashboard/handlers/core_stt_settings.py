@@ -27,6 +27,7 @@ from kiro_crew.config.sections import (
     TRANSCRIBE_LANGUAGES_MAX,
     TRANSCRIBE_LANGUAGES_MIN,
     SttConfig,
+    stt_provider_detects_language,
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
@@ -61,6 +62,7 @@ from kiro_crew.stt.limits import THREADS_AUTO as STT_THREADS_AUTO
 from kiro_crew.stt.limits import THREADS_ENV as STT_THREADS_ENV
 from kiro_crew.stt.limits import parse_threads as parse_stt_threads
 from kiro_crew.stt.limits import resolve_thread_count as resolve_stt_thread_count
+from kiro_crew.stt.openai_compat import openai_model_name
 from kiro_crew.transcribe import _find_ffmpeg, availability_detail, ensure_ffmpeg_in_path
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.core")
@@ -157,13 +159,16 @@ _STT_LANGUAGE_CODES: tuple[str, ...] = COMMON_LANGUAGE_CODES
 
 
 def _offers_auto(stt_cfg: SttConfig) -> bool:
-    """Whether the picker shows ``auto``: the local provider detects the language, and
+    """Whether the picker shows ``auto``: a provider that detects the language, and
     what an edition's provider makes of an unset one is that provider's to decide.
     The other built-ins need a locale, so theirs shows the one ``auto`` resolves to."""
     from kiro_crew import speech_providers
 
     provider = stt_cfg.provider
-    return provider == PROVIDER_LOCAL or speech_providers.stt_provider(provider) is not None
+    return (
+        stt_provider_detects_language(provider)
+        or speech_providers.stt_provider(provider) is not None
+    )
 
 
 def _stt_language_code(stt_cfg: SttConfig) -> str:
@@ -271,6 +276,17 @@ async def api_stt_config(request: web.Request) -> web.Response:
         refused = await asyncio.to_thread(_stt_custom_model_refusal, body)
         if refused is not None:
             return refused
+        # A model id the loader would drop is refused out loud, so the field that
+        # sent it shows the error instead of looking saved.
+        raw_openai_model = body.get("openai_model")
+        if (
+            "openai_model" in body
+            and not (isinstance(raw_openai_model, str) and not raw_openai_model.strip())
+            and openai_model_name(raw_openai_model) is None
+        ):
+            return web.json_response(
+                {"error": "invalid speech model id", "code": "invalid_openai_model"}, status=400
+            )
         path = config_path()
         from kiro_crew.config.loader import ConfigReadError, update_config_locked  # noqa: F811
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -337,6 +353,15 @@ async def api_stt_config(request: web.Request) -> web.Response:
                 stt_section["custom_model_sha256"] = stt_models.valid_custom_sha256(
                     body["custom_model_sha256"]
                 )
+            # Through the loader's own rule, so a model id accepted here is never one
+            # the next load drops. A blank value clears it (no model chosen); an
+            # unusable id was refused above, before the lock.
+            if "openai_model" in body:
+                raw_model = body["openai_model"]
+                if isinstance(raw_model, str) and not raw_model.strip():
+                    stt_section["openai_model"] = ""
+                elif (openai_model := openai_model_name(raw_model)) is not None:
+                    stt_section["openai_model"] = openai_model
             if "transcribe_region" in body and isinstance(body["transcribe_region"], str):
                 stt_section["transcribe_region"] = body["transcribe_region"]
             if "transcribe_profile" in body and isinstance(body["transcribe_profile"], str):
@@ -530,6 +555,7 @@ async def api_stt_config(request: web.Request) -> web.Response:
             "dictation_panel": cfg.stt.dictation_panel,
             "dictation_note": cfg.stt.dictation_note,
             "polish": cfg.stt.polish,
+            "openai_model": cfg.stt.openai_model,
             "transcribe_region": cfg.stt.transcribe_region,
             "transcribe_profile": cfg.stt.transcribe_profile,
             "transcribe_vocabulary": cfg.stt.transcribe_vocabulary,

@@ -4864,6 +4864,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "stt.slide_to_send"
   },
   {
+    "id": "voice.speech-model",
+    "label": "Speech model",
+    "labelKey": "pages.settings.sttSettings.openai_model",
+    "hint": "The speech model your server serves, for example whisper-1, for live audio and for files. Nothing is set by default: dictation stays off until you enter one.",
+    "tab": "voice",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "stt.openai_model"
+  },
+  {
     "id": "voice.speed",
     "label": "Speed",
     "labelKey": "pages.settings.voicePanel.speed",

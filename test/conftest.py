@@ -720,6 +720,9 @@ from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
+from conftest_resets_stt import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_stt_openai_model_warning,
+)
 from conftest_resets_tags_revision import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_unsaved_tags_revision_epoch,
 )

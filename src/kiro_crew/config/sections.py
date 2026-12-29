@@ -618,6 +618,8 @@ from kiro_crew.config.sections_slack import (  # noqa: F401
 )
 from kiro_crew.config.sections_stt import (  # noqa: F401
     _DEFERRED_STT_PROVIDERS,
+    _OPENAI_MODEL_MAX,
+    _OPENAI_MODEL_RE,
     _RETIRED_STT_PROVIDERS,
     _TRANSCRIBE_LANGUAGE_RE,
     _TRANSCRIBE_VOCABULARY_NAME_RE,
@@ -625,10 +627,12 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     _VALID_STT_MODELS,
     _VALID_STT_PROVIDERS,
     _WARNED_STT_PROVIDERS,
+    OPENAI_MODEL_UNSET,
     STT_LANGUAGE_AUTO,
     STT_LANGUAGE_FALLBACK,
     STT_PROVIDER_LOCAL,
     STT_PROVIDER_OFF,
+    STT_PROVIDER_OPENAI_COMPATIBLE,
     TRANSCRIBE_LANGUAGES_MAX,
     TRANSCRIBE_LANGUAGES_MIN,
     TRANSCRIBE_VOCABULARY_NAME_MAX,
@@ -636,11 +640,14 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     _validated_stt_custom_path,
     _validated_stt_custom_sha256,
     _validated_stt_model,
+    _validated_stt_openai_model,
     _validated_stt_provider,
     _validated_stt_threads,
     _validated_transcribe_languages,
     _validated_transcribe_vocabulary,
     default_stt_provider,
+    openai_model_name,
+    stt_provider_detects_language,
     stt_provider_is_coerced,
     stt_provider_resolution,
     transcribe_language_options,
@@ -768,6 +775,7 @@ __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.sta
 
 if TYPE_CHECKING:  # the owner-defined names this module serves, for type checkers
     from kiro_crew.config.sections_stt import (  # noqa: F401
+        _LAST_WARNED_OPENAI_MODEL,
         _LAST_WARNED_TRANSCRIBE_LANGUAGES,
         _LAST_WARNED_TRANSCRIBE_VOCABULARY,
     )
