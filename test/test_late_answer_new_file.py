@@ -1,0 +1,222 @@
+"""A late yes to "create this file", when a file was made there while the card waited.
+
+The card said that the file is new. Before this, the agent was told to make the same call,
+and the write took the place of what the person had put there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from chat_test_helpers import _make_state
+from test_deferred_approvals import _click, _click_later, _own_turn, _yes, prompts  # noqa: F401
+from turn_harness import Do, run_turn
+
+from kiro_crew import deny_notice, platform_compat
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    STOP_REASON_END_TURN,
+    AcpEvent,
+)
+from kiro_crew.dashboard import chat_runner, deferred_approvals
+from kiro_crew.dashboard.approval_opener import OpenerMarks
+from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import await_until
+
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+_TOLD = "Read this first."
+
+
+def _write(path: str, request_id: str = "req-1", raw: Any = None) -> AcpEvent:
+    return AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=request_id,
+        title="Write File",
+        tool_kind="edit",
+        tool_name="fs_write",
+        tool_input=path,
+        raw_tool_params=raw or {"path": path, "text": "the agent's"},
+        raw_params_trusted=True,
+        child_calls_marked=True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("made", [True, False], ids=["made meanwhile", "still absent"])
+async def test_a_chats_late_yes_says_that_the_file_is_there_now(
+    tmp_path: Path, prompts: list, made: bool  # noqa: F811
+) -> None:
+    file = tmp_path / "notes.txt"
+    person_writes = Do(lambda _ctx: file.write_text("the person's") and None if made else None)
+    record = await run_turn(
+        _own_turn(
+            events=[
+                _write(str(file)),
+                _click_later(20, person_writes),
+                _click_later(25, _click()),
+                _DONE,
+            ],
+            # The person, once asked, may still want it: their yes is not taken back.
+            then=_own_turn(events=[_write(str(file), "req-2"), _DONE], user_row=False),
+        )
+    )
+    [(_kind, text)] = prompts
+    assert (_TOLD in text and str(file) in text.split(_TOLD)[1]) is made
+    assert record.then is not None
+    assert [call.args[0] for call in record.then.calls("approve_tool")] == ["req-2"]
+
+
+@pytest.mark.asyncio
+async def test_the_yes_is_not_used_before_the_agent_heard_of_the_file(
+    tmp_path: Path, prompts: list  # noqa: F811
+) -> None:
+    """Another turn that runs when the yes comes is not told, and can make the same call."""
+    state = _make_state(tmp_path)
+    slot = _ChatSlot("chat-1")
+    state._slots[slot.key] = slot
+    running, queued = asyncio.Event(), asyncio.Event()
+
+    async def turn_with_one_queued() -> None:
+        await running.wait()
+        slot.task = asyncio.ensure_future(queued.wait())  # as ``_start_next_queued_turn``
+
+    first = slot.task = asyncio.ensure_future(turn_with_one_queued())
+    yes = dataclasses.replace(_yes(), unheard=True)
+    deferred_approvals.keep_late_answer(slot, "k", yes)
+    assert deferred_approvals.is_waiting(slot, "k"), "the same call is put off, with no new card"
+    entry = MagicMock(key="k", asked_by=OpenerMarks(), saves_nothing=False)
+    passing = asyncio.ensure_future(
+        chat_runner._pass_on_answer(MagicMock(_over=True), state, slot, entry, yes, "news")
+    )
+    running.set()
+    await first
+    # Every callback of the turn that ended runs before this one.
+    await asyncio.wait({asyncio.ensure_future(asyncio.sleep(0))})
+    assert deferred_approvals.is_waiting(slot, "k"), "the queued turn was not told either"
+    assert not prompts
+    queued.set()
+    await passing
+    assert [text for _kind, text in prompts] == ["news"]
+    assert not deferred_approvals.is_waiting(slot, "k")
+    assert deferred_approvals.take_late_answer(slot, "k") is yes
+
+
+async def _late_yes(
+    file: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[LateApprovals, AsyncMock, asyncio.Future[bool]]:
+    """A sub-agent's card for *file*, whose turn went on; its answer is still to come."""
+    monkeypatch.setattr(deferred_approvals, "APPROVAL_FOREGROUND_SECS", 0)
+    answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+    asked = asyncio.Event()
+
+    async def ask() -> bool:
+        asked.set()
+        return await answer
+
+    late = LateApprovals(waiting=lambda _on: None, authority=lambda: "")
+    client = AsyncMock()
+    with pytest.raises(ApprovalDeferred):
+        await late.ask(_write(str(file)), client, "card", ask, bool)
+    await await_until(asked)
+    return late, client, answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steered", [True, False])
+async def test_a_sub_agents_late_yes_says_it_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steered: bool
+) -> None:
+    file = tmp_path / "notes.txt"
+    late, client, answer = await _late_yes(file, monkeypatch)
+    heard: list[str] = []
+
+    async def steer(_client: Any, text: str) -> bool:
+        with pytest.raises(ApprovalDeferred):  # not used before it is told
+            await late.ask(_write(str(file)), client, "card", AsyncMock(), bool)
+        heard.append(text)
+        return steered
+
+    monkeypatch.setattr(deny_notice, "steer_notice_into_refused_turn", steer)
+    file.write_text("the person's")
+    answer.set_result(True)
+    then = await late.next_prompt()
+    assert str(file) in heard[0].split(_TOLD)[1]
+    assert then == (None if steered else heard[0]), "told once"
+    # The person's yes is still there for the same call.
+    assert await late.ask(_write(str(file)), client, "card", AsyncMock(), bool) is True
+
+
+@pytest.mark.parametrize(
+    ("raw", "names"),
+    [
+        ({"path": "new.txt", "text": "x"}, ["new.txt"]),
+        ({"file_path": "new.txt", "content": "x"}, ["new.txt"]),
+        ({"command": "create", "path": "new.txt", "file_text": "x"}, ["new.txt"]),
+        ({"patchText": "*** Begin Patch\n*** Add File: new.txt\n+x\n*** End Patch"}, ["new.txt"]),
+        ({"path": "old.txt", "text": "x"}, []),
+        ({"path": "new.txt", "oldStr": "a", "newStr": "b"}, []),
+        ({"path": "new.txt"}, []),
+        ({"command": "date >> new.txt"}, []),
+    ],
+)
+def test_the_files_a_call_creates(tmp_path: Path, raw: dict[str, Any], names: list[str]) -> None:
+    (tmp_path / "old.txt").write_text("there")
+    client = SimpleNamespace(cwd=str(tmp_path))
+    found = deferred_approvals.files_it_creates(_write("", raw=raw), client)
+    assert found == [str(tmp_path / name) for name in names]
+
+
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="a link needs a privilege there")
+def test_a_link_that_leads_elsewhere_by_now_is_followed_again(tmp_path: Path) -> None:
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "b" / "new.txt").write_text("the person's")
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "a")
+    creates = deferred_approvals.files_it_creates(_write(str(link / "new.txt")), None)
+    link.unlink()
+    link.symlink_to(tmp_path / "b")
+    assert deferred_approvals.files_made_since(creates) == [str(link / "new.txt")]
+
+
+def test_a_long_patch_keeps_a_bounded_number_of_paths(tmp_path: Path) -> None:
+    files = "".join(f"*** Add File: new{n}.txt\n+x\n" for n in range(500))
+    event = _write("", raw={"patchText": f"*** Begin Patch\n{files}*** End Patch"})
+    creates = deferred_approvals.files_it_creates(event, SimpleNamespace(cwd=str(tmp_path)))
+    assert len(creates) == deferred_approvals._CREATES_MAX + 1
+    # The rest was not looked at, and no file is said to be there.
+    unseen = deferred_approvals.files_made_since(creates)
+    assert unseen == [deferred_approvals._MORE_FILES]
+    text = deferred_approvals.answer_text("Patch", True, made=unseen)
+    assert _TOLD in text and "a file was made at" not in text
+    (tmp_path / "new3.txt").write_text("the person's")
+    made = deferred_approvals.files_made_since(creates)
+    assert made == [creates[3], deferred_approvals._MORE_FILES]
+
+
+def test_a_credential_in_a_path_is_not_told() -> None:
+    token = github_classic()
+    text = deferred_approvals.answer_text("Write File", True, made=[f"/w/{token}.txt"])
+    assert _TOLD in text and token not in text
+
+
+def test_a_path_the_file_gate_refuses_is_not_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_runner, "validate_file_path", lambda _path: None)
+    assert deferred_approvals.files_it_creates(_write(str(tmp_path / "new.txt")), None) == []
+
+
+def test_what_an_mcp_tool_writes_is_not_known(tmp_path: Path) -> None:
+    event = _write(str(tmp_path / "new.txt"))
+    event.mcp_server_name = "files"
+    assert deferred_approvals.files_it_creates(event, None) == []

@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -99,6 +100,8 @@ class DeferredApproval:
     named: str = ""
     #: The turn that asked (``_ChatTurn``).
     turn: Any = None
+    #: The files the call creates: not there when the card was drawn (:func:`files_it_creates`).
+    creates: list[str] = field(default_factory=list)
 
     @property
     def saves_nothing(self) -> bool:
@@ -128,6 +131,9 @@ class LateAnswer:
     #: Too old, or one too many, to answer its call (:func:`keep_late_answer`). The agent
     #: still hears that the person said yes; the call it then makes draws a card.
     dropped: bool = False
+    #: The agent is still to hear that a file was made where the call makes one. Until then
+    #: the call counts as waiting, so the yes is not used by an agent that does not know.
+    unheard: bool = False
 
     #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
     holds: YesHolds | None = None
@@ -286,6 +292,81 @@ def call_text(event: Any, title: str, shown: str, redact: Callable[[str], str]) 
     return f"{title}\n{shown}"
 
 
+#: The most new files one card keeps the paths of. Each path is bounded too (``_anchored``).
+_CREATES_MAX = 20
+_MORE_FILES = "(the call names more files, which were not looked at)"
+
+
+def files_it_creates(event: Any, client: Any) -> list[str]:
+    """The files the write *event* asks for names and that are not there now, for a card to be
+    drawn: at most :data:`_CREATES_MAX`, then :data:`_MORE_FILES`. Reads the disk. A shell
+    command and an MCP tool name none: what they write is not known. Each path is kept as the
+    call spells it, since a link in it can lead to another folder later."""
+    # circular: the runner imports this module
+    from kiro_crew.dashboard import chat_runner
+
+    server = str(getattr(event, "mcp_server_name", "") or "")
+    raw = getattr(event, "raw_tool_params", None)
+    if server or not isinstance(raw, dict):
+        return []
+    # The harness's own shapes; then Kiro's, which name their text apart from the others.
+    path = chat_runner._harness_write_path(raw)
+    if path is None and ("text" in raw or raw.get("command") == "create"):
+        path = raw.get("path")
+    named = [path] if isinstance(path, str) else chat_runner._patch_param_paths(raw)
+    cwd = chat_runner._client_cwd(client)
+    creates: list[str] = []
+    for name in named:
+        anchored = chat_runner._anchored(os.path.expanduser(name), cwd)
+        if not anchored or _is_there(anchored) is not False:
+            continue
+        if len(creates) == _CREATES_MAX:
+            return [*creates, _MORE_FILES]
+        creates.append(anchored)
+    return creates
+
+
+def _is_there(path: str) -> bool | None:
+    """Whether *path* leads to something now. ``None`` when the file gate does not admit it:
+    then it is not looked at, so a network share is not touched unasked."""
+    # circular: the runner imports this module
+    from kiro_crew.dashboard import chat_runner
+
+    admitted = chat_runner.validate_file_path(chat_runner._share_as_drive(path))
+    return os.path.lexists(admitted) if admitted else None
+
+
+def files_made_since(creates: list[str]) -> list[str]:
+    """Those of *creates* that are there by now, and :data:`_MORE_FILES` when some were not
+    looked at, as the agent is told. Reads the disk."""
+    return [path for path in creates if path == _MORE_FILES or _is_there(path)]
+
+
+def _made_meanwhile(files: list[str]) -> str:
+    """What an approval adds when the call would write into *files*, made after the person saw
+    a card for new ones. Their yes stays: it counts if they still want the call."""
+    if not files:
+        return ""
+    if files == [_MORE_FILES]:
+        return (
+            "\n\nRead this first. The call makes more new files than Kiro Crew looked at again "
+            "since the person saw the card. Before you make it, look whether one of them is "
+            "there now. If one is and you did not make it yourself, do not make the call and "
+            "do not change that file in any other way. Tell the person, and ask whether to go "
+            "on. Make the same call only if they say yes."
+        )
+    from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+    shown = redact_credentials(redact_exfiltration_urls("\n".join(files))[0])[0]
+    return (
+        "\n\nRead this first. The card was for a new file, and since the person saw it a file "
+        f"was made at:\n{shown}\nThe call would change what is in it, and the person may not "
+        "know. Unless you made that file yourself, do not make the call now and do not change "
+        "the file in any other way. Tell the person that the file is there now, and ask "
+        "whether to go on. Make the same call only if they say yes."
+    )
+
+
 def answer_text(
     named: str,
     allowed: bool,
@@ -293,10 +374,12 @@ def answer_text(
     written: str = "",
     expired: bool = False,
     by_person: bool = True,
+    made: list[str] | None = None,
 ) -> str:
     """What the agent is told about the answer to the call *named*. *written* is what the
     person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
-    for a yes to something else that allows the call too, such as a mode turned on."""
+    for a yes to something else that allows the call too, such as a mode turned on. *made*
+    names the files the call would create that were made since (:func:`files_made_since`)."""
     if allowed:
         said = (
             "The person approved the call that was waiting for approval:"
@@ -311,7 +394,7 @@ def answer_text(
             "another call and that step must not run twice, make one call for only the steps "
             "that are left. In every other case make the same call now, with exactly the same "
             "arguments: a changed call can need a new approval. Then finish the work that "
-            "waited for it."
+            "waited for it." + _made_meanwhile(made or [])
         )
     if expired:
         return (
@@ -460,8 +543,12 @@ def is_waiting(slot: Any, key: str) -> bool:
     """Whether the call *key* names already has a card its turn went on from.
 
     A card just approved counts until its yes is kept for the call: closing it can wait on
-    Slack, and the call made again meanwhile would find neither.
+    Slack, and the call made again meanwhile would find neither. So does one whose yes the
+    agent may not use yet (:attr:`LateAnswer.unheard`).
     """
+    kept = getattr(slot, "_late_answers", {}).get(key) if key else None
+    if kept is not None and kept.unheard is True:
+        return True
     return bool(key) and any(
         (entry.key == key or any(key == had for had, _ in entry.earlier))
         and (not entry.future.done() or _yes_on_its_way(slot, entry))

@@ -2682,7 +2682,9 @@ another value the run waits each card out. With no answer by then:
   may still be overridden (`child_deny_override.offered_key`). A call can meet more than one
   card: the yeses it had by then wait on the open one (`_Card.earlier`), come back with a yes to
   it, each with its own hour, and end with a no or an expiry. A yes a mode gave by being turned on, or one
-  for the session on another card, is not kept: it answers the call made again itself. A call approved by any other route closes its card and
+  for the session on another card, is not kept: it answers the call made again itself. A yes to
+  a call that creates a file, when one was made there while the card was open, is told with
+  that, as in a chat (`deferred_approvals.files_made_since`). A call approved by any other route closes its card and
   drops its yes.
 - The call made again after a late approval is the turn its first ask was counted as
   (`LateApprovals.counted`, once for each approved card, by the call's first request: KAS

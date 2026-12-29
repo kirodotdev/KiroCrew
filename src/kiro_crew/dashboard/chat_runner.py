@@ -215,7 +215,10 @@ from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
     _put_elicitation,
 )
 from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
+    _anchored,
     _client_cwd,
+    _harness_write_path,
+    _patch_param_paths,
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401

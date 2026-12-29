@@ -62,6 +62,7 @@ async def _defer_approval(
     session_kinds: tuple[str, ...],
     settle_by_session: Callable[[], Any],
     hold_loops_after: float,
+    creates: list[str],
 ) -> None:
     """Let *turn* go on while *card*, for the call *key* names, stays open.
 
@@ -69,6 +70,7 @@ async def _defer_approval(
     *settle_by_session* (``session_approvals.answered_with``).
     *hold_loops_after* is how much of the configured approval window is left: a
     monitoring loop on the chat is held once it passes, as it is for an expired card.
+    *creates* names the files the call creates (``deferred_approvals.files_it_creates``).
     """
     slot = turn.slot
     earlier = turn._call_yeses.pop(event.tool_call_id or "", [])
@@ -97,6 +99,7 @@ async def _defer_approval(
         ),
         named=_named_call(event, card, [yes.title for _, yes in earlier]),
         turn=turn,
+        creates=creates,
     )
     turn._approval_deferred = True
     # Before the first await below: a turn cancelled there still leaves a card someone
@@ -384,6 +387,9 @@ async def _keep_deferred(
     allowed = decided in ("approved", "approved_trust_reads")
     if answered == "approved_trust_reads":
         await _trust_reads(card.state, chat)
+    made: list[str] = []
+    if allowed and entry.creates:
+        made = await asyncio.to_thread(deferred_approvals.files_made_since, entry.creates)
     if decided == "rejected" and not is_override:
         _reject_group(turn, card.state, chat, entry.group)
     if chat._late_answers is not entry.answers:
@@ -397,6 +403,7 @@ async def _keep_deferred(
     answer = _answer_kept(card.row, future, answered, allowed=allowed, reason=reason)
     answer.expires_at = expires_at
     answer.by_mode = answer.by_mode or any(by_session)
+    answer.unheard = bool(made)
     earlier = entry.earlier if allowed else []
     # Each yes keeps its own hour: this click answers one question, not the earlier ones.
     for asked, yes in (*earlier, (key, answer)):
@@ -406,6 +413,7 @@ async def _keep_deferred(
         allowed,
         written=_redact_display_text(reason),
         by_person=not answer.by_mode,
+        made=made,
     )
 
 
@@ -512,21 +520,29 @@ async def _pass_on_answer(
         text = approval_news.ask_for_report(state, slot, text)
     asked_by = entry.asked_by
     task = slot.task
-    told = False
+    told = asks = False
     answers = slot._late_answers
     try:
         if task is not None and not task.done():
             if not turn._over and opener_of(slot, turn) == asked_by.opener:
                 told = await steer_notice_into_refused_turn(slot._acp_client, text)
+                if told and answer.unheard:
+                    # It asks the person now, and their reply is the next turn.
+                    asks, answer.unheard = True, False
+            await asyncio.wait({task})
+        # A queued turn can have started as that one ended. It was not told either, so the
+        # yes stays held until the turn that tells is the next to run.
+        while answer.unheard and (task := slot.task) is not None and not task.done():
             await asyncio.wait({task})
     finally:
+        answer.unheard = False
         waits = deferred_approvals.late_answer_waits(slot, entry.key, answer)
         if waits and not answer.allowed:
             # Kept only to see here that no Stop, and no later answer, took its place.
             del answers[entry.key]
     if not waits and not (answer.dropped and slot._late_answers is answers):
         return
-    if told and not answer.allowed:
+    if told and (asks or not answer.allowed):
         return
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
