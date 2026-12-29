@@ -2890,7 +2890,7 @@
       "restart_gateway_title": "Restart {{productName}} to finish",
       "restart_gateway_body": "This server must restart to use its current tailnet address. Restart {{productName}} once and the last step will be ready.",
       "occupied_title": "Something else is already served here",
-      "occupied_body": "Publishing here would replace what Tailscale already serves at this address.",
+      "occupied_body": "Publishing here may replace what Tailscale serves at this address.",
       "occupied_replace": "If it is safe to replace, run <cmd/>",
       "occupied_keep_both": "To keep both, first move the other service to its own path with <cmd/>.",
       "publish_title": "Put the dashboard on your private network",
