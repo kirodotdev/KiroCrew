@@ -85,6 +85,8 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { queryClient } from '../api/queryClient'
+import { backgroundTasksKey } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { sleepingCloseTargets } from '../pages/chat-sidebar/CloseSleepingDialog'
 import { i18nT } from '../i18n/t'
 import { sseDisconnected } from '../store/dashboardSlice'
@@ -243,6 +245,26 @@ describe('chat sidebar — close all sleeping sessions', () => {
     const rows = within(dialog).getAllByTestId('stale-close-all-row')
     expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('Sam started this chat. Closing it closes it for everyone in this Crew.')
     expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+  })
+
+  it("names a listed chat's running background tasks, as its row ✕ does", async () => {
+    queryClient.setQueryData(backgroundTasksKey('old-1'), {
+      slot: 'old-1', enabled: true,
+      tasks: [{ id: 't0', backend: 'kas', status: 'running' }, { id: 't1', backend: 'kas', status: 'completed' }],
+    })
+    try {
+      const { getByTestId, findByTestId } = renderSidebar([
+        slot('old-1', 'chat with a task', 10 * 24),
+        slot('old-2', 'chat without one', 12 * 24),
+      ])
+      fireEvent.click(getByTestId('stale-close-all-root'))
+      const dialog = await findByTestId('stale-close-all-dialog')
+      const rows = within(dialog).getAllByTestId('stale-close-all-row')
+      expect(within(rows[0]).getByTestId('stale-close-all-busy')).toHaveTextContent('It has 1 background task running. Closing stops it.')
+      expect(within(rows[1]).queryByTestId('stale-close-all-busy')).toBeNull()
+    } finally {
+      queryClient.removeQueries({ queryKey: backgroundTasksKey('old-1') })
+    }
   })
 
   it('Cancel closes nothing', async () => {

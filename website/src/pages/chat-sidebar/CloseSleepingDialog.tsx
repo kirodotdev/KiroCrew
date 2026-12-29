@@ -15,7 +15,7 @@ import { cachedViewerIds } from '../../hooks/sharedCrew/cachedViewer'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
-import { jobsLine, otherStarter, reasonLine, reportingJobNames } from '../../lib/closeConfirmPrompt'
+import { jobsLine, otherStarter, reasonLine, reportingJobNames, runningTasksLine } from '../../lib/closeConfirmPrompt'
 import { closeSessionsForReopen } from '../../lib/closedSessionUndo'
 import { readsOffline, readsOfflineNow, useOfflineNow } from '../../lib/offlineReading'
 import { useAppDispatch, useAppSelector, useAppStore, type RootState } from '../../store'
@@ -67,9 +67,12 @@ export function CloseSleepingDialog({ sessions, kept, returnFocusTo, onClose }: 
   // Read once, as the row ✕ reads it: a chat someone else started closes for
   // everyone, so its row says who started it, as that ✕'s prompt does.
   const viewerIds = cachedViewerIds()
+  // The running background tasks a close stops come from the chat's cached task
+  // list, as the row ✕'s prompt reads them.
   const busy = useAppSelector(state => sessions.map(s => joinSentences([
     ...starterLine(otherStarter(state, s.key, viewerIds)),
     ...closeBusyReasons(state, s.key).map(reasonLine),
+    runningTasksLine(state, s.key),
   ])), shallowEqual)
   // The cached job list, never fetched from here: a row names the scheduled
   // jobs that report to it.

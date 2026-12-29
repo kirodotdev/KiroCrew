@@ -168,7 +168,7 @@ export function jobsLine(names: readonly string[], action: 'close' | 'delete'): 
  *  does not ask names them in its notice (`closeSessionForUndo`). Read from the
  *  chat's cached task list, so a close never waits on the network. `''` too for a tab
  *  of a channel's session (a Slack thread), which outlives its tab with its tasks. */
-function runningTasksLine(state: RootState, slotKey: string): string {
+export function runningTasksLine(state: RootState, slotKey: string): string {
   if (state.dashboard.slots.find(s => s.key === slotKey)?.linked_session_key) return ''
   const list = queryClient.getQueryData<BackgroundTaskList>(backgroundTasksKey(slotKey))
   const count = (list?.tasks ?? []).filter(t => t.status === 'running' && t.backend === 'kas').length
