@@ -160,9 +160,7 @@ async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
         "dispatch_seed": SEED,
     }
     with monkeypatch.context() as patched:
-        patched.setattr(
-            batch, "spawn", lambda coro, *_a, **_k: coro.close()
-        )  # the watch dies here
+        patched.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())  # the watch dies here
         await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
     batch.STARTS.done(CONDUCTOR, item_id)  # the queue is in memory: it dies with the gateway
     # The worker is in the plan's own write, so no stop between two writes loses it.
