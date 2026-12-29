@@ -292,7 +292,7 @@ Usage: <credits> credits · <elapsed>
   ending where it did. The injection-failure and restart-orphan notices quote
   it the same way.
 - `<status>` leads with an outcome word: `completed`, `failed`, `stopped by user`,
-  or `failed: reaped`. A note after the word follows a colon. The agent-name
+  `failed: reaped`, or `stopped: the person rejected its start`. A note after the word follows a colon. The agent-name
   parenthetical is present only when the sub-agent ran under a named agent.
 - Saved history can also hold the emoji form `<status> <emoji>` (`completed ✅`,
   `failed ❌`, `stopped by user ⏹`). Every reader (`subagentCompletion.ts`,
@@ -316,6 +316,11 @@ Usage: <credits> credits · <elapsed>
   same posture as this line omitting the credit label.
 - A user-stopped agent says so explicitly and instructs the parent not to treat the
   partial output as a finished result or retry it unprompted.
+- A run whose start card a person rejected says so
+  (`subagent_ending.START_REJECTED_NOTE`), that it did not run, and that neither it
+  nor another sub-agent for the same work is started again unless the person asks,
+  as a rejected tool call is told. A start nobody answered (no surface, a closed
+  window) stays `failed` with its reason.
 - A wide wave is delivered in chunks under a sibling prefix,
   `SUBAGENT_BATCH_COMPLETION_PREFIX`, which `injected_turns.py` bundles with the others into
   `SUBAGENT_COMPLETION_PREFIXES` for the same `str.startswith` classification. A
@@ -394,7 +399,9 @@ never from its error wording):
   most call sites pass something other than a timeout (a dead provider, a
   died ACP process, a raw exception string).
 - failed after execution began: `The agent failed before a result could be delivered.`
-- failed before execution (approval or queued rejection, no output exists):
+- a person rejected its start card: the completion event's own sentence
+  (`START_REJECTED_NOTE`).
+- failed before execution (a refused or undeliverable start, no output exists):
   `The run failed before it started, so there is no result to deliver.`
 - stopped before execution began (no output exists):
   `The run was stopped before it started, so there is no result to deliver.`

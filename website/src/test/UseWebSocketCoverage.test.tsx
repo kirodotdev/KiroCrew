@@ -1231,13 +1231,12 @@ describe('useWebSocket frame router', () => {
       action.type === 'chat/sseSubagentSpawn' && action.payload?.id === 'ok')
     expect(chat().subagents['ok']?.status).toBe('running')
     expect(spawned).toHaveLength(1)
-    expect(chat().subagents['no']?.status).toBe('error')
-    // Same verbatim ErrorNotice slot as the expiry path: a rejection must land
-    // as the catalog sentence, never as the raw `rejected` decision token.
-    const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
-    expect(chat().subagents['no']?.error).toBe(rejectedCopy)
-    expect(chat().subagents['no']?.error).not.toBe('rejected')
+    // The person's own no is a stop, never the error an expiry is.
+    expect(chat().subagents['no']?.status).toBe('stopped')
+    expect(chat().subagents['no']?.startRejected).toBe(true)
+    expect(chat().subagents['no']?.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
   })
 
   it('retires an expired approval with the stale vocabulary, not as a rejection', () => {
@@ -1349,10 +1348,8 @@ describe('useWebSocket frame router', () => {
         })
       })
       expect(lifecycleFor('no')).toHaveLength(1)
-      const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-      expect(lifecycleFor('no')[0][0].payload.error).toBe(rejectedCopy)
-      expect(lifecycleFor('no')[0][0].payload.error).not.toBe('rejected')
-      expect(chat().subagents['no']?.status).toBe('error')
+      expect(chat().subagents['no']?.status).toBe('stopped')
+      expect(chat().subagents['no']?.startRejected).toBe(true)
     } finally {
       vi.useRealTimers()
     }
