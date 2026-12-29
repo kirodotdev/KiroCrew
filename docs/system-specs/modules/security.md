@@ -363,12 +363,13 @@ nothing is made through it; the label walk holds the hooks folder the same way f
 (`Mask.label_kiro_hooks`), so hooks an earlier session in the holding project left writable are
 read-only to every later harness; a file there with a second name keeps its label, as in a write
 folder. Its own name still sits in a Low folder, so the harness can rename or replace the folder
-through its parent (a known limit, the same as main's default hooks folder in a project). A name
+through its parent (a known limit, the same as the other Kiro folders in a project below). A name
 stays put only when it and every folder above it keep Low out (`Mask._ceiling_held`'s reason), which
 is why a write folder holding a governance policy file is refused; only a refusal would close this
 one too, and a project start is never refused for it. A folder that only
-holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`) still
-labels that folder writable, the known limit `project_refusal` states; when the reader's
+holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`'s) labels
+that folder read-only the same way (every one of the plan's `kiro_cli` folders), with the same
+rename-or-replace limit; when the reader's
 sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
 (`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
 read from `config.json` at each check, both as written and as the folder it resolves to. Those
