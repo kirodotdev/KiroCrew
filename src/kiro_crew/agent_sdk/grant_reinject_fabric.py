@@ -47,18 +47,15 @@ def runs_command(provider: Any) -> bool:
 def held(provider: Any) -> bool:
     """Whether closing *provider*'s session now would lose a background command's work.
 
-    One runs, or one has ended and the turn that reports it to the model is still to come
-    or is running in the engine, or that turn failed and the prompt that goes on from it
-    is under way.
+    Main's rule for a change that only adds servers (``provider_jobs_held``), and one case
+    more: the turn that reports an ended command failed, and the prompt that goes on from
+    it is under way.
     """
-    if runs_command(provider):
+    if background_tasks.provider_jobs_held(provider):
         return True
     session_id, _backend = background_tasks.provider_session(provider)
-    if not session_id:
-        return False
-    store = background_tasks.STORE
-    record = store._records.get(session_id)
-    return store.wake_may_follow(session_id) or (record is not None and record.unattended())
+    record = background_tasks.STORE._records.get(session_id) if session_id else None
+    return record is not None and record.unattended()
 
 
 def settle(self: AcpSessionProvider) -> None:

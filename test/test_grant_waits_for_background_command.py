@@ -144,6 +144,18 @@ async def test_the_prompt_that_goes_on_from_a_failed_report_is_not_cut():
     w.runtime.load_session.assert_awaited_once()
 
 
+async def test_a_turn_the_agent_started_that_nobody_read_is_not_cut():
+    w = _world()
+    w.provider.agent_turn_pending = lambda: True
+    owed.owe(w.provider)
+    await w.provider.apply_pending_mcp_reinjection()
+    w.runtime.load_session.assert_not_awaited()
+
+    w.provider.agent_turn_pending = lambda: False
+    await w.provider.apply_pending_mcp_reinjection()
+    w.runtime.load_session.assert_awaited_once()
+
+
 async def test_a_settings_change_is_applied_at_once_and_pays_the_grant():
     w = _world()
     _job()
