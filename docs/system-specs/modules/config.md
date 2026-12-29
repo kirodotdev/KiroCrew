@@ -286,7 +286,9 @@ The watcher shows it each version it loads (`loaded`), and each save of the gate
 it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
 another process. Half of them or more, one of one included, is a loss. What the gateway's own save
 removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
-**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+**Replace** import is the owner's too (`owner_replaces`). So is `kirocrew restore --mode replace`, which runs
+while the gateway is down: a replace that installs `config.json` keeps it as the newest version and ends an
+open loss (`owner_restored`), so the next start compares with the restored settings. A Bot is the same when its row, its `member_id`
 or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
 one `member_id` included. A load that ran beside
 a save says nothing, because it may hold the version from before it. At a start the version that was
@@ -2579,7 +2581,9 @@ is silent too on a field holding its own schema default (`_is_own_default`,
 which never equates a bool with a number): that value behaves exactly as an
 absent key, and the default-config writer serializes every field, so a config
 Kiro Crew has just created carries `agent.provider: "acp"` and the
-loader would otherwise warn about its own write on the first launch. For
+loader would otherwise warn about its own write on the first launch. A saved
+`agent.kas_bundle` is not announced either (`_IGNORED_AND_SELF_WRITTEN`): it changes
+nothing, and earlier builds wrote it themselves with an API key. For
 each populated field, `validation` warns once per process for each distinct
 `repr(value)`. It stores only a SHA-256 digest of that representation in the
 warning registry, so configured credentials do not stay there as raw text. A
@@ -6195,9 +6199,14 @@ with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
 Hangul as Korean), else, on a turn that answers at least three words the person
-typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
-or asks for, a different language, follow the user." With no language named, a model
-answered English requests in German after a tool result. Every other turn (a wake, a
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in
+a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. A line that names a language
+goes on with one exception that comes first: a reply language the user asked for, in
+the conversation or in a saved preference, the latest request first. Without it the name beat a saved "The user
+wants replies in German". It also says to skip a saved line about which language the
+assistant replies in: an older memory pass stored such lines from the assistant's own
+wrong answers. Every other turn (a wake, a
 worker report, a channel's message, a button's label, words too few or not surely the
 person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
 latest request, unless the user asked for another language.", since the English line

@@ -695,7 +695,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 if not await self._wait_for_answer_capacity(msg, request_kind="KAS auth"):
                     continue
                 _auth_task = asyncio.ensure_future(
-                    self._answer_host_request(msg.id, msg.method or "")
+                    self._answer_host_request(msg.id, msg.method or "", msg.params)
                 )
                 self._answer_tasks.add(_auth_task)
                 _auth_task.add_done_callback(self._answer_tasks.discard)

@@ -224,7 +224,11 @@ async def _sub_request(
     headers["Content-Length"] = str(len(raw))
     headers["X-Session-Key"] = _STEP_SESSION_KEY
     headers.update(extra_headers)
-    sub = template.clone(method=method, rel_url=path, headers=headers)
+    from kiro_crew.dashboard.origin import trusted_front_peer
+
+    sub = template.clone(
+        method=method, rel_url=path, headers=headers, **trusted_front_peer(template)
+    )
     _card_routes()._replay_payload(sub, raw)
     match = await template.app.router.resolve(sub)
     match.add_app(template.app)
@@ -280,9 +284,11 @@ async def _run_plan(
         )
         # The workflow routes' own readiness gate, which runs in the middleware chain.
         # The relay's route boundary (kiro_relay.limits): a relayed owner cannot reach
-        # through a card the local credential, vault and instance routes it refuses.
+        # through a card the local credential, vault and instance routes it refuses,
+        # and neither can the owner on the trusted-front port.
         from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
         from kiro_crew.dashboard.kiro_relay.limits import remote_route_limit
+        from kiro_crew.dashboard.origin import is_trusted_front_request
         from kiro_crew.dashboard.server import workflow_not_ready
 
         if _lts_gate_closed(request.app):
@@ -292,7 +298,8 @@ async def _run_plan(
             return _refused(
                 request, 403, "lts_gate_closed", "Kiro Crew is locked until you sign in to Kiro."
             )
-        if published_relay_caller(request) is not None and remote_route_limit(sub.path):
+        remote = published_relay_caller(request) is not None or is_trusted_front_request(request)
+        if remote and remote_route_limit(sub.path):
             _audit_step(request, rec, op, method, sub.path, 422)
             return _refused(
                 request,
@@ -422,8 +429,10 @@ async def _dismiss(
 
 async def api_owner_card_decision(request: web.Request) -> web.StreamResponse:
     """``POST /v1/crew/owner/cards/{card_id}/decision``: apply, undo or dismiss one card."""
+    from kiro_crew.dashboard.origin import trusted_front_peer
+
     # Made before the body is read: aiohttp clones only a request whose body is unread.
-    template = request.clone()
+    template = request.clone(**trusted_front_peer(request))
     if request.content_length is not None and request.content_length > _BODY_MAX:
         return _refused(request, 400, "invalid_request", "the body is too large")
     raw = bytearray()

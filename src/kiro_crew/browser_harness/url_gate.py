@@ -319,6 +319,58 @@ def _browser_origin(url: str) -> str:
     return f"{scheme}://{host}:{port}"
 
 
+class NeverLocal(str):
+    """One of the gateway's own origins that no listed local preview may stand for.
+
+    :func:`url_allowed` judges a listed loopback spelling by the gateway port alone,
+    so another own origin on loopback, a dev server, opens when the operator lists
+    it. An origin of this type is refused there too: when its host is loopback or
+    the unspecified address, in any spelling the gate reads as one of the two
+    (:func:`_is_loopback_host`), its port is refused under every listed loopback
+    spelling, as the gateway's own port is.
+    """
+
+    __slots__ = ()
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether *host*, as ``urlsplit`` gives it, is this machine's loopback.
+
+    The spellings :func:`target_is_public` refuses as loopback: a loopback name, a
+    ``*.localhost`` name, and a loopback address in any encoding a browser folds,
+    with the IPv4 address an IPv6 literal embeds; trailing dots are dropped. The
+    unspecified address (``0.0.0.0``, ``::``) counts too: a connection to it
+    reaches this machine.
+    """
+    if "%" in host and ":" not in host:
+        host = _percent_decoded_host(host) or ""
+    host = host.lower().rstrip(".")
+    if host in _LOOPBACK_HOST_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        addr: Any = ipaddress.ip_address(_literal_text(host))
+    except ValueError:
+        return False
+    candidates = [addr]
+    for embedding in ("ipv4_mapped", "sixtofour"):
+        embedded = getattr(addr, embedding, None)
+        if embedded is not None:
+            candidates.append(embedded)
+    if addr in _NAT64 or addr in _V4_COMPAT:
+        candidates.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
+    return any(c.is_loopback or c.is_unspecified for c in candidates)
+
+
+def _held_loopback_ports(own_origins: Iterable[str]) -> set[int]:
+    """The ports of the :class:`NeverLocal` origins among *own_origins* on loopback."""
+    ports: set[int] = set()
+    for own in own_origins:
+        listed = _origin_as_listed(own) if isinstance(own, NeverLocal) else None
+        if listed is not None and _is_loopback_host(listed[0].strip("[]")):
+            ports.add(listed[1])
+    return ports
+
+
 def url_allowed(
     url: Any,
     allowed_local: frozenset[str],
@@ -330,20 +382,26 @@ def url_allowed(
     *own_origins* are the origins the gateway trusts as itself (its live
     ``allowed_origins``). A public URL, or a listed host NAME, on one of them is this
     dashboard under another name, refused like its loopback port; only the gateway
-    knows them.
+    knows them. A :class:`NeverLocal` one is refused under a listed loopback
+    spelling as well.
     """
     if not isinstance(url, str):
         return False
+    own = tuple(own_origins)
     if target_is_allowed_local(url, allowed_local, gateway_port):
         if (urlsplit(url.strip()).hostname or "").lower() in _LISTED_LOOPBACK_HOSTS:
-            return True  # a loopback spelling: judged by the gateway port above
+            # A loopback spelling: judged by the gateway port above, and by the port
+            # of each loopback origin no preview may stand for.
+            listed = _origin_as_listed(url)
+            return listed is not None and listed[1] not in _held_loopback_ports(own)
     elif not target_is_public(url):
         return False
     origin = _browser_origin(url)
-    return all(_browser_origin(own) != origin for own in own_origins)
+    return all(_browser_origin(entry) != origin for entry in own)
 
 
 __all__ = [
+    "NeverLocal",
     "literal_address",
     "public_dns_name",
     "target_is_allowed_local",

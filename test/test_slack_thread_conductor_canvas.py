@@ -751,7 +751,7 @@ def test_a_channel_the_policy_refuses_gets_no_canvas_call(_floor_monkeypatch, ca
 
 def test_the_manifest_offers_the_scope_without_code_channels_and_asks_for_it_with_them():
     base = slack_manifest.render("kirocrew")
-    assert "      # - canvases:write\n" in base
+    assert "      #- canvases:write\n" in base
     assert canvas.SCOPE not in slack_manifest.requirements(frozenset()).bot_scopes
     with_code = slack_manifest.render("kirocrew", features={slack_manifest.CODE_CHANNELS})
-    assert "      - canvases:write\n" in with_code and "# - canvases:write" not in with_code
+    assert "      - canvases:write\n" in with_code and "#- canvases:write" not in with_code

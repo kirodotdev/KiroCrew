@@ -391,6 +391,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
+        slot._turn_person_asked = slot._turn_user_sent
         # A retry or continuation the runner queued, or a late approval passed on,
         # carries user origin but is not a new message; a cron's turn is never
         # counted, whatever it carries.
