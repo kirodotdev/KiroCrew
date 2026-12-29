@@ -139,5 +139,5 @@ def test_a_file_moved_over_the_created_one_is_read_at_once(home, leaf):
     with _sandboxed(home, ()) as look:
         assert look(path) == [path.read_text(encoding="utf-8"), errno.EROFS]
         (home / "new.json").write_text(OPERATOR_TEXT, encoding="utf-8")
-        os.replace(home / "new.json", path)
+        os.replace(home / "new.json", path)  # rename-ok: fresh tmp dir, no open handle
         assert look(path)[0] == OPERATOR_TEXT

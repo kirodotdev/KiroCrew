@@ -167,7 +167,7 @@ class TestAnOperatorPolicyIsEnforced:
         (home / LEAF).write_bytes(PLACEHOLDER)
         assert governance.load_security_policy() is None
         (home / "new.json").write_text(json.dumps(_POLICY), encoding="utf-8")
-        os.replace(home / "new.json", home / LEAF)
+        os.replace(home / "new.json", home / LEAF)  # rename-ok: fresh tmp dir, no open handle
         assert self._browse_is_off()
 
     def test_a_document_that_is_no_policy_still_refuses(self, home):
