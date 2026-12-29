@@ -431,6 +431,17 @@ class TestGitPushEnforcement:
             f"bash -c 'echo \"$(date)\"; {PUSH} origin main'",
             f'echo "$(date)"; {PUSH} origin "$(echo main)"',
             f'echo "$(date)"; {PUSH} origin',
+            # A body in a push argument or a program word changes what runs: it stays unverifiable.
+            f'{PUSH} origin "ma$(echo in)"',
+            f'{PUSH} origin feature/x "$(echo main)"',
+            f'{PUSH} origin "feature/x$(echo :main)"',
+            f'{PUSH} origin feature"$(echo :main)"',
+            f'{PUSH} origin "$(echo --mirror)" feature/x',
+            f'"$(echo git)" {PUSH[4:]} origin main',
+            f'env "$(echo git)" {PUSH[4:]} origin main',
+            f'{PUSH} origin "x;echo $(date)"',
+            f'git commit -m "x $(date)" && {PUSH} origin "ma$(echo in)"',
+            f'echo"$(echo git)" {PUSH[4:]} origin main',
         ):
             assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
 

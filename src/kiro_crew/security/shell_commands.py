@@ -1041,18 +1041,44 @@ _NOT_PLAIN = frozenset("$`\\'{}()<>|!~*?[]#@%^,")
 def _plain_line_split(text: str) -> "list[str] | None":
     """*text* with each double-quoted ``$( )`` body (:func:`_double_quoted_substitution_spans`)
     cut out, then each body, which bash runs as a command line of its own. None unless every
-    body is proven and holds no quote or backslash, and the rest is printable ASCII with
-    nothing in ``_NOT_PLAIN``: the git-publish floor re-reads only such a line, and any
-    other line keeps the answer the shared walk gives."""
+    body is proven and holds no quote or backslash, the rest is printable ASCII with
+    nothing in ``_NOT_PLAIN``, and each body sits after the leading ``echo`` or ``git commit``
+    of its own command (:func:`_bodies_sit_in_messages`): the git-publish floor re-reads only
+    such a line, and any other line keeps the answer the shared walk gives."""
     spans = _double_quoted_substitution_spans(text)
     bodies = [text[at + 2 : end - 1] for at, end, _proven in spans]
     if not spans or not all(p for *_, p in spans) or any(set("'\"\\") & set(b) for b in bodies):
         return None
     starts, ends = [0] + [end for _at, end, _p in spans], [at for at, _e, _p in spans] + [len(text)]
-    rest = "".join(text[s:e] for s, e in zip(starts, ends))
-    if not all(" " <= c <= "~" and c not in _NOT_PLAIN for c in rest):
+    marked = "\0".join(text[s:e] for s, e in zip(starts, ends))
+    if not all(" " <= c <= "~" and c not in _NOT_PLAIN for c in marked.replace("\0", "")):
         return None
-    return [rest, *bodies]
+    return [marked.replace("\0", ""), *bodies] if _bodies_sit_in_messages(marked) else None
+
+
+def _bodies_sit_in_messages(marked: str) -> bool:
+    """True when each ``\\0`` in *marked* (a cut body) sits in a command, split at ``;`` and
+    ``&`` outside double quotes, whose words before it start with a bare ``echo`` or
+    ``git commit``. A body in a push argument, a program word or any other command would
+    change what that command runs, so cutting it out would hide it."""
+    segments: "list[str]" = []
+    current: "list[str]" = []
+    quoted = False
+    for c in marked + ";":
+        quoted ^= c == '"'
+        if c in ";&" and not quoted:
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(c)
+    for segment in segments:
+        if "\0" in segment:
+            words = segment[: segment.index("\0")].split()
+            if words[:1] != ["echo"] and words[:2] != ["git", "commit"]:
+                return False
+            if len(words) < 2 + (words[0] == "git"):  # glued to the program word
+                return False
+    return True
 
 
 def _proven_body_spans(text: str) -> "dict[int, int]":
