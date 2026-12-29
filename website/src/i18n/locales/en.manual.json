@@ -2193,7 +2193,7 @@
       "setup_intro_unknown_platform": "Get a coding agent running on the <0>gateway host</0>, then the dashboard will open automatically.",
       "gateway_host": "Gateway host",
       "use_other_coding_agents": "Use other coding agents",
-      "other_agents_intro": "Already use another coding agent? {{productName}} can run it instead of Kiro CLI. Pick one that is installed on the gateway host.",
+      "other_agents_intro": "Already use another coding agent? {{productName}} can run it instead of Kiro Agent. Pick one that is installed on the gateway host.",
       "other_agents_checking": "Checking which agents are installed…",
       "other_agents_unavailable": "Could not check the other agents on this host. You can choose one later in Settings > Agent Harness.",
       "could_not_check_coding_agent": "Could not check which coding agent is set up.",

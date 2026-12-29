@@ -3872,7 +3872,7 @@
       "setup_intro_unknown_platform": "Lance un agent de codage sur ton <0>hôte de passerelle</0>, puis le tableau de bord s'ouvrira automatiquement.",
       "gateway_host": "Hôte de la passerelle",
       "use_other_coding_agents": "Utiliser d’autres agents de codage",
-      "other_agents_intro": "Tu utilises déjà un autre agent de codage ? {{productName}} peut l’exécuter à la place de Kiro CLI. Choisis-en un qui est installé sur l’hôte de la passerelle.",
+      "other_agents_intro": "Tu utilises déjà un autre agent de codage ? {{productName}} peut l’exécuter à la place de Kiro Agent. Choisis-en un qui est installé sur l’hôte de la passerelle.",
       "other_agents_checking": "Vérification des agents installés…",
       "other_agents_unavailable": "Impossible de vérifier les autres agents sur cet hôte. Tu pourras en choisir un plus tard dans Paramètres > Harness de l’agent.",
       "could_not_check_coding_agent": "Impossible de vérifier quel agent de codage est configuré.",

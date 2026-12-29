@@ -3728,7 +3728,7 @@
       "setup_intro_unknown_platform": "<0>ゲートウェイホスト</0>でコーディングエージェントを起動すると、ダッシュボードが自動的に開きます。",
       "gateway_host": "ゲートウェイホスト",
       "use_other_coding_agents": "他のコーディングエージェントを使う",
-      "other_agents_intro": "すでに別のコーディングエージェントを使っていますか？{{productName}} は Kiro CLI の代わりにそれを実行できます。ゲートウェイホストにインストール済みのものを選びます。",
+      "other_agents_intro": "すでに別のコーディングエージェントを使っていますか？{{productName}} は Kiro Agent の代わりにそれを実行できます。ゲートウェイホストにインストール済みのものを選びます。",
       "other_agents_checking": "インストール済みのエージェントを確認しています…",
       "other_agents_unavailable": "このホストの他のエージェントを確認できませんでした。後から「設定 > エージェントハーネス」で選択できます。",
       "could_not_check_coding_agent": "どのコーディングエージェントが設定されているか確認できませんでした。",

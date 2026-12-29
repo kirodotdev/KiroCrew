@@ -3872,7 +3872,7 @@
       "setup_intro_unknown_platform": "Avvia un agente di programmazione sull'<0>host del gateway</0>, poi la dashboard si aprirà automaticamente.",
       "gateway_host": "Host del gateway",
       "use_other_coding_agents": "Usa altri agenti di programmazione",
-      "other_agents_intro": "Usi già un altro agente di programmazione? {{productName}} può eseguirlo al posto di Kiro CLI. Scegline uno installato sull’host del gateway.",
+      "other_agents_intro": "Usi già un altro agente di programmazione? {{productName}} può eseguirlo al posto di Kiro Agent. Scegline uno installato sull’host del gateway.",
       "other_agents_checking": "Verifica degli agenti installati…",
       "other_agents_unavailable": "Impossibile controllare gli altri agenti su questo host. Puoi sceglierne uno in seguito in Impostazioni > Harness dell’agente.",
       "could_not_check_coding_agent": "Impossibile controllare quale agente di programmazione è configurato.",
