@@ -3808,7 +3808,7 @@ It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged or closed (once each) |
 | `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
 
@@ -3877,6 +3877,35 @@ What holds:
   past it and `truncated` is true; `truncated` is also set when the floor passed the
   cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
   take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
+  For `pull_request.changed` the cursor also keeps `q`, a digest of the condition keys
+  the shared read names, and `p`, the previous view below. A version 2 cursor from
+  before them takes the current read as their baseline and sends nothing for them;
+  a change of the facts is still sent.
+- **The typed observation rides with each facts change.** `data.observation`
+  (`monitoring/observation_wire.py`) is the provider's `MonitorObservation` without
+  its text: `fingerprint`, `status`, `reason_code`, `head_changed`, `in_flight`, and
+  `conditions` as `key`, `severity`, `resets_on` (no `summary`, no `brief`), so a
+  receiver can run `decide_monitor` on it. A key is a fixed word, `red:<check>` (a
+  check name, as the facts list) or a digest. The list is cut at 8 KiB, and then
+  `conditions_complete` is false: a receiver takes such a list as not known, never
+  as a blocker gone. A shared read is built with no previous reading, so the parts
+  a previous reading decides (the head change, the one-tick `checks_settled` and
+  `person_comment` edges, the `checks_settled_head` latch and the fingerprint over
+  it) are worked out per subscription by `pull_request.with_previous_reading`,
+  against `p`: the head, draft, whether the board read settled, the latch and the
+  person digest of this subscription's last whole read (`previous_reading_view`).
+  `p` moves on every whole read, and never on a failed one, so a poll with an older
+  cursor gives the same edges and ids. What counts
+  as a change is read from the shared read, so neither a latch nor an edge alone
+  sends an occurrence. A change of the condition keys does: on a pull request with
+  a blocker the provider's fingerprint covers the blockers only, and a review bot
+  rewriting its comment moves just the `review_comment_bodies` key, which
+  `monitor_watch` wakes on. The id of such a keys-only change also hashes the keys it
+  ends at, so two rewrites sent from one cursor are two occurrences; a facts change
+  keeps the id it had. `p` moves with the watched pull request's own change, so an
+  extra left for the next page does not hold it back. The Event service leaves
+  `observation` out of the wake text the model reads (`events/mcp_source.py`), so a
+  long condition list never pushes the event's own fields past the frame's limit.
 - **A failed read is never "no change".** Any subject the provider could not read,
   a rate limit and the shared GitHub cooldown included, fails the whole poll with
   JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
@@ -3892,7 +3921,7 @@ What holds:
   not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
   `unreadable` after the watch's provider-error budget, which belongs to the
   subscriber here.
-- **It decides nothing about a wake.** Every new fingerprint is an occurrence. The
+- **It decides nothing about a wake.** Every new fingerprint or condition-key set is an occurrence. The
   provider's `status` and `reason_code` ride along as data; the judge is the Event
   service's.
 - `nextPollMs` is `interval_secs` (default `DEFAULT_MONITOR_CADENCE_SECS`, from
