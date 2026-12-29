@@ -43,7 +43,9 @@ no user-level spec (neither `agent.session_agent_spec_path` nor the linked reade
 spec read looks, or two differing specs claim it with no pin: a name only a
 checkout's `.kiro/agents` declares may resolve to nothing in the run's own
 working directory) and no carrier give `""`, the
-configured default agent. An explicit `agent` still wins.
+configured default agent. An explicit `agent` still wins. A request that carries
+an installed app's claim and names no agent is refused before that default
+applies (see the app caller's rule below).
 
 The inherited agent is resolved per run, each time one of those sessions opens:
 a step or review reads `run.execution_context`, and decompose (a replan too)
@@ -957,8 +959,18 @@ keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app
 again under its start reservation and raises `AgentTurnRefused` on a mismatch, answered the same
 way. Each such request files one `app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`):
 `denied` as a refused spawn's is, `allowed` with the agent named (on execute in one `finally`,
-whatever way the request ends). A request that names no agent and a caller with no app claim are not
-judged there.
+whatever way the request ends). A caller with no app claim is not judged there.
+
+A request that names no agent (absent, `""` or `null`) would run on the owner's default agent, so one
+that carries an installed app's claim is refused `403 app_agent_required`, with one `denied`
+`app_isolation` row and before fair admission, the inline spec write and the runner: on start and
+plan always, and on execute and retry (`taskrunner.retry`; retry takes no agent) when the run keeps
+no agent (`_run_agent`). A run that keeps an agent runs it, and a reference to no run is the
+runner's to answer. So a `task_run` call, which posts no agent, starts nothing when it carries an
+installed app's claim. A request whose claim starts with `local-grant:` (a Crew API grant's
+session) or `owner-remote:` (the owner's remote credential) is not judged for naming none: it is
+answered as before. The rule reads the app claim the request carries; how that claim is set is
+not part of it.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded

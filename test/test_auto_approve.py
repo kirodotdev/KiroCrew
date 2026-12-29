@@ -506,7 +506,7 @@ class TestAutoApproveProvenanceGating:
     human-at-the-dashboard signal.
     """
 
-    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = "", internal_auth: bool = False):
+    async def _auto_approve_passed(self, tmp_path: Path, source: str, auto_approve: bool, request_app: str = "", internal_auth: bool = False, agent: str = ""):
         from kiro_crew.execution_context import execution_for_store
 
         runner = MagicMock()
@@ -519,6 +519,7 @@ class TestAutoApproveProvenanceGating:
             "spec": "__inline__:# t\n## Steps\n1. do",
             "source": source,
             "auto_approve": auto_approve,
+            **({"agent": agent} if agent else {}),
         }
         req = make_mocked_request(
             "POST", "/api/taskrunner", app=app,
@@ -538,7 +539,12 @@ class TestAutoApproveProvenanceGating:
     @pytest.mark.asyncio
     async def test_app_embedded_caller_ignored(self, tmp_path: Path) -> None:
         # Even with source="dashboard", an app/proxy-embedded caller cannot self-trust.
-        assert await self._auto_approve_passed(tmp_path, "dashboard", True, request_app="someapp") is False
+        # It names its own agent: an installed app that names none starts no run.
+        from kiro_crew.config.paths import kiro_agents_dir
+
+        kiro_agents_dir().mkdir(parents=True, exist_ok=True)
+        (kiro_agents_dir() / "someapp--helper.json").write_text('{"name": "helper"}', encoding="utf-8")
+        assert await self._auto_approve_passed(tmp_path, "dashboard", True, request_app="someapp", agent="helper") is False
 
     @pytest.mark.asyncio
     async def test_internal_secret_caller_ignored(self, tmp_path: Path) -> None:
