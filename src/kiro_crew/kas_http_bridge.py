@@ -309,11 +309,31 @@ _LIMIT_BODY_MAX = 16 * 1024
 _LIMIT_TEXT_MAX = 300
 
 
-def _limit_detail(exc: urllib.error.HTTPError) -> str:
+def _without_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    """*text* with every value in *secrets* (the header values the bridge sends, and
+    the token after a scheme such as ``Bearer``) replaced by ``[REDACTED]``, then
+    Crew's credential redaction; ``""`` when that redaction cannot be loaded, so a
+    server's words never reach the engine or stderr unredacted."""
+    words: set[str] = set()
+    for value in secrets:
+        for part in (value, *value.split()):
+            if len(part) >= 4:
+                words.add(part)
+    for word in sorted(words, key=len, reverse=True):
+        text = text.replace(word, "[REDACTED]")
+    try:
+        from kiro_crew.external_text import redact_external_text
+    except Exception:  # noqa: BLE001 - fail closed: no redaction, no message
+        return ""
+    return redact_external_text(text)
+
+
+def _limit_detail(exc: urllib.error.HTTPError, secrets: tuple[str, ...] = ()) -> str:
     """What a 429 answer says about its limit: ``; retry after N s`` from its
     ``Retry-After`` (seconds only), and the server's own ``message`` (a JSON object's
-    top-level or JSON-RPC ``error.message``) on one bounded printable line. ``""``
-    when it says neither. Never a header other than ``Retry-After``."""
+    top-level or JSON-RPC ``error.message``) on one bounded printable line, with
+    *secrets* and credentials redacted. ``""`` when it says neither. Never a header
+    other than ``Retry-After``."""
     parts: list[str] = []
     wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
     # ASCII digits only: str.isdigit() also takes a superscript such as "²", which
@@ -328,6 +348,7 @@ def _limit_detail(exc: urllib.error.HTTPError) -> str:
     if not isinstance(said, str) and isinstance(body, dict) and isinstance(body.get("error"), dict):
         said = body["error"].get("message")
     if isinstance(said, str):
+        said = _without_secrets(said, secrets)
         text = " ".join("".join(c if c.isprintable() else " " for c in said).split())
         text = text.replace('"', "'")[:_LIMIT_TEXT_MAX]
         if text:
@@ -648,7 +669,9 @@ class Bridge:
         """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
         if exc.code == 429:
-            hint = f" (its rate or session limit{_limit_detail(exc)})"
+            # Read without the lock: an error can be built while a caller holds it.
+            secrets = tuple({*dict(self._static_headers).values(), *dict(self._headers).values()})
+            hint = f" (its rate or session limit{_limit_detail(exc, secrets)})"
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
         return f"answered HTTP {exc.code}{hint}"

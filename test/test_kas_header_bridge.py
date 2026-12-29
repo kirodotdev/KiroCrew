@@ -230,6 +230,11 @@ class _FakeRemote(BaseHTTPRequestHandler):
             # A hosted server at its per-person session cap, in that server's own shape.
             self._reply(429, BUSY_BODY, Retry_After="60")
             return
+        if self.path == "/busy-echo":
+            # A server whose limit message names the credential it was sent.
+            said = f"key {self.headers.get('Authorization')} is over its limit"
+            self._reply(429, json.dumps({"message": said}).encode())
+            return
         if self.headers.get("Authorization") != CANARY:
             self._reply(401, b'{"error":"no token"}')
             return
@@ -927,6 +932,16 @@ class TestBridge:
         assert "The sessions per person limit was reached. Nothing was run." in message, message
         assert [r["body"] is not None for r in handler.seen] == [True], "no sse GET"
         assert "HTTP 400" not in err.getvalue()
+
+    def test_a_429_message_never_carries_the_credential_the_bridge_sent(self, remote):
+        _handler, base = remote
+        bridge, out, err = _bridge(base + "/busy-echo")
+        bridge.send(_msg(id=1, method="initialize", params={}))
+        message = _lines(out)[0]["error"]["message"]
+        assert "answered HTTP 429" in message, message
+        assert "is over its limit" in message, message
+        token = CANARY.split()[1]
+        assert token not in message and token not in err.getvalue(), message
 
     def test_a_429_whose_retry_after_is_not_ascii_digits_is_still_reported(self):
         # http.client decodes header bytes as latin-1: 0xB2 is "²", which isdigit()
