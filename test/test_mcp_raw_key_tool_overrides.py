@@ -471,3 +471,24 @@ async def test_switching_on_a_store_server_copies_no_raw_sibling_into_its_mount(
     assert stored == {ALIAS: {"command": home.commands["global"]}}
     commands = [v.get("command") for v in _mounted().values()]
     assert home.commands["raw"] not in commands
+
+
+@pytest.mark.asyncio
+async def test_switching_on_lifts_a_raw_key_mute_beside_an_unmuted_store_entry(
+    home: SimpleNamespace,
+) -> None:
+    """The Kiro global holds the raw key muted (the state #58985 left behind) and
+    the store holds the name unmuted: switching the row on lifts the raw key's mute,
+    so the call that answers applied changes the file."""
+    raw = {"command": home.commands["raw"]}
+    store_entry = {"command": home.commands["global"]}
+    _write(home.store, {ALIAS: store_entry})
+    _write(home.kiro_global, {RAW: dict(raw, disabled=True)})
+
+    response = await _toggle_server(ALIAS, enabled=True)
+
+    assert response.status == 200
+    servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers == {RAW: raw}
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: store_entry}

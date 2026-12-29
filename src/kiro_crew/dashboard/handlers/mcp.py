@@ -643,9 +643,14 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # rebuild kept mounting the entry the flag never reached. A name that is
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
-        # them reads. A name the store declares itself is switched in the store.
+        # them reads. A switch-off of a name the store declares itself lands in
+        # the store. A switch-on still resolves the raw key, so it lifts a mute
+        # left there; the store mute is lifted after the global write below.
         try:
-            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name, server=True)
+            if enabled:
+                key = _config_key_for(servers, name)
+            else:
+                key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name, server=True)
         except AmbiguousServerKey as exc:
             return web.json_response(
                 {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
