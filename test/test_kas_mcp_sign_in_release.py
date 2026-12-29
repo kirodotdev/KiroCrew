@@ -20,8 +20,17 @@ from typing import Any
 
 import pytest
 from session_handle_helpers import bare_session_handle
+from test_kas_mcp_sign_in import (
+    _UNSIGNED,
+    MCP_SIGN_IN_HEADER,
+    _sent_prompt_texts,
+    _status,
+    _turn_handle,
+    _user_turn,
+)
 
 from kiro_crew import mcp_grant_kas
+from kiro_crew.acp import batch_guard
 from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp import runtime_host_requests
 from kiro_crew.acp.runtime import AcpRuntime
@@ -402,3 +411,37 @@ async def test_a_chat_in_line_waits_for_a_consent_still_open(shared_engine, monk
         assert sorted(shared_engine.sent[1:]) == [("s2", False), ("s3", False)]
     else:
         assert shared_engine.sent[1] == ("s2", True)
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_waits_for_another_chats_reconnect_starts_and_the_model_is_told(
+    runtime_fabric_on, monkeypatch
+):
+    """The status reaches the chat's MCP report before its queue, as the engine reader does it."""
+    handle, queue = _turn_handle([])
+    runtime = handle._runtime
+    handle._mcp_report = runtime._open_mcp_report("s1", [{"name": "remote"}])
+    del runtime.begin_mcp_sign_in
+    monkeypatch.setattr(runtime, "is_alive", lambda: True)
+    building, resets = asyncio.Event(), []
+
+    async def send_and_await(method, params, timeout=0):
+        resets.append((params["serverName"], params["startOAuth"]))
+        if not params["startOAuth"]:
+            await building.wait()
+        return {"success": False}
+
+    async def while_the_prompt_is_built(_window):
+        building.set()
+        await finished(asyncio.gather(*runtime._answer_tasks), "the other chat's re-attempt")
+
+    monkeypatch.setattr(runtime, "_send_and_await", send_and_await)
+    monkeypatch.setattr(batch_guard, "refresh_feeding", while_the_prompt_is_built)
+    runtime._session_queues["s2"] = asyncio.Queue()
+    assert runtime.begin_mcp_reattempt("s2", "aws")
+    runtime._fold_mcp_frame("s1", _status(_UNSIGNED))
+    queue.put_nowait(_status(_UNSIGNED))
+    await _user_turn(handle, "please sign in to remote")
+
+    assert resets == [("aws", False), ("remote", True)]
+    assert _sent_prompt_texts(handle)[0].startswith(MCP_SIGN_IN_HEADER)
