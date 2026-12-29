@@ -501,6 +501,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         session_owner_dm_refusal,
     )
     from kiro_crew.dashboard.session_control_parts.turn_control import (  # noqa: F401
+        _PERSON_MESSAGE_OPEN,
+        _PERSON_MESSAGE_OPEN_TEXT,
         _continue_turn_of_target,
         _name_attached,
         _reload_busy_error,
