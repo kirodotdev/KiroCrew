@@ -7,7 +7,7 @@ import {
   type KasLoginLoopbackSession,
   type KasLoginStatus,
 } from '../api/client'
-import { ApiError, apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { ApiError, apiErrorCode, apiErrorField, isPermissionRefusal } from '../api/apiError'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
@@ -71,6 +71,16 @@ export function refusalReason(err: unknown): string {
   } catch {
     return ''
   }
+}
+
+/** A failed sign-in request's text: for a proxy Kiro Crew cannot use, what to set
+ *  and, when the gateway could read its address, which proxy it is, in the user's
+ *  language. Anything else keeps the gateway's own words. */
+export function signInErrorText(err: Error): string {
+  if (apiErrorCode(err) !== 'proxy_unsupported') return err.message
+  const step = i18nT('components.kasLogin.proxy_unsupported_body')
+  const proxy = apiErrorField(err, 'proxy')
+  return proxy ? `${step} ${i18nT('components.kasLogin.proxy_unsupported_address', { proxy })}` : step
 }
 
 /** A company sign-in whose own poll answered authorized confirms its pair:
@@ -596,13 +606,13 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     pollQuery,
     loopbackOk,
     beginBusy,
-    beginError:
-      beginDevice.error?.message ??
-      (beginLoopback.error &&
-      (beginLoopback.variables?.provider === 'external_idp' ||
-        !isLoopbackUnavailable(beginLoopback.error))
+    beginError: beginDevice.error
+      ? signInErrorText(beginDevice.error)
+      : beginLoopback.error &&
+          (beginLoopback.variables?.provider === 'external_idp' ||
+            !isLoopbackUnavailable(beginLoopback.error))
         ? beginLoopback.error.message
-        : ''),
+        : '',
     beginErrorCode: apiErrorCode(
       beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
     ),
