@@ -3626,6 +3626,7 @@
       "profile_lookup_error_title": "Kiro konnte deine Profile nicht auflisten",
       "profile_lookup_unreadable_title": "Die Antwort von Kiro konnte nicht gelesen werden",
       "profile_lookup_unfinished_body": "Kiro hat deine Freigabe angenommen. Diese Anmeldung wurde nicht abgeschlossen.",
+      "proxy_unsupported_body": "Kiro Crew kann diesen Proxy nicht verwenden: {{proxy}}. Benötigt wird ein HTTP- oder HTTPS-Proxy.",
       "connection_lost_body": "Die Verbindung zu {{productName}} wurde unterbrochen, vielleicht durch einen Neustart. Beginne neu, um dich wieder anzumelden.",
       "sign_in_status_unavailable": "Der Anmeldestatus konnte nicht geprüft werden",
       "owner_only": "Nur der Besitzer des Dashboards kann die Kiro-Anmeldung verwalten.",

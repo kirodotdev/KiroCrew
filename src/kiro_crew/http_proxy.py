@@ -7,6 +7,7 @@ import fnmatch
 import ipaddress
 import logging
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -44,11 +45,11 @@ class ProxyUnavailable(aiohttp.ClientError):
 
     The message names the configured route so an operator can fix it, but keeps
     only its scheme, host and port. The raw value and its userinfo are never
-    retained on the exception.
+    retained on the exception. ``proxy`` is that route, ``""`` when it cannot be parsed.
     """
 
     def __init__(self, proxy: str) -> None:
-        redacted = "<unparseable proxy>"
+        redacted = ""
         scheme_sep = proxy.find("://")
         authority_start = scheme_sep + 3 if scheme_sep >= 0 else 0
         last_at = proxy.rfind("@")
@@ -67,8 +68,10 @@ class ProxyUnavailable(aiohttp.ClientError):
                     redacted = f"{parsed.scheme}://{netloc}" if parsed.scheme else netloc
             except ValueError:
                 pass
+        self.proxy = redacted
         super().__init__(
-            f"Proxy configured but the HTTP clients cannot use it: {redacted}; "
+            "Proxy configured but the HTTP clients cannot use it: "
+            f"{redacted or '<unparseable proxy>'}; "
             "set an HTTP or HTTPS proxy"
         )
 
@@ -203,12 +206,13 @@ def usable_proxy(
     usable = usable_entry(proxies, keys, schemeless=schemeless, for_aiohttp=for_aiohttp)
     if usable is not None:
         return usable
-    configured = next(
-        (proxies.get(key) for key in (*keys, *configured_keys) if proxies.get(key)),
-        None,
-    )
-    if configured is not None:
-        raise ProxyUnavailable(configured)
+    for key in (*keys, *configured_keys):
+        configured = proxies.get(key)
+        if configured:
+            if key == "socks":
+                # macOS writes every setting as http://, the SOCKS one included.
+                configured = re.sub(r"^http://", "socks://", configured)
+            raise ProxyUnavailable(configured)
     return None
 
 

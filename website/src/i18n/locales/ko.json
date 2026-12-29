@@ -3554,6 +3554,7 @@
       "profile_lookup_error_title": "Kiro가 프로필을 나열하지 못했습니다",
       "profile_lookup_unreadable_title": "Kiro의 응답을 읽을 수 없습니다",
       "profile_lookup_unfinished_body": "Kiro가 승인을 받았습니다. 이번 로그인은 완료되지 않았습니다.",
+      "proxy_unsupported_body": "Kiro Crew에서 이 프록시를 사용할 수 없습니다: {{proxy}}. HTTP 또는 HTTPS 프록시가 필요합니다.",
       "connection_lost_body": "{{productName}}와(과)의 연결이 끊어졌습니다. 재시작되었을 수 있습니다. 처음부터 다시 시작해 다시 로그인하세요.",
       "sign_in_status_unavailable": "로그인 상태를 확인하지 못했습니다",
       "owner_only": "대시보드 소유자만 Kiro 로그인을 관리할 수 있습니다.",

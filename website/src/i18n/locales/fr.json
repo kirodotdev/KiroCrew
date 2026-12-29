@@ -3698,6 +3698,7 @@
       "profile_lookup_error_title": "Kiro n'a pas pu lister tes profils",
       "profile_lookup_unreadable_title": "La réponse de Kiro n'a pas pu être lue",
       "profile_lookup_unfinished_body": "Kiro a accepté ton approbation. Cette tentative de connexion n'a pas abouti.",
+      "proxy_unsupported_body": "Kiro Crew ne peut pas utiliser ce proxy : {{proxy}}. Il lui faut un proxy HTTP ou HTTPS.",
       "connection_lost_body": "Nous avons perdu la connexion à {{productName}}, qui a peut-être redémarré. Recommence pour te reconnecter.",
       "sign_in_status_unavailable": "Impossible de vérifier l'état de la connexion",
       "owner_only": "Seul le propriétaire du tableau de bord peut gérer la connexion à Kiro.",

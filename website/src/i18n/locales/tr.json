@@ -4644,6 +4644,7 @@
       "profile_lookup_throttled_title": "Kiro'nun yanıtı: çok fazla istek",
       "profile_lookup_unfinished_body": "Kiro onayınızı kabul etti. Bu oturum açma işlemi tamamlanmadı.",
       "profile_lookup_unreadable_title": "Kiro'nun yanıtı okunamadı",
+      "proxy_unsupported_body": "Kiro Crew bu proxy'yi kullanamıyor: {{proxy}}. HTTP veya HTTPS proxy gerekiyor.",
       "provider_builder_id": "AWS Builder ID",
       "provider_company_sso": "Şirket SSO'su",
       "provider_github": "GitHub",

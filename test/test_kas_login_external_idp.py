@@ -663,6 +663,18 @@ async def test_external_idp_says_why_when_no_control_plane_answers(tmp_path, loo
 
 
 @pytest.mark.asyncio
+async def test_external_idp_names_a_proxy_it_cannot_use(tmp_path, loopback_shape, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://alice:secret@proxy.example:1080")
+    service = _service(tmp_path, _happy_session())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    state = _query(begin["auth_url"])["state"]
+    await _get(begin["port"], "/signin/callback", _portal_leg(state))
+    result = await _poll_until_terminal(service, begin["login_id"])
+    assert "socks5://proxy.example:1080" in result["error"]
+    assert "secret" not in result["error"]
+
+
+@pytest.mark.asyncio
 async def test_external_idp_asks_the_relay_viewer_control_plane_first(
     tmp_path, loopback_shape, monkeypatch
 ):

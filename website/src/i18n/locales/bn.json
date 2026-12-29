@@ -3626,6 +3626,7 @@
       "profile_lookup_error_title": "Kiro তোমার প্রোফাইলগুলো দেখাতে পারেনি",
       "profile_lookup_unreadable_title": "Kiro-র উত্তর পড়া যায়নি",
       "profile_lookup_unfinished_body": "Kiro তোমার অনুমোদন গ্রহণ করেছে। এবারের সাইন-ইন সম্পূর্ণ হয়নি।",
+      "proxy_unsupported_body": "Kiro Crew এই প্রক্সি ব্যবহার করতে পারে না: {{proxy}}। এর একটি HTTP বা HTTPS প্রক্সি দরকার।",
       "connection_lost_body": "{{productName}}-এর সঙ্গে সংযোগ বিচ্ছিন্ন হয়েছে, হয়তো এটি রিস্টার্ট হয়েছে। আবার সাইন ইন করতে আবার শুরু করো।",
       "sign_in_status_unavailable": "সাইন-ইন অবস্থা পরীক্ষা করা গেল না",
       "owner_only": "শুধু ড্যাশবোর্ডের মালিক Kiro সাইন-ইন পরিচালনা করতে পারেন।",

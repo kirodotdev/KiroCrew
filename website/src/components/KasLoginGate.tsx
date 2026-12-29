@@ -39,7 +39,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
-import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { openAuthTab, refusalReason, signInErrorText, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -1420,7 +1420,7 @@ function KasLoginFlow({
         pollQuery.data?.code === 'token_store_failed' ||
         session.provider === 'external_idp')
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
-      const detail = pollQuery.error?.message || pollQuery.data?.error || ''
+      const detail = (pollQuery.error ? signInErrorText(pollQuery.error) : '') || pollQuery.data?.error || ''
       // "The code expired" names the device flow's code; the organization
       // sign-in has none, so its timeout reads as a failed sign-in.
       const codeExpired = effective === 'expired' && session.provider !== 'external_idp'

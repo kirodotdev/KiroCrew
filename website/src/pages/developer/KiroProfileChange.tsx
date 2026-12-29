@@ -10,7 +10,7 @@ import { SIGN_IN_TEXT_BUTTON } from '../../components/KasLoginGate'
 import KasProfileChoice from '../../components/KasProfileChoice'
 import { Btn } from '../../components/ui'
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle } from '../../components/ui/dialog'
-import { KAS_LOGIN_STATUS_KEY, useSignInCacheReset } from '../../hooks/useKasLogin'
+import { KAS_LOGIN_STATUS_KEY, signInErrorText, useSignInCacheReset } from '../../hooks/useKasLogin'
 import { closeRelayCrews } from '../../hooks/useRelayViewerCrews'
 import { i18nT } from '../../i18n/t'
 import { reportForError } from '../../utils/errorReport'
@@ -93,7 +93,7 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
   } else if ((failure || notStored) && !(expired && cfgQuery.isPending)) {
     // An expiry waits for the config, as the app-level notice does, so the hand-off is not shown and then taken away.
     const shown = {
-      message: failure ? failure.message : notStoredText,
+      message: failure ? signInErrorText(failure) : notStoredText,
       report: failure ? reportForError(failure) : undefined,
       testId: 'kiro-profile-change-error',
     }

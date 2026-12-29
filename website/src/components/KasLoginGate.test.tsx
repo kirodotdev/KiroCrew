@@ -1357,6 +1357,24 @@ describe('KasLoginGate', () => {
     expect(screen.getByTestId('kas-login-problem-detail')).toHaveTextContent('Kiro auth service is unreachable.')
   })
 
+  it.each(['begin', 'poll'])('a proxy Kiro Crew cannot use is named by a failed %s', async step => {
+    const detail = 'gateway detail'
+    const refused = new ApiError(
+      502,
+      detail,
+      JSON.stringify({ error: detail, code: 'proxy_unsupported', proxy: 'socks5://proxy.example:1080' }),
+    )
+    if (step === 'begin') kasLoginBeginDevice.mockRejectedValueOnce(refused)
+    else kasLoginPoll.mockRejectedValue(refused)
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with Google' }))
+    const notice = await screen.findByTestId(step === 'begin' ? 'kas-login-begin-error' : 'kas-login-problem-detail')
+    expect(notice).toHaveTextContent(
+      "Kiro Crew can't use this proxy: socks5://proxy.example:1080. It needs an HTTP or HTTPS proxy.",
+    )
+    expect(notice).not.toHaveTextContent(detail)
+  })
+
   it('a dashboard not served from loopback uses the device flow even on a loopback shape', async () => {
     loopbackShape()
     const original = window.location

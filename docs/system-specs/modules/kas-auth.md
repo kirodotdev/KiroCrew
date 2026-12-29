@@ -925,7 +925,11 @@ startup warning naming `HTTPS_PROXY` and `NO_PROXY`
 advice when it cannot reach the sign-in service. A
 configured route whose scheme is not HTTP or HTTPS raises a credential-redacted
 `ProxyUnavailable`, which follows the same transport-error contract as an
-aiohttp connection failure. The sessions keep aiohttp's `trust_env` off and
+aiohttp connection failure, except that the person is told which proxy it is: the
+sign-in routes answer `502` `proxy_unsupported` with `proxy` (scheme, host and port;
+`""` when it cannot be parsed) in place of `auth_service_unreachable`, the card says it
+in the user's language, and `kirocrew kas login` prints it in place of its network
+advice. macOS reports a SOCKS setting as `http://`, so that route is named `socks://`. The sessions keep aiohttp's `trust_env` off and
 never pick up `~/.netrc` credentials. Every session that sends them is bounded by `refresh.HTTP_TIMEOUT`
 (30s total, 10s connect): the login service's shared session, the temporary
 session `KasAuthProvider` opens for an engine callback, and the gateway tick's
@@ -1758,7 +1762,8 @@ started in a new process, runs on whatever account the vault holds then.
   `api/queryClient.ts` `isUnansweredRead`) ends on the failure screen with a
   sentence saying the connection to Kiro Crew was lost and to start over, never
   the browser's "Failed to fetch"; a coded answer, such as the poll's 502
-  `auth_service_unreachable`, keeps its own text.
+  `auth_service_unreachable`, keeps its own text, except `proxy_unsupported`, which
+  has its own sentence.
 - The persistent signal for a lapsed sign-in is the app-level **Kiro sign-in
   notice** (`website/src/components/KiroSignInNotice.tsx`, mounted in `App.tsx`
   above every route beside `CrashReportNotice`), because the card above lives on

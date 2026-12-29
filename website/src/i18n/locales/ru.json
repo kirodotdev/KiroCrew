@@ -3770,6 +3770,7 @@
       "profile_lookup_error_title": "Kiro не смог показать твои профили",
       "profile_lookup_unreadable_title": "Не удалось прочитать ответ Kiro",
       "profile_lookup_unfinished_body": "Kiro принял твоё подтверждение. На этот раз завершить вход не удалось.",
+      "proxy_unsupported_body": "Kiro Crew не может использовать этот прокси: {{proxy}}. Нужен прокси HTTP или HTTPS.",
       "connection_lost_body": "Связь с {{productName}} прервалась, возможно из-за перезапуска. Начни заново, чтобы снова войти.",
       "sign_in_status_unavailable": "Не удалось проверить состояние входа",
       "owner_only": "Управлять входом в Kiro может только владелец панели.",

@@ -3698,6 +3698,7 @@
       "profile_lookup_error_title": "Kiro no pudo mostrar tus perfiles",
       "profile_lookup_unreadable_title": "No se pudo leer la respuesta de Kiro",
       "profile_lookup_unfinished_body": "Kiro aceptó tu aprobación. Este inicio de sesión no se completó.",
+      "proxy_unsupported_body": "Kiro Crew no puede usar este proxy: {{proxy}}. Necesita un proxy HTTP o HTTPS.",
       "connection_lost_body": "Perdimos la conexión con {{productName}}, que puede haberse reiniciado. Empieza de nuevo para volver a iniciar sesión.",
       "sign_in_status_unavailable": "No se pudo comprobar el estado del inicio de sesión",
       "owner_only": "Solo el propietario del panel puede gestionar el inicio de sesión de Kiro.",

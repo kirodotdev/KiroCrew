@@ -383,7 +383,10 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
-    from kiro_crew.http_proxy import pac_only_notice
+    from kiro_crew.http_proxy import ProxyUnavailable, pac_only_notice
+
+    if isinstance(exc, ProxyUnavailable):
+        return f"❌ {lead}: {exc}.\n   Nothing was stored. Then run the command again."
 
     host = getattr(exc, "host", "")
     if host:

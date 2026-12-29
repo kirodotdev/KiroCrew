@@ -7,7 +7,7 @@ import {
   type KasLoginLoopbackSession,
   type KasLoginStatus,
 } from '../api/client'
-import { ApiError, apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { ApiError, apiErrorCode, apiErrorField, isPermissionRefusal } from '../api/apiError'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from './useRelayViewerCrews'
@@ -70,6 +70,13 @@ export function refusalReason(err: unknown): string {
   } catch {
     return ''
   }
+}
+
+/** A failed sign-in request's text: a proxy Kiro Crew cannot use is named in the
+ *  user's language, anything else keeps the gateway's own words. */
+export function signInErrorText(err: Error): string {
+  const proxy = apiErrorCode(err) === 'proxy_unsupported' ? apiErrorField(err, 'proxy') : ''
+  return proxy ? i18nT('components.kasLogin.proxy_unsupported_body', { proxy }) : err.message
 }
 
 /** A company sign-in whose own poll answered authorized confirms its pair:
@@ -593,13 +600,13 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     pollQuery,
     loopbackOk,
     beginBusy,
-    beginError:
-      beginDevice.error?.message ??
-      (beginLoopback.error &&
-      (beginLoopback.variables?.provider === 'external_idp' ||
-        !isLoopbackUnavailable(beginLoopback.error))
+    beginError: beginDevice.error
+      ? signInErrorText(beginDevice.error)
+      : beginLoopback.error &&
+          (beginLoopback.variables?.provider === 'external_idp' ||
+            !isLoopbackUnavailable(beginLoopback.error))
         ? beginLoopback.error.message
-        : ''),
+        : '',
     beginErrorCode: apiErrorCode(beginDevice.error),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
