@@ -44,7 +44,6 @@ from kiro_crew.memory_stores import (
     require_memory_store,
     resolve_declared_store,
 )
-from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
 from kiro_crew.security import scan_memory
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE, safe_terminal_line
 from kiro_crew.vector_memory import VectorMemoryStore, _lesson_display_text, declared_store
@@ -1512,6 +1511,10 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         # open, so `backup.json/` writes backup.json.
                         target = Path(out_file)
                         target.parent.mkdir(parents=True, exist_ok=True)
+                        # Imported here: a module-level import would be served
+                        # through the `cli_commands` facade as a new public name.
+                        from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+
                         # The payload is the raw memory store, so a new file is
                         # created 0600 from its first byte. Otherwise this is
                         # `write_text`'s own open, in place: an existing file keeps
