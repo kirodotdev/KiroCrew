@@ -99,6 +99,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_one_shot_at,
         _resolve_target_session,
         _schema_field,
+        _slack_channel_of,
         _target_session_refusal,
         _unknown_chat_folder_response,
         _warn_only_bool_flag,

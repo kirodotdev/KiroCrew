@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from redaction_structured_cases import github_classic
 
+from kiro_crew.cron import CronJob, CronSchedule
+
 # ── MCP Core: simulate kiro-cli calling tools via JSON-RPC ──
 
 
@@ -329,15 +331,12 @@ class TestMcpCronUserActions:
     def test_add_cron_expression(self):
         with patch("kiro_crew.mcp_cron.CronService") as mock_svc:
             svc = mock_svc.return_value
-            job = MagicMock()
-            job.id = "def456"
-            job.name = "standup"
-            job.schedule = MagicMock()
-            job.schedule.kind = "cron"
-            job.schedule.cron_expr = "0 9 * * 1-5"
-            job.schedule.every_secs = None
-            job.schedule.at_ts = None
-            job.agent_id = ""
+            job = CronJob(
+                id="def456",
+                name="standup",
+                message="give me a standup summary",
+                schedule=CronSchedule(kind="cron", cron_expr="0 9 * * 1-5"),
+            )
             svc.add_job.return_value = job
             result = self._simulate_tool_call(
                 "cron_add",

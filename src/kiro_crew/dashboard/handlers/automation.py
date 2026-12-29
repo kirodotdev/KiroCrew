@@ -108,6 +108,23 @@ def _line(row: dict[str, Any]) -> str:
     return f"- {row['id']} ({row['when']}), next {nxt}: {_framed(said[:200])}"
 
 
+def _after_set(when: dict[str, Any], made: dict[str, Any]) -> str:
+    """How the schedule just set ends: the model loads a tool by name, so the answer names
+    the one that ends it, and a cron rule that comes at all has no end date of its own."""
+    from kiro_crew.cron_service.schedule import returns_in_later_years
+
+    said = " To cancel or replace it, use kirocrew-core's cancel tool with that id."
+    expr = when.get("cron_expr")
+    if not expr or not made["next"]:
+        return said
+    again = "comes back in later years" if returns_in_later_years(expr) else "repeats"
+    return (
+        f"{said} It {again} with no end date. If the user gave one, now also schedule, with at "
+        f"just after the last time, a text that says to cancel {made['id']}. If that is not set, "
+        "or no end was given, it goes on, and you tell the user so. To stop early, cancel both."
+    )
+
+
 async def _answer(
     wakes: ChatWakes, chat: Conversation | None, follows: bool, op: object, args: dict[str, Any]
 ) -> str:
@@ -152,7 +169,7 @@ async def _answer(
                 f"to end, or for a closed chat to open. id: {made['id']}. To wake once, cancel "
                 "it and use in_seconds."
             )
-        return f"Set. This chat wakes next at {nxt}. id: {made['id']}"
+        return f"Set. This chat wakes next at {nxt}. id: {made['id']}.{_after_set(when, made)}"
     if op == "list":
         rows = await wakes.list(chat) if chat is not None else []
         return "\n".join(_line(row) for row in rows) or "No schedule wakes this chat."

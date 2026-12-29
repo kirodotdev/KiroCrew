@@ -166,6 +166,15 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     )
 
 
+def returns_in_later_years(cron_expr: str) -> bool:
+    """Whether *cron_expr* names months (``0 8 1-20 1 *``), so it stops and later comes back.
+
+    Cron has no end date, so a rule written for "until January 20" is one of these.
+    """
+    fields = cron_expr.split()
+    return len(fields) == 5 and not fields[3].startswith("*")
+
+
 def never_fires(schedule: CronSchedule) -> bool:
     """True for a cron schedule that matches no calendar date (``0 0 31 2 *``).
 

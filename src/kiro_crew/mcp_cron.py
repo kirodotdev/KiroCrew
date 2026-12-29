@@ -22,7 +22,7 @@ import logging
 import os
 import sys as _sys
 import time
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
@@ -43,6 +43,7 @@ from kiro_crew.cron_service.schedule import (
     never_fires_warning,
     parse_time_string,
     resolve_timezone_name,
+    returns_in_later_years,
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.mcp_caller import current_caller
@@ -59,6 +60,7 @@ from kiro_crew.mcp_cron_chat_folder import (
     write_holding_chat_folder,
 )
 from kiro_crew.mcp_cron_list_render import (
+    _format_next_run,
     _render_cron_list_compact,
     _render_cron_list_full,
     _render_cron_list_json,
@@ -128,6 +130,30 @@ def _gate(name: str) -> Any:
     runs. A gate that cannot be imported raises here, and the call fails closed.
     """
     return getattr(_sys.modules[__name__], name)
+
+
+def _shown_zone(tz_name: str) -> tzinfo:
+    """The zone a time of a job in *tz_name* (``""``: the default zone) is written in."""
+    if tz_name:
+        try:
+            return ZoneInfo(resolve_timezone_name(tz_name) or "UTC")
+        except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+            logger.debug("no zone data for %r", tz_name, exc_info=True)
+    return get_local_tz()[1]
+
+
+def _first_run_note(job: CronJob) -> str:
+    """When a new cron-expression *job* is first due, and whether its rule comes back in later
+    years, else ``""``: a caller left to work these out can tell the user a wrong day."""
+    if job.schedule.kind != "cron" or never_fires_warning(job.schedule):
+        return ""
+    first = _format_next_run(job, time.time(), _shown_zone(job_zone_name(job))).strip()
+    returns = returns_in_later_years(job.schedule.cron_expr or "")
+    return (f" {first}." if first else "") + (
+        " It names months, so it comes back in later years until cron_remove: tell the user."
+        if returns
+        else ""
+    )
 
 
 def _never_fires_note(job: CronJob) -> str:
@@ -233,13 +259,11 @@ def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
             and "thread_ts" not in args
             and isinstance(channel_arg, (str, type(None)))
         ):
-            # Default the reply thread HERE, on the runtime side, because the
-            # verified caller channel (``_caller_channel_id()``) is only
-            # reliable before the gateway hop -- the HTTP boundary rebuilds the
-            # CallerContext without ``channel_id`` (dashboard/handlers/cron.py),
-            # so a comparison made on the gateway side would always see an empty
-            # caller channel and wrongly skip (or, worse, mis-apply) the
-            # inherit. A thread_ts is scoped to the channel it was created in,
+            # Default the reply thread here for a caller whose channel this process
+            # knows. For one it does not (an engine that starts this server itself
+            # names none), the gateway fills in a Slack thread's own channel and
+            # thread (``cron_jobs._slack_channel_of``).
+            # A thread_ts is scoped to the channel it was created in,
             # so only inherit the caller's thread when the resolved delivery
             # channel IS the caller's own channel: a defaulted channel is the
             # caller's own by construction, and an explicit channel must equal
@@ -1063,11 +1087,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if at_ts is not None and at_ts < time.time():
             # Rendered in the zone the job keeps its wall clocks in, so a refused
             # at_time echoes the clock the caller typed rather than the process's.
-            try:
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
-            except Exception:  # no zone data on this host: get_local_tz's fixed UTC
-                shown_tz = get_local_tz()[1]
-            local = datetime.fromtimestamp(at_ts, shown_tz)
+            local = datetime.fromtimestamp(at_ts, _shown_zone(tz))
             return f"Error: resolved time {local.strftime('%I:%M %p %Z')} is in the past"
         channel = (args.get("channel") or "").strip() or None
         caller_channel = _caller_channel_id() or None
@@ -1107,19 +1127,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # channel it was created in, so it may only be inherited when the
         # resolved delivery channel IS the caller's OWN channel.
         #
-        # This inherit runs ONLY when the caller's channel is known HERE
-        # (``caller_channel`` is set) -- i.e. the direct-local dispatch path,
-        # where ``_caller_channel_id()`` is reliable. On the gateway path the
-        # HTTP boundary rebuilds the CallerContext WITHOUT ``channel_id``
-        # (dashboard/handlers/cron.py), so ``_caller_channel_id()`` is empty
-        # server-side; the thread was already resolved on the runtime side in
-        # ``_call_tool`` (where the caller channel is reliable) and forwarded as
-        # an explicit ``thread_ts`` argument, so re-deriving it here would at
-        # best duplicate that and at worst inherit a thread ``_call_tool``
-        # deliberately withheld for a cross-channel target. Requiring a known
-        # ``caller_channel`` is what keeps the guard effective on the primary
-        # routed path. Explicit ``thread_ts`` always wins; a non-Slack caller
-        # gets no thread.
+        # On the gateway route the caller's channel is the live session's own
+        # (``cron_jobs._slack_channel_of``), and it is empty for a caller that is
+        # no Slack thread. Requiring a known ``caller_channel`` keeps a
+        # cross-channel target out of the caller's thread. Explicit ``thread_ts``
+        # always wins.
         #
         # The gate is the thread_ts key being ABSENT, not merely falsy: an
         # explicit ``"thread_ts": ""`` is a caller opting OUT (top-level delivery
@@ -1300,7 +1312,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
-            f"Tell the user: scheduled for {sched_str}.{delivery}{caveats}"
+            f"Tell the user: scheduled for {sched_str}.{_first_run_note(job)}{delivery}{caveats}"
             + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
@@ -1832,7 +1844,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _fetch_history_stats,
         _fold_runs,
         _format_never_runs,
-        _format_next_run,
         _job_kind,
         _json_folder,
         _normalize_summary,

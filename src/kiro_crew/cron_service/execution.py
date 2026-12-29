@@ -384,13 +384,18 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # append_if_absent would duplicate the row instead of collapsing it.
     target.last_result_ts = run.last_result_ts
     target.last_result_stamp = run.last_result_stamp
-    target.last_posted_hash = run.last_posted_hash
-    target.consecutive_dupes = run.consecutive_dupes
-    target.last_posted_at = run.last_posted_at
+    # A destination changed while the run was in flight keeps its cleared anchors: the run
+    # posted to the old one (``fields.apply_job_update`` clears them).
+    same_destination = target.destination == run.destination
+    if same_destination:
+        target.last_posted_hash = run.last_posted_hash
+        target.consecutive_dupes = run.consecutive_dupes
+        target.last_posted_at = run.last_posted_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
-        target.last_failure_hash = run.last_failure_hash
-        target.last_failure_at = run.last_failure_at
+        if same_destination:
+            target.last_failure_hash = run.last_failure_hash
+            target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never

@@ -114,6 +114,25 @@ def test_mcp_cron_add_and_update_answer_with_a_warning() -> None:
     assert "Warning" not in fine
 
 
+@pytest.mark.usefixtures("_mcp_store")
+@pytest.mark.parametrize(
+    ("cron_expr", "first", "returns"),
+    [
+        ("30 9 * * *", True, False),
+        ("30 9 1-20 1 *", True, True),
+        ("30 9 1 */3 *", True, False),
+        ("30 9 30 2 *", False, False),
+    ],
+)
+def test_mcp_cron_add_says_the_first_run_and_that_months_come_back(
+    cron_expr: str, first: bool, returns: bool
+) -> None:
+    name = f"first-{uuid.uuid4().hex[:8]}"
+    added = _call_tool_inner("cron_add", {"name": name, "message": "hi", "cron_expr": cron_expr})
+    assert ("Next run: " in added) is first
+    assert ("comes back in later years" in added) is returns
+
+
 # -- CLI --------------------------------------------------------------------------
 
 

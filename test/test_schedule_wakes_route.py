@@ -164,6 +164,40 @@ async def test_only_a_quiet_time_answer_says_that_it_repeats(setup: Any) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("when", "end"),
+    [
+        ({"in_seconds": 60}, ""),
+        ({"cron": "0 9 * * *"}, "It repeats with no end date."),
+        ({"cron": "0 9 1-20 1 *"}, "It comes back in later years with no end date."),
+    ],
+)
+async def test_the_answer_names_cancel_and_how_a_rule_ends(
+    setup: Any, when: dict[str, Any], end: str
+) -> None:
+    args = {"text": "check", **when}
+    _, body = await _call(_state(Wakes()), {"op": "schedule", "tool": "schedule", "args": args})
+    assert "kirocrew-core's cancel tool" in body["text"]
+    assert end in body["text"]
+    assert ("no end date" in body["text"]) is bool(end)
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_never_comes_is_not_said_to_repeat(
+    setup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def schedule(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"id": "j1", "next": None}
+
+    wakes = Wakes()
+    monkeypatch.setattr(wakes, "schedule", schedule)
+    args = {"text": "check", "cron": "0 9 30 2 *"}
+    _, body = await _call(_state(wakes), {"op": "schedule", "tool": "schedule", "args": args})
+    assert "never (check the time rule)" in body["text"] and "cancel tool" in body["text"]
+    assert "no end date" not in body["text"] and "also schedule" not in body["text"]
+
+
+@pytest.mark.asyncio
 async def test_a_call_the_turn_did_not_make_sets_an_untrusted_schedule(setup: Any) -> None:
     setup["its_call"] = False
     wakes = Wakes()

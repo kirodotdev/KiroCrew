@@ -838,6 +838,7 @@ def apply_job_update(
         job.agent_id = kwargs["agent_id"] or ""
         if recaptured is not None:
             job.execution_context = recaptured
+    destination = job.destination
     if "channel" in kwargs:
         channel = kwargs["channel"] or None
         if "thread_ts" not in kwargs and job.channel != channel:
@@ -855,6 +856,11 @@ def apply_job_update(
     if "target_id" in kwargs:
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
+    if job.destination != destination:
+        # The last result and the last failure were posted somewhere else, so the new place
+        # gets the next one even when it says the same.
+        job.last_posted_hash, job.consecutive_dupes, job.last_posted_at = "", 0, 0.0
+        job.last_failure_hash, job.last_failure_at = "", 0.0
     if "approval_mode" in kwargs:
         # Judged on the row under the store lock, so no earlier read can be stale.
         dropped = job.approval_mode if kwargs.get("approval_reset") else ""
