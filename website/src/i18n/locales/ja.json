@@ -12503,7 +12503,7 @@
         "decisions_point_skills_select": "スキルの自動選択",
         "decisions_point_logged_as": "ログ上の名前",
         "decisions_config_unavailable": "設定を読み込めませんでした。ページを再読み込みしてもう一度試してください。",
-        "decisions_save_failed": "保存済みの設定は変わっていません。もう一度変更してください。",
+        "decisions_save_failed": "変更を確認できませんでした。現在の設定を確認してから、もう一度お試しください。",
         "decisions_tool_args": "判断モデルがサブエージェントのモデルを選べるよう、サブエージェントのタスクも送る",
         "decisions_tool_args_desc": "モデルを指定せずに起動したサブエージェントのタスクを判断モデルが読み、モデルを選ぶことを許可します。既知のキーやトークンのパターンに一致するタスクは送られません。",
         "decisions_compaction": "判断モデルが圧縮を採点できるよう、会話とツール呼び出しの入力も送る",

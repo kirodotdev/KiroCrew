@@ -13167,7 +13167,7 @@
         "decisions_point_skills_select": "Choix automatique du skill",
         "decisions_point_logged_as": "consigné sous",
         "decisions_config_unavailable": "Les paramètres ne se sont pas chargés. Recharge la page pour réessayer.",
-        "decisions_save_failed": "Le paramètre enregistré n’a pas changé. Refais la modification.",
+        "decisions_save_failed": "Impossible de confirmer la modification. Vérifie le paramètre actuel, puis réessaie.",
         "decisions_tool_args": "Envoyer aussi les tâches des sous-agents pour que le modèle de décision choisisse leur modèle",
         "decisions_tool_args_desc": "Permet au modèle de décision de lire la tâche d’un sous-agent démarré sans modèle et d’en choisir un pour lui. Une tâche qui correspond à un motif connu de clé ou de jeton n'est pas envoyée.",
         "decisions_compaction": "Envoyer aussi la conversation et les entrées des appels d’outil pour que le modèle de décision évalue le compactage",

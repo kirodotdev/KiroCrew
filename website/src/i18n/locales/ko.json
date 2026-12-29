@@ -12503,7 +12503,7 @@
         "decisions_point_skills_select": "자동 스킬 선택",
         "decisions_point_logged_as": "로그 이름",
         "decisions_config_unavailable": "설정을 불러오지 못했습니다. 다시 시도하려면 페이지를 새로 고치세요.",
-        "decisions_save_failed": "저장된 설정은 바뀌지 않았습니다. 다시 변경하세요.",
+        "decisions_save_failed": "변경을 확인하지 못했습니다. 현재 설정을 확인한 뒤 다시 시도하세요.",
         "decisions_tool_args": "판단 모델이 하위 에이전트의 모델을 고를 수 있도록 하위 에이전트 작업도 보내기",
         "decisions_tool_args_desc": "모델 없이 시작한 하위 에이전트의 작업을 판단 모델이 읽고 모델을 고르도록 허용합니다. 알려진 키나 토큰 패턴과 일치하는 작업은 보내지 않습니다.",
         "decisions_compaction": "판단 모델이 압축을 채점할 수 있도록 대화와 도구 호출 입력도 보냅니다",

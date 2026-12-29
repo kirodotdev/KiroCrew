@@ -12503,7 +12503,7 @@
         "decisions_point_skills_select": "自动选择技能",
         "decisions_point_logged_as": "日志中记为",
         "decisions_config_unavailable": "设置未能加载。重新加载页面以重试。",
-        "decisions_save_failed": "已保存的设置没有变化。请重新更改。",
+        "decisions_save_failed": "无法确认更改是否生效。请查看当前设置后再试。",
         "decisions_tool_args": "同时发送子代理的任务，让决策模型为它们选模型",
         "decisions_tool_args_desc": "允许决策模型读取启动时没指定模型的子代理的任务，并为它选模型。匹配已知密钥或令牌模式的任务不会发送。",
         "decisions_compaction": "也发送对话和工具调用输入，让决策模型为压缩打分",

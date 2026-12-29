@@ -13850,7 +13850,7 @@
         "decisions_runtime_running": "Bu makinede çalışıyor.",
         "decisions_runtime_running_off": "Bu makinede çalışıyor, ancak yukarıdaki Kararlar geçiş düğmesi kapalıyken ona hiçbir şey gönderilmez.",
         "decisions_runtime_starting": "Model başlatılıyor. Hazır olana kadar kararlar atlanır.",
-        "decisions_save_failed": "Kayıtlı ayar değişmedi. Değişikliği yeniden yapın.",
+        "decisions_save_failed": "Değişiklik doğrulanamadı. Geçerli ayarı kontrol edip yeniden deneyin.",
         "decisions_scope_is_the_ok": "Bunun için onayınız gerekir: aşağıdaki geçiş düğmesini açın.",
         "decisions_scope_lapsed_memory_text": "Bu yeniden kapalı, çünkü önceki açıklaması gönderilmesine izin verdiği iki şeyi belirtmiyordu: asistanın belleğine sorduğu soruyu ve tarayıcının çalışma denetimini açtıysanız tarayıcının siteler hakkındaki notlarını. İstiyorsanız yeniden açın.",
         "decisions_scope_lapsed_nudge_evidence": "Bu yeniden kapalı, çünkü önceki açıklaması pull request yorumlarının ve incelemelerinin gönderilmesine de izin verdiğini belirtmiyordu. İstiyorsanız yeniden açın. O zamana kadar koşulu olmayan bir döngü, asistanı her denetimde uyandırabilir.",

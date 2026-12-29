@@ -13167,7 +13167,7 @@
         "decisions_point_skills_select": "Scelta automatica della skill",
         "decisions_point_logged_as": "registrato come",
         "decisions_config_unavailable": "Le impostazioni non sono state caricate. Ricarica la pagina per riprovare.",
-        "decisions_save_failed": "L’impostazione salvata è invariata. Ripeti la modifica.",
+        "decisions_save_failed": "Impossibile confermare la modifica. Controlla l’impostazione attuale, poi riprova.",
         "decisions_tool_args": "Invia anche i compiti dei subagenti così il modello decisionale sceglie il loro modello",
         "decisions_tool_args_desc": "Permette al modello decisionale di leggere il compito di un subagente partito senza modello e di sceglierne uno. Un compito che corrisponde a uno schema noto di chiave o token non viene inviato.",
         "decisions_compaction": "Invia anche la conversazione e gli input delle chiamate di strumento così il modello decisionale valuta la compattazione",

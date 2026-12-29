@@ -247,7 +247,7 @@ describe('Decisions preview card', () => {
     })
     decisionsSwitch().click()
     await waitFor(() => {
-      expect(screen.getByText(/The saved setting is unchanged\. Make the change again/i)).toBeInTheDocument()
+      expect(screen.getByText(/Couldn’t confirm the change\. Check the current setting/i)).toBeInTheDocument()
     })
     // The same notice serves the tier pickers, the history number box and the key
     // field, none of which is a switch, so its words name no control.

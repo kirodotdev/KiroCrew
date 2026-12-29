@@ -11703,7 +11703,7 @@
         "decisions_point_skills_select": "Automatic skill choice",
         "decisions_point_logged_as": "logged as",
         "decisions_config_unavailable": "The settings did not load. Reload the page to try again.",
-        "decisions_save_failed": "The saved setting is unchanged. Make the change again.",
+        "decisions_save_failed": "Couldn’t confirm the change. Check the current setting, then try again.",
         "decisions_tool_args": "Also send sub-agent tasks so the decision model can pick their model",
         "decisions_tool_args_desc": "Lets the decision model read the task of a sub-agent started without a model, and pick a model for it. A task that matches a known key or token pattern is not sent.",
         "decisions_compaction": "Also send the conversation and tool-call inputs so the decision model can score compaction",

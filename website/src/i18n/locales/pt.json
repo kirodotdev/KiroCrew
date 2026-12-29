@@ -13167,7 +13167,7 @@
         "decisions_point_skills_select": "Escolha automática de skill",
         "decisions_point_logged_as": "registrado como",
         "decisions_config_unavailable": "As configurações não carregaram. Recarregue a página para tentar de novo.",
-        "decisions_save_failed": "A configuração salva não mudou. Faça a alteração novamente.",
+        "decisions_save_failed": "Não foi possível confirmar a alteração. Verifique a configuração atual e tente novamente.",
         "decisions_tool_args": "Enviar também as tarefas dos subagentes para o modelo de decisão escolher o modelo deles",
         "decisions_tool_args_desc": "Permite que o modelo de decisão leia a tarefa de um subagente iniciado sem modelo e escolha um para ele. Uma tarefa que corresponda a um padrão conhecido de chave ou token não é enviada.",
         "decisions_compaction": "Enviar também a conversa e as entradas das chamadas de ferramenta para o modelo de decisão pontuar a compactação",
