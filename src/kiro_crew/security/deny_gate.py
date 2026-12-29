@@ -1098,7 +1098,9 @@ def is_denied(
             # (imported here, so the module stays off the servers' start-up path).
             from .push_floor_quoted_body import _reread_floor_tags
 
-            floor_tags = _reread_floor_tags(lower, floor_tags, posix_shell, posix_shell_only)
+            floor_tags = _reread_floor_tags(
+                lower, floor_tags, posix_shell, posix_shell_only, _argv, _rules._GIT_PUBLISH_UNGATED
+            )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,

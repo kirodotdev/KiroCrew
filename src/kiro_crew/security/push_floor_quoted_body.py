@@ -10,8 +10,7 @@ a line carries the ungated tag, so it stays off the servers' start-up path.
 from __future__ import annotations
 
 import re
-
-from kiro_crew.security import _submodule
+from types import ModuleType
 
 from .shell_commands import _double_quoted_substitution_spans
 
@@ -70,17 +69,21 @@ def _bodies_sit_in_messages(marked: str) -> bool:
 
 
 def _reread_floor_tags(
-    lower: str, floor_tags: "frozenset[str]", posix_shell: bool, posix_shell_only: bool
+    lower: str,
+    floor_tags: "frozenset[str]",
+    posix_shell: bool,
+    posix_shell_only: bool,
+    argv: ModuleType,
+    ungated: str,
 ) -> "frozenset[str]":
-    """*floor_tags* with the ungated tag decided again by reading the rest of *lower* and
-    each body apart, when :func:`_plain_line_split` splits it; every gated tag is kept.
-    Any other line, or any error, keeps *floor_tags* (the gate never raises)."""
+    """*floor_tags* with the *ungated* tag decided again by reading the rest of *lower* and
+    each body apart through *argv* (the caller's ``argv_floor``), when
+    :func:`_plain_line_split` splits it; every gated tag is kept. Any other line, or any
+    error, keeps *floor_tags* (the gate never raises)."""
     try:
         split = _plain_line_split(lower)
         if split is None:
             return floor_tags
-        argv = _submodule("argv_floor")
-        ungated = _submodule("denied_rules")._GIT_PUBLISH_UNGATED
         fresh = [source for part in split for source in argv._shell_payload_sources(part)]
         return (floor_tags - {ungated}).union(
             *(
