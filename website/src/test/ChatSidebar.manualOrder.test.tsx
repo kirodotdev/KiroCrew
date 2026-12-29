@@ -894,7 +894,7 @@ describe('a pinned move outside Manual', () => {
     rerenderFromStore()
     expect(api.setPinnedOrder).not.toHaveBeenCalled()
     expect(gw.config.dashboard.session_sort).toBe('date-desc')
-    expect(screen.getByText('“Manual” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
+    expect(screen.getByText('“Manual” was not saved, and the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
     expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
     expect(store.getState().dashboard.pinOrderError).toBe('')
   })
@@ -933,7 +933,7 @@ describe('a pinned move outside Manual', () => {
     expect(api.chatSlots).toHaveBeenCalledTimes(1)
     expect(sortWrites()).toEqual(['manual'])
     expect(gw.config.dashboard.session_sort).toBe('date-desc')
-    expect(screen.getByText('“Manual” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
+    expect(screen.getByText('“Manual” was not saved, and the list is back on “Newest”. Pick it again to retry.')).toBeTruthy()
     expect(order(['a', 'b', 'c'])).toEqual(['a', 'b', 'c'])
   })
 

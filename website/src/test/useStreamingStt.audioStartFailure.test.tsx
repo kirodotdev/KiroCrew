@@ -39,6 +39,7 @@ vi.mock('../hooks/mic', async importOriginal => ({
   createLevelMeter: () => () => {},
   setPreferredMicId: () => {},
   activeDeviceId: () => 'dev-1',
+  watchTrackHealth: () => () => {},
 }))
 
 const trackStops: ReturnType<typeof vi.fn>[] = []
