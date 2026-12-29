@@ -349,6 +349,36 @@ def test_the_app_is_not_told_of_a_day_that_the_routine_skips(tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("clock", "due"), [("09:00:00", False), ("23:50:10", True), ("23:55:00", True)]
+)
+def test_a_one_time_routine_on_a_skipped_day_is_due_at_midnight_only_when_it_still_runs_then(
+    tmp_path, monkeypatch, clock: str, due: bool
+) -> None:
+    crons = CronService(tmp_path)
+    at = datetime.fromisoformat(f"2030-05-01T{clock}+00:00").timestamp()
+    kwargs: dict[str, Any] = {"at_ts": at, "timezone": "UTC", "skip_dates": ["2030-05-01"]}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    late = datetime(2030, 5, 1, 23, 59, 20, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: late))
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is due
+
+
+def test_a_yearly_routine_with_skipped_days_is_asked_about_without_a_warning(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    crons = CronService(tmp_path)
+    skipped = ["2031-01-01", "2032-01-01"]
+    kwargs: dict[str, Any] = {"cron_expr": "0 9 1 1 *", "timezone": "UTC", "skip_dates": skipped}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    now = datetime(2030, 5, 1, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: now))
+    caplog.clear()
+    for _ in range(3):
+        assert routine.due_soon(SimpleNamespace(crons=crons)) is False
+    assert not [record for record in caplog.records if record.name == "kiro_crew.cron"]
+
+
+@pytest.mark.parametrize(
     ("clock", "due"),
     [
         ("2026-03-08T01:58:30-05:00", False),

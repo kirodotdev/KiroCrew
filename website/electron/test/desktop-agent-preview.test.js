@@ -391,6 +391,45 @@ test("a page for a routine that failed to load is loaded again at the next read,
   assert.equal(h.made.length, 1);
 });
 
+test("a page that is loaded and never reports is loaded again as the panel is opened, or for a routine", BOUNDED, async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const due = async (h) => {
+    const refreshed = h.agent.refresh({ quiet: true });
+    (await h.gateway.next()).respond({ body: { run: { state: "idle" }, preview: true, routine_due: true } });
+    await refreshed;
+  };
+  const opened = async (h) => { assert.equal(h.agent.ask(), true); };
+  for (const [name, open] of [["the person", opened], ["a routine", due]]) {
+    const h = harness({ storeValues: STORED, preview: null });
+    h.gateway.hold();
+    await due(h);
+    const wc = h.panel().webContents;
+    const again = async () => {
+      wc.sent.length = 0;
+      await open(h);
+      await new Promise((resolve) => { setImmediate(resolve); });
+      return wc.loads.length;
+    };
+    await wc.loaded;
+    now += 60_000;
+    assert.equal(await again(), 1, `${name}: still loading`);
+    wc.emit("did-finish-load");
+    now += 5_000;
+    assert.equal(await again(), 1, `${name}: it has a moment to start`);
+    now += 60_000;
+    assert.equal(await again(), 2, `${name}: it is no working panel`);
+    assert.deepEqual(wc.sent.filter(([channel]) => channel === "desktop-agent:shortcut"), [], `${name}: the press waits for the new page`);
+    assert.equal(await again(), 2, `${name}: the new one is on its way`);
+    wc.emit("did-finish-load");
+    assert.equal(await h.invoke("desktop-agent:state", wc, { live: false }), true);
+    now += 60_000;
+    assert.equal(await again(), 2, `${name}: one that reported stays`);
+    assert.equal(h.made.length, 1, name);
+    h.agent.dispose();
+  }
+});
+
 test("no page is loaded for a routine while a lost panel's run is still being stopped", BOUNDED, async () => {
   const h = harness({ storeValues: STORED, preview: null });
   const read = async () => {

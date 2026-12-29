@@ -9929,7 +9929,8 @@ only when its window is visible (`broughtUp`), so Stop and the run's cards are t
 from before this says yes without looking, so the page asks only one that has `bringsUpRuns`. A Stop
 while the panel is asked counts. The panel's page has to be loaded to answer. So the `State` says
 `routine_due` when a routine is due within `READY_SECS` (2 minutes), and the app, which reads it
-every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A routine
+every 30 seconds, then loads the panel and shows nothing (`panel.load`), unless a run goes. A page that did not load, or that is loaded for 10 seconds and
+never reported, is loaded again at that read and when the person opens the panel. A routine
 that is due before that first read is skipped. The panel stays on the screen after the run. Then it opens a new panel
 chat, as New does, which is
 the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
