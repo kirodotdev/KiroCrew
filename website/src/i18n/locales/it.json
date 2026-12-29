@@ -19340,6 +19340,7 @@
         "where_to_find_the_app_token": "Dove trovare il token dell’app",
         "where_to_find_the_bot_token": "Dove trovare il token bot",
         "manifest_unavailable": "Impossibile caricare il manifest dell'app Slack. Crea l'app manualmente seguendo la guida di configurazione.",
+        "private_channel_mentions": "In un canale privato il bot risponde solo ai messaggi che lo menzionano. Perché legga tutti i messaggi, togli il commento a groups:history e message.groups nel manifesto.",
         "copy_manifest_failed": "Impossibile copiare il manifest negli appunti.",
         "verified_and_saved": "Verificato con Slack e salvato.",
         "connect_error_invalid_auth": "Slack ha rifiutato i token salvati (invalid_auth). Sostituiscili qui sotto, poi fai clic su Riconnetti.",

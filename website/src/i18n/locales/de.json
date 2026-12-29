@@ -18879,6 +18879,7 @@
         "where_to_find_the_app_token": "Wo du das App-Token findest",
         "where_to_find_the_bot_token": "Wo du das Bot-Token findest",
         "manifest_unavailable": "Das Slack-App-Manifest konnte nicht geladen werden. Erstelle die App manuell anhand der Einrichtungsanleitung.",
+        "private_channel_mentions": "In einem privaten Channel antwortet der Bot nur auf Nachrichten, die ihn erwähnen. Damit er dort jede Nachricht liest, entferne im Manifest die Kommentarzeichen vor groups:history und message.groups.",
         "copy_manifest_failed": "Das Manifest konnte nicht in die Zwischenablage kopiert werden.",
         "verified_and_saved": "Mit Slack verifiziert und gespeichert.",
         "connect_error_invalid_auth": "Slack hat die gespeicherten Tokens abgelehnt (invalid_auth). Ersetze sie unten und klicke dann auf „Neu verbinden“.",

@@ -837,6 +837,13 @@ export function SlackPanel() {
               {i18nT('pages.settings.slackPanel.setup_guide')} <ExternalLink size={13} />
             </a>
           </div>
+          {/* The manifest leaves the private-channel pair on commented lines, so an older app
+              that takes it stops hearing thread replies there. Code channels ask for both. */}
+          {currentManifest && !data.code_channels && (
+            <p className="text-[12px] text-muted m-0 mt-2" data-testid="slack-private-channel-note">
+              {i18nT('pages.settings.slackPanel.private_channel_mentions')}
+            </p>
+          )}
           {/* No hand-off for either: the token fields and the unsaved `draft`
               share this panel, and navigating to the chat would discard them. The
               setup-guide link beside them is the recovery path. */}

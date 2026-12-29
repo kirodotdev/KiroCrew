@@ -9586,6 +9586,7 @@
         "where_to_find_the_app_token": "Where to find the app token",
         "where_to_find_the_bot_token": "Where to find the bot token",
         "manifest_unavailable": "Could not load the Slack app manifest. Create the app by hand from the setup guide.",
+        "private_channel_mentions": "In a private channel the bot answers only messages that mention it. For it to read every message there, uncomment groups:history and message.groups in the manifest.",
         "copy_manifest_failed": "Could not copy the manifest to the clipboard.",
         "verified_and_saved": "Verified with Slack and saved.",
         "connect_error_invalid_auth": "Slack rejected the stored tokens (invalid_auth). Replace them below, then click Reconnect.",
