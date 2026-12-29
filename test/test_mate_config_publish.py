@@ -20,7 +20,7 @@ from portability_bot_helpers import (
     windows_volume_without_hard_links,
     without_a_publish,
 )
-from test_portability_bot_stores import hold_files
+from test_portability_bot_stores import hold_files, requires_pinned_walk
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
@@ -54,7 +54,7 @@ def _publishes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path]]:
     return calls
 
 
-@pytest.mark.parametrize("taken", [False, True])  # taken: a guard, no volume may replace it
+@pytest.mark.parametrize("taken", [False, True])
 def test_a_windows_volume_without_hard_links_publishes_by_a_rename(
     kiro: Path, monkeypatch: pytest.MonkeyPatch, taken: bool
 ) -> None:
@@ -68,7 +68,8 @@ def test_a_windows_volume_without_hard_links_publishes_by_a_rename(
 
     assert mate_config._publish_if_absent(target, "{}\n") is not taken
 
-    assert target.read_bytes() == (b'{"owner": "someone else"}' if taken else b"{}\n")
+    # text_bytes: the stage writes the platform's line end.
+    assert target.read_bytes() == (b'{"owner": "someone else"}' if taken else text_bytes("{}\n"))
     assert [p.name for p in target.parent.iterdir()] == [target.name]
 
 
@@ -129,7 +130,13 @@ def test_the_staged_name_goes_although_another_program_holds_it_for_a_moment(
     assert set(tried.values()) == {3}
 
 
-@pytest.mark.parametrize("case", NO_PUBLISH)
+@pytest.mark.parametrize(
+    "case",
+    [
+        case if case.startswith("windows") else pytest.param(case, marks=requires_pinned_walk)
+        for case in NO_PUBLISH
+    ],
+)
 def test_a_filesystem_without_that_publish_refuses_and_leaves_nothing(
     kiro: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:

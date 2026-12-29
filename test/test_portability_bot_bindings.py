@@ -317,7 +317,7 @@ def test_a_binding_a_thread_open_writes_while_the_removal_waits_stays(monkeypatc
     def thread_open() -> None:
         opened = path.with_name("opened.tmp")
         opened.write_bytes(record)
-        os.replace(opened, path)
+        os.replace(opened, path)  # rename-ok: the other writer's own publish, planted
 
     asked = _hold_the_first_unlink(monkeypatch, path, thread_open)
 
