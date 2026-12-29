@@ -15622,9 +15622,10 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
   and each `{token}` matching any run of characters. The pod's router resolves no dot
   segment, so the path is also matched as that router reads it (decoded once, an encoded
-  slash kept, nothing resolved or merged) against the route as the router matches it,
-  each `{token}` one segment; `test_pane_route_class.py` pins that reading to the live
-  router. A read the pane keeps but whose
+  slash and an encoded percent sign kept, nothing resolved or merged) against the route
+  as the router matches it, each `{token}` one segment, or any run where the router
+  lets it span segments (a skill key, a steering key, a prompt name);
+  `test_pane_route_class.py` pins that reading to the live router. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
   (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
   `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
@@ -15633,13 +15634,29 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   (`/api/<channel>/config`), each webhook token's preview with the webhook list that
   carries it (`/api/webhooks`), an MCP server's stored env, header and argument values
   (`/api/cards/pending`, `/api/mcp-gateway/status`, `/api/mcp-gateway/servers/launch`)
-  and the config's env maps (`/api/config/kirocrew`). Seven more reads are refused the
+  and the config's env maps (`/api/config/kirocrew`). More reads are refused the
   same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
   and a search of the files of the computer the pod runs on (`/api/browse-files`,
   `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
   (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
   knowledge export (`/api/knowledge/export`) and a prompt as it was sent
-  (`/api/telemetry/prompt-as-sent`). That refusal names the read and, for a pod on this
+  (`/api/telemetry/prompt-as-sent`). A pod runs with its owner's home, so the list also
+  holds the reads that answer from that home or for a folder the caller names
+  (`/api/browse-dirs`, `/api/path-complete`, `/api/project/tree`, `/api/project/git`,
+  `/api/agents/catalog`, `/api/prompts` and `/api/prompts/{name}`, `/api/steering`,
+  `/api/steering/{key}` and `/api/chat/slots/{slot}/steering`, `/api/skills`,
+  `/api/skills/{name}` and `/api/skills/{name}/-/tree`), the cloud launch jobs with
+  their sign-in prompts (`/api/cloud/launch`, `/api/cloud/launch/{id}`) and the reads
+  that call out of the pod (`/api/app-store/search`, `/api/mcp/discover`,
+  `/api/skills/-/discover`, `/api/update/check`, `/api/discord/intents`,
+  `/api/slack/manifest/status`) or open the owner's AWS config
+  (`/api/decisions/provider`).
+  The match cannot tell a route under a listed one from it, so those are refused and
+  named too, though nothing of the owner's was seen in their answers: every other read
+  under `/api/skills/` (`-/audit`, `-/budget`, `-/trust`, `-/uninstalled`, `-/pending`,
+  `-/pending/{slug}`, `-/discover/preview`) and `/api/cloud/launch/{id}/task`; a test
+  holds the list to every live read it takes. An app so loses the pod's own agent
+  catalog and skills on these routes. That refusal names the read and, for a pod on this
   computer, the owner's `kirocrew pod api`. Every other answer takes the app
   credential pass (`app_redaction.redacted_for_app`, registered as the sink "An app's pod
   calls"), and a host that cannot run it hands back no answer. It returns
