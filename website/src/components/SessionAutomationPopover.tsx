@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { offlineProps } from '../utils/offline'
 import { usePaneOnline } from '../lib/offlineReading'
-import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
+import { Activity, ChevronLeft, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
 import {
@@ -27,6 +27,10 @@ import MonitorRadar from './MonitorRadar'
 import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
+import WakeupsList from './wakeups/WakeupsList'
+import AddWakeupMenu, { type AddWakeupItem } from './wakeups/AddWakeupMenu'
+import { wakeupCountText, wakeupRows } from './wakeups/wakeupRows'
+import { useChatSchedules, useWakeupActions } from './wakeups/useChatWakeups'
 
 interface Props {
   slotKey: string
@@ -274,6 +278,10 @@ export default function SessionAutomationPopover({
   const [errorsByEditor, setErrorsByEditor] = useState<Record<string, FormErrors>>({})
   const editor = editors[editorKey] ?? incomingEditor()
   const errors = errorsByEditor[editorKey] ?? {}
+  /* THE WAKE-UP LIST. A chat with a schedule opens on the list of every wake-up it holds;
+     one with only a goal loop or a watch opens on that editor, as before. `editor` is a
+     row opened from the list, which shows an "All wake-ups" link back. */
+  const [wakeupView, setWakeupView] = useState<'list' | 'editor'>('list')
   const [confirmStop, setConfirmStop] = useState(false)
   /* Separate from confirmStop: the two act on different states and one erases.
      A shared flag would let a stop confirmation land on the clear. */
@@ -330,6 +338,7 @@ export default function SessionAutomationPopover({
        draft is not lost by this; it stays keyed on the editor and is there
        again the moment the offer is pressed. */
     setBoundedModeSlot(automation?.kind === 'structured_monitor' ? slotKey : null)
+    setWakeupView('list')
     setConfirmStop(false)
     setConfirmClear(false)
   }, [open, automation?.id, automation?.kind, slotKey])
@@ -583,6 +592,42 @@ export default function SessionAutomationPopover({
     })
   }
 
+  /** A written loop or watch record from the list (or null once removed), kept only while
+   *  the parent still holds the record the press was made on, as `onChange` below. */
+  function applyRecord(captured: AutomationRecord | null, next: AutomationRecord | null) {
+    if (automationRef.current !== captured) {
+      queryClient.invalidateQueries({ queryKey: ['session-automation', slotKey] })
+      return
+    }
+    onChange(next)
+  }
+  const chatSchedules = useChatSchedules(slotKey, open)
+  const wakeupActions = useWakeupActions(slotKey, next => applyRecord(automation, next))
+  const rows = wakeupRows(automation, chatSchedules.schedules, Date.now() / 1000)
+  const listMode = chatSchedules.schedules.length > 0
+  const showList = listMode && wakeupView === 'list'
+  /* What "Add a wake-up" offers: a chat holds one goal loop or one pull request watch, so
+     with either one present there is nothing to add, and the line is not shown. */
+  const addItems: AddWakeupItem[] = automation ? [] : [
+    { kind: 'goal_loop', onSelect: () => { setBoundedModeSlot(null); setWakeupView('editor') } },
+    { kind: 'pull_request_watch', onSelect: () => { setBoundedModeSlot(slotKey); setWakeupView('editor') } },
+  ]
+  const backToList = listMode ? (
+    <Btn
+      type="button"
+      data-testid="wakeups-back"
+      onClick={() => setWakeupView('list')}
+      className="mb-2 gap-0.5 border-none bg-transparent p-0 text-[12px] text-accent hover:bg-transparent hover:underline"
+    >
+      <ChevronLeft size={14} aria-hidden /> {i18nT('components.wakeupsList.all_wakeups')}
+    </Btn>
+  ) : null
+  const addFooter = !listMode && addItems.length > 0 ? (
+    <div className="mt-3 border-t border-border pt-2" data-testid="add-wakeup-footer">
+      <AddWakeupMenu items={addItems} />
+    </div>
+  ) : null
+
   return (
     <AutoNudgePopover
       key={legacyLoop?.id ?? `bounded:${slotKey}`}
@@ -609,6 +654,8 @@ export default function SessionAutomationPopover({
         if (armed) onChange(armed)
       }}
       onSetUpBoundedMonitor={legacyLoop ? undefined : () => setBoundedModeSlot(slotKey)}
+      header={backToList}
+      footer={addFooter}
       absenceUnknown={legacyAbsenceUnknown}
       startBlocked={!legacyLoop && !creationReady}
       onRetryRead={() => {
@@ -619,7 +666,9 @@ export default function SessionAutomationPopover({
       trigger={(
         <IconButton
           // Inline, not a variable: the index reads this label's catalog keys.
-          aria-label={legacyLoop?.active
+          aria-label={listMode
+            ? i18nT('components.wakeupsList.title', { count: rows.length })
+            : legacyLoop?.active
             ? i18nT(interrupted ? 'components.autoNudgePopover.goal_interrupted_cycle' : 'components.autoNudgePopover.goal_active_cycle', { cycle: legacyCycle })
             : monitor
               ? i18nT('components.sessionAutomationPopover.monitor_status', { status: statusLabel })
@@ -639,25 +688,45 @@ export default function SessionAutomationPopover({
               fixes in the label -- and there is no probing to depict. Once
               anything IS armed the radar is accurate and carries the
               action-running pulse. */}
-          {monitor || legacyLoop ? (
+          {listMode ? (
+            <>
+              <MonitorRadar actionRunning={status === 'action_running'} />
+              <span className="text-[11px] font-mono" data-testid="wakeups-count">{wakeupCountText(rows.length)}</span>
+            </>
+          ) : monitor || legacyLoop ? (
             <MonitorRadar actionRunning={status === 'action_running'} />
           ) : (
             <Goal className="lucide-inline shrink-0" aria-hidden />
           )}
-          {monitor ? (
+          {listMode ? null : monitor ? (
             <span className="text-[11px] font-mono">{fmtNumber(monitor.usage.probes)}</span>
           ) : legacyLoop?.cycleCount ? (
             <span className="text-[11px] font-mono">{legacyCycle}</span>
           ) : null}
         </IconButton>
       )}
-      content={legacyView ? undefined : (
+      content={showList ? (
+        <WakeupsList
+          rows={rows}
+          actions={wakeupActions}
+          onEdit={row => {
+            setBoundedModeSlot(row.kind === 'pull_request_watch' ? slotKey : null)
+            setWakeupView('editor')
+          }}
+          onClose={() => requestOpenChange(false)}
+          addItems={addItems}
+          readFailed={chatSchedules.failed}
+          onRetryRead={chatSchedules.refetch}
+          writeDisabled={sessionModeUnsupported}
+        />
+      ) : legacyView ? undefined : (
         <PopoverContent
           side="top"
           align="start"
           className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] flex flex-col p-0 text-[12px]"
         >
         <div className="min-h-0 overflow-y-auto px-4 pt-4 pb-1">
+        {backToList}
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-text">

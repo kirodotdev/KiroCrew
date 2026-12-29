@@ -10784,6 +10784,29 @@ the loaded value and a touched one keeps its edit; a touched goal over a goal th
 load changed is fenced at once, so its save is refused instead of replacing a goal
 the owner never saw.
 
+**The wake-up list.** The popover also reads the chat's schedules, the ones its agent
+set with the `schedule` tool (Scheduling, `ChatWakes`), from
+`GET /api/chat-schedules/slot/{slot}` (`dashboard/handlers/chat_schedules.py`), again
+every 15 s while open and every 60 s for the chip. A chat with no schedule keeps the
+views above, with one addition: while it holds neither a goal loop nor a watch, an
+"Add a wake-up" line under the form offers Goal loop and Pull request watch (it is the
+way to the bounded form, and it is not shown once either exists, as a chat holds one).
+A chat with a schedule opens on a list (`components/wakeups/`): one row per wake-up,
+its goal loop or watch first, each with Run now, Pause or Resume, and More (Edit,
+Stop and remove behind a `Dialog`), and the chip shows the radar and the count. Each
+row's writes come from its kind (`useWakeupActions`): a goal loop uses
+`/api/autonudge/{id}` (fire, `active`, clear), a watch uses the monitor routes (no
+Run now, Pause is stop, Resume is restart, Stop and remove stops and clears), and a
+schedule uses `PATCH|DELETE /api/chat-schedules/slot/{slot}/{id}` (body `{active}`)
+and `POST …/{id}/run`. A schedule row has no Edit: its grant is signed over its text
+and time (#62134). Edit opens the row in the views above with an "All wake-ups" link
+back. A new kind of row is a `WakeupKind`, a row builder in `wakeupRows.ts` and an
+entry in that table. The schedule routes have the owner gate of the `/api/autonudge/*`
+writes (`_require_owner_or_own_app_slot`), act only on a schedule of the chat in the
+path (404 otherwise), refuse Run now on a paused schedule (409), and audit Run now
+`critical` before the engine's manual run (503 when the audit cannot be written); the
+run sends the schedule's own signed wake-up, with the right its grant holds.
+
 ### Security Enforcement
 
 Denied-command rules are managed in Settings → Security and enforced at the
