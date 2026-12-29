@@ -1,20 +1,21 @@
 """Which installed apps keep their own chats out of the session lists.
 
-A slot's ``mode`` is fixed when it is created, and the chat sidebar, the Sessions
+A slot's ``mode`` is set when it is created, and the chat sidebar, the Sessions
 page and the recently-closed list show only plain (``""``) slots. An installed app
 that declares ``permissions.hiddenSessions: true`` may create a chat whose mode is
 its own app id: from its backend (an app-token request, or
 ``ctx.chat_slots.open(..., hidden=True)``) or from its page (the owner's request
-naming the app as ``embed_app``). The Older-sessions list
+naming the app as ``embed_app``). Its backend may also switch an idle chat it owns
+from plain to its own id and back (``PATCH /api/chat/slots/{slot}/mode`` with its
+app token, or ``ctx.chat_slots.set_hidden``). The Older-sessions list
 (``GET /api/sessions?user_only=1``) leaves those chats out too while the app may
 hide them.
 
-The mode must equal the creating app's own id, so an app can hide only the chats it
-creates, never another app's or the person's. An existing chat keeps its mode. The
-chat is otherwise an ordinary chat: its approvals and questions reach the owner
-through the same notices as every other chat, nothing is deleted, and a closed chat
-whose app may not hide it right now (disabled, uninstalled, untrusted or not
-declaring) is listed in Older sessions.
+The mode must equal the app's own id, so an app can hide only the chats it owns,
+never another app's or the person's. The chat is otherwise an ordinary chat: its
+approvals and questions reach the owner through the same notices as every other
+chat, nothing is deleted, and a closed chat whose app may not hide it right now
+(disabled, uninstalled, untrusted or not declaring) is listed in Older sessions.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ def may_hide_sessions(app_id: object) -> bool:
     if not isinstance(app_id, str) or not app_id or app_name_error(app_id):
         return False
     # At call time: these modules import a great deal.
+    from kiro_crew.apps.app_file_reads import may_declare
     from kiro_crew.apps.execution import third_party_ceiling_closed
     from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
     from kiro_crew.dashboard.slot_persistence.metadata_values import _RETIRED_MODES
@@ -47,10 +49,13 @@ def may_hide_sessions(app_id: object) -> bool:
         return False
 
     try:
-        if not is_app_enabled(app_id):
+        # The declaration first: few apps have it.
+        if not may_declare(app_id, "hiddenSessions"):
             return False
         manifest = get_app_manifest(app_id)
         if manifest is None or not manifest.permissions.hiddenSessions:
+            return False
+        if not is_app_enabled(app_id):
             return False
         return third_party_ceiling_closed(app_id) is None
     except Exception:  # noqa: BLE001 - an unreadable app hides nothing

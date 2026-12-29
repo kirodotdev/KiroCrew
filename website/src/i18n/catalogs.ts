@@ -4,7 +4,7 @@
  *
  * Importing it pulls 14 modules and ~12 MB into the graph, which is why it is
  * separate from `./index`: only `./all` (the eager entry the catalog tests and
- * the crew-companion / Mochi app windows use) and the tests that audit the full
+ * the Mochi app windows use) and the tests that audit the full
  * catalog set pay that cost. The browser entry, `./lazy`, imports each catalog
  * dynamically instead. Under vitest that cost is charged
  * once per test FILE, and it is the module count rather than the bytes that

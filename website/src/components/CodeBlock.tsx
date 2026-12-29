@@ -506,7 +506,7 @@ export const CodeBlock = memo(function CodeBlock(
           stacking context, and under the transcript's top overlay. */}
       <div ref={headerRef} className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
+          <span data-code-lang={lang} className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
           <button
             type="button"
             data-testid="code-block-wrap-toggle"

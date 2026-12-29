@@ -12,6 +12,8 @@ import ErrorNotice from './ErrorNotice'
 import { spliceDictationText } from '../lib/dictationText'
 
 import { i18nT } from '../i18n/t'
+import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
+import { isMacPlatform } from '../hooks/useKeyboardShortcuts'
 /**
  * Floating thread popover (document-comment style): clicking a gutter bubble / highlight in
  * the doc opens this card right at the anchor, showing the whole conversation
@@ -88,6 +90,8 @@ export function CommentThreadPopover({
     setEditDirty(boxes.size > 0)
   }, [])
   const draftDirty = reply.trim() !== '' || editDirty
+  const draftDirtyRef = useRef(draftDirty)
+  draftDirtyRef.current = draftDirty
   useEffect(() => { onDraftDirtyChange?.(draftDirty) }, [draftDirty, onDraftDirtyChange])
   useEffect(() => () => onDraftDirtyChange?.(false), [onDraftDirtyChange])
 
@@ -175,10 +179,26 @@ export function CommentThreadPopover({
       // host and `closest` cannot see it: read the composed path instead, so a
       // chip click switches threads like a bubble click does, not a close.
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
+      // A press that starts a close through the host's draft guard (a tab or
+      // panel ×, a tab's middle-click or its close menu) leaves the card to
+      // that guard, so the guard can ask about an unsent reply before it goes.
+      // The close menu opens on a secondary press, or Control with the primary
+      // button on a Mac, anywhere on the tab's menu trigger (its separator
+      // included). A plain primary press on a tab switches tabs and closes the card.
+      const menuPress = e.button !== 0 || (e.ctrlKey && isMacPlatform())
+      if (t?.closest?.('[data-guarded-close]') || (menuPress && t?.closest?.('[role="tab"], [data-tab-menu-trigger]'))) return
       onClose()
     }
+    // The submit chord has no pointer to land outside the card: a card with
+    // nothing typed closes for it as for a press on the submit button. One
+    // holding an unsent reply or edit stays, as a typed comment box does.
+    const onSubmitPress = () => { if (!modalOpen() && !draftDirtyRef.current) onClose() }
     document.addEventListener('mousedown', onDown, true)
-    return () => document.removeEventListener('mousedown', onDown, true)
+    document.addEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    return () => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener(SUBMIT_COMMENTS_PRESS_EVENT, onSubmitPress)
+    }
   }, [onClose])
 
   useEffect(() => { composerRef.current?.focus() }, [rootId])
@@ -246,6 +266,7 @@ export function CommentThreadPopover({
             <ErrorNotice variant="inline" className="mb-1" message={voiceError} onDismiss={() => setVoiceError(null)} />
           )}
           <textarea
+            data-comment-box
             ref={composerRef}
             value={reply}
             readOnly={replyPending}

@@ -20,6 +20,7 @@ import mimetypes
 import os
 import stat
 import threading
+import tracemalloc
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1179,3 +1180,33 @@ async def test_upload_destination_outside_the_folder_is_refused(
     assert kwargs["outcome"] == "rejected"
     assert kwargs["resources"].endswith("reason:path_traversal")
     assert not any(upload_dir.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/api/upload/file", "/api/directory-upload"])
+async def test_a_buffered_upload_is_held_once(upload_dir: Path, mock_sel, route: str) -> None:
+    """A second copy of the body would make the peak twice the file."""
+    from dashboard_owner_helpers import as_owner
+
+    from kiro_crew.dashboard.handlers.files import api_directory_upload
+
+    size = 8 * 1024 * 1024
+    upload_dir.mkdir()
+    app = web.Application()
+    app.router.add_post("/api/upload/file", api_upload_file)
+    app.router.add_post("/api/directory-upload", api_directory_upload)
+    async with TestClient(TestServer(as_owner(app))) as client:
+        for length in (1, size):  # the first one loads what the route imports
+            form = aiohttp.FormData()
+            # No name is kept on the body: the client would then hold a copy too.
+            form.add_field("file", io.BytesIO(b"x" * length), filename=f"{length}.txt")
+            tracemalloc.start()
+            try:
+                response = await client.post(route, params={"dir": str(upload_dir)}, data=form)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert response.status == 200, await response.text()
+    stored = [path for path in upload_dir.iterdir() if path.name.endswith(f"{size}.txt")]
+    assert [path.stat().st_size for path in stored] == [size]
+    assert peak < 1.5 * size

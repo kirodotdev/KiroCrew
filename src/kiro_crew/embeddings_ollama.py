@@ -141,8 +141,10 @@ def _url_error(url: str, allow_remote: bool, *, check_egress: bool = True) -> st
         return ""
     if not allow_remote:
         return (
-            "memory.ollama_url is not a loopback address; set "
-            "memory.ollama_allow_remote to send memory text to another host"
+            "memory.ollama_url is not a loopback address; to send memory text to "
+            "another host, set memory.ollama_allow_remote and use an https:// URL "
+            "(a WSL gateway can reach Windows Ollama on 127.0.0.1 with "
+            "networkingMode=mirrored in .wslconfig)"
         )
     if parts.scheme != "https":
         return "memory.ollama_url must use https:// for a non-loopback host"

@@ -1,0 +1,2 @@
++20
+security.redact in text_redaction.py takes an escaped_quotes keyword, default off, that a cron's run text is redacted with: it sets known_key.ESCAPED_QUOTES for that one call and resets it after, and its docstring says which surfaces read a quoted value past a quote its own quoting escapes. The reading itself lives in redaction_structured/known_key.py, outside this count.

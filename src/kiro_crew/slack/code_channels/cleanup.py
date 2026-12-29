@@ -35,7 +35,7 @@ import functools
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.slack.code_channels import surface
@@ -251,12 +251,23 @@ async def _swap_folder_project(state: Any, folder_id: str, expect: str, project:
     return done
 
 
+class _MovedSession(NamedTuple):
+    key: str
+    old_project: str
+
+
+class _MovedFolder(NamedTuple):
+    folder_id: str
+    old_project: str
+    new_project: str
+
+
 @dataclass
 class _Moved:
     """What :func:`_retarget` moved off the tree, so a kept tree gets it back."""
 
-    sessions: list[tuple[str, str]] = field(default_factory=list)  # (key, its old project)
-    folder: tuple[str, str, str] | None = None  # (folder id, old project, new project)
+    sessions: list[_MovedSession] = field(default_factory=list)
+    folder: _MovedFolder | None = None
     project: str = ""  # where the sessions were moved to
     #: (turn running, turn generation) of each session checked idle in the tree,
     #: as read BEFORE any await: :func:`_still_idle` compares it at removal.
@@ -421,7 +432,7 @@ async def _retarget(binding: Binding, record: Any, setter: Any, reader: Any, mov
         moved.project = project
         # Recorded before the await: a cancel inside the setter may land after
         # the move took effect. The restore skips a session that never moved.
-        moved.sessions.append((key, current))
+        moved.sessions.append(_MovedSession(key, current))
         if not await setter(key, project):
             moved.sessions.pop()  # refused: it never moved
             return "a session still works in it"
@@ -430,7 +441,7 @@ async def _retarget(binding: Binding, record: Any, setter: Any, reader: Any, mov
     if folder_in_tree:
         if not project:
             return "its folder still points at it"
-        moved.folder = (folder_id, named, project)  # before the await, as above
+        moved.folder = _MovedFolder(folder_id, named, project)  # before the await, as above
         if not await _swap_folder_project(state, folder_id, named, project):
             moved.folder = None  # refused: it never moved
             return "its folder still points at it"

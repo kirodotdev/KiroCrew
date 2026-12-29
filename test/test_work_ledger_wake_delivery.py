@@ -790,3 +790,83 @@ class TestTheNudgeTurnCarriesTheWake:
             "pointer are the whole payload however many items the board holds"
         )
         assert len(large) < 400, f"a wake is two short lines, not a document: {large!r}"
+
+
+class TestTheNeedsYouListRidesTheWholeTurn:
+    """Every item still waiting on the conductor, on every patrol turn, not the steer."""
+
+    @pytest.mark.asyncio
+    async def test_a_floor_turn_names_what_waits(self):
+        orch = _orchestrator()
+        orch.autonudge_svc.pending_wake_briefs = MagicMock(return_value="")
+        loop = _ledger_loop()
+        slot = _slot()
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        listed = "[needs you] 1 open item waits on you, oldest first:\n- it_9 stale 3h"
+        with (
+            patch.object(gw, "spawn_guarded_turn", _fake_spawn()),
+            patch("kiro_crew.dashboard.chat._run_chat", new=AsyncMock()),
+            patch.object(orch, "_work_ledger_needs_you", AsyncMock(return_value=listed)),
+        ):
+            assert await orch._fire_dashboard_nudge(loop) is True
+        body = next(c.args[1] for c in slot.append.call_args_list if c.args[0] == "nudge")
+        # The cycle header stays first: readers mark the turn automation by it.
+        assert body.startswith("[auto-nudge cycle")
+        assert body.index("[auto-nudge cycle") < body.index(listed)
+        assert body.index("it_9") < body.index("patrol the work ledger")
+
+    @pytest.mark.asyncio
+    async def test_the_steer_into_a_busy_turn_carries_only_the_wake(self):
+        orch = _orchestrator()
+        loop = _ledger_loop()
+        slot = _slot(running=True)
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        steer = AsyncMock(return_value="steered")
+        with (
+            patch("kiro_crew.dashboard.chat_delivery.steer_into_running_turn", steer),
+            patch("kiro_crew.dashboard.session_control.containment_meta", return_value={}),
+            patch.object(orch, "_work_ledger_wake_text", AsyncMock(return_value="WAKE TEXT")),
+            patch.object(orch, "_work_ledger_needs_you", AsyncMock(return_value="LIST")),
+        ):
+            assert await orch._fire_dashboard_nudge(loop) is True
+        assert steer.await_args.args[2] == "WAKE TEXT"
+
+    @pytest.mark.asyncio
+    async def test_the_list_is_read_from_the_watched_ledger_without_titles(self):
+        orch = _orchestrator()
+        loop = _ledger_loop()
+        block = MagicMock(return_value="LIST")
+        with patch("kiro_crew.ledger_attention.block_for", block):
+            assert await orch._work_ledger_needs_you(loop) == "LIST"
+        assert block.call_args.args == (loop.monitor.target,)
+        assert block.call_args.kwargs == {"titles": False, "service": orch.autonudge_svc}
+
+    @pytest.mark.asyncio
+    async def test_a_plain_loop_turn_carries_its_threads_list(self):
+        """A plain loop skips the heartbeat too, so its turn is where the list rides."""
+        orch = _orchestrator()
+        loop = NudgeLoop(id="loop-plain", slot_key=CONDUCTOR, message="check the PR", idle_secs=300)
+        slot = _slot()
+        orch.dashboard_state.get_slot = MagicMock(return_value=slot)
+        listed = "[needs you] 1 open item waits on you, oldest first:\n- it_9 stale 3h"
+        thread = MagicMock(return_value=listed)
+        with (
+            patch.object(gw, "spawn_guarded_turn", _fake_spawn()),
+            patch("kiro_crew.dashboard.chat._run_chat", new=AsyncMock()),
+            patch("kiro_crew.ledger_attention.block_for_thread", thread),
+        ):
+            assert await orch._fire_dashboard_nudge(loop) is True
+        assert thread.call_args.args == (CONDUCTOR,)
+        assert thread.call_args.kwargs == {"titles": False, "service": orch.autonudge_svc}
+        body = next(c.args[1] for c in slot.append.call_args_list if c.args[0] == "nudge")
+        assert body.startswith("[auto-nudge cycle")
+        assert body.index(listed) < body.index("check the PR")
+
+    @pytest.mark.asyncio
+    async def test_a_structured_monitor_turn_carries_no_list(self):
+        """It does not skip the heartbeat, which carries the list on its own turn."""
+        orch = _orchestrator()
+        thread = MagicMock(return_value="LIST")
+        with patch("kiro_crew.ledger_attention.block_for_thread", thread):
+            assert await orch._work_ledger_needs_you(_ledger_loop(), "an envelope") == ""
+        thread.assert_not_called()

@@ -238,13 +238,19 @@ def _group_by_agent(
         v = rec.get(key)
         if not (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0):
             continue
+        try:
+            reading = float(v)
+        except OverflowError:  # an int past float range
+            continue
+        if not math.isfinite(reading):  # json.loads reads Infinity
+            continue
         vals = by_agent.get(agent)
         if vals is None:
             if len(by_agent) >= _PARSE_BUCKET_CEILING:
                 overflow += 1
                 continue
             vals = by_agent[agent] = deque(maxlen=max(1, window))
-        vals.append(float(v))
+        vals.append(reading)
         if not_before is not None:
             ts = rec.get("ts")
             # Compared as given, never coerced: an agent-written integer too large

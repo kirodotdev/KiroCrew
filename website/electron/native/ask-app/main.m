@@ -4,8 +4,8 @@
 // It is a launcher that stays running hidden, so it has a Dock dot, a Cmd-Tab
 // entry and Quit. It never captures the screen, sends input, asks for a
 // permission or starts a process: every grant stays with the app that holds
-// it (Kiro Crew), and the only thing this app does is open a payload-free
-// link at that app.
+// it (Kiro Crew), and the only thing this app does is open payload-free
+// links at that app.
 //
 // - On launch, on a Dock click and on Cmd-Tab it hides itself and gives
 //   activation back to the app the person was in (the last other app that
@@ -29,11 +29,17 @@
 // - It quits as soon as its containing app exits: a dispatch source watches
 //   that app's pid once it runs, beside the workspace's termination
 //   notification. A hand-off before it runs arms a 60 s check that quits when
-//   it never started. The person's Quit only quits this app.
+//   it never started.
+// - The person's Quit (the Dock's, Cmd-Q, a quit Apple Event) quits this app
+//   and, while the containing app runs, first opens `kirocrew://ask/quit` at
+//   it, also with `activates = NO`, so its panel ends a voice session it holds.
+//   The quit waits for that open to answer, or kQuitLinkWaitSeconds at most.
+//   With the containing app not running nothing is opened: the link would
+//   start it.
 //
 // What to do on each of those events is decided in handoff.h, which a test
 // drives without AppKit. Foundation, AppKit and libdispatch only, with no
-// timer but the hand-off fallback and that one check.
+// timer but the hand-off fallback, that one check and the quit's wait.
 // website/electron/test/ask-app-packaging.test.js pins what it imports.
 
 #import <AppKit/AppKit.h>
@@ -43,8 +49,10 @@
 static NSString *const kAskIdSuffix = @".ask";
 static NSString *const kContainerIdKey = @"AskContainerBundleIdentifier";
 static NSString *const kAskLink = @"kirocrew://ask";
+static NSString *const kQuitLink = @"kirocrew://ask/quit";
 static const NSTimeInterval kContainerWaitSeconds = 60.0;
 static const NSTimeInterval kHandOffFallbackSeconds = 0.5;
+static const NSTimeInterval kQuitLinkWaitSeconds = 1.0;
 
 // The id of the app this one was built to sit in, from this bundle's own
 // Info.plist, or nil when it is missing or is not this app's id minus `.ask`.
@@ -118,6 +126,11 @@ static NSURL *ContainingApp(NSBundle *bundle) {
     [self performSelector:@selector(waitOver) withObject:nil afterDelay:kContainerWaitSeconds];
   }
   if (actions.quit) [NSApp terminate:nil];
+  if (actions.openQuit) [self openQuitLink];
+  if (actions.replyQuit) {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(quitLinkAnswered) object:nil];
+    [NSApp replyToApplicationShouldTerminate:YES];
+  }
 }
 
 // Hands activation to the app the person was in. Since macOS 14 an app may
@@ -175,6 +188,35 @@ static NSURL *ContainingApp(NSBundle *bundle) {
 
 - (void)handOffFallback {
   [self apply:AskHandOffFallback(&_state)];
+}
+
+// While a quit waits, AppKit runs the main run loop in its modal panel mode, so
+// the fallback is scheduled in the common modes; the main queue runs in them.
+- (void)openQuitLink {
+  [self performSelector:@selector(quitLinkAnswered)
+             withObject:nil
+             afterDelay:kQuitLinkWaitSeconds
+                inModes:@[ NSRunLoopCommonModes ]];
+  NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+  configuration.activates = NO;
+  [[NSWorkspace sharedWorkspace] openURLs:@[ [NSURL URLWithString:kQuitLink] ]
+                     withApplicationAtURL:_container
+                            configuration:configuration
+                        completionHandler:^(NSRunningApplication *app, NSError *error) {
+                          dispatch_async(dispatch_get_main_queue(), ^{
+                            [self quitLinkAnswered];
+                          });
+                        }];
+}
+
+- (void)quitLinkAnswered {
+  [self apply:AskQuitTold(&_state)];
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+  AskActions actions = AskQuitAsked(&_state, [self runningContainer].processIdentifier);
+  [self apply:actions];
+  return actions.openQuit ? NSTerminateLater : NSTerminateNow;
 }
 
 - (void)waitOver {

@@ -65,6 +65,7 @@ from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.mcp_gateway.session_servers import (
     STUB_SESSION_TOKEN_ENV,
 )
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import await_until, finished
 
 pytestmark = [
@@ -596,7 +597,8 @@ async def test_the_token_never_reaches_the_prewarm_file(
 ) -> None:
     """Prewarming PERSISTS whole register payloads so the hottest PoolKeys can be
     respawned at startup. It only ever needs the pool dimensions, and a token on
-    disk outlives the session it names."""
+    disk outlives the session it names. The register asks for the pool: only a
+    pooled connection is recorded."""
     hot = prewarm_mod.HotKeyStore(tmp_path / "hot_keys.json")
     backend, sel = _patch_env(monkeypatch)
 
@@ -606,7 +608,9 @@ async def test_the_token_never_reaches_the_prewarm_file(
     pool = _FakePool()
     setattr(pool, "get", _get)
     reader = _QueueReader()
-    reader.feed(_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"))
+    reader.feed(
+        {**_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"), "poolable": True}
+    )
     reader.feed(_CALL)
     task = asyncio.create_task(
         finished(
@@ -1504,7 +1508,7 @@ class TestModuleFormShadowing:
         ours = Path(gw.kiro_crew.__file__).resolve().parent
         user_site = tmp_path / "user-site"
         user_site.mkdir()
-        (user_site / "kiro_crew").symlink_to(ours, target_is_directory=True)
+        make_dir_link(user_site / "kiro_crew", ours)
         monkeypatch.setattr(gw.site, "ENABLE_USER_SITE", True)
         monkeypatch.setattr(gw.site, "getusersitepackages", lambda: str(user_site))
 
@@ -1540,9 +1544,7 @@ class TestModuleFormShadowing:
         """Its own package lives there; switching user-site off would break it."""
         user_site = tmp_path / "user-site"
         user_site.mkdir()
-        (user_site / "kiro_crew").symlink_to(
-            Path(gw.kiro_crew.__file__).resolve().parent, target_is_directory=True
-        )
+        make_dir_link(user_site / "kiro_crew", Path(gw.kiro_crew.__file__).resolve().parent)
         monkeypatch.setattr(gw.site, "ENABLE_USER_SITE", True)
         monkeypatch.setattr(gw.site, "getusersitepackages", lambda: str(user_site))
         assert gw._user_site_holds_our_package() is True

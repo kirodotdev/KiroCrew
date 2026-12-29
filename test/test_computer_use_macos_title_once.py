@@ -65,6 +65,7 @@ def test_a_node_without_a_title_shows_its_value_then_its_description(fakes: _Fak
     snap = snapshot_macos.build_snapshot(_APP, _req())
     shown = [(rec.title, rec.value) for rec in snap.elements if rec.role != "AXWindow"]
     assert shown == [("", "Total"), ("", "Share"), ("Save", "Save")]
+    assert [rec.value for rec in snap.elements if rec.described] == ["Share"]
 
 
 def _labelled_form(fakes: _Fakes, field: dict, label: "dict | None" = None) -> tuple[int, int, int]:
@@ -163,7 +164,7 @@ def test_an_action_right_after_a_read_does_not_drift(fakes: _Fakes) -> None:
     with snapshot_macos.resolve_element(_APP, rec, budget=_req()) as (element, found):
         assert element is not None and found is not None
         assert render.fingerprint(found) == render.fingerprint(rec)
-    assert render.fingerprint(rec) == "AXTextField||Name:"
+    assert rec.title == "Name:"
 
 
 def test_a_title_element_that_is_not_an_element_is_not_read(fakes: _Fakes) -> None:

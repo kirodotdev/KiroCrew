@@ -192,6 +192,13 @@ _USER_TURN_OPERATIONS = frozenset(
 #: user did not send, because it runs in the calling crewmate's own thread.
 REQ_OWN_GOAL_TURN = "own_goal_turn"
 
+#: Request mark :func:`_resolve_agent_caller` sets with :data:`REQ_OWN_GOAL_TURN`:
+#: True only when that turn is one of the crewmate's own check-ins (the Heartbeat,
+#: a daily, weekly or monthly check-in: ``slot._turn_goal_checkin``) and no text
+#: was steered into it, the owner's included: every steer clears that mark
+#: (``chat_delivery.steer_into_running_turn``).
+REQ_CHECKIN_TURN = "goal_checkin_turn"
+
 #: Request mark :func:`_resolve_agent_caller` sets, with *app_session*, to the app
 #: whose own session is calling (its live slot carries that app's name), or ``""``.
 REQ_CALLER_APP = "guide_caller_app"
@@ -328,6 +335,11 @@ async def _resolve_agent_caller(
     if operation in _USER_TURN_OPERATIONS and getattr(slot, "_turn_user_sent", False) is not True:
         if own_goal and _is_crewmate_thread(slot):
             request[REQ_OWN_GOAL_TURN] = True
+            request[REQ_CHECKIN_TURN] = (
+                getattr(slot, "_turn_goal_checkin", False) is True
+                and getattr(slot, "_turn_foreign_steered", False) is not True
+                and getattr(slot, "_turn_channel_narrowed", False) is not True
+            )
             return slot_key, sk
         _audit(sk, operation, "denied", "not a user turn")
         raise GuideError(

@@ -24,7 +24,7 @@ from kiro_crew.computer_use.backend import (
     UnsupportedBackend,
     select_default_backend,
 )
-from kiro_crew.computer_use.types import DRIVER_NATIVE, PLATFORM_LINUX
+from kiro_crew.computer_use.types import PLATFORM_LINUX
 from kiro_crew.testing.wait import default_timeout
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -224,7 +224,7 @@ def test_a_driver_that_will_not_import_degrades_to_a_typed_refusal(
     monkeypatch.setattr(platform_compat, "IS_LINUX", True)
     # A None entry makes the next import of the module raise ImportError.
     monkeypatch.setitem(sys.modules, "kiro_crew.computer_use.linux_driver", None)
-    driver = select_default_backend(DRIVER_NATIVE)
+    driver = select_default_backend()
     assert isinstance(driver, UnsupportedBackend)
     assert driver.platform_id == PLATFORM_LINUX
     assert driver.reason.startswith(DRIVER_IMPORT_REASON.split("{", 1)[0])

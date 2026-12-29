@@ -13,27 +13,18 @@ disable each such hook by name. Two kinds of test:
 from __future__ import annotations
 
 import os
-import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+from git_version_helpers import git_version
 
 from kiro_crew import git_config_hooks as gch
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-
-def _git_version() -> tuple[int, int]:
-    out = subprocess.run(
-        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
-    ).stdout.decode()
-    m = re.search(r"(\d+)\.(\d+)", out)
-    assert m, out
-    return int(m.group(1)), int(m.group(2))
-
-
 needs_config_hooks = pytest.mark.skipif(
-    _git_version() < (2, 54), reason="git < 2.54 has no config-defined hooks"
+    git_version() < (2, 54), reason="git < 2.54 has no config-defined hooks"
 )
 
 _ENV = {
@@ -362,6 +353,16 @@ def test_code_channel_capped_git_carries_the_disable(
 # ── update_governance ──
 
 
+@pytest.fixture
+def git_on_path_is_trusted(monkeypatch) -> None:
+    """The updater runs only a git from a trusted system folder, and calls every config
+    unreadable without one. Where this host keeps its git is the host's."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: shutil.which("git"))
+
+
+@pytest.mark.usefixtures("git_on_path_is_trusted")
 def test_update_governance_refuses_a_repo_hook(repo: Path) -> None:
     from kiro_crew.platform import update_governance as ug
 
@@ -370,6 +371,7 @@ def test_update_governance_refuses_a_repo_hook(repo: Path) -> None:
     assert "hook.pwn.command" in ug.repo_exec_config_reason(str(repo))
 
 
+@pytest.mark.usefixtures("git_on_path_is_trusted")
 def test_update_governance_ignores_a_global_hook(repo: Path, tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.platform import update_governance as ug
 

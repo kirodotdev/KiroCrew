@@ -13,7 +13,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, renderHook } from '@testing-library/react'
-import { sendTurn, type SendWire } from '../chat-core/transport/sendTurn'
+import { SEND_ABORT_MS, sendTurn, type SendWire } from '../chat-core/transport/sendTurn'
+import { SESSION_LOADING_WAIT_MS } from '../api/sessionLoading'
 import { sideTurnWire } from '../pages/chat/sideTurnWire'
 import { appApiSendWire } from '../app-sdk/appSendWire'
 import type { AppApi } from '../app-sdk'
@@ -106,6 +107,42 @@ describe('a Side Chat question leaves the slot\'s own chat state alone', () => {
     const receipt = await sendTurn({ message: 'side question', slot: SLOT, wire: sideTurnWire(SLOT) })
     expect(receipt.status).toBe('refused')
     expect(currentNote(SLOT)).toBe('crew_log_off')
+  })
+})
+
+describe('a Side Chat question to a chat that is still loading', () => {
+  const loading = () => jsonResponse(409, { error: 'Session is still loading', code: 'session_loading' })
+  /** What reached the gateway, in order. */
+  const asked = () => fetchMock.mock.calls.map(([url, init]) => [String(url).slice(`/api/chat/slots/${SLOT}/side/`.length), JSON.parse(String(init?.body)).question])
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each(['open', 'turn'])('refused on its %s is asked again until the chat takes it, once and in its order', async (refusedOn) => {
+    sideEndpointsAccept()
+    const answers = fetchMock.getMockImplementation()!
+    let refusals = 2
+    fetchMock.mockImplementation(async (url: string) => {
+      if (!url.endsWith(`/side/${refusedOn}`) || refusals === 0) return answers(url)
+      refusals -= 1
+      // As the gateway holds it, inside each try's own deadline.
+      await new Promise(resolve => setTimeout(resolve, SEND_ABORT_MS - 2_000))
+      return loading()
+    })
+    const first = sendTurn({ message: 'first', slot: SLOT, wire: sideTurnWire(SLOT) })
+    await vi.advanceTimersByTimeAsync(SEND_ABORT_MS)
+    const second = sendTurn({ message: 'second', slot: SLOT, wire: sideTurnWire(SLOT) })
+    await vi.runAllTimersAsync()
+    await expect(Promise.all([first, second])).resolves.toMatchObject([{ status: 'dispatched' }, { status: 'dispatched' }])
+    const turns = asked().filter(([what]) => what === 'turn').map(([, question]) => question)
+    expect(turns).toEqual(refusedOn === 'turn' ? ['first', 'first', 'first', 'second'] : ['first', 'second'])
+  })
+
+  it('is handed back with the gateway\'s reason once the wait is used up', async () => {
+    fetchMock.mockImplementation(async () => loading())
+    const receipt = sendTurn({ message: 'first', slot: SLOT, wire: sideTurnWire(SLOT) })
+    await vi.advanceTimersByTimeAsync(SESSION_LOADING_WAIT_MS + 5_000)
+    await expect(receipt).resolves.toMatchObject({ status: 'refused', reason: 'Session is still loading' })
+    expect(asked().every(([what]) => what === 'open')).toBe(true)
   })
 })
 

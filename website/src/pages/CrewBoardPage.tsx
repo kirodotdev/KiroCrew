@@ -507,7 +507,7 @@ export function CrewBoard({ conductor }: { conductor: string }) {
   const boardInterval = usePollRule(`crew-board:${conductor}`, CREW_BOARD_POLL_MS, true, crewBoardQueryKey(conductor))
   const board = useQuery<WorkBoardResponse>({
     queryKey: crewBoardQueryKey(conductor),
-    queryFn: () => timedPoll(`crew-board:${conductor}`, () => api.crewBoard(conductor)),
+    queryFn: ({ signal }) => timedPoll(`crew-board:${conductor}`, () => api.crewBoard(conductor, signal)),
     refetchInterval: boardInterval,
     enabled: Boolean(conductor),
   })
@@ -694,7 +694,7 @@ export default function CrewBoardPage() {
       <PageHeader title={i18nT('pages.crewBoard.page_title')} />
       <div className="px-4 pb-8 overflow-y-auto flex-1 min-h-0">
         {conductor ? (
-          <div className="pb-2">
+          <div className="pb-2 pl-rail-offset-0 pr-rail-offset-0">
             <Link
               to={`/chat?sid=${encodeURIComponent(conductor)}`}
               className="text-[11px] underline-offset-2 hover:underline"

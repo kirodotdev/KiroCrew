@@ -31,6 +31,10 @@ from kiro_crew.history import ConversationLog
 from kiro_crew.history_consolidation_span import _CONSOLIDATION_PROMPT_BUDGET_CHARS
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK
 
+#: The consolidation passes here are background helper turns, which are refused while
+#: the host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 _GOOD_JSON = json.dumps(
     {
         "history_entry": "The user's favourite colour is teal.",

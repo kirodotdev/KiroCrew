@@ -98,6 +98,9 @@ const SKILL_MD = [
   '# Wrangling widgets',
 ].join('\n')
 
+/** findBy* budget for a render that waits on a mocked search or install answer. */
+const ANSWER_MS = 5000
+
 function deferred<T>() {
   let settle!: (value: T) => void
   const promise = new Promise<T>(res => { settle = res })
@@ -526,6 +529,50 @@ describe('SkillBrowserModal', () => {
     expect(await within(row).findByText('Installed')).toBeInTheDocument()
   })
 
+  describe('an overwrite the gateway refuses', () => {
+    const folder = 'skillsh/widget-wrangler-0123456789ab'
+    const refusal = 'Not replaced. The folder skillsh/widget-wrangler-0123456789ab holds another skill, '
+      + 'or one from an install that kept no record. Rename or remove that folder, then install again.'
+    const exists = () => {
+      const error = `Skill '${folder}' is already installed`
+      return new RealApiError(409, error, JSON.stringify({ error, code: 'exists', key: folder }))
+    }
+
+    it('names the folder after Reinstall and offers no Overwrite', async () => {
+      mockApi.discoverSkills.mockResolvedValue({ results: [aSkill({ installed: true })], providers: ['skillsh'] })
+      mockApi.installDiscoveredSkill.mockRejectedValue(exists())
+      renderModal()
+      await search('widget')
+      const row = await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS })
+      fireEvent.click(row)
+      fireEvent.click(await screen.findByRole('button', { name: 'Reinstall' }))
+
+      expect(await within(row).findByRole('alert', undefined, { timeout: ANSWER_MS })).toHaveTextContent(refusal)
+      // In the row and in the pane; the same button works again once the folder is moved.
+      expect(screen.getAllByText(refusal)).toHaveLength(2)
+      expect(screen.queryByRole('button', { name: 'Overwrite' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Reinstall' })).toBeInTheDocument()
+    })
+
+    it('names the folder when the Overwrite a plain install offered is refused', async () => {
+      mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
+      mockApi.installDiscoveredSkill.mockRejectedValueOnce(new MockApiError(409, 'already exists'))
+      renderModal()
+      await search('widget')
+      const row = await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS })
+      fireEvent.click(within(row).getByRole('button', { name: 'Install' }))
+      const overwrite = await within(row).findByRole('button', { name: 'Overwrite' }, { timeout: ANSWER_MS })
+      mockApi.installDiscoveredSkill.mockRejectedValueOnce(exists())
+      fireEvent.click(overwrite)
+
+      expect(await within(row).findByRole('alert', undefined, { timeout: ANSWER_MS })).toHaveTextContent(refusal)
+      expect(mockApi.installDiscoveredSkill)
+        .toHaveBeenLastCalledWith('skillsh', 'acme/widget-wrangler', { overwrite: true })
+      expect(screen.queryByRole('button', { name: 'Overwrite' })).not.toBeInTheDocument()
+      expect(within(row).getByRole('button', { name: 'Install' })).toBeInTheDocument()
+    })
+  })
+
   it('surfaces a non-409 install failure on the row', async () => {
     mockApi.discoverSkills.mockResolvedValue({ results: [aSkill()], providers: ['skillsh'] })
     mockApi.installDiscoveredSkill.mockRejectedValue(new MockApiError(503, 'provider unavailable'))
@@ -734,6 +781,33 @@ describe('SkillBrowserModal', () => {
     expect(screen.queryByText(/Reinstall replaces your local copy/)).not.toBeInTheDocument()
     // Reinstalling does not navigate away: the row stays selected.
     expect(row).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('Reinstall of a skill kept under its earlier key says that folder is still there', async () => {
+    const earlierKey = 'skillsh/acme-widget-wrangler'
+    mockApi.discoverSkills.mockResolvedValue({
+      results: [aSkill({ installed: true, earlier_key: earlierKey })],
+      providers: ['skillsh'],
+    })
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall({ earlier_key: earlierKey }))
+    renderModal()
+    await search('widget')
+
+    // The row renders once the mocked search answers.
+    fireEvent.click(await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS }))
+    const reinstall = await screen.findByRole('button', { name: 'Reinstall' })
+    // Reinstall writes a new copy and replaces nothing, so no hint says it does.
+    expect(reinstall).not.toHaveAccessibleDescription()
+    expect(screen.queryByText(/Reinstall replaces your local copy/)).not.toBeInTheDocument()
+    fireEvent.click(reinstall)
+
+    // The note renders once the mocked install answers, in the row and in the pane.
+    const notes = await screen.findAllByText(
+      'Installed as a new copy. The folder skillsh/acme-widget-wrangler from an earlier install is still there. Check what it holds before you delete it.',
+      undefined,
+      { timeout: ANSWER_MS },
+    )
+    expect(notes).toHaveLength(2)
   })
 
   it('keyboard: ArrowDown selects the first row and Enter installs it', async () => {

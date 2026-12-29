@@ -85,7 +85,7 @@ describe('the Kiro Agent preview switches are found by their earlier KAS labels'
 
   it.each([
     ['KAS sub-agents', 'developer.kiro-agent-sub-agents'],
-    ['KAS background jobs', 'developer.kiro-agent-background-jobs'],
+    ['KAS background jobs', 'chat.move-long-commands-to-the-background-automatically'],
   ])('finds %j', (query, id) => {
     expect(hits(query)).toContain(id)
   })

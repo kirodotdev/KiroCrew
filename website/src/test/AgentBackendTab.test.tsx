@@ -24,12 +24,13 @@
  * AgentBackendTab.detailCard.test.tsx; the fixtures both files use are in
  * AgentBackendTabTestUtils.tsx.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import { i18next } from '../i18n/all'
 import { ApiError } from '../api/apiError'
+import { __resetNavSeamForTests, attachReport, consumeChatHandoff, installSoftNavigate } from '../utils/errorReport'
 
 const {
   patchConfigMock,
@@ -1349,6 +1350,7 @@ describe('AgentBackendTab status strip', () => {
     // makes the probe answer permanent for the life of the page, so an operator who
     // followed the panel's own install instruction could not re-ask short of a
     // reload.
+    onTestFinished(() => { vi.useRealTimers() })
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       acpBackendsMock.mockResolvedValue({ backends: [probeRow('kiro', card())] })
@@ -1388,6 +1390,7 @@ describe('AgentBackendTab check again', () => {
     await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
     await waitFor(() => expect(useButton('Claude Code')).toBeEnabled())
     expect(screen.queryByText(/Missing on this machine/)).toBeNull()
+    expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
   })
 
   it('splices the one re-checked row and leaves the others as they were', async () => {
@@ -1454,6 +1457,25 @@ describe('AgentBackendTab check again', () => {
     expect(panel().getByText('npm i -g @zed-industries/claude-code-acp')).toBeInTheDocument()
   })
 
+  it('says the check ran when the re-probe still finds the harness missing', async () => {
+    // The re-probed row is the one already shown, so without this line a press that
+    // found nothing new leaves the card exactly as it was before the click.
+    missingClaude()
+    acpBackendRecheckMock.mockResolvedValue({
+      backend: probeRow('claude', { installed: 'missing', missing_components: ['claude-agent-acp'], ...card() }),
+    })
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
+    expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByTestId('agent-recheck-still-missing')).toHaveTextContent(
+      'Checked: Claude Code is not ready to use on the gateway host.',
+    )
+    expect(screen.getByTestId('agent-recheck-still-missing')).toHaveAttribute('role', 'status')
+  })
+
   it('still reports restart_required when a re-probe comes back with it set', async () => {
     // The server re-measures the DISK and leaves the spawn path's own cached
     // resolution alone, so this disclosure survives a re-probe. The panel renders
@@ -1504,6 +1526,27 @@ describe('AgentBackendTab check again', () => {
     expect(
       panel().queryByText('Could not check whether this is installed on this machine.'),
     ).toBeNull()
+  })
+
+  it('says to reopen the app, not to restart in place, when Windows would not give up its saved PATH', async () => {
+    missingClaude()
+    acpBackendRecheckMock.mockRejectedValue(attachReport(
+      new ApiError(503, 'server text', JSON.stringify({ code: 'saved_path_read_failed' })),
+      { id: 'r1', at: 0, source: 'api', message: 'server text', status: 503, code: 'saved_path_read_failed', endpoint: '/api/acp-backends/recheck', route: '/settings/agent' },
+    ))
+    installSoftNavigate(() => {})
+    onTestFinished(__resetNavSeamForTests)
+    wrap()
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await panel().findByRole('alert')).toHaveTextContent(
+      'Could not check for a new install. Quit the terminal or desktop app that started Kiro Crew, then start Kiro Crew again.',
+    )
+    fireEvent.click(panel().getByRole('button', { name: 'Ask the agent' }))
+    const staged = consumeChatHandoff()
+    expect(staged).toContain('/api/acp-backends/recheck -> HTTP 503')
+    expect(staged).toContain('Code: saved_path_read_failed')
   })
 
   it('surfaces a failed re-check instead of letting it read as "still missing"', async () => {

@@ -334,7 +334,7 @@ def test_confirm_tool_patterns_unreadable_bytes_are_unknown(tmp_path, monkeypatc
 
     _home(tmp_path, monkeypatch, base="{}")
 
-    def _unreadable(_path):
+    def _unreadable(_path, **_how):
         raise OSError("permission denied")
 
     monkeypatch.setattr(loader, "read_config_text", _unreadable)
@@ -533,34 +533,24 @@ def _rebuild(
     return json.loads((kiro_dir / "kirocrew.json").read_text(encoding="utf-8"))
 
 
-def test_rebuild_on_a_torn_config_without_the_key_keeps_crew_grants(tmp_path, monkeypatch) -> None:
-    """Broken config.json, key unset: the template's ``@kirocrew-*`` grants are kept."""
-    from kiro_crew.config import live
-
-    _home(tmp_path, monkeypatch, base=_TORN_WITHOUT_KEY)
-    monkeypatch.setattr(live, "snapshot", lambda: None)
-    template = {"name": "kirocrew", "allowedTools": list(_CREW_GRANTS)}
-    data = _rebuild(
-        tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template
-    )
-    for ref in (*_CREW_GRANTS, "@atlassian"):
-        assert ref in data["allowedTools"], ref
-
-
-def test_rebuild_on_a_torn_config_naming_the_key_withholds_crew_grants(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("base", [_TORN_WITHOUT_KEY, _TORN_WITH_KEY], ids=["no-key", "key"])
+def test_rebuild_on_a_torn_config_writes_no_spec_and_grants_nothing(
+    tmp_path, monkeypatch, base
 ) -> None:
-    """The key in a file that does not parse: the list is unknown, so nothing is granted."""
+    """A config.json that does not parse is never read as no settings: no spec is built.
+
+    Built from defaults, the spec would carry the template's grants with the operator's
+    ``hooks.confirm_tools`` unknown; the build raises instead and nothing is written.
+    """
+    from kiro_crew.agent import CrewConfigUnreadable
     from kiro_crew.config import live
 
-    _home(tmp_path, monkeypatch, base=_TORN_WITH_KEY)
+    _home(tmp_path, monkeypatch, base=base)
     monkeypatch.setattr(live, "snapshot", lambda: None)
     template = {"name": "kirocrew", "allowedTools": list(_CREW_GRANTS)}
-    data = _rebuild(
-        tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template
-    )
-    assert "@kirocrew-core" in data["tools"]
-    assert not [ref for ref in data["allowedTools"] if ref.startswith("@")]
+    with pytest.raises(CrewConfigUnreadable):
+        _rebuild(tmp_path, monkeypatch, {"atlassian": {"command": "atl"}}, _LIVE, template=template)
+    assert not (tmp_path / ".kiro" / "agents" / "kirocrew.json").exists()
 
 
 def test_rebuild_without_confirm_tools_keeps_the_grant(tmp_path, monkeypatch) -> None:

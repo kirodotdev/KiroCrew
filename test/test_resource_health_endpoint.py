@@ -65,6 +65,7 @@ async def test_api_system_includes_resource_posture(monkeypatch):
     assert body["resource_available_gb"] == 6.5
     assert body["resource_pressure_gb"] == 8.0
     assert body["resource_critical_gb"] == 3.0
+    assert body["memory_pill"] == {"level": "tight", "available_gb": 6.5}
     assert body["subagent_cap"] == 7
 
 
@@ -87,6 +88,7 @@ async def test_api_system_resource_posture_fallback_on_probe_failure(monkeypatch
     assert body["resource_available_gb"] == -1.0
     assert body["resource_pressure_gb"] == 4.0
     assert body["resource_critical_gb"] == 2.0
+    assert body["memory_pill"] is None
     assert body["subagent_cap"] == 3
 
 
@@ -116,4 +118,5 @@ async def test_api_system_resource_posture_ample(monkeypatch):
     body = json.loads(resp.body)
     assert body["resource_posture"] == "ample"
     assert body["resource_available_gb"] == 16.0
+    assert body["memory_pill"] is None
     assert body["subagent_cap"] == 11

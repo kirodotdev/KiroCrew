@@ -299,6 +299,7 @@ async def test_an_agent_kiro_crew_writes_keeps_the_rule(agents_dir, preview, nam
 async def test_kirocrew_lite_on_kas_is_sent_the_template_whatever_its_file_excludes(
     agents_dir, preview, on, excluded
 ):
+    from kiro_crew.agent_sdk.tool_search import KAS_ENGINE_LOADER_TOOLS
     from kiro_crew.session import BACKGROUND_KEY
 
     lite = "kirocrew-lite"
@@ -308,7 +309,8 @@ async def test_kirocrew_lite_on_kas_is_sent_the_template_whatever_its_file_exclu
     entry = await _entry(lite, BACKGROUND_KEY)
 
     assert entry["tools"] == []
-    assert "excludedTools" not in entry
+    # The template's own exclusion (KAS's loader tools), never the file's.
+    assert sorted(entry["excludedTools"]) == sorted(KAS_ENGINE_LOADER_TOOLS)
     assert not entry.get("mcpServers")
     assert not entry.get("allowedTools")
     # The file's own prompt is ``"p"`` (``_write``); what is sent is Crew's.

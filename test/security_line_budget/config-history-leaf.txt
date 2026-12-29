@@ -1,0 +1,2 @@
++2
+The config-history leaf in paths_lists: the kept earlier versions of config.json, which hold whatever secret the file held.

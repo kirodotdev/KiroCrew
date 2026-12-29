@@ -15,6 +15,11 @@
 // once it runs. A hand-off whose containing app is not watched yet arms a
 // check: still absent then, the app quits; running, its pid is watched. So no
 // path leaves the app running with no containing app.
+//
+// The person's Quit: while the containing app runs, the app first opens the
+// quit link at it, so the panel ends a voice session it holds, and quits once
+// that open answered or a short fallback ran. With no containing app running
+// it opens nothing, since the link would start that app.
 
 #ifndef ASK_HANDOFF_H
 #define ASK_HANDOFF_H
@@ -33,6 +38,8 @@ typedef struct AskHandOff {
   // The last other app that was active, never this app or its container, or
   // at launch the app in front then (AskFrontAtLaunch); 0 when none is known.
   int person;
+  // The person's Quit opened the quit link and waits for that open to answer.
+  bool telling;
 } AskHandOff;
 
 typedef struct AskActions {
@@ -50,6 +57,11 @@ typedef struct AskActions {
   // Watch this pid's exit, 0 for none.
   int watch;
   bool quit;
+  // Open the quit link at the containing app and start the fallback that lets
+  // the quit go on when that open never answers; the quit waits meanwhile.
+  bool openQuit;
+  // Let the quit that waited for the quit link go on.
+  bool replyQuit;
 } AskActions;
 
 static inline AskActions AskNone(void) {
@@ -149,6 +161,33 @@ static inline AskActions AskWaitOver(AskHandOff *s, int runningPid) {
   if (s->gone) return AskNone();
   if (runningPid > 0) return AskContainerRunning(s, runningPid);
   return AskQuit(s);
+}
+
+// The app is about to quit: the person's Quit (the Dock's, Cmd-Q, a quit Apple
+// Event, a logout), or its own once the containing app is gone, which asks
+// nothing more. `runningPid` is the containing app's pid, 0 when it is not
+// running: only a running app is told, since the link would start one that is
+// not.
+static inline AskActions AskQuitAsked(AskHandOff *s, int runningPid) {
+  AskActions a = AskNone();
+  if (s->gone) return a;
+  s->gone = true;
+  s->owed = false;
+  a.cancelHandOff = true;
+  if (runningPid > 0) {
+    s->telling = true;
+    a.openQuit = true;
+  }
+  return a;
+}
+
+// The quit link's open answered, or its fallback ran: the quit goes on, once.
+static inline AskActions AskQuitTold(AskHandOff *s) {
+  AskActions a = AskNone();
+  if (!s->telling) return a;
+  s->telling = false;
+  a.replyQuit = true;
+  return a;
 }
 
 #endif

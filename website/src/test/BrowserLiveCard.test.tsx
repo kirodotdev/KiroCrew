@@ -8,7 +8,7 @@ import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from '../pag
 import TurnBlock from '../pages/chat/TurnBlock'
 import ChatFooter from '../pages/chat/ChatFooter'
 import ChatMessageList from '../app-sdk/ChatMessageList'
-import { CREWMATE_BROWSER_ROLE, crewmateBrowserLiveRenderer, filterCrewmateChatWithBrowser } from '../components/chat/crewmateBrowserLive'
+import { CREWMATE_BROWSER_ROLE, crewmateLiveCardRenderers, filterCrewmateChatWithLiveCards } from '../components/chat/crewmateLiveCards'
 import type { DisplayItem, TurnItem } from '../pages/chat/types'
 import { api } from '../api/client'
 import { browserLiveStore } from '../hooks/useBrowserLive'
@@ -746,22 +746,22 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
   const user = { role: 'user', content: 'Draw a house', cls: '' }
 
   it('keeps one card row per turn and drops every other tool row', () => {
-    const rows = filterCrewmateChatWithBrowser([user, tool('a', 'read'), tool('b', 'browser'), tool('c', 'browser'), user, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('a', 'read'), tool('b', 'browser'), tool('c', 'browser'), user, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user', CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.tool_call_id).toBe('b')
   })
 
   it('a steer joins the running turn, so it keeps that turn\'s one card', () => {
     const steer = { role: 'user', content: 'also the door', cls: '', meta: { steer: true } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), steer, tool('c', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), steer, tool('c', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user'])
     const wake = { role: 'nudge', content: '[auto-nudge cycle 2]', cls: '', meta: { steer: true } }
-    expect(filterCrewmateChatWithBrowser([user, tool('b', 'browser'), wake, tool('c', 'browser')]).map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE])
+    expect(filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), wake, tool('c', 'browser')]).map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE])
   })
 
   it('a parked send drawn in place keeps the running turn\'s one card too', () => {
     const parked = { role: 'user', content: 'and a tree', cls: '', meta: { queuedBubble: true } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), parked, tool('c', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), parked, tool('c', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user'])
     expect(rows[1].meta?.cardTurnOver).toBeUndefined()
   })
@@ -769,7 +769,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
   it('a send parked at send time keeps the card until the running turn ends', () => {
     const echo = { role: 'user', content: 'and a tree', cls: '', meta: { queuedEntryId: 'q1' } }
     const end = { role: 'assistant', content: 'Done.', cls: '', meta: { turn_stats: { tools: 2 } } }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), echo, tool('c', 'browser'), end, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), echo, tool('c', 'browser'), end, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, 'user', 'assistant', CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.tool_call_id).toBe('b')
     expect(rows[1].meta?.cardTurnOver).toBe(true)
@@ -778,7 +778,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
 
   it('a later turn, a hidden patrol wake included, marks the card\'s turn over', () => {
     const wake = { role: 'nudge', content: '[auto-nudge cycle 2]', cls: '' }
-    const rows = filterCrewmateChatWithBrowser([user, tool('b', 'browser'), wake, tool('d', 'browser')])
+    const rows = filterCrewmateChatWithLiveCards([user, tool('b', 'browser'), wake, tool('d', 'browser')])
     expect(rows.map(r => r.role)).toEqual(['user', CREWMATE_BROWSER_ROLE, CREWMATE_BROWSER_ROLE])
     expect(rows[1].meta?.cardTurnOver).toBe(true)
     expect(rows[2].meta?.cardTurnOver).toBeUndefined()
@@ -786,7 +786,7 @@ describe('a crewmate chat (tool rows filtered) mounts the card', () => {
 
   it('draws the card through the shared list', () => {
     act(() => browserLiveStore.applyEvent(ev()))
-    render(<ChatMessageList messages={filterCrewmateChatWithBrowser([user, tool('b', 'browser')])} running renderers={[crewmateBrowserLiveRenderer(S)]} />)
+    render(<ChatMessageList messages={filterCrewmateChatWithLiveCards([user, tool('b', 'browser')])} running renderers={crewmateLiveCardRenderers(S)} />)
     expect(screen.getAllByTestId('browser-live-card')).toHaveLength(1)
   })
 })

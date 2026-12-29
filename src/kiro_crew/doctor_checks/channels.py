@@ -305,15 +305,28 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     present, refused = render._probe_file(store)
     # The store exists from the first gateway start, before any pairing.
     paired = store_has_paired_device(store) if present else False
+    # Every agent sandbox hides ``whatsapp/``: macOS refuses the ``stat``, while
+    # Linux binds one of its stand-ins over the folder, so the store reads as
+    # absent. Only that stand-in makes an absent store prove nothing, and the
+    # vault's check already tells it from a plain folder or a mount of the
+    # operator's own; with no mount list to read it counts a confined Linux
+    # process as masked.
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
-    elif refused is not None:
-        # Not an issue: every agent sandbox hides ``whatsapp/``, so the doctor an
-        # agent runs cannot see a store that is there.
-        print(
-            "  session:     ⚠  could not check the session store "
-            f"({refused.strerror or type(refused).__name__})"
+    elif refused is not None or masked:
+        # Not an issue: the doctor an agent runs cannot see a store that is there.
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
         )
+        print(f"  session:     ⚠  could not check the session store ({reason})")
         print(f"               Store: {store}")
         render._print_wrapped(
             "If this shell runs inside an agent sandbox, the sandbox hides the WhatsApp "

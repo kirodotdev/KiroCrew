@@ -708,14 +708,16 @@ class TestDenyMatchingIsQuoteNormalized:
             def log(self, event: object) -> None:
                 captured.append(event)
 
-        original = security.SecurityEventLog
-        security.SecurityEventLog = _Recorder  # type: ignore[assignment]
+        from kiro_crew.security import deny_gate
+
+        original = deny_gate.sel
+        deny_gate.sel = lambda: _Recorder()  # type: ignore[assignment]
         try:
             secret = "AKIA" + "Q" * 16
             padded = "x" * 190 + secret + " rm -rf /"
             security._emit_deny_event("probe", "rm -rf /.*", padded, raw_segment=padded)
         finally:
-            security.SecurityEventLog = original  # type: ignore[assignment]
+            deny_gate.sel = original  # type: ignore[assignment]
 
         assert captured, "no event recorded"
         meta = captured[-1].metadata  # type: ignore[attr-defined]
@@ -1624,6 +1626,7 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse:<##>$true -Force ~",
         "Remove-Item -Recurse -Force -LiteralPath:<# x #>C:\\",
         "Remove-Item -Recurse -Force -Path C:\\x,<##>~",
+        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # as -Path:{~ }, read as -Path:{ ~ }
         # the reading that leaves those comments in place still counts
         "Write-Output -InputObject:<##>\\\nRemove-Item -Recurse -Force <#\n#> ~",
     )
@@ -1642,7 +1645,6 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse -Force -WhatIf:<# a #><# b #>$true ~",
         "rm -rf ./x,<##>~",  # one word, as without the comment
         "Remove-Item -Recurse -Force ./b,# x,<##>~\n./c",  # a line comment holds it
-        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # read as -Path:{~ }
         "Remove-Item -Recurse -Force -Path:<##># ; Remove-Item -Recurse -Force ~",
     )
 

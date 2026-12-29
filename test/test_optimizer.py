@@ -1488,3 +1488,101 @@ class TestOptimizerWrapperHandling:
         data = json.loads(resp.body)
         assert data["changed"] is True
         assert data["optimized"] == "Refactor the auth module cleanly."
+
+
+_OWNER = "U0OWNER"
+#: The subject a messaging allow-list link puts in the dashboard session it mints.
+_NON_OWNER = "U0NONOWNER"
+_TEAMMATE = "U0TEAMMATE"
+_DRAFT = "refactor the auth module"
+_REWRITE = "Refactor the auth module, preserving existing behavior."
+
+
+def _owned_state() -> MagicMock:
+    state = _paste_mock_state([], _REWRITE)
+    state.owner_id = _OWNER
+    return state
+
+
+def _session_app(state, *, user: str, app: str | None) -> web.Application:
+    """The optimize route behind a stand-in for token auth's claims.
+
+    ``app=""`` is a dashboard session (the owner's, or an allow-list link's);
+    a name is an app token; ``None`` leaves the claim absent, as token auth does
+    for an internal caller.
+    """
+
+    @web.middleware
+    async def _claims(request: web.Request, handler):
+        request["user"] = user
+        if app is not None:
+            request["app"] = app
+        return await handler(request)
+
+    application = _optimize_app(state)
+    application.middlewares.append(_claims)
+    return application
+
+
+class TestOptimizeOwnerGate:
+    """A dashboard session that is not the owner's does not run the optimizer."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({"json": {"prompt": _DRAFT, "context": ""}}, id="draft"),
+            pytest.param({"json": {"prompt": ""}}, id="empty-draft"),
+            pytest.param({"data": b"{"}, id="invalid-json"),
+        ],
+    )
+    async def test_a_non_owner_dashboard_session_is_refused(self, monkeypatch, payload):
+        audit = MagicMock()
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+        state = _owned_state()
+        app = _session_app(state, user=_NON_OWNER, app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", **payload)
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "owner_only"
+        state.sessions.get_or_create.assert_not_called()
+        row = audit.log_api_access.call_args.kwargs
+        assert (row["caller"], row["operation"], row["outcome"]) == (
+            _NON_OWNER,
+            "optimizer.optimize",
+            "denied",
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_owner_session_from_before_the_owner_was_set_must_sign_in_again(self):
+        state = _owned_state()
+        app = _session_app(state, user="local-app", app="")
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 401
+            assert (await resp.json())["code"] == "stale_session_reauth"
+        state.sessions.get_or_create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("user", "app"),
+        [
+            pytest.param(_OWNER, "", id="owner"),
+            pytest.param(_TEAMMATE, "", id="shared-crew-teammate"),
+            pytest.param("plain-app", "plain-app", id="app-token"),
+            pytest.param("local-app", None, id="internal-caller"),
+        ],
+    )
+    async def test_every_other_caller_is_served_as_before(self, monkeypatch, user, app):
+        # The teammate is told apart by claims the Shared Crew gate publishes;
+        # the stand-in keeps the real table of routes a teammate does not get.
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+            lambda request: request.get("user") == _TEAMMATE,
+        )
+        state = _owned_state()
+        async with TestClient(TestServer(_session_app(state, user=user, app=app))) as client:
+            resp = await client.post("/api/optimizer/optimize", json={"prompt": _DRAFT})
+            assert resp.status == 200
+            assert await resp.json() == {"optimized": _REWRITE, "changed": True}
+        state.sessions.get_or_create.assert_awaited_once()

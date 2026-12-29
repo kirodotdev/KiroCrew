@@ -68,6 +68,8 @@ class TestClosedAttributes:
             (None, "ok"),
             (gate_mod.ERROR_TIMEOUT, "timeout"),
             (gate_mod.ERROR_PROVIDER, "provider"),
+            ("provider:busy", "provider"),
+            ("provider:unreachable", "provider"),
             (gate_mod.ERROR_INVALID_RESULT, "invalid"),
             (gate_mod.ERROR_REFUSED_PREFIX + "cooldown", "refused"),
             (gate_mod.ERROR_REFUSED_PREFIX + "unspecified", "refused"),
@@ -157,6 +159,18 @@ class TestRecordDecisionCall:
         }
         (sample,) = rec.named(dc.DECISION_LATENCY_METRIC)
         assert sample["attrs"] == {"point": "other", "provider_kind": "other"}
+
+    def test_the_retired_tool_risk_point_folds_to_other(self, rec):
+        """The manifest lists it as a deprecated value, and no point emits it."""
+        dc.record_decision_call(
+            "tool.risk",
+            lane=gate_mod.LANE_ENDPOINT,
+            provider_kind="hosted",
+            error=None,
+            latency_ms=5,
+        )
+        (call,) = rec.named(dc.DECISION_CALLS_METRIC)
+        assert call["attrs"]["point"] == "other"
 
     def test_a_failing_recorder_never_raises(self):
         class _Boom:

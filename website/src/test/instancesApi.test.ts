@@ -4,7 +4,7 @@
  * 403 surfaces as an ApiError (the "feature disabled" signal the page relies on).
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { api, ApiError } from '../api/client'
+import { api, ApiError, isCrewInboxPollRoutine } from '../api/client'
 import { recentErrors, reportForError, __resetErrorJournalForTests } from '../utils/errorReport'
 
 function okJson(body: unknown) {
@@ -211,6 +211,14 @@ describe('the sidebar folder poll on an offline peer', () => {
     expect(fetchMock).toHaveBeenCalledWith(FOLDERS_URL, expect.objectContaining({ headers: { 'X-Session-Key': 'dashboard:ui' } }))
   })
 
+  it('crewPeerInbox asks for the whole list, and does NOT journal a crew that still brings its chats back', async () => {
+    fetchMock.mockResolvedValue(proxyRefusal(409, { error: 'Session is still loading', code: 'session_loading' }))
+    const err = await api.crewPeerInbox('remote').then(() => null, (e: unknown) => e)
+    expect(fetchMock).toHaveBeenCalledWith('/api/instances/remote/proxy/api/notifications/inbox?whole=1', expect.anything())
+    expect(isCrewInboxPollRoutine(err)).toBe(true)
+    expect(recentErrors()).toHaveLength(0)
+  })
+
   it('throws but does NOT journal the 503 proxy_peer_not_connected the poll sees while the hub still calls the crew connected', async () => {
     fetchMock.mockResolvedValue(peerOffline())
     const err = await api.crewPeerFolders('remote').then(() => null, (e: unknown) => e)
@@ -246,7 +254,7 @@ describe('the sidebar folder poll on an offline peer', () => {
   })
 })
 
-describe('both sidebar polls while the hub itself restarts the crew', () => {
+describe('every crew poll while the hub itself restarts the crew', () => {
   const restarting = (url: string) => ({
     ok: false,
     status: 503,
@@ -258,6 +266,7 @@ describe('both sidebar polls while the hub itself restarts the crew', () => {
   it.each([
     ['chat-slots', '/api/instances/remote/chat-slots', () => api.instanceChatSlots('remote')],
     ['folder', '/api/instances/remote/proxy/api/chat/folders', () => api.crewPeerFolders('remote')],
+    ['crew room', '/api/instances/remote/proxy/api/channels/r1', () => api.crewPeerRooms('remote', 'api/channels/r1')],
   ])('the %s poll throws but does NOT journal a 503 proxy_peer_restarting', async (_poll, url, poll) => {
     fetchMock.mockResolvedValue(restarting(url))
     await expect(poll()).rejects.toMatchObject({ status: 503, message: 'the crew is restarting' })

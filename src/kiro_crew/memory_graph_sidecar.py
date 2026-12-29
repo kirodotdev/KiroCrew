@@ -25,7 +25,7 @@ import secrets
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Sequence, cast
 
 import numpy as np
 
@@ -1511,11 +1511,11 @@ class LayoutSidecar:
             return {}
         raw = np.frombuffer(b"".join(item.embedding for item in mine), np.float32)  # type: ignore[misc]
         vecs = proj.project(raw.reshape(len(mine), proj.dim))
-        centres = np.stack([c.centre for c in mapped])  # type: ignore[misc]
+        centres = np.stack([cast(np.ndarray, c.centre) for c in mapped])
         out: dict[str, tuple[float, float, int, str]] = {}
         # The nearest centre of each row, as gl.nearest_cluster finds it (the
         # first of equal distances), for 256 rows at a time.
-        axes = np.stack([c.axes for c in mapped])  # type: ignore[misc]
+        axes = np.stack([cast(np.ndarray, c.axes) for c in mapped])
         scale = np.array([c.scale for c in mapped])
         radius = np.array([c.r for c in mapped])
         at = np.array([[c.x, c.y] for c in mapped])

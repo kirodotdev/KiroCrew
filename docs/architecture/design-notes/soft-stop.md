@@ -35,6 +35,20 @@ logs a WARNING. `config/schema.py` picks the field up automatically by dataclass
 introspection, so it is editable from the CLI and from Settings with no extra
 plumbing.
 
+A caller that knows its turn acknowledges late passes `ack_budget` to
+`stop_turn`, which replaces the budget for that one stop. The dashboard Stop
+button's first press on a typed `/compact` (`slot._compact_command_turn`) passes
+the compaction wait budget (`SessionManager.compact_wait_budget_secs()`, 300 s
+unless `session.compact_wait_secs` sets it). KAS acknowledges a cancel during a
+compaction only when its summary call returns, which can take longer than the
+soft-stop budget, and the hard reset at the end of that budget restarts the
+session. The chat shows the stop as pending until the engine reports the
+compaction cancelled; a second press still kills. The press's request stays open
+for that wait, and the wait applies on every backend: one whose compaction never
+acknowledges a cancel keeps the first press pending until the compaction wait
+ends, where it used to reset after the soft-stop budget. The second press is the
+way out.
+
 The budget is also handed down into the ACP client, and that matters: the client's
 read loop abandons a cancelled turn as unresponsive once its own grace window
 elapses, so a grace shorter than the caller's budget would make the loop bail

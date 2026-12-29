@@ -11,9 +11,11 @@ it speaks about, and:
 
 - on KAS, an ``ask`` rule for that capability is carried in its place, so KAS
   sends every such call to Crew instead of answering it from ``allowedTools``;
-- Crew's own approval gates never approve such a call without a person
-  (:func:`held_for`): an ``auto`` cron, Trust, YOLO, a trusted pattern or a hook
-  grant sends it to the approval card instead, and a surface with no card refuses it;
+- Crew's own approval gates never approve such a call on their own
+  (:func:`held_for`): an ``auto`` cron, Trust, a trusted pattern or a hook grant sends
+  it to the approval card instead, and a surface with no card refuses it. A live YOLO
+  answers it like a denied command, and under Trust one yes to a limit in a chat covers
+  that limit for the session (``dashboard.session_approvals``);
 - under a held ``subagent`` limit, Crew's own spawn admission starts none of the
   Bot's sub-agents on its own either (:func:`held_spawn_limits`).
 
@@ -233,7 +235,12 @@ def _without_allows(doc: dict[str, Any], caps: set[str]) -> dict[str, Any]:
 
 
 def split_policy(
-    applies: bool, base: dict[str, Any], policy: dict[str, Any], mate_file: dict[str, Any]
+    applies: bool,
+    base: dict[str, Any],
+    policy: dict[str, Any],
+    mate_file: dict[str, Any],
+    *,
+    hook_names: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """*mate_file* with every restriction of *policy* it can carry exactly, and the rest.
 
@@ -241,7 +248,8 @@ def split_policy(
     without it nothing is written, since such a file would stop the worker, and
     every restriction is held. Each held one is ``{"text", "capability"}``. On KAS
     an ``ask`` rule is carried for each held capability that has one. The result
-    always merges: the worker starts. *mate_file* is not changed.
+    always merges: the worker starts. *mate_file* is not changed. *hook_names* are
+    the names *policy*'s hook documents keep (``mate_spec_policy.hook_names``).
     """
     from kiro_crew.mate_spec_policy import SpecPolicyUncarried, layer_policy
 
@@ -270,7 +278,7 @@ def split_policy(
         for capability, piece, paths in pieces:
             trial = copy_json_document(out)
             try:
-                layer_policy(trial, piece)
+                layer_policy(trial, piece, hook_names=hook_names)
             except SpecPolicyUncarried:
                 trial = None
             if applies and trial is not None and _lands(base, trial, piece):
@@ -350,12 +358,15 @@ def _is_bots(entry: Any, member_id: str) -> TypeGuard[dict[str, Any]]:
 
 
 def _as_shown(rules: Any) -> list[Any]:
-    """*rules* as the Profile tab shows them: each ``text`` and each string in
-    ``paths`` with its credentials redacted."""
+    """*rules* as the Profile tab shows them: a missing capability as :data:`ANY`,
+    each ``text`` and each string in ``paths`` with its credentials redacted."""
     from kiro_crew.security import redact
 
     shown: list[Any] = []
     for rule in rules or []:
+        if isinstance(rule, dict) and rule.get("capability") is None:
+            # Shown as the gate holds it: a rule with no capability covers every call.
+            rule = {**rule, "capability": ANY}
         if isinstance(rule, dict) and isinstance(rule.get("text"), str):
             rule = {**rule, "text": redact(rule["text"])}
         if isinstance(rule, dict) and isinstance(rule.get("paths"), list):
@@ -370,13 +381,17 @@ def _as_shown(rules: Any) -> list[Any]:
 def held_rules_of(name: str, member_id: str) -> list[Any] | None:
     """Bot *name*'s held restrictions, ``[]`` when none, ``None`` while the record is unreadable.
 
-    Each text has its credentials redacted (:func:`_as_shown`).
+    Each text has its credentials redacted (:func:`_as_shown`). A Bot's entry
+    whose rules are damaged reads as unreadable too, as the gate holds it.
     """
     entries = _held_entries()
     if entries is None:
         return None
     entry = entries.get(name)
-    return _as_shown(entry.get("rules")) if _is_bots(entry, member_id) else []
+    if not _is_bots(entry, member_id):
+        return []
+    rules = entry.get("rules")
+    return _as_shown(rules) if _readable_rules(rules) else None
 
 
 def release_held(name: str, member_id: str, shown: list[Any]) -> bool:
@@ -404,13 +419,17 @@ def release_held(name: str, member_id: str, shown: list[Any]) -> bool:
                 or _as_shown(entry.get("rules")) != shown
             ):
                 return False
+            # The stored rules, not the shown ones: a missing capability is shown
+            # as ANY but names no ask this hold wrote.
+            raw = entry.get("rules")
+            stored: list[Any] = list(raw) if isinstance(raw, list) else []
             threads = data.get("threads")
             thread = threads.get(name) if isinstance(threads, dict) else None
             source = thread.get("from") if isinstance(thread, dict) else None
             # Cleared first: with the asks gone while the hold stands, an allow
             # rule would run a held call with no request for the gate to see.
             _record_held(name, member_id, [])
-        _drop_hold_asks(name, source if isinstance(source, str) else "", shown)
+        _drop_hold_asks(name, source if isinstance(source, str) else "", stored)
     return True
 
 
@@ -469,6 +488,64 @@ def _record_held(name: str, member_id: str, held: list[dict[str, str]]) -> None:
 
 #: The phrase a Bot's call is held under while ``migrated.json`` cannot be read.
 UNREADABLE = "the record of its limits could not be read"
+
+
+def _unreadable_rules() -> list[dict[str, str]]:
+    """The one rule a Bot whose record could not be read is held under: every call asks."""
+    return [{"text": UNREADABLE, "capability": ANY}]
+
+
+def _entry_rules(entry: dict[str, Any]) -> list[Any]:
+    """An entry's recorded rules; rules that are not a list of objects read as unreadable.
+
+    Every writer records a list of rule objects, and a Bot with nothing held has
+    no entry at all, so a missing, null or malformed value is a damaged record.
+    """
+    rules = entry.get("rules")
+    return list(rules) if _readable_rules(rules) else _unreadable_rules()
+
+
+def _readable_rules(rules: Any) -> TypeGuard[list[dict[str, Any]]]:
+    """Whether *rules* has the shape every writer records: a non-empty list of rule
+    objects, each with a capability a writer emits (an absent one reads as :data:`ANY`)."""
+    return (
+        isinstance(rules, list)
+        and bool(rules)
+        and all(
+            isinstance(r, dict)
+            and _recorded_capability(ANY if r.get("capability") is None else r["capability"])
+            for r in rules
+        )
+    )
+
+
+def _recorded_capability(cap: Any) -> bool:
+    """Whether *cap* is one a writer records: a known capability, :data:`ANY`,
+    :data:`NO_CALL`, or the canonical ``tool:<name>`` limit :func:`named_tool` gives."""
+    from kiro_crew.mate_held_scope import TOOL_PREFIX, named_tool
+
+    if not isinstance(cap, str):
+        return False
+    if cap.startswith(TOOL_PREFIX):
+        return named_tool(cap[len(TOOL_PREFIX) :]) == cap
+    return cap in _KNOWN or cap in (ANY, NO_CALL)
+
+
+def _bot_rules_or_held(session_key: str, agent: str, what: str) -> list[Any]:
+    """:func:`_bot_rules`, or :func:`_unreadable_rules` when they could not be read.
+
+    Every reader of a Bot's held rules fails closed the same way: an error reads
+    as every call held, never as nothing held. *what* names the reader in the log.
+    """
+    try:
+        return _bot_rules(session_key, agent)
+    except Exception:  # noqa: BLE001 - on doubt, the Bot's limits hold
+        logger.warning(
+            "held Bot rules in migrated.json: could not be read for %s; holding",
+            what,
+            exc_info=True,
+        )
+        return _unreadable_rules()
 
 
 def _held_entries() -> dict[str, Any] | None:
@@ -622,14 +699,14 @@ def _bot_rules(session_key: str, agent: str) -> list[Any]:
         except OSError:  # the lock past its ceiling: held, as unreadable bytes are
             named = bool(member_ids or agent)
         if entries is None:
-            return [{"text": UNREADABLE, "capability": ANY}] if named else []
+            return _unreadable_rules() if named else []
     rules: list[Any] = []
     for name, entry in entries.items():
         if not isinstance(entry, dict):
             continue
         recorded = str(entry.get("member_id") or "")
         if (recorded and recorded in member_ids) or (not recorded and agent and name == agent):
-            rules.extend(entry.get("rules") or [])
+            rules.extend(_entry_rules(entry))
     return rules
 
 
@@ -653,15 +730,12 @@ def claude_ask_rules(session_key: str, mcp_servers: list[str]) -> list[str]:
     ``session/request_permission``, so Crew's gate never sees it. An ``ask``
     rule per built-in a held capability covers sends each such call to the
     gate, which asks a person (:func:`held_for`). ``mcp`` asks on each server in
-    *mcp_servers*. Empty when nothing is held; never raises.
+    *mcp_servers*. Empty when nothing is held; rules that could not be read ask
+    on every capability. Never raises.
     """
     from kiro_crew.agent_sdk.claude_worker_tools import CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL
 
-    try:
-        rules = _bot_rules(session_key, "")
-    except Exception:  # noqa: BLE001 - a session start never breaks on this record
-        logger.warning("held Bot rules: could not be read for a claude session", exc_info=True)
-        return []
+    rules = _bot_rules_or_held(session_key, "", "a claude session")
     caps = {str(r.get("capability") or ANY) for r in rules if isinstance(r, dict)} - {NO_CALL}
     if ANY in caps:
         caps = set(_ASKABLE)
@@ -696,17 +770,14 @@ def kiro_cli_helper_refusal(session_key: str, agent: str, *, cwd: str | Path | N
     :func:`held_for`. So a helper whose spec pre-approves something a held limit
     covers is refused (:func:`_pre_approves_held`); one that pre-approves none of
     it starts as before, and its held calls still ask at the gate. A spec that
-    cannot be read counts as pre-approving. The Bot's own worker is narrowed
+    cannot be read counts as pre-approving, and rules that cannot be read count
+    as a limit on every call. The Bot's own worker is narrowed
     where its spec is built and its other sessions are not helpers, so both
     still start. Never raises.
     """
     if not is_bot_helper_session(session_key, agent):
         return ""
-    try:
-        rules = _bot_rules(session_key, "")
-    except Exception:  # noqa: BLE001 - a session start never breaks on this record
-        logger.warning("held Bot rules: could not be read for a Kiro CLI helper", exc_info=True)
-        return ""
+    rules = _bot_rules_or_held(session_key, "", "a Kiro CLI helper")
     caps = {str(r.get("capability") or ANY) for r in rules if isinstance(r, dict)} - {NO_CALL}
     if not caps or not _pre_approves_held(_kiro_cli_spec(agent, cwd), caps):
         return ""
@@ -787,14 +858,10 @@ def claude_holds_mcp(session_key: str) -> bool:
     The ``mcp__<server>`` asks of :func:`claude_ask_rules` name only the servers
     Crew sends, so such a session must also run with ``strictMcpConfig``: a
     server from the user's own claude config would otherwise run unasked.
-    Never raises; like :func:`claude_ask_rules`, an error reads as nothing held
-    (an unreadable ledger already reads as every call held, in :func:`_bot_rules`).
+    Never raises; like :func:`claude_ask_rules`, rules that could not be read
+    hold every call, MCP included.
     """
-    try:
-        rules = _bot_rules(session_key, "")
-    except Exception:  # noqa: BLE001 - a session start never breaks on this record
-        logger.warning("held Bot rules: could not be read for a claude session", exc_info=True)
-        return False
+    rules = _bot_rules_or_held(session_key, "", "a claude session")
     caps = {str(r.get("capability") or ANY) for r in rules if isinstance(r, dict)}
     return bool(caps & {ANY, "mcp"})
 
@@ -829,7 +896,8 @@ def strip_held_approvals(spec: dict[str, Any], member_id: str, name: str = "") -
     see it; without the entry the harness asks, and :func:`held_for` makes that
     ask a person. Applied where the worker spec is built
     (``mate_worker.resolve_worker_spec``), beside the owner's own revocations. A
-    limit of unknown capability strips every approval. Never raises.
+    limit of unknown capability, or a record that cannot be read, strips every
+    approval. Never raises.
     """
     try:
         entries = _held_entries()
@@ -846,12 +914,16 @@ def strip_held_approvals(spec: dict[str, Any], member_id: str, name: str = "") -
                 if (recorded and recorded == member_id) or (not recorded and name and key == name):
                     caps.update(
                         str(r.get("capability") or ANY)
-                        for r in entry.get("rules") or []
+                        for r in _entry_rules(entry)
                         if isinstance(r, dict)
                     )
         caps.discard(NO_CALL)
         return _strip_caps(spec, caps)
-    except Exception:  # noqa: BLE001 - the worker always starts
+    except Exception:  # noqa: BLE001 - the worker always starts, with no pre-approval
+        logger.warning("held Bot rules: every approval stripped for %s", member_id, exc_info=True)
+    try:
+        return _strip_caps(spec, {ANY})
+    except Exception:  # noqa: BLE001 - the worker always starts; held_for still holds
         logger.warning("held Bot rules: approvals not narrowed for %s", member_id, exc_info=True)
         return spec
 
@@ -867,18 +939,15 @@ def held_child_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     target) runs under the Bot's identity but on its own agent's spec, so the
     Bot's held capabilities lose that spec's pre-approvals and gain an ``ask``:
     KAS then sends each such call to the gate, which asks a person. *spec* when
-    the session's identity holds nothing, or when its record cannot be read
-    (as :func:`held_for` reads it). Raises :class:`HeldLimitsNotApplied` only
-    when the session's Bot holds limits and *spec* could not be narrowed: the
-    child is refused rather than started with its full pre-approvals.
+    the session's identity holds nothing; a record that cannot be read holds
+    every capability (as :func:`held_for` reads it). Raises
+    :class:`HeldLimitsNotApplied` only when the session's Bot holds limits and
+    *spec* could not be narrowed: the child is refused rather than started with
+    its full pre-approvals.
     """
-    try:
-        rules = _bot_rules(session_key, "") if session_key else []
-        caps = {str(r.get("capability") or ANY) for r in rules if isinstance(r, dict)}
-        caps.discard(NO_CALL)
-    except Exception:  # noqa: BLE001 - the session always starts, as the gate reads it
-        logger.warning("held Bot rules: a child spec's record could not be read", exc_info=True)
-        return spec
+    rules = _bot_rules_or_held(session_key, "", "a child spec") if session_key else []
+    caps = {str(r.get("capability") or ANY) for r in rules if isinstance(r, dict)}
+    caps.discard(NO_CALL)
     if not caps:
         return spec
     try:
@@ -970,15 +1039,11 @@ def held_for(event: Any, *, session_key: str = "", agent: str = "") -> list[str]
     capability cannot be told falls under every held restriction. While
     ``migrated.json`` exists but cannot be read, every call of a Bot it still
     names is held (:data:`UNREADABLE`): what was recorded for it is unknown.
-    Never raises. If the record itself cannot be read, nothing is held, so a call
-    nobody recorded anything for behaves as before; once a Bot's rules are read,
-    any later error holds every one of them.
+    Never raises. Any error reading the rules, or matching the call against
+    them, holds the call; with no ``migrated.json`` nothing is read and nothing
+    is held.
     """
-    try:
-        rules = _bot_rules(session_key, agent)
-    except Exception:  # noqa: BLE001 - the gate never breaks on this record
-        logger.warning("held Bot rules: could not be read for a call", exc_info=True)
-        return []
+    rules = _bot_rules_or_held(session_key, agent, "a call")
     if not rules:
         return []
     try:
@@ -1031,22 +1096,23 @@ def held_spawn_limits(session_key: str, agent: str = "") -> list[str]:
     records none (a channel's), as at the tool gates. Crew's own spawn admission
     reads it for the PARENT session: under one, no auto-approve rung starts a
     sub-agent on its own, and the spawn's prompt is marked held (:func:`held_call`)
-    so only a person answers it. Only capability
-    ``subagent``: a limit of unknown capability, and a ledger that cannot be
-    read, already strip every pre-approval from the worker spec built under
-    them, so a spawn tool asks at the tool gate. Blocking file I/O; never raises.
+    so only a person answers it. Capability ``subagent``, and the
+    :data:`UNREADABLE` rule of a record that could not be read; a limit of
+    unknown capability already strips every pre-approval from the worker spec
+    built under it, so a spawn tool asks at the tool gate. Blocking file I/O;
+    never raises.
     """
     if not session_key:
         return []
-    try:
-        rules = _bot_rules(session_key, agent)
-    except Exception:  # noqa: BLE001 - the gate never breaks on this record
-        logger.warning("held Bot rules: could not be read for a spawn", exc_info=True)
-        return []
+    rules = _bot_rules_or_held(session_key, agent, "a spawn")
+    # A record that could not be read, or a rule with no capability (read as
+    # ANY, as the gate reads it), holds the spawn too: a queued spawn the pump
+    # admits later raises no tool call for the gate to hold.
     return [
-        str(r.get("text") or "")
+        str(r.get("text") or "") or UNREADABLE
         for r in rules
-        if isinstance(r, dict) and r.get("capability") == "subagent"
+        if isinstance(r, dict)
+        and (r.get("capability") in ("subagent", None) or r.get("text") == UNREADABLE)
     ]
 
 
@@ -1103,6 +1169,14 @@ def owe_held_notice(name: str, held: list[dict[str, str]], *, kiro_cli: bool = F
 _NOTICE_TEXT_CAP = 300
 
 
+def past_yolo(held: list[str]) -> list[str]:
+    """The held limits *held* a live YOLO that reaches the call leaves to a person: only a
+    sub-agent start's backend guard, which is no limit of the Bot."""
+    from kiro_crew.subagent_backend_guards import BackendGuardHold
+
+    return [limit for limit in held if isinstance(limit, BackendGuardHold)]
+
+
 def card_notice(held: list[str]) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
 
@@ -1117,7 +1191,7 @@ def card_notice(held: list[str]) -> str:
         quoted = quoted[: _NOTICE_TEXT_CAP - 1] + "…"
     notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
-        f"asks you each time ({quoted})."
+        f"asks you first ({quoted})."
     )
     if quoted == UNREADABLE:
         return notice

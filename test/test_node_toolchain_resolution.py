@@ -9,6 +9,7 @@ reported "no trusted executable for 'npm'".
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -60,13 +61,15 @@ def isolated_home(tmp_path, monkeypatch):
     managers — so every layout assertion below saw an empty result on Windows CI
     while passing on POSIX. ``ProgramFiles`` is cleared too, because a Windows
     runner can hold a real nodejs.org install in ``C:\\Program Files\\nodejs``.
-    ``LOCALAPPDATA`` points inside the home: on Windows it holds mise's data dir.
+    ``LOCALAPPDATA`` and ``APPDATA`` point inside the home: on Windows the first
+    holds mise's data dir, the second fnm's and nvm-windows' versions.
     """
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.delenv("HOMEDRIVE", raising=False)
     monkeypatch.delenv("HOMEPATH", raising=False)
     monkeypatch.delenv("ProgramFiles", raising=False)
@@ -329,6 +332,26 @@ def test_xdg_data_home_is_honoured(isolated_home, tmp_path, monkeypatch):
     assert str(d) in env_mod.node_bin_dirs()
 
 
+@pytest.mark.parametrize("kind", ["relative", "splitting"])
+def test_an_unusable_xdg_data_home_leaves_mise_at_its_default(
+    isolated_home, tmp_path, monkeypatch, kind
+):
+    """A relative value must not put a cwd-relative mise dir on the Node PATH
+    (``find_node_tool`` returned a path that moved with the cwd); a PATH-splitting
+    one must not either. Both read as unset, as in :func:`_xdg_data_dir`."""
+    monkeypatch.chdir(tmp_path)
+    default = env_mod.mise_data_dirs(str(isolated_home))
+    value = "relative/share" if kind == "relative" else f"{tmp_path / 'a'}{os.pathsep}b"
+    monkeypatch.setenv("XDG_DATA_HOME", value)
+    if kind == "relative":
+        _fake_node_bin(Path(value) / "mise" / "installs" / "node" / "9.9.9" / "bin")
+
+    assert env_mod.mise_data_dirs(str(isolated_home)) == default
+    assert all(os.path.isabs(d) for d in env_mod.node_bin_dirs())
+    found = env_mod.find_node_tool("node", base_path="")
+    assert found is None or os.path.isabs(found)
+
+
 # --- PATH composition ---
 def test_node_augmented_path_prepends(isolated_home):
     """Prepended, not appended: a distro's node 18 must not shadow a managed 22."""
@@ -437,6 +460,25 @@ def nvm_home(isolated_home, tmp_path, monkeypatch):
     return isolated_home
 
 
+def test_a_node_the_gateway_start_installs_is_found_by_both_consumers(nvm_home, monkeypatch):
+    """A lookup made before the install ends is cached for the process, so the install
+    drops both answers: the specs and the app backends would never see the new Node."""
+    from kiro_crew import cli, cli_server
+
+    assert env_mod.find_node_tool("node", "") is None
+    assert env_mod.node_all_bin_dirs() == ()
+    installed = nvm_home / ".nvm" / "versions" / "node" / "v24.19.0" / "bin"
+    monkeypatch.setattr(cli, "_node_ok", lambda **_: False)
+    monkeypatch.setattr(cli, "_ensure_node", lambda **_: bool(_fake_node_bin(installed)))
+
+    asyncio.run(cli_server._ensure_supported_node())
+
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == installed
+    assert str(installed) in env_mod.node_all_bin_dirs()
+
+
 def test_xdg_default_nvm_root_is_found_by_both_consumers(nvm_home, monkeypatch):
     """No ``XDG_CONFIG_HOME`` (the desktop-app gateway's env): ``~/.config/nvm``."""
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -506,6 +548,50 @@ def test_the_all_versions_cache_is_keyed_on_the_xdg_root(nvm_home, tmp_path, mon
     monkeypatch.setenv("XDG_CONFIG_HOME", str(first))
     assert env_mod.node_all_bin_dirs() == (str(d),)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(second))
+    assert env_mod.node_all_bin_dirs() == ()
+
+
+# --- fnm under a relocated XDG data dir ---
+def _fnm_bin(data_root: Path, version: str) -> Path:
+    return _fake_node_bin(data_root / "fnm" / "node-versions" / version / "installation" / "bin")
+
+
+def test_fnm_follows_xdg_data_home_in_every_consumer(nvm_home, tmp_path, monkeypatch):
+    """The relocated root is found, and leads the default root an fnm set up
+    without the variable keeps, even when that one holds the newer Node."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    moved = _fnm_bin(tmp_path / "xdg-data", "v22.9.0")
+    default = _fnm_bin(nvm_home / ".local" / "share", "v24.0.0")
+
+    assert env_mod.node_bin_dirs() == (str(moved), str(default))
+    assert env_mod.node_all_bin_dirs() == (str(moved), str(default))
+    assert str(moved) in env_mod.augmented_path("").split(os.pathsep)
+
+
+@pytest.mark.parametrize("splitting", [False, True])
+def test_an_unusable_xdg_data_home_leaves_fnm_at_its_default(
+    nvm_home, tmp_path, monkeypatch, splitting
+):
+    """Neither a cwd-relative nor a PATH-splitting value may add a PATH entry."""
+    monkeypatch.chdir(tmp_path)
+    value = f"{tmp_path}{os.pathsep}x" if splitting else "relative-data"
+    monkeypatch.setenv("XDG_DATA_HOME", value)
+    if not splitting:
+        _fnm_bin(tmp_path / value, "v22.0.0")
+    default = _fnm_bin(nvm_home / ".local" / "share", "v20.0.0")
+
+    assert env_mod._xdg_data_dir(str(nvm_home)) == str(nvm_home / ".local" / "share")
+    assert env_mod.node_bin_dirs() == (str(default),)
+    assert env_mod.node_all_bin_dirs() == (str(default),)
+
+
+def test_the_all_versions_cache_is_keyed_on_the_xdg_data_root(nvm_home, tmp_path, monkeypatch):
+    # MISE_DATA_DIR is fixed, so only the data dir's own key can tell the scans apart.
+    monkeypatch.setenv("MISE_DATA_DIR", str(tmp_path / "mise"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-a"))
+    d = _fnm_bin(tmp_path / "xdg-a", "v22.0.0")
+    assert env_mod.node_all_bin_dirs() == (str(d),)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-b"))
     assert env_mod.node_all_bin_dirs() == ()
 
 

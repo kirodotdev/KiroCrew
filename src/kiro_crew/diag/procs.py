@@ -633,7 +633,7 @@ def _kirocrew_subcommand(cmdline: bytes) -> bytes | None:
     other program, script or module, ``-c`` or ``-`` ends the read, so a ``kiro_crew`` in a
     test runner's arguments or a path a browser opens is not read as a launch.
     """
-    tokens = session_pid._argv_tokens(cmdline)
+    tokens = session_pid._without_dynamic_loader(session_pid._argv_tokens(cmdline))
     by_pid = bool(tokens) and session_pid._names_a_running_program_by_pid(tokens[0])
     index = 0
     while index + 1 < len(tokens):

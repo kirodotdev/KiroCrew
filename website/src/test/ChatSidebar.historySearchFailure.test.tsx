@@ -181,7 +181,7 @@ describe('useDebouncedSessionSearchState – only the newest request writes', ()
     await waitFor(() => expect(result.current.result).toEqual([ROW_B]))
 
     await act(async () => { slowA.resolve({ sessions: [ROW_A] }); await slowA.promise })
-    expect(result.current).toEqual({ result: [ROW_B], failed: false })
+    expect(result.current).toEqual({ result: [ROW_B], failed: false, answered: { query: QUERY_B, folderId: null } })
   })
 
   it('drops the failure flag as soon as a new query is typed', async () => {
@@ -195,10 +195,10 @@ describe('useDebouncedSessionSearchState – only the newest request writes', ()
     await waitFor(() => expect(result.current.failed).toBe(true))
     rerender({ q: QUERY_A })
     // A's request has not answered, so nothing has failed for A yet.
-    expect(result.current).toEqual({ result: null, failed: false })
+    expect(result.current).toEqual({ result: null, failed: false, answered: null })
 
     await act(async () => { pendingA.resolve({ sessions: [ROW_A] }); await pendingA.promise })
-    await waitFor(() => expect(result.current).toEqual({ result: [ROW_A], failed: false }))
+    await waitFor(() => expect(result.current).toEqual({ result: [ROW_A], failed: false, answered: { query: QUERY_A, folderId: null } }))
   })
 
   it('a slow, older failure does not wipe the newer result', async () => {
@@ -214,6 +214,6 @@ describe('useDebouncedSessionSearchState – only the newest request writes', ()
     await waitFor(() => expect(result.current.result).toEqual([ROW_B]))
 
     await act(async () => { slowA.reject(new Error('HTTP 500')); await slowA.promise.catch(() => {}) })
-    expect(result.current).toEqual({ result: [ROW_B], failed: false })
+    expect(result.current).toEqual({ result: [ROW_B], failed: false, answered: { query: QUERY_B, folderId: null } })
   })
 })

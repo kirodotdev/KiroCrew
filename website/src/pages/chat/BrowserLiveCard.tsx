@@ -20,6 +20,7 @@ import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { lazyRetry } from '../../components/lazyRetry'
+import { LiveCardRow, liveCardClass, liveCardTransition } from './liveCardShell'
 
 // The sheet mounts only once a person expands or replays a card where no side
 // panel takes the stage, so its code (the big stage, its timeline and replay)
@@ -210,7 +211,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   if (!turn) return null
   if (policyOff) {
     return (
-      <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      <LiveCardRow>
         <div
           data-testid="browser-live-policy-off"
           className="flex items-center gap-1.5 rounded-xl border border-border bg-card px-3 py-2 text-[13px] text-muted"
@@ -218,7 +219,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
           <ShieldOff size={14} className="shrink-0" aria-hidden />
           {i18nT('pages.settings.browserPanel.policy_off')}
         </div>
-      </div>
+      </LiveCardRow>
     )
   }
   const view = viewFor(turn)
@@ -226,10 +227,10 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // The card that opened the sheet keeps it, whichever turn the picker shows.
   const hostsSheet = stage?.surface === 'sheet' && (stage.anchor ?? current?.turnId ?? null) === turn.turnId
   const grown = inControl && !staged
-  const transition = reduce ? { duration: 0 } : { type: 'spring' as const, stiffness: 420, damping: 38 }
+  const transition = liveCardTransition(reduce)
 
   return (
-    <div className="px-4 mx-auto w-full py-1" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+    <LiveCardRow>
       <motion.div
         ref={rootRef}
         layout
@@ -238,11 +239,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
         data-testid="browser-live-card"
         data-state={turn.state}
         data-grown={grown ? 'true' : undefined}
-        className={`relative overflow-hidden rounded-xl border bg-card text-text ${
-          inControl
-            ? 'border-accent ring-2 ring-accent/40 shadow-[0_0_28px_var(--accent-glow)]'
-            : 'border-border shadow-sm'
-        }`}
+        className={liveCardClass(inControl)}
         style={grown ? { marginInline: 'calc(-1 * clamp(0px, (100vw - var(--mc-content-width, 900px) - 160px) / 2, 56px))' } : undefined}
       >
         {staged && stage && (
@@ -281,7 +278,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
       </motion.div>
       {/* The sheet surface of the stage, for this card's turn. */}
       {hostsSheet && <BrowserLiveSheet sessionKey={sessionKey} />}
-    </div>
+    </LiveCardRow>
   )
 }
 

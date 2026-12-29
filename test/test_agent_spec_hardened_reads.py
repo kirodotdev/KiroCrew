@@ -770,7 +770,7 @@ class TestInstallHeartbeatAgent:
 
         written = json.loads((agents_dir / HEARTBEAT_AGENT_FILENAME).read_text(encoding="utf-8"))
         assert written["mcpServers"]["kirocrew-core"]["args"] == []
-        assert written["tools"] == ["@kirocrew-core"]
+        assert "@kirocrew-core/artifact_get" in written["tools"]
 
 
 class TestDenialAttribution:
@@ -1088,6 +1088,9 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("spec_hooks_project_agent", "unknown"),
     ],
     "kiro_crew/agent_parts/spec_lookup.py": [("agent_spec_lookup", "unknown")],
+    # The env.PATH of each entry kept under the missing-program mute, which the
+    # spawn-time rebuild check searches too.
+    "kiro_crew/mcp_rebuild_mutes.py": [("mcp_missing_program_paths", "unknown")],
     "kiro_crew/agent_parts/spec_upgrades.py": [
         ("migrate_agent_specs", "unknown"),
         ("migrate_relocated_skill_uris", "unknown"),
@@ -1126,9 +1129,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("app_agent_launch", "unknown"),
         ("app_agent_launch", "unknown"),
     ],
-    "kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py": [
-        ("auto_improvement_assignment", "unknown")
-    ],
     "kiro_crew/cli_doctor_parts/mcp_sections.py": [("doctor", "cli")],
     "kiro_crew/cli_doctor_parts/model_section.py": [("doctor", "cli"), ("doctor", "cli")],
     "kiro_crew/config/loader_snapshots.py": [("load_config", "unknown")],
@@ -1150,7 +1150,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("steering_resources", "unknown"),
     ],
     "kiro_crew/cron_script_mcp.py": [("cron_resolve_mcp_server", "cron")],
-    "kiro_crew/knowledge/llm_pool.py": [("knowledge_spec_refusal", "unknown")],
+    "kiro_crew/knowledge/llm_pool_refusals.py": [("knowledge_spec_refusal", "unknown")],
     "kiro_crew/dashboard/agent_admin/agent_detail.py": [
         ("api_agent_detail", "dashboard"),
         ("api_agent_detail", "dashboard"),
@@ -1169,6 +1169,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The fork/publish endpoints share _load_template_specs, which forwards
     # its ``operation`` argument -- each caller still names itself.
     "kiro_crew/dashboard/agent_admin/template_lineage.py": [("forward:operation", "dashboard")],
+    "kiro_crew/dashboard/agent_spec_grants.py": [("tool_grants", "dashboard")],
     # The templates tab's read-only rule for a definition PATCH reads the spec
     # file the PATCH targets, so it labels itself as that PATCH; create re-reads
     # the SOURCE it copies inside the spec lock (the fork/publish shape).
@@ -1216,6 +1217,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The installed spec as an OAuth discovery trust anchor; any chat interface
     # can raise the banner that triggers it.
     "kiro_crew/mcp_oauth_discovery.py": [("mcp_oauth_discovery", "unknown")],
+    "kiro_crew/mcp_server_policy.py": [("mcp_server_policy", "hook")],
     "kiro_crew/member_essential_context.py": [
         ("forward:operation", "forward:source"),
         ("member_essentials", "context"),
@@ -1439,6 +1441,8 @@ _EXPECTED_DECLARED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
+    # The gateway-start copy of kiro-cli's MCP sign-ins serves no one channel.
+    "kiro_crew/mcp_grant_import.py": [("mcp_grant_import", "unknown")],
 }
 
 
@@ -1456,6 +1460,7 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/agent_materialization/conductor_agents.py": [
         ("conductor_spec_regeneration", "unknown"),
     ],
+    "kiro_crew/host_import_ledger.py": [("host_hook_seed", "unknown")],
     # The pre-spawn repairs of the knowledge, guest and lite specs compare Crew's own
     # spec against its template; a link at the name is screened before it is followed.
     # Each repair names its own operation.
@@ -1519,6 +1524,7 @@ _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("agent_context_scope", "context"),
         ("agent_prompt", "context"),
     ],
+    "kiro_crew/context_assembly/aws_access.py": [("aws_access_note", "context")],
     "kiro_crew/member_essential_context.py": [("member_essentials", "context")],
 }
 _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {

@@ -238,6 +238,16 @@ describe('on-demand generation', () => {
     expect(generateSessionSummary).not.toHaveBeenCalled()
   })
 
+  it('says a private chat is not summarized, and asks for nothing', async () => {
+    sessionSummary.mockResolvedValue(payload({ intents: [], generate_state: 'private' }))
+    mount()
+
+    expect(await screen.findByText('Incognito and temporary chats are not summarized.')).toBeTruthy()
+    expect(screen.queryByText(/send a message/i)).toBeNull()
+    expect(screen.queryByText(/no summary yet/i)).toBeNull()
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
+  })
+
   it('degrades the same way when the server says unavailable', async () => {
     sessionSummary.mockResolvedValue(payload({ intents: [], generate_state: 'unavailable' }))
     mount()

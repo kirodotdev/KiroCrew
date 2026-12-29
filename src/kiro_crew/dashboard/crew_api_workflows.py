@@ -16,7 +16,13 @@ What these routes serve:
   answer a name no workflow has. The body is ``workflow`` and, optionally, ``args``
   and ``input``. ``budget_total`` is not served yet: any request that sends it,
   including null, is ``400 invalid_request`` naming it. Any other field is also refused.
-  ``Idempotency-Key`` is honoured.
+  ``Idempotency-Key`` is honoured: the key and the run's id are on disk before the run
+  starts (``crew_api_idempotency.keep_first``), so one key starts one run, a restart
+  included. A retry whose first request got no answer names that run while this gateway
+  holds it, and is ``404 idempotency_result_gone`` otherwise. A key that cannot be
+  written starts nothing (``503``).
+  An app is judged a last time after that write (``_started``): one that lost access
+  starts nothing, and the key keeps nothing.
 * An app's run carries its grant as the app of its execution context
   (``ExecutionContext.app``, ``local-grant:<grant>``, read through
   ``apps.app_workflows.run_app``). Every app run is ``temporary``, reading and
@@ -58,7 +64,11 @@ from aiohttp import web
 from kiro_crew.apps.app_workflows import run_app
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    refused_again,
+    route_refusal_now,
+)
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -109,6 +119,10 @@ _STATUSES: Final = {
 
 class _NoSuchRun(Exception):
     """No run of that id that this caller may see."""
+
+
+class _AccessWent(Exception):
+    """The app lost what a start needs before its run started."""
 
 
 class _BadField(_Invalid):
@@ -267,10 +281,21 @@ def _grant_works(grant_id: str) -> bool:
     )
 
 
-async def _ended(request: web.Request, operation: str) -> web.Response:
-    return await _refused(
-        request, operation, 401, "token_revoked", "the grant stopped working; no run started"
-    )
+async def _start_refusal(request: web.Request, grant_id: str) -> web.Response | None:
+    """The refusal a start by *grant_id* gets now, or ``None``: its grant works and the
+    start route's own row, scope and entitlement, still lets it in. A token that only ran
+    out since the request was let in refuses nothing. A grant that cannot be read is
+    refused 503, unless the credential's own check refuses it first."""
+    try:
+        works = await asyncio.to_thread(_grant_works, grant_id)
+    except Exception as exc:
+        logger.warning("Crew API workflow grant could not be read: %s", type(exc).__name__)
+        return await refused_again(request, 503, "instance_unavailable", "the grant is unavailable")
+    if not works:
+        return await refused_again(
+            request, 401, "token_revoked", "the grant stopped working; no run started"
+        )
+    return await route_refusal_now(request, START_KEY, expired_ok=True)
 
 
 def _fields(raw: bytes) -> dict[str, Any]:
@@ -316,7 +341,37 @@ async def _start(request: web.Request) -> web.StreamResponse:
     except _BadField as bad:
         return await _refused(request, op, 400, "invalid_request", str(bad), param=bad.param)
     # After the checks above, so they answer a retry as they answer any request.
-    return await idempotency.run_once(request, fields, lambda: _started(request, fields, grant_id))
+    return await idempotency.run_once(
+        request,
+        fields,
+        lambda: _started(request, fields, grant_id),
+        replay=lambda again, run_id, _stream: _started_before(again, grant_id, run_id),
+    )
+
+
+async def _started_before(
+    request: web.Request, grant_id: str | None, run_id: str
+) -> web.Response | None:
+    """The answer to a retry whose first request kept none: the run it started, as it reads
+    now, or ``None`` when this gateway does not hold it. Starts nothing."""
+    svc = _service(request)
+    if svc is None:
+        raise idempotency.ResultUnreadable  # its runs are not loaded yet
+    handle = svc.registry.get(run_id)
+    if handle is None or not _visible(handle, grant_id):
+        return None
+    if handle.status == "paused" and handle.driver == "taskrunner":
+        runner = getattr(request.app["state"], "task_runner", None)
+        if runner is None or handle.task_id not in runner._runs:
+            # The gateway stopped between the plan's two records: nothing can resume it.
+            return None
+    answer = await _answer(served(handle, with_result=False), status=202)
+    # It reads the run now, so an app must still be let in now, as for any read.
+    denied = None if grant_id is None else await _start_refusal(request, grant_id)
+    if denied is not None:
+        return denied
+    await _audit(request, START_OPERATION, f"workflow_run={run_id}")
+    return answer
 
 
 async def _started(
@@ -333,25 +388,48 @@ async def _started(
     if grant_id is not None:
         # The grant may have ended while the body was read: a run started now would
         # escape the sweep that stopped its other work.
-        if not await asyncio.to_thread(_grant_works, grant_id):
-            return await _ended(request, op)
+        denied = await _start_refusal(request, grant_id)
+        if denied is not None:
+            return denied
         # Step tool policy and internal calls derive app confinement from this carrier.
         execution = replace(
             await asyncio.to_thread(capture_execution), app=LOCAL_GRANT_APP_PREFIX + grant_id
         ).with_mode(APP_MEMORY_MODE)
+    begun: dict[str, Any] = {}
+    named = ""
+    refused: web.Response | None = None
+
+    async def before_start(run_id: str) -> None:
+        nonlocal named, refused
+        await idempotency.keep_first(request, run_id)
+        named = run_id
+        if grant_id is not None:
+            # Everything since the check above was awaited, the key's write included: judged
+            # again last. Raising starts no run and gives the admitted slot back.
+            refused = await _start_refusal(request, grant_id)
+            if refused is not None:
+                raise _AccessWent
+
+    async def start() -> dict[str, Any]:
+        nonlocal begun
+        begun = await svc.start_definition(
+            fields["workflow"],
+            input_text=fields["input"],
+            args=fields["args"],
+            budget_total=None,
+            execution_context=execution,
+            apps_only=grant_id is not None,
+            before_start=before_start,
+        )
+        return begun
+
+    stop = False
     try:
         out = await _start_admitted(
             request,
             svc,
             ("crew_api_workflow_run", fields),
-            lambda: svc.start_definition(
-                fields["workflow"],
-                input_text=fields["input"],
-                args=fields["args"],
-                budget_total=None,
-                execution_context=execution,
-                apps_only=grant_id is not None,
-            ),
+            start,
             # One admission session per caller, so one app's key never replays another's run.
             session_key=f"{ADMISSION_SESSION}:{grant_id or 'owner'}",
             # ``run_once`` already de-duplicates retries per grant; an admission keyed
@@ -359,8 +437,19 @@ async def _started(
             request_key=False,
         )
     except Exception as exc:
-        logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
-        return await _unavailable(request, op)
+        if refused is not None:
+            return refused  # No run started: the refusal frees the key as well.
+        if "run_id" not in begun:
+            logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
+            if named and svc.registry.get(named) is not None:
+                # A saved task plan that could not be taken back: the key still names it.
+                idempotency.leave_unfinished(request)
+            return await _refused(
+                request, op, 503, "instance_unavailable", "the workflow run did not start"
+            )
+        # The run is registered but its admission is not recorded: it is cancelled below.
+        logger.warning("Crew API workflow run was not recorded: %s", type(exc).__name__)
+        out, stop = begun, True
     if isinstance(out, web.StreamResponse):
         if out.status >= 400:
             # A Shared Crew refusal; ``owner_route`` gives it the contract's error body.
@@ -382,14 +471,22 @@ async def _started(
         )
     handle = svc.registry.get(str(out["run_id"]))
     if handle is None:
+        # It started and its record is gone: the key must not start another.
+        idempotency.leave_unfinished(request)
         return await _unavailable(request, op)
-    if grant_id is not None and not await asyncio.to_thread(_grant_works, grant_id):
-        # It ended while the run started, maybe after its sweep: the run is registered
-        # now, so cancelling it here leaves nothing of the grant running.
+    if not stop and grant_id is not None:
+        stop = await _start_refusal(request, grant_id) is not None
+    if stop:
+        # Not recorded, or taken away while the run started, maybe after the grant's
+        # sweep: the run is registered now, so cancelling it here leaves none running. The
+        # start is still answered as made: a refusal would keep nothing under its
+        # Idempotency-Key, and the same key could then start a second run.
         await _cancel_and_settle(svc, handle)
-        return await _ended(request, op)
     await _audit(request, op, f"workflow_run={handle.run_id}")
-    return await _answer(served(handle, with_result=False), status=202)
+    run = served(handle, with_result=False)
+    if stop:
+        run["error"] = None  # The run's own text, which the app may not read now.
+    return await _answer(run, status=202)
 
 
 def _runs_page(

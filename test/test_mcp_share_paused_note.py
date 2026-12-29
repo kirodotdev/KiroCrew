@@ -109,6 +109,7 @@ async def test_names_each_approved_share_that_is_paused(monkeypatch: pytest.Monk
     assert note["priority"] == "default"
     assert note["url"] == "/mcp?view=sharing&review=1"
     assert note["key"] == note_mod.KEY
+    assert note["waits_on_person"] is True
     assert note["body"] == (
         "Paused: alpha-mcp, beta-mcp. Review shared servers to approve the update and share again."
     )

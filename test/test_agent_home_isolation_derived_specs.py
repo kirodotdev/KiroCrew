@@ -710,7 +710,7 @@ class TestForeignHomeDerivedSpecWrites:
                 for inner in _ast.walk(node)
                 if isinstance(inner, _ast.Call) and isinstance(inner.func, _ast.Name)
             }
-            if "_purge_server_config" not in calls and "_offload_config_write" not in calls:
+            if not calls & {"_purge_server_config", "_offload_named_write"}:
                 continue
             for handler in node.handlers:
                 if handler.type is not None and "SharedAgentHomeRefused" in _ast.dump(handler.type):

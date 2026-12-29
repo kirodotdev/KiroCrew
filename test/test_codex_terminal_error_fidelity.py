@@ -127,7 +127,7 @@ class _Runtime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         self.requests.append((method, params))
         for frame in self._frames:
             self._queue.put_nowait(frame)

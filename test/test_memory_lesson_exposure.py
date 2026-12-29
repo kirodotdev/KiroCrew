@@ -91,7 +91,7 @@ def test_totals_per_group_and_each_lessons_count(tmp_path: Path) -> None:
 
     report = _report(tmp_path)
     assert report["receipts"] == 3
-    one_of_two = {"stored": 2, "shown": 1}
+    one_of_two = {"stored": 2, "shown": 1, "retaught": 0}
     assert report["totals"] == {"taught": one_of_two, "inferred": one_of_two, "finding": one_of_two}
     rows = _rows(report)
     assert (rows[taught[0]]["shown"], rows[taught[0]]["last_shown"]) == (3, f"{DAY}T10:30:00+00:00")
@@ -145,7 +145,7 @@ def test_render_lists_taught_first_and_stops_at_limit(tmp_path: Path) -> None:
     assert [line.split()[1] for line in listed] == ["taught", "inferred", "inferred"]
     assert keys["taught"][0] not in "\n".join(listed)
     assert "In no recorded prompt, 3 of 5:" in text
-    assert text[-1].startswith("Receipts cover dashboard turns only")
+    assert text[-1].startswith("Prompt receipts cover dashboard turns only")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -175,9 +175,9 @@ def test_cli_prints_the_report_for_the_default_store(
     cm._memory_cmd(args)
     data = json.loads(capsys.readouterr().out)
     assert (data["store"], data["receipts"]) == ("default", 1)
-    assert data["totals"]["taught"] == {"stored": 2, "shown": 1}
-    assert data["totals"]["inferred"] == {"stored": 2, "shown": 1}
-    assert data["totals"]["finding"] == {"stored": 2, "shown": 0}
+    assert data["totals"]["taught"] == {"stored": 2, "shown": 1, "retaught": 0}
+    assert data["totals"]["inferred"] == {"stored": 2, "shown": 1, "retaught": 0}
+    assert data["totals"]["finding"] == {"stored": 2, "shown": 0, "retaught": 0}
 
     cm._memory_cmd(_parse("--limit", "1"))
     assert "In no recorded prompt, 1 of 4:" in capsys.readouterr().out
