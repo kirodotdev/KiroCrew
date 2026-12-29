@@ -4787,10 +4787,14 @@ is in no agent spec:
   retained as evidence, and the critical audit before anything is created
   (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
   pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
-  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
-  answer says whether the row is live, waiting for its first read, or paused. The tool
-  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
-  and refuses while the switch is off. Without `deliver` the tool and the applier are as
+  one row, and `start: "current"`, so its first poll carries the current state) as a
+  watch row (`SOURCE_WATCH`, one live per session), which the Event
+  service runs as the structured monitor
+  ([monitor-architecture](../system-specs/modules/monitor-architecture.md), "Opt-in
+  terminal wake"). No monitor loop is armed. A watch row is outside the 48 wakes a day
+  of an event row: its budgets bound it. Its answer says whether the row is live or
+  waiting for its first read. The tool refuses `also_wake_on`, and refuses while the
+  switch is off. A build that polls only `mcp` rows never loads a watch row. Without `deliver` the tool and the applier are as
   before. The generic `subscribe` and `list(kind=event)` refuse the name, and
   `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
   user's own server of that name keeps its own answer.

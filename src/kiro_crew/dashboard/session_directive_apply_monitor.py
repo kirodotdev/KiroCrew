@@ -408,8 +408,12 @@ async def _monitor_watch_events(
     slot: Any,
     self_arm_ok: bool,
 ) -> str:
-    """``monitor_watch`` with ``deliver: "events"``: subscribe the calling chat to its pull
-    request on the gateway's ``kirocrew-watch``, with no monitor loop.
+    """``monitor_watch`` with ``deliver: "events"``: the same watch, held as a watch row of
+    the Event service (``events.pr_watch``) on the gateway's ``kirocrew-watch`` instead
+    of a monitor loop. Its first poll asks ``kirocrew-watch`` for the current state
+    (``start: "current"``), after the arm audit and the policy check, so a pull
+    request already red, ready, merged or closed is decided at once, as a monitor's first
+    probe is, on the same read the cursor starts from.
 
     This call is the only way to such a row (``mcp_event_sink`` refuses the generic
     ``subscribe`` for it), so the tool limits that let this call through (the harness's,
@@ -427,8 +431,16 @@ async def _monitor_watch_events(
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.mcp_event_sink import binding_of, gateway_owned
-    from kiro_crew.events.mcp_source import Refused
-    from kiro_crew.monitoring.models import DEFAULT_MONITOR_CADENCE_SECS, agent_stop_admits_rearm
+    from kiro_crew.events import pr_watch
+    from kiro_crew.events.api import SOURCE_WATCH
+    from kiro_crew.events.mcp_source import Refused, redacted
+    from kiro_crew.monitoring.models import (
+        DEFAULT_MONITOR_CADENCE_SECS,
+        MonitorBudgets,
+        MonitorCreationSurface,
+        MonitorState,
+        agent_stop_admits_rearm,
+    )
     from kiro_crew.scheduling.chat_wakes import conversation_of
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -506,11 +518,40 @@ async def _monitor_watch_events(
     # caller left at its default (the row's id digests its arguments).
     arguments: dict[str, Any] = {
         "url": target,
-        "interval_secs": int(args.get("interval_secs") or DEFAULT_MONITOR_CADENCE_SECS),
+        # The first poll sends the current state as one change (``kirocrew-watch``).
+        "start": "current",
+        # The tool's directive names it as a monitor's (``cadence_secs``).
+        "interval_secs": int(
+            args.get("cadence_secs") or args.get("interval_secs") or DEFAULT_MONITOR_CADENCE_SECS
+        ),
     }
-    text = str(args.get("wake_instructions") or "").strip() or (
-        f"The pull request {target} changed. Read it and do what it needs."
+    # Redacted once, here: the row's instruction and the watch's state keep this copy.
+    text = redacted(str(args.get("wake_instructions") or "").strip())
+    monitor = MonitorState(
+        kind=str(args["kind"]),
+        target=target,
+        objective=str(args["objective"]),
+        created_ts=time.time(),
+        creation_surface=MonitorCreationSurface.DASHBOARD,
+        # The tool spells out every budget; one missing takes the watch's own default.
+        budgets=MonitorBudgets(
+            **{
+                name: int(args[name])
+                for name in (
+                    "max_runtime_secs",
+                    "max_agent_turns",
+                    "max_tokens",
+                    "max_provider_errors",
+                )
+                if args.get(name) is not None
+            }
+        ),
+        cadence_secs=arguments["interval_secs"],
+        wake_instructions=text,
+        wake_on_terminal=bool(args.get("wake_on_terminal") or False),
     )
+    initial = pr_watch.new_state(monitor)
+    initial["slot"] = binding
     audit_refusal = await audit_arm(
         binding,
         source="mcp-directive",
@@ -532,15 +573,23 @@ async def _monitor_watch_events(
             # Asked again as the row is saved and as its poll starts: the slot still
             # admits the arm, and no stop was kept on the session meanwhile.
             admit=lambda: admission() and not stop_kept(),
+            kind=SOURCE_WATCH,
+            state=initial,
         )
     except Refused as refused:
         raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{refused.code}: {refused.reason}") from refused
+    if held.get("finished"):
+        # Its first reading decided it: already stopped, with the stop notice sent.
+        return (
+            f"Watch on MCP events {held['id']} on {target} stopped on its first reading: "
+            f"{held['finished']}. Nothing is left to cancel."
+        )
     if held.get("paused"):
-        state_text = f"paused {held['paused']}: no change wakes this chat until then"
+        state_text = f"paused {held['paused']}"
     elif held.get("started"):
-        state_text = f"each change of {target} wakes this chat once"
+        state_text = f"every {arguments['interval_secs']}s, waking this chat as a monitor does"
     else:
-        state_text = "waiting for its first read; changes wake this chat once that read is stored"
+        state_text = "waiting for its first read"
     _surface_arm_success(
         state, slot, f"watch on MCP events {held['id']} on {target} ({state_text})"
     )

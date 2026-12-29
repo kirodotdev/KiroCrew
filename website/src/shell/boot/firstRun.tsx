@@ -163,16 +163,16 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     return () => window.removeEventListener('mc-start-import', replay)
   }, [])
   // Declared after the listener and the derive, so a held replay is heard and
-  // has the last word on which chapter is open.
+  // has the last word on which chapter is open. It waits for the gate as they do.
   useEffect(() => {
-    if (!themeBootReady) return
+    if (!themeBootReady || setupUndecided) return
     replayHostReady = true
     if (replayPending) {
       setReplayPending(false)
       requestOnboardingReplay()
     }
     return () => { replayHostReady = false }
-  }, [themeBootReady])
+  }, [themeBootReady, setupUndecided])
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,

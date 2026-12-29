@@ -68,6 +68,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_execute_single_task": ("function", True, "b60a0d3a7a41", "run_steps"),
     "_execute_tasks": ("function", True, "2bd591d8085c", "run_steps"),
     "_extract_lesson": ("function", True, "24d670a02d2c", "run_reporting"),
+    "_finalize_git": ("function", True, "859f30be3e40", "run_lifecycle"),
     "_grant_run_trust": ("function", True, "3c343146e57d", "run_scope"),
     "_group_parallel_tasks": ("staticmethod", False, "2c337d19d4fd", "plan_mode"),
     "_live_config_with_cap": ("function", True, "4b9a26e3b6cd", "run_inputs"),

@@ -123,6 +123,7 @@ REST_OF_A_TURN = (
     "kiro_crew.dashboard.engine_subagent_record",
     "kiro_crew.dashboard.handlers.work_ledger",
     "kiro_crew.dashboard.kas_workflow_triggers",
+    "kiro_crew.dashboard.mcp_watch_turns",
     "kiro_crew.dashboard.relay_spans",
     "kiro_crew.dashboard.resource_wake_held",
     "kiro_crew.dashboard.session_send_receipts",

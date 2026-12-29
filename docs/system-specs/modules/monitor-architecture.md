@@ -1088,9 +1088,58 @@ is waiting for.
 a GitHub pull request on the gateway's `kirocrew-watch` instead of arming a monitor loop
 (`session_directive_apply_monitor._monitor_watch_events`, after the same arm
 authorization, `autonudge_authz.authorize_arm`, the retained-stop rule and the critical
-audit): each change wakes the chat once. The budgets, `wake_on_terminal` and
-`also_wake_on` are refused with it, `objective` is required but not used, and the switch
-off is a refusal. Without `deliver` nothing here changes. See
+audit). The row is a watch row (`events.api.SOURCE_WATCH`) that keeps the watch's own
+`MonitorState`, and `events.pr_watch` applies the rules of this page to it (the row side is
+`events/mcp_watch_rows.py`, mixed into `McpSource`): each page
+`kirocrew-watch` sends is a tick, and `decide_monitor` reads the event's typed
+observation. What a tick, a dispatch, a completion and a stop do to the `MonitorState`
+is `monitoring/transitions.py`, the one set of pure functions the monitor loop
+(`apply_monitor_probe`, `record_monitor_dispatched`, the completion and
+completion-evidence writers), the shadow path (`run_shadow_probe`) and `pr_watch` all
+call, so a rule changed there reaches all three. A read `kirocrew-watch`'s own cooldown
+skipped (`data.reason: rate_limited`) is recorded as the shared cooldown's skip and
+charges nothing. The stop notice is `_notify_nudge_expired`'s. A quiet page ticks once
+`cadence_secs` passed. What `pr_watch` keeps of its own: the page, the flight record of
+the wake (its turn, the chat's billed totals at its start, so the end charges that turn
+only), the cut condition list, an empty recorded reading (the event carries the public
+facts, not the canonical one), a completion deadline owed from the wake rather than
+from its dispatch, a read error of the checks or reviews arriving as a failed poll
+rather than a pending reading, and an unanswered approval known in memory only
+(`dashboard/mcp_watch_turns.approval_stalled`, told where a monitor loop is told, kept
+only while a watch wake's turn runs in that slot, and cleared where a person's answer
+or steer releases a loop's hold).
+The row subscribes with `start: "current"`, so the first poll, made after the arm
+audit and the policy check, carries the pull request's current state and the cursor of
+that same read: a pull request already red, ready, merged or closed is decided on it, as
+a monitor's first probe is. A first page that finishes the watch is answered as a
+finished watch (`finished` in the answer), not a refused arm, and a provider error is
+counted against the watch from its first poll on. The wake text is redacted once and the
+same copy is kept on the row and in the watch's state. The same arming again is one
+watch; the same pull request and interval with other settings is refused
+(`settings_differ`). A wake's turn is known by the wake's own inbox id: only the turn
+that took it settles it, and a head change or a one-tick edge not yet decided on
+survives a later page. The runtime budget reads awake time, as the loop's does, and
+runs before the first read too. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
+event's facts. The wake turn's start and end come from one dashboard turn observer
+(`dashboard/mcp_watch_turns.py`, keyed on the wake's inbox delivery id: a turn that
+took several rows' events is the turn of the one watch whose wake in flight it names)
+and are stored on the row, so the turn and token budgets hold across a restart. A turn
+fact not yet stored (a start or end told while no source was bound, as during an MCP
+sharing restart, or a failed write) is kept in memory and stored by one `flush`: when a
+source is bound, awaited before it starts, so its watches poll and judge a deadline
+only after; when any turn starts or ends; and on a bounded retry (`RETRY_SECS`), so an
+idle chat loses nothing. Each turn's facts have one writer at a time, so two flushes
+store an end once, and the flush a bind runs waits for a turn an older source is still
+storing. A closed source answers a turn fact with `SourceClosed`, not a no, so the fact
+is kept for the next source; a no means only that the row has no such wake in flight. A slot nothing has billed into yet charges from zero. A wake whose
+turn never
+reports stops the watch at `MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS` from the wake, as
+`completion_evidence_unavailable`. An observation with `conditions_complete: false` is
+not known: its tick drops no window or mask of a condition it does not name. Every
+argument and default is the one without `deliver`, except `also_wake_on`, which is
+refused: `kirocrew-watch` fails the whole poll when an extra cannot be read, which would
+count against the watch (decision 2026-11-24). Wakes stay untrusted. The switch off is a
+refusal, and without `deliver` nothing here changes. See
 [mcp](../../architecture/mcp.md), "Started by the gateway".
 
 `monitor_watch` takes an opt-in `wake_on_terminal` argument (default `false`,

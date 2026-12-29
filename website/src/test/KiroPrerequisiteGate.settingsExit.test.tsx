@@ -31,7 +31,7 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api } from '../api/client'
-import { FirstRunChapters, useFirstRunChapters } from '../shell/boot/firstRun'
+import { FirstRunChapters, requestOnboardingReplay, useFirstRunChapters } from '../shell/boot/firstRun'
 import { status } from './KiroPrerequisiteGateTestUtils'
 
 // Waits cover the chain: prerequisite status -> config and backends reads -> setup screen.
@@ -39,13 +39,15 @@ const WAIT = { timeout: 5_000 }
 const noop = () => {}
 
 /** The app behind the gate: where it opened, and the real first-run chapters, both still owed. */
-function App() {
+function App({ seen = noop }: { seen?: (open: boolean) => void }) {
   const flags = { onboarded: false, importOnboarded: false, markOnboarded: noop }
   const firstRun = useFirstRunChapters({ ...flags, themeBootReady: true })
+  const open = firstRun.showAgentImport || firstRun.showOnboarding
+  useEffect(() => { seen(open) }, [open, seen])
   return (
     <>
       <div data-testid="app-at">{useLocation().pathname}</div>
-      <div data-testid="chapter">{String(firstRun.showAgentImport || firstRun.showOnboarding)}</div>
+      <div data-testid="chapter">{String(open)}</div>
       <FirstRunChapters firstRun={firstRun} {...flags} markImportOnboarded={noop} />
     </>
   )
@@ -108,20 +110,48 @@ describe('KiroPrerequisiteGate way to Settings', () => {
       expect(screen.getByTestId('app-at')).toBeVisible()
     })
 
-    it('a home in use opens it without an answer once the gate stops waiting', async () => {
+    it.each([
+      { name: 'a home in use', store: homeInUse },
+      { name: 'a new home', store: () => createTestStore() },
+    ])('$name opens it without an answer once the gate stops waiting', async ({ store }) => {
       vi.useFakeTimers()
       onTestFinished(() => { vi.useRealTimers() })
-      render(homeInUse())
+      render(store())
       await act(() => vi.advanceTimersByTimeAsync(3_900))
       expect(screen.getByTestId('chapter')).toHaveTextContent('false')
       await act(() => vi.advanceTimersByTimeAsync(200))
       expect(screen.getByTestId('chapter')).toHaveTextContent('true')
     })
 
-    it('a new home opens its chapter at once, behind the hidden app', async () => {
+    it('a new home opens no chapter before the setup screen, and then keeps it behind that screen', async () => {
+      const chapters: string[] = []
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, ready: true }))
+      vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+      renderWithProviders(<KiroPrerequisiteGate><App seen={open => { chapters.push(`${open}, setup ${!!screen.queryByTestId('harness-setup-later')}`) }} /></KiroPrerequisiteGate>)
+      expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).not.toBeVisible()
+      expect(chapters).not.toContain('true, setup false')
+    })
+
+    it('a replay that was asked for on /onboarding waits for the decision too', async () => {
+      const chapters: string[] = []
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, ready: true }))
+      vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+      requestOnboardingReplay()
+      renderWithProviders(<KiroPrerequisiteGate><App seen={open => { chapters.push(`${open}, setup ${!!screen.queryByTestId('harness-setup-later')}`) }} /></KiroPrerequisiteGate>)
+      expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(chapters).not.toContain('true, setup false')
+    })
+
+    it('a home that was set up and never answered the import still gets it', async () => {
       render()
-      await waitFor(() => expect(screen.getByTestId('app-at')).not.toBeVisible(), WAIT)
-      expect(screen.getByTestId('chapter')).toHaveTextContent('true')
+      await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled(), WAIT)
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).toBeVisible()
     })
   })
 
