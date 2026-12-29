@@ -45,7 +45,7 @@ from kiro_crew.acp.liveness import (
 )
 
 if TYPE_CHECKING:
-    from kiro_crew.acp.session_handle_class import AcpSessionHandle
+    from kiro_crew.acp.session_handle import AcpSessionHandle
 
 
 class SharingLivenessOracle(LivenessOracle):

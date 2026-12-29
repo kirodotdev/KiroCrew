@@ -31,8 +31,6 @@ from kiro_crew.acp import (
     liveness,
     liveness_proc,
     session_handle,
-    session_handle_class,
-    session_handle_watchdog,
 )
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
@@ -263,8 +261,8 @@ async def test_a_tracked_shell_child_is_asked_once_per_check_after_secs(clock, p
 async def test_a_paced_working_tool_vouches_for_its_turn_on_every_wake(clock, proc, monkeypatch):
     """Session health reads a verdict older than its limit as nobody asking: a turn
     whose next consult the pace put off is still one the watchdog holds off for."""
-    for module in (session_handle_class, session_handle_watchdog, fabric_session_handle_dispatch):
-        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=clock))
+    # The ``clock`` fixture's facade write reaches the handle's own modules, not this one.
+    monkeypatch.setattr(fabric_session_handle_dispatch, "time", session_handle.time)
     _add_child(proc)
     seen: list[str] = []
     turn = _Turn(
