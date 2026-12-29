@@ -43,14 +43,20 @@ _ALERT_AFTER_DESCRIPTION = (
 )
 
 
-#: Sends "come back to this chat" to the tool that does it. Only for a dashboard chat:
-#: a channel conversation's job already posts there.
+#: Sends "come back to this chat" to the tool that does it. For a dashboard chat, and for a
+#: message a channel server brought into one (``channel_host.deliver.event_text``): a job made
+#: there posts nothing in the chat app. A built-in channel's conversation is not named here:
+#: its job already posts there.
 _WAKE_THIS_CHAT_HINT = (
-    "In a dashboard chat, anything to do later in this chat, once or repeating, asked in any "
+    "In a dashboard chat, or when a [Channel message] asks for it, anything to do later in this "
+    "chat, once or repeating, asked in any "
     "language (wake yourself, 'remind me here', 'check this again here tomorrow at 9 am', "
     "'look here again every morning'), goes to the `schedule` tool of kirocrew-core if you have "
     "it, not this one: it starts your next turn in this chat. "
-    "An agent job's results go to the bell or its own tab, not to this chat. "
+    "A [Channel message]'s 'remind me in an hour' too: have the text name the conversation "
+    "to send the reminder to. "
+    "A job's results or a notify_only reminder go to the bell or the job's own tab, not to "
+    "this chat or that conversation. "
 )
 
 

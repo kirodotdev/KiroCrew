@@ -1725,7 +1725,11 @@ it keeps; the time lives in cron instead of the inbox store.
   "remind me here" and "check this again here", once or repeating and in any language, in a
   dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
   because `schedule` starts the session's next turn in that chat, while an agent job's
-  results go to the bell or its own tab. The gateway's own
+  results go to the bell or its own tab. It names a `[Channel message]` as well (a Bot's
+  Slack conversation): "remind me in an hour" there is a `schedule` whose text names the
+  conversation, because a `cron_add` reminder rings the bell and posts nothing in the chat
+  app. The wake-up's own send follows the chat's rule for a background turn: no card on
+  Trust, a card on Normal. It is no reply, so `reply_grant` does not cover it. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
