@@ -655,6 +655,20 @@ class TestInstall:
         installed.acp_server.unlink()
         assert kas_bundle.installed_bundle(root=root, version="0.66.33") is None
 
+    def test_a_cut_off_engine_file_reads_as_not_installed(self, source_dir, tmp_path):
+        """A power loss or a full disk leaves a file of the right name and too few bytes."""
+        root = tmp_path / "root"
+        installed = _install(source_dir, root)
+        whole = installed.acp_server.read_bytes()
+        installed.acp_server.write_bytes(whole[: len(whole) // 2])
+        assert kas_bundle.installed_bundle(root=root, version="0.66.33") is None
+        # A record an older release wrote has no size, so there is nothing to compare.
+        path = installed.root / "install.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        del record["acp_server_size"]
+        path.write_text(json.dumps(record), encoding="utf-8")
+        assert kas_bundle.installed_bundle(root=root, version="0.66.33") is not None
+
     @pytest.mark.parametrize("field", ["node_bin", "acp_server"])
     def test_an_empty_engine_file_reads_as_not_installed(self, source_dir, tmp_path, field):
         root = tmp_path / "root"

@@ -407,6 +407,8 @@ def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
     """
     _provisional_picks(state).pop(_session_of(slot), None)
     _set_own_pick(state, slot, own)
+    if own:
+        chat_yolo.unlinked(_session_of(slot))
 
 
 def _set_own_pick(state: Any, slot: Any, own: bool) -> None:
@@ -1495,24 +1497,32 @@ async def chat_yolo_pick(
     if wake_since is not None:
         clear_wake_foreign(slot, since=wake_since)
     swept: set[str] = set()
-    for s in sharing:
-        # Only a turn the chat's YOLO reaches: a teammate's, an app's or a card's
-        # turn keeps its card, as a live chat YOLO would still draw it.
-        if not chat_yolo_reaches(s):
-            continue
-        _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
-        swept.add(s.key)
-    # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
-    # a card names its chat, not its run, so none is answered while a run under the
-    # chat came from a turn its YOLO does not reach (as for the ordinary cards below).
-    if _runs_under_follow_chat_mode(state, session):
-        sweep_yolo_override_cards(
-            state,
-            lambda aid: _audit_yolo_override(audit_caller, aid),
-            session=session,
-            stop_of=stop_of,
-        )
-    sweep_subagent_approvals(state, session, audit_caller)
+
+    def _sweep(chats: list[Any], chats_session: str) -> None:
+        for s in chats:
+            # Only a turn the chat's YOLO reaches: a teammate's, an app's or a card's
+            # turn keeps its card, as a live chat YOLO would still draw it.
+            if not chat_yolo_reaches(s):
+                continue
+            _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
+            swept.add(s.key)
+        # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
+        # a card names its chat, not its run, so none is answered while a run under the
+        # chat came from a turn its YOLO does not reach (as for the ordinary cards above).
+        if _runs_under_follow_chat_mode(state, chats_session):
+            sweep_yolo_override_cards(
+                state,
+                lambda aid: _audit_yolo_override(audit_caller, aid),
+                session=chats_session,
+                stop_of=stop_of,
+            )
+        sweep_subagent_approvals(state, chats_session, audit_caller)
+
+    _sweep(sharing, session)
+    # And the cards already waiting in the chats this one created (``yolo_lineage``).
+    for created in list(state._slots.values()):
+        if chat_yolo.borrows_from(_session_of(created), session):
+            _sweep([created], _session_of(created))
     await finish_approval_change(state)
     # The own-pick mark is in the kept-chats record before the answer, as for any pick.
     await record_or_notify(state, yolo_saved.ok)

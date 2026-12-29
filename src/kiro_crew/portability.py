@@ -1068,6 +1068,13 @@ def apply_import_zip(
         )
         if dropped_crons:
             summary["rejected_crons"] = dropped_crons
+        # Imported here, not above: the facade binds only what `test_portability_facade` lists.
+        from kiro_crew.portability_vetting import _UNREADABLE_STORE as unreadable
+
+        if mode == "replace" and dropped_crons == [unreadable]:
+            # Its empty stand-in must not replace this install's jobs. A Replace leaves
+            # what the archive does not carry, as with a settings file it cannot read.
+            (snap / CRONS_HOME_FILE).unlink()
         # Reported separately: these are restored in full and only need switching
         # on, so calling them "rejected" would tell the user their jobs are gone.
         if paused_crons:

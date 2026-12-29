@@ -99,6 +99,10 @@ def _kas_data(error_type: str) -> dict:
             "NetworkUnreachableError",
             "Kiro cannot reach the network. Check your connection and try again.",
         ),
+        (
+            "ServerConnectionResetError",
+            "Your connection was interrupted. Please try again in a moment.",
+        ),
     ],
 )
 def test_kas_network_error_types_are_network_drops(error_type, message):
@@ -112,15 +116,7 @@ def test_kas_network_error_types_are_network_drops(error_type, message):
     assert classify_provider_error(haystack).kind == PROVIDER_ERROR_CONNECTION
 
 
-def test_other_kas_transient_types_keep_their_verdict():
-    # ServerConnectionResetError (KAS's ECONNRESET or EPIPE) stays a 5xx: its sentence
-    # carries a retry hint, and its card and fallback row name a server error.
-    reset = _raised(
-        _kas_data("ServerConnectionResetError"),
-        "Your connection was interrupted. Please try again in a moment.",
-        code=-32000,
-    )
-    assert (reset.transient, reset.server_error, reset.connection_failure) == (True, True, False)
+def test_other_kas_transient_types_open_no_window():
     # retryErrorType TRANSIENT names no kind of failure, so it opens no window by itself.
     other = _raised(_kas_data("OtherError"), "Something went wrong.", code=-32000)
     assert (other.transient, other.connection_failure) == (False, False)

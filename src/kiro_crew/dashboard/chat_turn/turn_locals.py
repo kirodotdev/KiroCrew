@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
     from kiro_crew.shared_crew.turn_sender import Senders
+    from kiro_crew.shell_parse_hint import ShellParseHint
     from kiro_crew.start_priority import StartPriority
 
 
@@ -403,6 +404,8 @@ class _ChatTurn:
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
     _repeat_loop: "RepeatLoopTracker"
+    # The once-per-turn hint for a shell command KAS could not parse (shell_parse_hint).
+    _shell_parse_hint: "ShellParseHint"
     _replay_accepted_this_turn: "bool"
     _replay_admitted_incarnation: "object"
     _replay_pending: "bool"
@@ -709,6 +712,9 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
         self._desktop_run_told = ()
         self._desktop_began = None
         self._router_marker = _router_marker

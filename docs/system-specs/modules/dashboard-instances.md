@@ -189,7 +189,9 @@ the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadabl
 before they count a job or touch a file, rather than deciding from a cache another
 process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
 while the service still holds jobs stops them too, since the next save would write those
-jobs back. The Refresh bar's press is such a step: its one deciding read is
+jobs back. The strict read decides that under the store lock (`_synced_snapshot` raises
+`CronStoreUnreadable`), so a save that lands after the read, such as a Schedule create
+on a store with no file yet, is not taken for a moved-away store. The Refresh bar's press is such a step: its one deciding read is
 `strict_jobs`, inside `run_page_refresh`, which keeps the enabled jobs. The store
 decides its answer first, then what the scripts did; a press is spent (the next one
 inside 30 s answers 429 `refresh_too_soon`) only when a script started:

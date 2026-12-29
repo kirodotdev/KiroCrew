@@ -102,15 +102,21 @@ def _pair_rows(
     return [row]
 
 
-def _extra_rows(entry: Mapping[str, Any], was: Mapping[str, str] | None) -> list[dict[str, Any]]:
+def _extra_rows(
+    entry: Mapping[str, Any], was: Mapping[str, str] | None, legacy: bool = False
+) -> list[dict[str, Any]]:
     """One row per field outside the launch rows that is new or changed, or removed.
 
-    *was* holds value digests, so a changed field shows its new value only.
+    *was* holds value digests, so a changed field shows its new value only. *legacy*
+    shows a ``headersHelper`` as an extra field, as a card built before the launch
+    rows named it did.
     """
     from kiro_crew.change_card_catalog_plans import _display, _plain
-    from kiro_crew.project_mcp_approvals import _digest, extra_fields
+    from kiro_crew.project_mcp_approvals import LAUNCH_KEYS, _digest, extra_fields
 
     now = extra_fields(entry)
+    if legacy and "headersHelper" in entry:
+        now["headersHelper"] = entry["headersHelper"]
     was = was if isinstance(was, Mapping) else None
     rows: list[dict[str, Any]] = [
         {"label": _display(k), "after": _display(_plain(now[k]))}
@@ -118,17 +124,42 @@ def _extra_rows(entry: Mapping[str, Any], was: Mapping[str, str] | None) -> list
         if was is None or was.get(k) != _digest(now[k])
     ]
     if was is not None:
+        # A field an older record kept as extra that is now a launch key (a
+        # headersHelper) is shown by the launch rows while the entry still has it;
+        # once it is gone it is shown removed.
         rows += [
-            {"label": _display(k), "remove": [_display(k)]} for k in sorted(was) if k not in now
+            {"label": _display(k), "remove": [_display(k)]}
+            for k in sorted(was)
+            if k not in now and not (k in LAUNCH_KEYS and k in entry and not legacy)
         ]
     return rows
 
 
-def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, Any]) -> None:
+def legacy_changes(p: dict[str, Any], snapshot: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The ``changes`` rows a card built before the launch rows named a
+    ``headersHelper`` showed for this snapshot, or ``None`` when they cannot be built.
+    Only a card already finished is kept on them (``rebuild_record``): one still
+    awaiting its approval is shown the current rows."""
+    out: dict[str, Any] = {}
+    try:
+        build_preview(p, snapshot, out, legacy=True)
+    except Exception:  # noqa: BLE001 - not a legacy card
+        return None
+    return out.get("changes")
+
+
+def build_preview(
+    p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, Any], legacy: bool = False
+) -> None:
     """Fill *out* (title, changes, risk, apply). Raises ``CardCatalogError``."""
     from kiro_crew.change_card_catalog_kinds import RISK_CODE_EXEC, _fail
     from kiro_crew.change_card_catalog_plans import _display, step
-    from kiro_crew.project_mcp_approvals import _MAX_LAUNCH_CHARS, launch_digest, launch_rows
+    from kiro_crew.project_mcp_approvals import (
+        _MAX_LAUNCH_CHARS,
+        _digest,
+        launch_digest,
+        launch_rows,
+    )
 
     name = p["server"]
     if not snapshot.get("pending"):
@@ -141,7 +172,7 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     was: dict[str, Any] = snapshot.get("approved") or {}
     changed = snapshot.get("status") == "changed"
     rows: list[dict[str, Any]] = [{"label": "File", "after": snapshot.get("path", "")}]
-    launch = launch_rows(entry)
+    launch = [r for r in launch_rows(entry) if not (legacy and r[1] == "headers_helper")]
     if any(len(text) > _MAX_LAUNCH_CHARS for _label, _key, text in launch):
         raise _fail("card_too_large", "this launch is too long to show as a card")
     # Allow approves the launch shown, so a launch the redactor would alter gets no
@@ -150,13 +181,21 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
         raise _fail("card_hides_launch", "this launch cannot be shown in full as a card")
     if not changed:
         rows += [{"label": label, "after": _display(text)} for label, _key, text in launch]
-    elif was.get("launch_digest") != launch_digest(entry):
+    elif was.get("launch_digest") != (
+        _digest({k: entry[k] for k in ("command", "args", "url") if k in entry})
+        if legacy
+        else launch_digest(entry)
+    ):
         # Each row shows its own change; a change no shown text reveals shows them all.
         moved = [row for row in launch if was.get(row[1]) != row[2]]
         now_keys = {key for _label, key, _text in launch}
         gone = [
             (label, key)
-            for label, key in (("Runs", "launch"), ("URL", "url"))
+            for label, key in (
+                ("Runs", "launch"),
+                ("URL", "url"),
+                ("Runs for headers", "headers_helper"),
+            )
             if key not in now_keys and key in was
         ]
         for label, key, text in moved or ([] if gone else launch):
@@ -176,7 +215,7 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
             rows.append({"label": key, "after": _display(str(now))})
         elif changed and now is None and before is not None:
             rows.append({"label": key, "remove": [_display(before)]})
-    rows += _extra_rows(entry, was.get("extra") if changed else None)
+    rows += _extra_rows(entry, was.get("extra") if changed else None, legacy)
     rows.append({"label": "Open chats", "after": _RESTART_NOTE.format(server=name)})
     out["title"] = _TITLES["changed" if changed else "new"].format(name=name, file=p["file"])
     out["changes"] = rows

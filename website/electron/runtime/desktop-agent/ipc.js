@@ -27,7 +27,8 @@
 // Main to renderer, no payload but for the last to the panel: `desktop-agent:shortcut`,
 // `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
 // can open: the field takes the keys, and it is never a listen, a send or a
-// stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
+// stop), `desktop-agent:open-field` (the shortcut was pressed while the panel's
+// report said `askFirst`: it opens the run with its field), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
 // ends its own listening and sends) and `desktop-agent:panel-hidden` (the
 // panel's window hid, so the panel ends its listening) and
 // `desktop-agent:panel-shown` (it is in view again) and
@@ -231,13 +232,15 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
   // the panel goes away. A report that waited on the gate while the panel went
   // away answers false: its turn finds no panel. `tray` is the menu bar
   // item's face from a closed list (tray-face.js `TRAY_FACES`); a missing or
-  // unknown one reads as `rest`.
+  // unknown one reads as `rest`. `askFirst`: a press of the shortcut opens the field
+  // before one stops the run.
   ipcMain.handle("desktop-agent:state", async (event, state) => {
     if (!state || typeof state !== "object") return false;
     const live = state.live === true;
     const listening = state.listening === true;
     const tray = reportedTrayFace(state.tray);
-    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening, tray }));
+    const askFirst = state.askFirst === true;
+    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening, tray, askFirst }));
   });
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));

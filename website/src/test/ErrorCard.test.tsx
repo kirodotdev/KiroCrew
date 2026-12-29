@@ -896,6 +896,11 @@ describe('sessionStartFailureStreak mirrors the server scan', () => {
     expect(isSessionStartFailed(row('error', { content: 'timed out' }))).toBe(false)
   })
 
+  it('walks past a sub-agent card the gateway wrote', () => {
+    const card = row('assistant', { content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart' })
+    expect(sessionStartFailureStreak([row('user', { content: 'hi' }), failed(), card, failed(), card])).toBe(2)
+  })
+
   it('never counts an untagged timeout -- the kind decides, not the prose', () => {
     const untagged = () => row('error', { content: 'Request session/new timed out after 90s' })
     expect(sessionStartFailureStreak([row('user', { content: 'hi' }), untagged(), resumed(), untagged()])).toBe(0)

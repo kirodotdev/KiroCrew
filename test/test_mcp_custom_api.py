@@ -439,6 +439,30 @@ class TestCustomUpdate:
         finally:
             await client.close()
 
+    @pytest.mark.parametrize(("disabled", "applied"), [(False, 1), (True, 0)])
+    async def test_the_broker_has_the_edit_before_the_answer(
+        self, sandbox, fake_sel, disabled, applied
+    ):
+        entry = dict(_STDIO, disabled=True) if disabled else dict(_STDIO)
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": entry}}))
+        new_spec = dict(_STDIO, args=["-y", "@acme/weather-mcp@2"])
+        seen: list = []
+
+        async def apply() -> bool:
+            seen.append(_written(sandbox)["weather"]["args"])
+            return True
+
+        app = _make_app()
+        app["state"]._mcp_declarations_apply = apply
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            resp = await client.put("/api/mcp/custom/weather", json={"spec": new_spec})
+            assert resp.status == 200
+            assert seen == [new_spec["args"]] * applied
+        finally:
+            await client.close()
+
     async def test_enabled_server_stays_enabled(self, sandbox, fake_sel):
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"weather": dict(_STDIO)}}))
         client = await _client()
