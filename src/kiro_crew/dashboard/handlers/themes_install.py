@@ -204,9 +204,7 @@ def _resolve_clone_commit(clone: Path) -> str | None:
     lets a later refresh report what changed.
     """
     try:
-        argv, env, cleanup = sandboxed_spawn_argv(
-            ["git", "-C", str(clone), "rev-parse", "HEAD"]
-        )
+        argv, env, cleanup = sandboxed_spawn_argv(["git", "-C", str(clone), "rev-parse", "HEAD"])
     except SandboxUnavailableError:
         return None
     try:
@@ -548,9 +546,7 @@ def _do_install(
             shutil.rmtree(old, ignore_errors=True)
             return True
 
-        _source_displaced = (
-            "source directory moved into the install destination during the install"
-        )
+        _source_displaced = "source directory moved into the install destination during the install"
 
         def _promote(target_slug: str) -> tuple[str | None, int]:
             """Swap the stage onto *target_slug*, keeping the record true to the pack.

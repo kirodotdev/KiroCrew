@@ -162,7 +162,9 @@ def _read_record_recovering(slug: str, leftovers: set[str] | None = None) -> dic
     takes the lock without waiting: if a promotion holds it, those files are its
     own, not a crash's, so this reads the record as it stands and leaves them.
     """
-    has = slug in leftovers if leftovers is not None else theme_sources.has_promotion_leftovers(slug)
+    has = (
+        slug in leftovers if leftovers is not None else theme_sources.has_promotion_leftovers(slug)
+    )
     if not has:
         return theme_sources.read_record(slug)
     lock = _theme_install_lock(slug)

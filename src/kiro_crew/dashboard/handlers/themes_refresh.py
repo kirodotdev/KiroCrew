@@ -41,8 +41,7 @@ from kiro_crew.platform_compat import rmtree_force
 # What a refresh refusal says to a caller the theme list hides the recorded
 # source from: the install's own message can quote the folder path or the URL.
 _THEME_REFRESH_SOURCE_REFUSED = (
-    "the theme's recorded source could not be installed again; "
-    "a refresh by the owner shows why"
+    "the theme's recorded source could not be installed again; a refresh by the owner shows why"
 )
 
 
@@ -87,9 +86,7 @@ def _do_refresh(
         )
     stype = previous["type"]
     locator = {"url": previous["url"]} if stype == "github" else {"path": previous["path"]}
-    theme, err, status = _do_install(
-        stype, locator, expected_slug=slug, expected_record=previous
-    )
+    theme, err, status = _do_install(stype, locator, expected_slug=slug, expected_record=previous)
     if err or theme is None:
         # An install refusal keeps its own code where it has one; the message
         # names the cause, except to a caller the list hides the locator from.
