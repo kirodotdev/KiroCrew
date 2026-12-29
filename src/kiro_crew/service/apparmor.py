@@ -905,8 +905,10 @@ def _writable_problem(
     else:  # somebody else's shared folder: not this user's to change
         remedy = (
             "Move the AppImage under a directory only you and root can write "
-            "to (for example ~/Applications)."
+            "to (for example ~/Applications)"
         )
+        # A move keeps the file's own mode.
+        remedy += ", then run `chmod go-w` on it there." if writable[0][0] == resolved else "."
     return (
         f"{named[0]} is group- or world-writable {modes[0]}{more}, so another local "
         f"user could put their own executable at {resolved} and inherit the "
@@ -1359,16 +1361,21 @@ def install_launcher(
         written = True
         sudo_run(parser, "-r", "-W", str(LAUNCHER_PROFILE_PATH))
     except Exception as exc:  # noqa: BLE001 - any failure here is non-fatal
-        # An administrator's command replaces no file: one that is there already (the app
-        # has moved) gets the reason alone.
-        there = written or conflict or os.path.lexists(LAUNCHER_PROFILE_PATH)
-        advice = (
-            ""
-            if there
-            else " Without sudo rights, ask an administrator to run this one command (copy "
-            "all of it), then restart the app:\n\n"
-            f"{_administrator_command(parser, LAUNCHER_PROFILE_PATH, text)}\n"
-        )
+        # An administrator's command replaces no file, so one that is there goes first.
+        old = LAUNCHER_PROFILE_PATH if os.path.lexists(LAUNCHER_PROFILE_PATH) else conflict
+        if written:
+            advice = ""
+        elif old:
+            advice = (
+                f" The AppArmor profile {old} is there already. Without sudo rights, ask an "
+                "administrator to remove it if nobody needs it, then run this command again."
+            )
+        else:
+            advice = (
+                " Without sudo rights, ask an administrator to run this one command (copy "
+                "all of it), then restart the app:\n\n"
+                f"{_administrator_command(parser, LAUNCHER_PROFILE_PATH, text)}\n"
+            )
         return ProfileOutcome(
             False,
             f"AppArmor profile could not be installed ({exc}). The app will still "

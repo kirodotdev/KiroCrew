@@ -306,27 +306,32 @@ class TestATakeoverOfTheAttachedPathIsRefused:
         assert resolved is None
         assert f"the file {app.resolve()} is group- or world-writable (mode 0775)" in problem
         assert f"and so is the directory {folder.resolve()} (mode 0775)" in problem
-        assert "Applications" not in problem, "it may be in that very folder"
+        assert "Move the AppImage" not in problem, "it may be in that very folder"
         chmod = problem.split("`")[1]
         assert chmod.startswith("chmod go-w ")
         subprocess.run(["/bin/sh", "-c", chmod], check=True, timeout=FALLBACK_TIMEOUT_SECS)
         assert aa.validate_exec_path(str(app)) == (app.resolve(), "")
 
-    def test_a_writable_folder_of_another_account_says_to_move_the_app(self, tmp_path, monkeypatch):
-        """A chmod there is not this user's to run."""
+    @pytest.mark.parametrize("mode", [0o755, 0o775])
+    def test_a_writable_folder_of_another_account_says_to_move_the_app(
+        self, tmp_path, monkeypatch, mode
+    ):
+        """A chmod there is not this user's to run, and a move keeps the file's own mode."""
         from kiro_crew.service import apparmor as aa
 
         shared = tmp_path / "shared"
         shared.mkdir()
         app = shared / "kirocrew.AppImage"
         app.write_text("#!/bin/sh\n")
-        os.chmod(app, 0o755)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
+        os.chmod(app, mode)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
         os.chmod(shared, 0o777)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- the shared folder IS the fixture.  # noqa: E501  # fmt: skip
-        _trust_ancestors_above(monkeypatch, tmp_path, extra={shared.resolve(): 0}, tight=True)
+        other = os.getuid() + 1
+        _trust_ancestors_above(monkeypatch, tmp_path, extra={shared.resolve(): other}, tight=True)
 
         problem = aa._substitutable_by_others(app.resolve())
 
-        assert "Move the AppImage" in problem and "chmod" not in problem
+        assert "Move the AppImage" in problem
+        assert ("then run `chmod go-w` on it there" in problem) is (mode == 0o775)
 
     def test_a_writable_ancestor_is_enough_to_refuse(self, tmp_path, monkeypatch):
         """Renaming a writable parent re-points the same absolute path."""
@@ -1062,6 +1067,7 @@ class TestLauncherInstallIsFailSoftAndHonest:
 
         if there:
             assert "sudo /bin/sh" not in message
+            assert f"{aa.LAUNCHER_PROFILE_PATH} is there already" in message
             return
         command = message[message.index("sudo /bin/sh") :]
         subprocess.run(
@@ -1069,6 +1075,7 @@ class TestLauncherInstallIsFailSoftAndHonest:
             check=True,
             timeout=FALLBACK_TIMEOUT_SECS,
             env={"PATH": "/nonexistent"},
+            cwd=durable_dir,
         )
         assert aa.installed_attachment() == str(app.resolve())
         assert loaded.read_text(encoding="utf-8") == f"-r -W {aa.LAUNCHER_PROFILE_PATH}\n"

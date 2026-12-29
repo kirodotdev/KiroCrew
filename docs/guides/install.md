@@ -1278,7 +1278,8 @@ kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
 `kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
-run `install-profile` anyway: it prints one command for an administrator to run.
+run `install-profile` anyway: it prints one command for an administrator to run, or
+names the profile that is there already and has to be removed first.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
