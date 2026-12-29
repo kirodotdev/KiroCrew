@@ -37,20 +37,20 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "27bdb7aa75fe4ce60d068f26582a798f7befce494ee4bf1e3df4c8886d04a4ff",
-        "84cb0d57fe1ccebddeb874a7454465881d8157e6eeaf0e70548e006e09b25f5b",
+        "6b091e42304be25bdc7b282fd29d35eada5636295d0d4b92407b9408e1f7977b",
+        "784f2088ac1675338f2cca2a354a3e973d1f0483c309bf3b5d5e662b36334373",
     ),
     "team_lead_spec": (
-        "05fc6e136594acae91b96658879833ed6c8ac96ebb339a46b406d294cc75eac1",
-        "028250d0597ef9605577bb7002d6ae5fe003f9024dcdcab1dab1235ae942cba5",
+        "927267673bc8c3846937162cb7c677d72133b9b09f5f00c3b64b8b9c69731681",
+        "6bbc05b859a729080042adfe49523ca4bb19463d4b328e4f81caec8602fde793",
     ),
     "worker_spec": (
-        "66442cdec0c0d485767c9385001789227c2533df93c0f16b09fda285dffed889",
-        "f5c0c0f0768b57208b7305f8891f79928ed71404e08fcfdff5110f8c43060e95",
+        "ebed30f1c822b47cf5e6552386e4916dae8ebd26ba01d21b5224391a14efe226",
+        "1431dab4ed8bc371c59128fe909ffce989b35cb0c414612e9c2034bd302808cd",
     ),
     "member:conductor.patrol": (
-        "4f3de90adce39be16a0fa8dfd4a2f5c202be99e7c180489e70d1ec630fd00ce1",
-        "130f081bb0e01ed4eb6cb7d37cedb8a0b0e467e8c6535e8dc7d04801b4fa72d9",
+        "5fac6df14525a23d93e7ea935a28bc0bc3a5f9e1c8e4c2f5b92922e5e9c6bb17",
+        "51bb00989b793a133b3ee791277577fa206b94074a4aad9179915d83f6d3dba2",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -110,12 +110,12 @@ MAINS_TEXT_SHAS = {
     "desc:work_ledger_read": "06633c2c09c6f4e3c22860d04b65c950afb455cc8bedf01fdada3f42cfd7d738",
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
     "patrol_message": "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
-    "rule:act_by_status": "7f5169c42ecc0bb3c5b139af811636bd478771ce74af99d9eb8c97189ec3bbde",
-    "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
+    "rule:act_by_status": "07c459fe468de14be5b981b0f4bbd0b246d5ed76057e6fc61e8ddc3100be6901",
+    "rule:read_message_detail": "2954ee955bfbbb3ce84b4d54bc0a157a9d80a238710aa65186e799bdd4b1dc2e",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
-    "section:conductor:act_by_status": "7f5169c42ecc0bb3c5b139af811636bd478771ce74af99d9eb8c97189ec3bbde",
+    "section:conductor:act_by_status": "07c459fe468de14be5b981b0f4bbd0b246d5ed76057e6fc61e8ddc3100be6901",
     "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
-    "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
+    "section:conductor:read_message_detail": "2954ee955bfbbb3ce84b4d54bc0a157a9d80a238710aa65186e799bdd4b1dc2e",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
     "section:conductor:tracker": "3d7205d480b7a02f28d5554f3e6051279a7f19511fbbce55eb4fb0791c4ac4a3",
     "section:conductor:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
