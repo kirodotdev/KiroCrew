@@ -632,7 +632,8 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <SimpleSelect
-            className="w-auto h-8 py-0"
+            variant="dense"
+            className="w-auto h-8"
             // The trigger hugs its value, so the list must not inherit that
             // width: at it, "Default order" wraps onto two lines.
             contentClassName="min-w-max"

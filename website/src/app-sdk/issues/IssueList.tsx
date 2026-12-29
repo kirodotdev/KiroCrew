@@ -84,7 +84,8 @@ function FilterBar({ filters, onChange, withLabels }: { filters: Filters; onChan
         placeholder={i18nT('appSdk.issues.filter_text_placeholder')} onChange={e => setText(e.target.value)} />
       <SimpleSelect
         aria-label={i18nT('appSdk.issues.filter_state')}
-        className="h-7 w-auto py-0"
+        variant="dense"
+        className="h-7 w-auto"
         options={STATES}
         optionLabels={[i18nT('appSdk.issues.state_open'), i18nT('appSdk.issues.state_closed'), i18nT('appSdk.issues.state_all')]}
         value={filters.state ?? 'open'}
