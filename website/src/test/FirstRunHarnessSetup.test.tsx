@@ -223,6 +223,22 @@ describe('FirstRunHarnessSetup', () => {
     expect(fix.textContent).not.toContain('`')
   })
 
+  it('fills the WSL 2 switch in with the distribution name the gateway sends', async () => {
+    renderStep({
+      installed: true,
+      authenticated: true,
+      sandbox_backend_available: false,
+      sandbox_blocked_backends: ['strands'],
+      sandbox_remedy: 'wsl_no_user_ns',
+      wsl_distro_name: 'Debian',
+    })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    const fix = await screen.findByTestId('sandbox-blocked-wsl-fix', {}, WAIT)
+    expect(within(fix).getByText('wsl --set-version Debian 2').tagName).toBe('CODE')
+    expect(fix.textContent).not.toContain('distribution name')
+  })
+
   it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
     backends(kiroInstalled, probe(), strands)

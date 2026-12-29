@@ -143,6 +143,7 @@ class TestRemedyForStep:
         self, err: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: True)
+        monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
         remedy = sb._remedy_for_step(sb._PROBE_STEP_NEWUSER, err)
         assert remedy == sb.REMEDY_WSL_NO_USER_NS
         guidance = sb._linux_remedy_guidance(remedy)
@@ -151,6 +152,28 @@ class TestRemedyForStep:
         # The placeholder must be filled in: name the command that lists it.
         assert "`wsl -l -v`" in guidance
         assert "different kernel" not in guidance
+
+    def test_a_known_wsl_distribution_fills_in_the_switch_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # PowerShell reserves `<`: the placeholder would not run as pasted.
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-22.04")
+        guidance = sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        assert "`wsl --set-version Ubuntu-22.04 2`" in guidance
+        assert "<distribution name>" not in guidance
+        assert "wsl -l -v" not in guidance
+
+    @pytest.mark.parametrize("name", ["", "My Distro", "x;rm -rf ~", "a" * 65])
+    def test_an_unusable_wsl_distribution_name_keeps_the_placeholder(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WSL_DISTRO_NAME", name)
+        from kiro_crew.sandbox_probe import wsl_distro_name
+
+        assert wsl_distro_name() == ""
+        guidance = sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        assert "`wsl --set-version <distribution name> 2`" in guidance
+        assert "`wsl -l -v`" in guidance
 
     @pytest.mark.parametrize("label", ["fork", "probe pipe", "probe handshake write"])
     def test_harness_failures_name_no_mechanism(self, label: str) -> None:
@@ -460,6 +483,7 @@ class TestCapExhaustionReachability:
 def test_wsl_no_backend_refusal_keeps_conversion_guidance(
     monkeypatch: pytest.MonkeyPatch, floor: str
 ) -> None:
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
     monkeypatch.setattr(sb.sys, "platform", "linux")
     monkeypatch.setattr(sb, "detect_backend", lambda *_a, **_k: "none")
     monkeypatch.setattr(sb, "_allow_unsandboxed_exec", lambda: False)

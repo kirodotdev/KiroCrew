@@ -460,6 +460,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS,
         _TRANSIENT_PROBE_ERRNOS,
         _WARM_JOIN_TIMEOUT_SECS,
+        _WSL_DISTRO_NAME_RE,
+        _WSL_NAME_HINT,
         REMEDY_APPARMOR_USERNS,
         REMEDY_MAX_USER_NAMESPACES,
         REMEDY_MOUNT_DENIED,
@@ -501,6 +503,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         is_docker_container,
         is_wsl,
         sandbox_exec_failure_reason,
+        wsl_distro_name,
     )
     from kiro_crew.sandbox_rlimit import (  # noqa: F401
         _BUILD_NOFILE_CEILING,

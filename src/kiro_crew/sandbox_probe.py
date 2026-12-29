@@ -14,6 +14,7 @@ import errno
 import functools
 import logging
 import os
+import re
 import select
 import subprocess
 import sys
@@ -266,9 +267,30 @@ _LINUX_REMEDY_GUIDANCE = {
 }
 
 
+#: A WSL distribution name safe to paste bare into a PowerShell command line.
+_WSL_DISTRO_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+#: The clause the WSL guidance needs only while the name is a placeholder.
+_WSL_NAME_HINT = ", with the name `wsl -l -v` lists"
+
+
+def wsl_distro_name() -> str:
+    """This WSL distribution's name from ``WSL_DISTRO_NAME``, or ``""``.
+
+    ``""`` when the variable is unset (a service started outside a WSL login)
+    or holds anything but a plain name, so a pasted command never carries
+    shell syntax.
+    """
+    name = os.environ.get("WSL_DISTRO_NAME", "")
+    return name if _WSL_DISTRO_NAME_RE.fullmatch(name) else ""
+
+
 def _linux_remedy_guidance(remedy: str) -> str:
     """Mechanism-specific guidance prefix for a remedy token (``""`` if none)."""
-    return _LINUX_REMEDY_GUIDANCE.get(remedy, "")
+    text = _LINUX_REMEDY_GUIDANCE.get(remedy, "")
+    if remedy == REMEDY_WSL_NO_USER_NS and (name := wsl_distro_name()):
+        # PowerShell reserves `<`, so a known name replaces the placeholder.
+        text = text.replace("<distribution name>", name).replace(_WSL_NAME_HINT, "")
+    return text
 
 
 #: The kernel's per-user-namespace cap, as this process's own user namespace sees it.

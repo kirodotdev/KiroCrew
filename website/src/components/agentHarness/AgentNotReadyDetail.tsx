@@ -1,6 +1,7 @@
 import type { AcpBackendProbe } from '../../api/client'
 import { AgentInstallDetail } from './AgentDetail'
 import { CopyCommand } from './CopyCommand'
+import { WslSwitch } from './WslSwitch'
 import { ExternalLink } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 
@@ -57,6 +58,7 @@ export function AgentNotReadyDetail({
   probe,
   workloadPodNoSandbox = false,
   sandboxRemedy = '',
+  wslDistro,
   sandboxFixCommand,
 }: {
   reason: AgentNotReadyReason
@@ -68,6 +70,8 @@ export function AgentNotReadyDetail({
   /** The prerequisite status's `sandbox_remedy` token: an AppArmor userns denial
    *  names its one fix, which needs sudo from the gateway's own account. */
   sandboxRemedy?: string
+  /** The status's `wsl_distro_name`: fills in the WSL switch command. */
+  wslDistro?: string
   /** The status's `sandbox_fix_command`: an AppImage's own command, shown for
    *  `service install` on an AppArmor denial and for `doctor` on any other failure. */
   sandboxFixCommand?: string
@@ -132,8 +136,7 @@ export function AgentNotReadyDetail({
           )}
           {sandboxRemedy === 'wsl_no_user_ns' && (
             <div data-testid="sandbox-blocked-wsl-fix">
-              <p>{i18nT('components.kiroPrerequisiteGate.remedy_wsl_no_user_ns')}</p>
-              <CopyCommand><code>{'wsl --set-version <distribution name> 2'}</code></CopyCommand>
+              <WslSwitch distro={wslDistro} />
             </div>
           )}
           {/* An AppImage puts no `kirocrew` on the PATH: only its own command can run there. */}

@@ -127,6 +127,8 @@ export interface KiroPrerequisiteStatus {
    * user with nothing to act on.
    */
   sandbox_remedy: string
+  /** `wsl_no_user_ns` only: this WSL distribution's name, to fill in `wsl --set-version`. */
+  wsl_distro_name?: string
   /** AppImage launch only, by the bundled CLI's path: the `apparmor_userns` fix, else `doctor`. */
   sandbox_fix_command?: string
   /**

@@ -370,6 +370,7 @@ def test_a_named_linux_refusal_is_an_issue(monkeypatch, capsys, guidance) -> Non
 
 def test_the_wsl_switch_command_prints_on_one_line(monkeypatch, capsys) -> None:
     """The 80-column wrap must not split `wsl --set-version <name> 2` from its arguments."""
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
     _backend(monkeypatch, kind="permanent", remedy=cli_doctor.sandbox.REMEDY_WSL_NO_USER_NS)
     monkeypatch.setattr(cli_doctor, "_process_userns_vantage_confined", lambda: None)
     issues: list[str] = []

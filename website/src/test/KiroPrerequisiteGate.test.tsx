@@ -1367,6 +1367,28 @@ describe('KiroPrerequisiteGate', () => {
     expect(screen.getByTestId('kiro-gate-sandbox-body').textContent).not.toContain('`')
   })
 
+  it('fills the WSL switch in with the distribution the gateway runs in', async () => {
+    // PowerShell reserves `<`: a placeholder in the copied line would not run.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      installed: true,
+      sandbox_unavailable: true,
+      sandbox_failure_kind: 'no_backend',
+      sandbox_detail: 'unshare(CLONE_NEWUSER) failed with errno 22 (EINVAL)',
+      sandbox_remedy: 'wsl_no_user_ns',
+      wsl_distro_name: 'Ubuntu',
+    }))
+
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+    )
+
+    const command = await screen.findByText('wsl --set-version Ubuntu 2')
+    expect(command.closest('button')).toHaveAccessibleName(/copy/i)
+    expect(screen.getByText(/to switch Ubuntu to WSL 2/)).toBeInTheDocument()
+    expect(screen.queryByText(/distribution name/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/wsl -l -v/)).not.toBeInTheDocument()
+  })
+
   it('names the AppArmor mechanism and the command that fixes it', async () => {
     // Issue #1660: the screen used to show `errno 1 (EPERM)` and a retry button.
     // The probe already knew this was Ubuntu's restricted-profile restriction —
