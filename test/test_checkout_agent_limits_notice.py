@@ -474,7 +474,17 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
         for backend in _BACKENDS:
             await asyncio.wait_for(_start(project, backend=backend), 30)
         await await_until(entered, what="a probe parked on a line thread")
-        lines = [t for t in threading.enumerate() if t.name == "checkout-line" and t.is_alive()]
+        # Once every reader that gave its slot back has gone, the line threads left
+        # alive are the parked probes, one slot each: never more than the slots.
+        lines: list[threading.Thread] = []
+
+        def only_probes_left() -> bool:
+            lines[:] = [
+                t for t in threading.enumerate() if t.name == "checkout-line" and t.is_alive()
+            ]
+            return all(thread in parked for thread in lines)
+
+        await async_wait_until(only_probes_left, describe=lambda: (lines, parked))
         assert len(lines) <= guards.LINE_THREADS_MAX
         # While a probe is parked, the default executor every start shares is
         # untouched: a start of any agent, and any other off-loop work, runs.
