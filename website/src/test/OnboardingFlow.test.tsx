@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { useQuery } from '@tanstack/react-query'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
+import Modal from '../components/Modal'
+import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
 import { ApiError, CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
@@ -1084,6 +1087,67 @@ describe('OnboardingFlow — end of the tour', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('Start your first session')).toBeInTheDocument()
   }
+
+  it('leaves the user on a page they open while a popover is up, and Next goes on with the tour', async () => {
+    const Page = () => {
+      const navigate = useNavigate()
+      return <button onClick={() => navigate('/settings')}>{useLocation().pathname}</button>
+    }
+    renderWithProviders(<><Page /><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: '/schedule' }))
+    expect(screen.getByRole('button', { name: '/settings' })).toBeInTheDocument()
+    expect(screen.getByText('Work that runs on time')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByRole('button', { name: '/apps' })).toBeInTheDocument()
+  })
+
+  it('Next adds no second history entry when its page is already open', async () => {
+    const Page = () => {
+      const navigate = useNavigate()
+      return <><button onClick={() => navigate('/apps')}>{useLocation().pathname}</button><button onClick={() => navigate(-1)}>Back</button></>
+    }
+    renderWithProviders(<><Page /><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: '/schedule' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '/apps' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: '/schedule' })).toBeInTheDocument()
+  })
+
+  it('stacks the popover below a dialog the page opens', async () => {
+    renderWithProviders(<><Modal open onClose={vi.fn()} title="Discard?">{null}</Modal><OnboardingFlow initialOpen onComplete={vi.fn()} /></>)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await screen.findByText('Work that runs on time')
+    // The test DOM applies no stylesheet, so the layer is read from the class.
+    const layer = (el: Element) => Number(/z-\[(\d+)\]/.exec(el.className)?.[1])
+    const backdrop = document.querySelector('[class~="bg-bg/60"]')!
+    expect(layer(screen.getByTestId('onboarding-pop'))).toBeLessThan(layer(backdrop))
+  })
+
+  it('Next keeps the page and the popover while the page holds a draft, and goes on once it is discarded', async () => {
+    let discard: (() => void) | undefined
+    const DraftPage = () => {
+      useRegisterNavigationLeaveGuard(resume => { discard = resume; return false })
+      return <p>{useLocation().pathname}</p>
+    }
+    renderWithProviders(
+      <NavigationLeaveGuardProvider><DraftPage /><OnboardingFlow initialOpen onComplete={vi.fn()} /></NavigationLeaveGuardProvider>,
+    )
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('/schedule')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('/schedule')).toBeInTheDocument()
+    expect(screen.getByText('Work that runs on time')).toBeInTheDocument()
+    act(() => discard?.())
+    expect(screen.getByText('/apps')).toBeInTheDocument()
+  })
 
   it('ends the tour with Done and no Skip on the last popover', async () => {
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
