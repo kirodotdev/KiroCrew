@@ -286,7 +286,9 @@ The watcher shows it each version it loads (`loaded`), and each save of the gate
 it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
 another process. Half of them or more, one of one included, is a loss. What the gateway's own save
 removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
-**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+**Replace** import is the owner's too (`owner_replaces`). So is `kirocrew restore --mode replace`, which runs
+while the gateway is down: a replace that installs `config.json` keeps it as the newest version and ends an
+open loss (`owner_restored`), so the next start compares with the restored settings. A Bot is the same when its row, its `member_id`
 or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
 one `member_id` included. A load that ran beside
 a save says nothing, because it may hold the version from before it. At a start the version that was
