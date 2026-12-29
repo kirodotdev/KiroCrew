@@ -193,8 +193,6 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
       setCreating(false)
       setCreateError('')
       queryClient.invalidateQueries({ queryKey: ['skills'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-file'] })
       // A new live skill can change any pending row's related-skill hints.
       queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
@@ -227,8 +225,6 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
       // contradict this success.
       queryClient.invalidateQueries({ queryKey: ['skills'] })
       queryClient.invalidateQueries({ queryKey: ['skill-detail'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-file'] })
       queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
     // Same narrow as createSkill above. `readonly_skill_prefix` is the one
@@ -370,8 +366,6 @@ export default function SkillsTab({ checkHours }: { checkHours?: number }) {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['skills'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-file'] })
       // A deleted built-in now has a restore row; show it without a reload.
       queryClient.invalidateQueries({ queryKey: ['skills-uninstalled'] })
     },
@@ -1655,8 +1649,6 @@ function PendingSkillsPanel({
         // answerable — if it was approved, the skill now appears below, which
         // is the closure the notice's sentence promises.
         qc.invalidateQueries({ queryKey: ['skills'] })
-        qc.invalidateQueries({ queryKey: ['skill-tree'] })
-        qc.invalidateQueries({ queryKey: ['skill-file'] })
       }
     },
     onSuccess: (_data, { slug, alsoDismiss }) => {
@@ -1684,8 +1676,6 @@ function PendingSkillsPanel({
       qc.invalidateQueries({ queryKey: ['skills-pending'] })
       qc.invalidateQueries({ queryKey: ['skills-audit'] })
       qc.invalidateQueries({ queryKey: ['skills'] })
-      qc.invalidateQueries({ queryKey: ['skill-tree'] })
-      qc.invalidateQueries({ queryKey: ['skill-file'] })
       if (alsoDismiss && alsoDismiss.length > 0) dismissOlder.mutate(alsoDismiss)
     },
   })
@@ -1764,8 +1754,6 @@ function PendingSkillsPanel({
       if (notFound) {
         qc.invalidateQueries({ queryKey: ['skills-pending'] })
         qc.invalidateQueries({ queryKey: ['skills'] })
-        qc.invalidateQueries({ queryKey: ['skill-tree'] })
-        qc.invalidateQueries({ queryKey: ['skill-file'] })
       }
     },
     onSuccess: (_data, { slug }) => {

@@ -13,6 +13,8 @@ import type { Skill, SkillTreeEntry } from '../types'
 
 import { i18nT } from '../i18n/t'
 import { fmtBytes } from '../i18n/format'
+const DEFAULT_SKILL_FILE = 'SKILL.md'
+
 interface TreeNode {
   name: string                   // basename
   path: string                   // relative path from skill root
@@ -198,7 +200,7 @@ export default function SkillDirectoryBrowser({
   skill?: Skill
 }) {
   const { data: tree, isLoading: treeLoading, error: treeErr } = useQuery({
-    queryKey: ['skill-tree', skillKey],
+    queryKey: ['skills', 'skill-tree', skillKey],
     queryFn: () => api.skillTree(skillKey),
     enabled: !!skillKey,
   })
@@ -209,13 +211,16 @@ export default function SkillDirectoryBrowser({
   }, [tree])
 
   // Default selection: SKILL.md if present at root.
-  const [selected, setSelected] = useState<string>('SKILL.md')
+  const [selected, setSelected] = useState<string>(DEFAULT_SKILL_FILE)
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['']))  // root open by default
   useEffect(() => {
     if (treeLoading || treeErr || !tree) return
     const entries: SkillTreeEntry[] = (tree as { entries?: SkillTreeEntry[] }).entries || []
-    if (selected !== 'SKILL.md' && !entries.some(e => e.path === selected)) {
-      setSelected('SKILL.md')
+    if (
+      selected !== DEFAULT_SKILL_FILE &&
+      !entries.some(e => e.path === selected && e.type === 'file')
+    ) {
+      setSelected(DEFAULT_SKILL_FILE)
     }
   }, [tree, treeLoading, treeErr, selected])
   const isMobile = useIsMobile()
@@ -238,7 +243,7 @@ export default function SkillDirectoryBrowser({
   }
 
   const { data: fileData, isLoading: fileLoading, error: fileErr } = useQuery({
-    queryKey: ['skill-file', skillKey, selected],
+    queryKey: ['skills', 'skill-file', skillKey, selected],
     queryFn: () => api.skillFile(skillKey, selected),
     enabled: !!skillKey && !!selected,
   })
@@ -260,8 +265,8 @@ export default function SkillDirectoryBrowser({
   // not the currently-selected file.  React Query dedupes this with the
   // file query above when SKILL.md is the selected file (no extra fetch).
   const { data: skillMdData } = useQuery({
-    queryKey: ['skill-file', skillKey, 'SKILL.md'],
-    queryFn: () => api.skillFile(skillKey, 'SKILL.md'),
+    queryKey: ['skills', 'skill-file', skillKey, DEFAULT_SKILL_FILE],
+    queryFn: () => api.skillFile(skillKey, DEFAULT_SKILL_FILE),
     enabled: !!skillKey,
   })
   const skillMdContent = (skillMdData as { content?: string } | undefined)?.content ?? ''

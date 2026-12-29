@@ -175,8 +175,6 @@ export default function SkillBrowserModal({ open, onClose }: Props) {
       })
       setInstalledOverride(prev => new Set(prev).add(key))
       queryClient.invalidateQueries({ queryKey: ['skills'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-tree'] })
-      queryClient.invalidateQueries({ queryKey: ['skill-file'] })
       // An installed skill is a new live skill for the overlap audit.
       queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },

@@ -1095,8 +1095,6 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
     'query invalidateQueries ["skills"]',
-    'query invalidateQueries ["skill-tree"]',
-    'query invalidateQueries ["skill-file"]',
     'query invalidateQueries ["skills-audit"]',
   ],
   "skills.drafting_changed": [

@@ -53,11 +53,7 @@ export default function InjectionRow({ skill }: { skill: Skill }) {
     // Await the refetch before clearing pending: invalidateQueries resolves once
     // the active query has refetched, and releasing the control earlier would
     // briefly render the stale value as interactive.
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: ['skills'] }),
-      qc.invalidateQueries({ queryKey: ['skill-tree', skill.key] }),
-      qc.invalidateQueries({ queryKey: ['skill-file', skill.key] }),
-    ])
+    await qc.invalidateQueries({ queryKey: ['skills'] })
     setPending(false)
   }
 
