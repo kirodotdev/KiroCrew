@@ -284,7 +284,8 @@ async def memory_pages(
     *send* is the caller's request, which raises :class:`CloudError`. A reply larger
     than the transport reads (:data:`KIND_TOO_LARGE`) is asked for again at the same
     cursor with half as many records, down to one; the smaller size is kept for the
-    rest of the listing. The cursor moves only after a page was checked.
+    rest of the listing. A page is handed over only after its records and its
+    ``nextToken`` were checked, so a caller never acts on a page the listing refuses.
 
     *slots* bounds the listing, so a service that keeps answering a ``nextToken``
     is not followed forever: each page spends the number of records it asked for,
@@ -307,12 +308,15 @@ async def memory_pages(
         rows = page.get("memories") if isinstance(page, dict) else None
         if not isinstance(rows, list) or len(rows) > size:
             raise CloudError("ListMemories", KIND_INVALID)
-        yield rows
-        if "nextToken" not in page:
-            return
-        token = page["nextToken"]
-        if not isinstance(token, str) or not 0 < len(token) <= 4096 or token in tokens:
+        last = "nextToken" not in page
+        token = "" if last else page["nextToken"]
+        if not last and (
+            not isinstance(token, str) or not 0 < len(token) <= 4096 or token in tokens
+        ):
             raise CloudError("ListMemories", KIND_INVALID)
+        yield rows
+        if last:
+            return
         tokens.add(token)
         payload["nextToken"] = token
     raise CloudError("ListMemories", KIND_UNAVAILABLE)

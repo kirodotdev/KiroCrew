@@ -260,6 +260,47 @@ def test_invalid_verification_never_answers_done(account, monkeypatch, bad) -> N
     assert account.step() == _answer(erase.STOPPED, 1, reason=cloud.KIND_INVALID)
 
 
+@pytest.mark.parametrize(
+    "token", ["", 7, None, "t" * 4097], ids=["empty", "number", "null", "too long"]
+)
+def test_a_page_with_a_malformed_cursor_is_refused_before_its_records_are_deleted(
+    account, monkeypatch, token
+) -> None:
+    account.fill(erase.STEP_DELETES + 1)
+    whole = account.bff.__call__
+
+    async def malformed(self, operation, payload):
+        reply = await whole(operation, payload)
+        if operation == "ListMemories" and payload["namespace"] == account.namespace:
+            reply = {**reply, "nextToken": token}
+        return reply
+
+    monkeypatch.setattr(FakeBff, "__call__", malformed)
+
+    assert account.step() == _answer(erase.STOPPED, reason=cloud.KIND_INVALID)
+    assert account.sent("DeleteMemory") == [] and account.left() == erase.STEP_DELETES + 1
+
+
+def test_a_listing_checks_a_page_cursor_before_it_hands_the_page_over() -> None:
+    row = {"memoryId": "one"}
+
+    async def send(operation, payload):
+        # The second reply repeats the cursor the listing was just asked with.
+        return {"memories": [row], "nextToken": "next"}
+
+    seen: list[list] = []
+
+    async def collect() -> None:
+        async for page in cloud.memory_pages(send, "ns", slots=1000):
+            seen.append(page)
+
+    with pytest.raises(cloud.CloudError) as refused:
+        asyncio.run(collect())
+    assert refused.value.kind == cloud.KIND_INVALID
+    # The first page's cursor was good; the second repeats it and is never handed over.
+    assert seen == [[row]]
+
+
 def test_an_erase_repeated_after_it_finished_deletes_nothing_more(account) -> None:
     account.fill(3)
     assert account.step()["state"] == erase.DONE
