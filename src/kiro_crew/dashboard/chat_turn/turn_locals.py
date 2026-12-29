@@ -150,6 +150,8 @@ class _ChatTurn:
     # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
     _approval_opener: "str"
     _outside_text: "bool"
+    # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
+    _listed_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -618,6 +620,7 @@ class _ChatTurn:
         _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
+        _listed_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -681,6 +684,7 @@ class _ChatTurn:
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
+        self._listed_sender = _listed_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed

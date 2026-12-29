@@ -56,9 +56,9 @@ DENY_CAUSE_HOOK_BLOCK = "hook_block"
 #: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
 DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
 
-#: A card in a turn a background job's end started in a Bot's chat, declined unasked:
-#: nobody typed that turn, so nobody may approve it
-#: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
+#: A card in a turn a background job's end started in a Bot's chat or a native Slack
+#: thread, declined unasked: nobody typed that turn, so nobody may approve it
+#: (``dashboard.background_tasks.wake_asks_nobody``, ``slack.wake_turns``). Kept here as the two above are.
 DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 
 #: A call whose approval card is still open: the turn went on without the answer
@@ -117,8 +117,7 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
     ),
     DENY_CAUSE_BOT_WAKE_NO_ASKER: (
         "was auto-declined because it needed an approval in a turn a background job "
-        "started in a Bot's chat, where nobody asked for the turn, so no approval was "
-        "asked for",
+        "started, which no person's message opened, so no approval was asked for",
         "nobody judged the action and nobody refused it. Do not reissue it in this "
         "turn: every call here that needs an approval is declined. Report what you "
         "know of the job, name the step that needs an approval, and stop; a new "

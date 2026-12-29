@@ -685,6 +685,14 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+- codex-acp's bare answer to a failed turn names no cause: `getTurnFailure`'s
+  `{code: -32603, message: "Codex turn failed."}`, and, from 2.16.1 on an ACP v1
+  client with no typed session failures, `finishPromptTurn`'s `-32603` whose
+  `data` is `{message: "Codex turn failed.", codexErrorInfo}`, sent where 2.15.0
+  answered `end_turn`. Behind held chunks it fails the turn exactly as that
+  `end_turn` does. Alone, it raises as the text `Codex turn failed.`, with
+  `(HTTP N)` when any `codexErrorInfo` variant carries an `httpStatusCode`, so a
+  5xx is still transient (`codex_bare_turn_failure`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant

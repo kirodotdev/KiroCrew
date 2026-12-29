@@ -6,6 +6,7 @@ so no request leaves the host.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -13,7 +14,7 @@ from test_kas_login_external_idp import _DISCOVERY, _PROFILE_ARN, _FakeResp, _Fa
 
 from kiro_crew.auth import refresh
 from kiro_crew.auth.provider import KasAuthProvider
-from kiro_crew.auth.refresh import RefreshRejected
+from kiro_crew.auth.refresh import RefreshError, RefreshRejected
 from kiro_crew.auth.store import KasToken, TokenStore
 
 
@@ -51,27 +52,83 @@ async def test_renewal_asks_for_offline_access_the_provider_did_not_name():
     assert second.refresh_token == "rt2"
 
 
+class _Refusal(_FakeResp):
+    """An error answer whose body reads as the JSON a provider sends."""
+
+    async def text(self):
+        return json.dumps(self._payload)
+
+
+def _refusal(status: int, error: str) -> _Refusal:
+    return _Refusal(status, {"error": error})
+
+
+async def _renew(tmp_path, posts, **token):
+    """Renew through ``ensure_fresh``: its refusal marker and 30 s hold are part of it."""
+    store = TokenStore(tmp_path)
+    due = _token(expires_at=datetime.now(timezone.utc), **token)
+    store.save(due)
+    session = _FakeSession(posts=posts)
+
+    async def ask():
+        return await refresh.ensure_fresh(store, due, session=session)
+
+    return store, session, ask
+
+
+def _scopes(session) -> list[str | None]:
+    return [form.get("scope") for _, form, _ in session.post_calls]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", ["invalid_scope", "invalid_grant"])
-async def test_a_provider_that_refuses_offline_access_is_asked_without_it(error):
-    session = _FakeSession(
-        posts=[_FakeResp(400, {"error": error}), _FakeResp(200, {"access_token": "new"})]
-    )
-    fresh = await refresh._refresh(_token(scopes="openid"), session=session)
-    assert [form["scope"] for _, form, _ in session.post_calls] == [
-        "openid offline_access",
-        "openid",
-    ]
+@pytest.mark.parametrize(
+    "status, error", [(400, "invalid_scope"), (403, "invalid_scope"), (400, "invalid_grant")]
+)
+async def test_a_provider_that_refuses_offline_access_is_asked_without_it(tmp_path, status, error):
+    """The first refusal is neither held nor recorded: the second request decides."""
+    answers = [_refusal(status, error), _FakeResp(200, {"access_token": "new"})]
+    store, session, ask = await _renew(tmp_path, answers, scopes="openid")
+    fresh = await ask()
+    assert _scopes(session) == ["openid offline_access", "openid"]
     assert (fresh.access_token, fresh.refresh_token, fresh.scopes) == ("new", "rt", "openid")
+    assert store.refresh_rejected("external_idp") is None
+    assert refresh._held_failures == {}
+
+
+@pytest.mark.asyncio
+async def test_a_scope_refused_twice_keeps_the_sign_in_and_is_held(tmp_path):
+    answers = [_refusal(400, "invalid_scope"), _refusal(400, "invalid_scope")]
+    store, session, ask = await _renew(tmp_path, answers, scopes="openid")
+    for _ in range(2):  # the second ask is answered from memory
+        with pytest.raises(RefreshError) as caught:
+            await ask()
+        assert not isinstance(caught.value, RefreshRejected)
+    assert _scopes(session) == ["openid offline_access", "openid"]
+    assert store.refresh_rejected("external_idp") is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scopes, calls", [("openid", 2), ("openid offline_access", 1), (None, 1)])
-async def test_a_dead_renewal_is_still_refused(scopes, calls):
-    session = _FakeSession(posts=[_FakeResp(400, {"error": "invalid_grant"})] * calls)
+async def test_a_dead_sign_in_still_ends(tmp_path, scopes, calls):
+    answers = [_refusal(400, "invalid_grant") for _ in range(calls)]
+    store, session, ask = await _renew(tmp_path, answers, scopes=scopes)
     with pytest.raises(RefreshRejected):
-        await refresh._refresh(_token(scopes=scopes), session=session)
+        await ask()
     assert len(session.post_calls) == calls
+    assert store.refresh_rejected("external_idp") is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_busy_provider_is_not_asked_a_second_time(tmp_path, status):
+    store, session, ask = await _renew(
+        tmp_path, [_refusal(status, "invalid_scope")], scopes="openid"
+    )
+    with pytest.raises(RefreshError) as caught:
+        await ask()
+    assert not isinstance(caught.value, RefreshRejected)
+    assert _scopes(session) == ["openid offline_access"]
+    assert store.refresh_rejected("external_idp") is None
 
 
 # ---- a switch away from a Work account -----------------------------------------

@@ -909,7 +909,8 @@ with what is saved, searches every source and adds servers from them. A cron job
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
+refuses the owner too on a relayed request and on the trusted-front port, 403
+`relay_remote_control_refused`, for the
 same reason); reading its state stays open. A tool grant is a teammate's: "Always allow
 this tool" on a card and the MCP list's switch write it for the whole machine, as the
 owner's do. "Always allow" on a chat card stays a

@@ -439,6 +439,7 @@ class _ChatSlot:
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
+        "_turn_person_asked",
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_teammate_sent",
@@ -907,6 +908,7 @@ class _ChatSlot:
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
+    _turn_person_asked: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool

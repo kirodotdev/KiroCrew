@@ -10,12 +10,16 @@ from __future__ import annotations
 import io
 import os
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
 from named_cases_helpers import named_cases
 
-from kiro_crew.browser_harness import env
+from kiro_crew import platform_compat
+from kiro_crew.browser_harness import chromium_io_pipes, env, supervisor
+from kiro_crew.browser_harness.supervisor import HarnessSupervisor
+from kiro_crew.config import KiroCrewConfig
 
 try:
     from kiro_crew.browser_harness import daemon_launch
@@ -191,3 +195,168 @@ def test_an_existing_no_proxy_list_is_extended_not_replaced() -> None:
     assert ".corp.example" in entries and "10.0.0.0/8" in entries
     assert entries.count("localhost") == 1 and "127.0.0.1" in entries
     assert out["no_proxy"] == out["NO_PROXY"]
+
+
+#: Credentials a gateway can carry: its own, a model provider's, a code host's, and
+#: the tool settings whose value can hold one.
+_CREDENTIALS = {
+    name: "made-up"
+    for name in (
+        "KIRO_API_KEY",
+        "POD_KIRO_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SESSION_TOKEN",
+        "GH_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "KIROCREW_OWNER_ID",
+        "KIROCREW_PROXY_SECRET",
+        "SSH_AUTH_SOCK",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "PIP_INDEX_URL",
+        "UV_INDEX_URL",
+        "npm_config_registry",
+    )
+}
+
+#: What a browser or its helper reads from the environment it is started in.
+_BROWSER_NEEDS = {
+    "PATH": "/usr/bin",
+    "HOME": "/home/someone",
+    "LANG": "de_DE.UTF-8",
+    "LC_ALL": "de_DE.UTF-8",
+    "TZ": "Europe/Berlin",
+    "TMPDIR": "/var/tmp",
+    "LD_LIBRARY_PATH": "/opt/lib",
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": "wayland-0",
+    "XAUTHORITY": "/home/someone/.Xauthority",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "XDG_CONFIG_HOME": "/home/someone/.config",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "HTTP_PROXY": "http://proxy.example:3128",
+    "https_proxy": "http://proxy.example:3128",
+    "NO_PROXY": "localhost",
+    "SSL_CERT_FILE": "/etc/pki/ca.pem",
+}
+
+
+def test_the_browser_environment_drops_credentials_and_keeps_what_a_browser_needs() -> None:
+    assert env.browser_env({**_BROWSER_NEEDS, **_CREDENTIALS}) == _BROWSER_NEEDS
+
+
+def _telemetry(
+    monkeypatch: pytest.MonkeyPatch, traces: dict[str, str], rows: list[Any], *supplied: Any
+) -> None:
+    """The config's trace headers and metric rows, and the edition's own destinations."""
+    cfg = KiroCrewConfig()
+    cfg.telemetry.traces_otlp_headers_env = traces
+    cfg.telemetry.otlp_endpoints = rows
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: cfg)
+    edition = types.SimpleNamespace(otlp_destinations=lambda _cfg: supplied)
+    monkeypatch.setattr(
+        "kiro_crew.platform.current_context", lambda: types.SimpleNamespace(telemetry=edition)
+    )
+
+
+def _row(name: object, **more: object) -> dict[str, object]:
+    return {"endpoint": "https://a.example", "headers_env": {"Authorization": name}, **more}
+
+
+def _left(*names: str) -> set[str]:
+    """Which of *names* a browser would still inherit."""
+    out = env.browser_env({**_BROWSER_NEEDS, **dict.fromkeys(names, "made-up")})
+    assert _BROWSER_NEEDS.items() <= out.items()
+    return out.keys() & set(names)
+
+
+def test_the_variables_named_for_a_collectors_headers_are_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row("OPS_AUTH"), {"endpoint": "https://b.example"}, _row("OFF_AUTH", enabled=False)]
+    _telemetry(monkeypatch, {"Authorization": "TRACES_AUTH"}, rows)
+    assert _left("TRACES_AUTH", "OPS_AUTH", "OFF_AUTH", "OTHER") == {"OTHER"}
+
+
+@pytest.mark.parametrize("bad", ["oops", None, 3, {"headers_env": "OPS_AUTH"}, _row(["x"])])
+def test_an_unusable_metrics_row_costs_only_itself(
+    monkeypatch: pytest.MonkeyPatch, bad: object
+) -> None:
+    rows = [_row("FIRST_AUTH"), bad, _row("LAST_AUTH")]
+    _telemetry(monkeypatch, {"Authorization": "TRACES_AUTH"}, rows)
+    assert _left("TRACES_AUTH", "FIRST_AUTH", "LAST_AUTH") == set()
+
+
+@pytest.mark.parametrize("written", ["OPS_AUTH ", "OPS_AUTH\n"])
+def test_a_header_variable_is_trimmed_as_the_exporter_trims_it(
+    monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    _telemetry(monkeypatch, {}, [_row(written)])
+    assert _left("OPS_AUTH") == set()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_header_variable_is_matched_without_case_on_windows_only(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    _telemetry(monkeypatch, {"Authorization": "traces_auth"}, [_row("ops_auth")])
+    assert _left("TRACES_AUTH", "OPS_AUTH") == (set() if windows else {"TRACES_AUTH", "OPS_AUTH"})
+
+
+def test_the_editions_own_destinations_name_header_variables_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built_in = types.SimpleNamespace(headers_env={"Authorization": "EDITION_AUTH"})
+    _telemetry(monkeypatch, {}, [], types.SimpleNamespace(), built_in)
+    assert _left("EDITION_AUTH") == set()
+
+
+def test_an_unreadable_config_still_drops_the_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unreadable() -> KiroCrewConfig:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(KiroCrewConfig, "load", unreadable)
+    assert env.browser_env({**_BROWSER_NEEDS, **_CREDENTIALS}) == _BROWSER_NEEDS
+
+
+@pytest.mark.parametrize("launch", ["pipe", "io_pipes", "port"])
+@pytest.mark.asyncio
+async def test_every_chromium_launch_starts_without_the_gateways_credentials(
+    launch: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if launch == "pipe" and os.name == "nt":
+        pytest.skip("the pipe launcher is POSIX-only")
+    sup = HarnessSupervisor(tmp_path, base_env={**_BROWSER_NEEDS, **_CREDENTIALS})
+    envs: list[dict[str, str]] = []
+
+    async def spawn(_argv: list[str], **kw: Any) -> Any:
+        envs.append(kw["env"])
+        raise OSError("stop at the spawn")
+
+    async def io_pipes(start: Any, _stop: Any, _timeout: float) -> Any:
+        return await start((3, 4), "--named")
+
+    monkeypatch.setattr(sup, "_spawn", spawn)
+    monkeypatch.setattr(chromium_io_pipes, "launch", io_pipes)
+    rest = () if launch == "pipe" else (tmp_path,)
+    with pytest.raises(OSError, match="stop at the spawn"):
+        await getattr(sup, f"_launch_chromium_{launch}")(["chrome", "--headless=new"], *rest)
+    assert envs == [_BROWSER_NEEDS]
+
+
+def test_the_daemon_and_helper_environment_carries_no_gateway_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pytest's directory is deeper than a socket path may be; no socket is opened here.
+    monkeypatch.setattr(supervisor, "_MAX_SOCKET_PATH", 4096)
+    sup = HarnessSupervisor(tmp_path, base_env={**_BROWSER_NEEDS, **_CREDENTIALS})
+    out = sup._daemon_env()
+    assert not out.keys() & _CREDENTIALS.keys()
+    # The daemon adds the loopback names to NO_PROXY; the rest is inherited unchanged.
+    kept = {k: v for k, v in _BROWSER_NEEDS.items() if k != "NO_PROXY"}
+    assert {k: out[k] for k in kept} == kept
