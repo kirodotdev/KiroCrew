@@ -643,6 +643,11 @@ def _git_tar_backslash_path_hit(lower: str, raw_text: str, posix_shell_only: boo
     if not platform_compat.IS_WINDOWS or posix_shell_only:
         return False
     _argv = _submodule("argv_floor")
+    # shortcut: a line with a here-document is not read this way, because the reading
+    # starts a command at each body line too (``cat <<'EOF'`` data would be refused);
+    # read it past the body if a Windows path there is reported.
+    if "<<" in lower:
+        return False
     path_text = _argv._with_backslash_path_separators(lower)
     if path_text == lower:
         return False
