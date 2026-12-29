@@ -63,6 +63,9 @@ class Talk:
     replies: "list[float]" = field(default_factory=list)  # when a sentence of a reply is read
     #: Per text the session sends: whether a turn that is still open leaves it unread.
     unread: "list[bool]" = field(default_factory=lambda: [True])
+    #: Per text the session sends: whether it is begun in the middle of speech that is reported yet
+    #: to end. The real service was never seen to do it, and does not promise that it never does.
+    amid: "list[bool]" = field(default_factory=lambda: [False])
 
     def spans(self) -> "list[tuple[float, float]]":
         at, out = 0.6, []
@@ -150,6 +153,10 @@ async def _hold(talk: Talk) -> "tuple[str, bool]":
         if not text or session._quiet is None:
             return
         number, sent[0] = sent[0], sent[0] + 1
+        ends = [at for at, (_, events) in enumerate(due) if "userSpeechEnd" in str(events)]
+        if ends and talk.amid[number % len(talk.amid)]:
+            due.insert(ends[0], (due[ends[0]][0], _text("ASSISTANT", "SPECULATIVE", text)))
+            return
         coming = any("toolUse" in str(events) or "user" in str(events) for _, events in due)
         if (coming or number == 0) and talk.unread[number % len(talk.unread)]:
             return
@@ -234,6 +241,7 @@ talks = st.builds(
     delays=st.lists(_delay, min_size=1, max_size=8),
     replies=st.lists(st.floats(0.0, 12.0), max_size=2),
     unread=st.lists(st.booleans(), min_size=1, max_size=3),
+    amid=st.lists(st.sampled_from([False, False, True]), min_size=1, max_size=3),
 )
 
 

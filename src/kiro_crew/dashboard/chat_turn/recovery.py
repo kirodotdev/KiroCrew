@@ -403,6 +403,8 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         # No kind: a sign-in fixes nothing here, so no card offers one.
         from kiro_crew.dashboard import gateway_notice as gn
 
+        if getattr(exc, "kiro_profile_gone", False) is True:
+            return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_PROFILE_GONE)
         return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGNED_IN_REFUSED)
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too

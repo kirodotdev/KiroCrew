@@ -98,6 +98,7 @@ describe('KiroProfileChange', () => {
   it('changes a US sign-in to the Frankfurt profile with no new sign-in', async () => {
     kasLoginPoll.mockResolvedValue({ status: 'authorized' })
     const { choice } = await choosing()
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(/^Chats that use this Kiro sign-in/)
     // Each profile by name and Region, as on the sign-in step.
     expect(within(choice).getByText('Kiro US')).toBeInTheDocument()
     expect(within(choice).getByText('us-east-1')).toBeInTheDocument()

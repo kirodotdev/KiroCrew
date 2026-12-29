@@ -21,6 +21,7 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, E
 from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.sel import sel
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
 from kiro_crew.task_models import (
     SESSION_PREFIX,
     Project,
@@ -350,6 +351,7 @@ def parse_tasks(text: str) -> list[Task]:
 # ── LLM Decomposition ──
 
 
+@retried_when_throttled
 async def decompose(
     spec: str,
     sessions: SessionManager,
@@ -360,6 +362,7 @@ async def decompose(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     context_groups: frozenset[str] | None = None,
     memory_shadow: bool = False,
+    retry_left: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
@@ -599,7 +602,9 @@ async def decompose(
         # the host's remedy, so it reaches the caller instead of becoming an empty plan
         # behind a stack trace.
         raise
-    except Exception:
+    except Exception as exc:
+        if retry_left and passes_with_time(exc):
+            raise
         logger.exception("Decomposition failed")
         return []
     finally:

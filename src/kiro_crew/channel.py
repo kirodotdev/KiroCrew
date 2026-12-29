@@ -41,7 +41,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
-from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+from kiro_crew.credential_errors import KIRO_PROFILE_GONE_TEXT, KIRO_REFUSED_TEXT
 from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
 from kiro_crew.late_approvals import ApprovalDeferred
 from kiro_crew.llm_helpers import (
@@ -1875,9 +1875,13 @@ async def _stream_task(
         await channel.post(
             agent.id,
             (
-                KIRO_REFUSED_TEXT
-                if getattr(exc, "signed_in_refused", False) is True
-                else "Error: An error occurred while processing. Check logs for details."
+                KIRO_PROFILE_GONE_TEXT
+                if getattr(exc, "kiro_profile_gone", False) is True
+                else (
+                    KIRO_REFUSED_TEXT
+                    if getattr(exc, "signed_in_refused", False) is True
+                    else "Error: An error occurred while processing. Check logs for details."
+                )
             ),
             from_role=agent.role,
             msg_type="system",

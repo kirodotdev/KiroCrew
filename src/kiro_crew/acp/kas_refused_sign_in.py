@@ -5,6 +5,8 @@ refused before its expiry with one sentence, so the frame alone cannot say "sign
 out". On the Crew-owned route Crew can ask: it renews the served token once
 (:func:`kiro_crew.acp.kas_host_auth.sign_in_refused`) and the answer decides.
 
+- The chosen Kiro profile was deleted (``acp.kas_refused_profile``): a terminal error that
+  says so, before any renewal, since no token opens it.
 - The renewal is refused, or nothing is stored: the error stays as it was, with the
   sign-in card.
 - The organization's own rule refused the renewal, or no live token is left and its renewal
@@ -26,7 +28,7 @@ import time
 from collections.abc import Sequence
 
 from kiro_crew.acp.transport_errors import AcpError
-from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+from kiro_crew.credential_errors import KIRO_PROFILE_GONE_TEXT, KIRO_REFUSED_TEXT
 
 #: How long a token drawn after a refusal is not renewed again when it is refused too:
 #: long enough for the retried turn's engine to start and ask. Holds for a renewal Crew
@@ -95,6 +97,14 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
     if workload_identity.active():
         return None  # No person's sign-in is involved.
     served: str | None = getattr(runtime, "_kas_served_token_digest", None)
+    # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel (kas_host_auth).
+    from kiro_crew.acp.kas_refused_profile import profile_gone
+    from kiro_crew.auth.bridge import default_token_store
+
+    if await profile_gone(default_token_store(), served):
+        gone = _refused(err, KIRO_PROFILE_GONE_TEXT)
+        gone.kiro_profile_gone = True
+        return gone
     retry = False
     if not renewed_lately(served):
         bundle = bool(getattr(getattr(runtime, "kas_spawn_route", None), "bundle", False))
@@ -115,14 +125,20 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
         retry = current != served
         if retry:
             note_renewed(current)
+    refused = _refused(err, KIRO_REFUSED_TEXT)
+    refused.credential_reload = retry
+    return refused
+
+
+def _refused(err: AcpError, text: str) -> AcpError:
+    """*text* as the terminal error of a refusal under a valid sign-in."""
     request_id = _REQUEST_ID_TAIL.search(str(err))
     refused = AcpError(
-        KIRO_REFUSED_TEXT + (request_id.group(0) if request_id else ""),
+        text + (request_id.group(0) if request_id else ""),
         transient=False,
         code=err.code,
         user_worded=True,
     )
     refused.signed_in_refused = True
-    refused.credential_reload = retry
     refused.raw_detail = err.raw_detail
     return refused

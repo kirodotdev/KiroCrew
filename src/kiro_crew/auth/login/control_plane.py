@@ -213,7 +213,9 @@ async def _profiles_page(
     a non-200, an undecodable or malformed body, or a ``nextToken`` that is not a
     string; a rate-limited answer raises its subclass ControlPlaneThrottled.
     """
-    async with session.post(url, json=body, headers=headers, proxy=resolve_proxy(url)) as resp:
+    # Off the event loop: a system proxy is read from the OS (the registry on Windows).
+    proxy = await asyncio.to_thread(resolve_proxy, url)
+    async with session.post(url, json=body, headers=headers, proxy=proxy) as resp:
         if resp.status != 200:
             throttled = resp.status == 429
             kind = ""
