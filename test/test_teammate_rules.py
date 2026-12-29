@@ -245,6 +245,15 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     assert rule.action in owner_only_actions()
 
 
+@pytest.mark.parametrize("method", ["GET", "PATCH"])
+def test_the_gateway_settings_have_a_row_their_handler_holds(method: str) -> None:
+    """The refusal itself: ``test_crew_api_owner_settings.py``, for every kind of teammate."""
+    rule = owner_rule_for(method, "/v1/crew/owner/settings")
+    assert rule is not None and rule.action == "gateway_settings.access"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_owner_settings"
+    assert rule.action in owner_only_actions()
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

@@ -1253,19 +1253,27 @@ Two Windows details do not generalise from the other platforms:
   beside the running one (`runtime/update/win-prepare.js`, `--prepare`) and reports
   `downloaded` when that is done; until then it reports `downloading` with
   `stage: "preparing"`, and the page says that the update is prepared. The quit then
-  runs it with `--updated /S`: two renames, no window but a box when it cannot go in after
-  a plain quit. An all-users install cannot be prepared, because the app may not write its
-  folder. The quit passes `/allusers` for it: by itself the installer would update a person's
-  own install that is there too. The app knows from the file
+  runs it with `--updated /S`: two renames and no window. An all-users install cannot be
+  prepared, because the app may not write its folder. The quit passes `/allusers` for it: by
+  itself the installer would update a person's own install that is there too. When nobody
+  consents to the administrator prompt, the run ends there: no box, and the app stays closed. The app knows from the file
   `resources\INSTALLED-FOR-ALL-USERS`, which the installer puts there, also when `--prepare`
   has not answered yet or failed. Without the file, exit code 4 of `--prepare` says so. Every
   other Windows update goes through `quitAndInstall` with `isSilent=false`: an installer that
-  does not carry the `KiroPrepare` mark, or a preparation of one person's install that failed. For these and for all users
-  `build/installer.nsh` skips the Welcome, install-mode and Finish pages, shows
-  the unpacking and ends by itself. The app comes back after a quit that is a
-  restart (`--force-run`; `autoRunAppAfterInstall` decides it, see "Updates install on
-  the user's quit" below), and when the switch of an unpacked update ended an app a person
-  had just opened. `/S --updated` from a released app also gets the visible form.
+  does not carry the `KiroPrepare` mark, or one whose preparation could not even be started. For
+  these, for all users and after a preparation that failed `build/installer.nsh` skips the
+  Welcome, install-mode and Finish pages, shows the unpacking and ends by itself. The app
+  comes back after every quit that puts one in (`--force-run`; for `quitAndInstall`
+  `autoRunAppAfterInstall` decides it, see "Updates install on the user's quit" below): in
+  front after a restart, and after a plain quit behind the other windows (`--open-behind`,
+  `opened-behind.js`). An update that could not go in brings back the version that is there,
+  once in a row. Two runs do not carry that option: `quitAndInstall`, which cannot pass it,
+  and that of an older installer, which does not know it. The app then opens as after a
+  restart. After an update that did not go in, the start with `--updated` and the record of
+  the install tell (`noteWithoutUpdate`), and the plain quit after that leaves the app closed
+  with these two, whether the update goes in or not. An older app does not give `--force-run`
+  at a plain quit and stays closed. `/S --updated` from a released app also gets the visible
+  form.
   The downloaded installer owns this contract: one from before it, after a downgrade
   or a channel switch-back, shows its own older flow.
 
@@ -1334,9 +1342,10 @@ ordinary way activates the app). Saved fullscreen and "always on top" wait until
 comes to the window, and Mochi's chat panel stays away on such a start. Somebody who clicks
 the app gets it back in front, up to the moment in which the quit hands the update over, well
 under a second before the app ends. An update that Squirrel installs always comes back in
-front: its ShipIt opens the app and knows no other way. A Crew home or a port that was chosen
-for this start alone (`KIROCREW_HOME`, `KIROCREW_PORT`) holds for the next one too, but not
-after Squirrel; nothing else of the app's environment is taken over.
+front: its ShipIt opens the app and knows no other way. Windows does all of this
+through its installer (above). On macOS a Crew home or a port that was chosen for this start
+alone (`KIROCREW_HOME`, `KIROCREW_PORT`) holds for the next one too, but not after Squirrel;
+nothing else of the app's environment is taken over.
 
 - An update that could not go in brings the version that is there back in the same way,
   whether the exchange or Squirrel refused it, a gateway of this app could not be stopped,
@@ -1471,18 +1480,21 @@ update installs when the user quits, and a Restart now action calls
 `updateAPI.relaunch()`. An armed stage installs even when the auto-download preference is off,
 because the user chose it. On Windows that choice outlives one start: when the person
 opens the app while the installer of their quit still unpacks, it leaves the app alone,
-and the next check stages the same version again without a click. So it does after a plain
-quit whose update could not go in, which the installer's box has said
-(`waitsForQuit` in `runtime/update/install-retry.js`). The install itself runs only from the `before-quit`
-handler, after the gateway has fully stopped, and that handler calls
-`quitAndInstall(false, false)`: on Windows and Linux the app is not relaunched by it. With
+and the next check stages the same version again without a click
+(`waitsForQuit` in `runtime/update/install-retry.js`). So it does when a quit left the update
+out because a gateway did not stop. When Windows ends the session the choice is mostly lost and
+has to be made again: Windows ends the app without a quit, and seldom leaves a quit that has
+begun the time to note it. An update that the installer could not put in brings back the version
+that is there, and About says so. The install itself runs only from the `before-quit` handler, after the gateway has fully stopped, and that handler calls
+`quitAndInstall(false, false)`. With
 `isSilent=false` electron-updater ignores the second argument and reads
-`autoRunAppAfterInstall` (default true), so the handler sets that property to the
-same value first. On macOS it stays true: Squirrel.Mac brings the app back after
+`autoRunAppAfterInstall` (default true), so the handler sets that property
+first: false on Linux, where a plain quit's install does not relaunch the app. On Windows it
+stays true, because the app comes back after every update. On macOS it stays true: Squirrel.Mac
+brings the app back after
 its swap anyway, and electron-updater hands Squirrel the update only when it is
 true. A prepared update on macOS or Windows does not go through `quitAndInstall`. After a
-plain quit the app stays closed on Windows and comes back behind the other windows on
-macOS (above). `updateAPI.relaunch()` (Restart now) is a plain quit and
+plain quit the app comes back behind the other windows (above). `updateAPI.relaunch()` (Restart now) is a plain quit and
 relaunch: with a stage, armed or automatic, the quit's install runs and then
 relaunches (`quitAndInstall(false, true)`); when the quit installs nothing it is
 `app.relaunch()`. The maintainer's

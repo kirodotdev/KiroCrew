@@ -14,15 +14,17 @@ const {
   createFreshnessGate,
 } = require("./freshness-gate");
 const { isRelaunching, noteRelaunch, noteReturn } = require("../../relaunch-intent");
-const { returnsAfterUpdate, openBehindAfterThis } = require("../../opened-behind");
+const { returnsAfterUpdate, returnsWithoutUpdate, openBehindAfterThis } = require("../../opened-behind");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
 const { createStagingHold, awaitDarwinHandoff } = require("./staging-hold");
 const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 
-// The command that installs a staged Linux package by hand, by package format.
-const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo rpm -U" };
+// The command that installs a staged Linux package by hand, by package format. For the
+// rpm it is dnf: our file has no signature of its own, and rpm 6 (Fedora) refuses such a
+// file in `rpm -U`.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo dnf install" };
 
 // Updates are silent: this lane raises no OS notification and no dialog. What a
 // person needs to know reaches the dashboard through `emit` (the badge and
@@ -624,17 +626,21 @@ function createFeedLane({
   // The installer's launch is the only one after a quit, for Restart now (below) too.
   // The GPU-crash fallback has already called app.relaunch(); that launch can meet the
   // installer mid-swap, so the installer still brings the app back after it.
-  // On Windows only a quit that is itself a relaunch brings the app back. On macOS every
-  // quit does: in front after a relaunch, else behind what the person does by then
-  // (opened-behind.js names the systems; Squirrel knows only the front).
+  // Every quit brings the app back: in front after a relaunch, else behind what the person
+  // does by then (opened-behind.js names the systems; Squirrel and an older NSIS installer
+  // know only the front). On Linux only a relaunch does. On Windows once in a row while the
+  // update cannot go in, or nobody could quit the app: electron-updater can ask for the start
+  // only whatever comes of the update, so the app stays closed after the next quit with it.
   //
   // With isSilent=false electron-updater ignores isForceRunAfter and reads
-  // `autoRunAppAfterInstall` (default true). It stays true on macOS: MacUpdater
+  // `autoRunAppAfterInstall` (default true). On macOS it also has to be true: MacUpdater
   // hands the staged update to Squirrel, which relaunches anyway, only when it is
   // true; with false it just quits the app.
   function quitAndInstall() {
     const runAfter = relaunchAfterInstall || isRelaunching();
-    if (returns) noteReturn();
+    // On Windows an app that somebody opens before this one has ended starts by itself, as
+    // after any quit: the installer ends it and brings it back in front (KiroOpened).
+    if (returns && osPlatform !== "win32") noteReturn();
     if (preparer && preparer.install({ relaunch: runAfter })) {
       setImmediate(() => { nativeAutoUpdater.emit("before-quit-for-update"); app.quit(); }); // as electron-updater does
       return;
@@ -642,7 +648,7 @@ function createFeedLane({
     if (osPlatform === "darwin" && !unattendedInstall) {
       try { showInstallWindow(stagedVersion); } catch (err) { log.error("[update] could not open the install window", err); }
     }
-    autoUpdater.autoRunAppAfterInstall = osPlatform === "darwin" || runAfter;
+    autoUpdater.autoRunAppAfterInstall = runAfter || (returns && (osPlatform !== "win32" || returnsWithoutUpdate()));
     autoUpdater.quitAndInstall(false, runAfter);
   }
 
@@ -776,7 +782,7 @@ function createFeedLane({
     if (sessionEnds()) relaunchAfterInstall = false;
     else if (couldNot && !relaunchAfterInstall && !isRelaunching() && returns) {
       try {
-        if (openBehind()) noteReturn();
+        if (openBehind({ app, osPlatform })) noteReturn();
         else log.info("[update] the app has come back without its update before: it stays closed");
       } catch (err) { log.error("[update] could not open the app again", err); }
     }
@@ -1002,7 +1008,16 @@ function createFeedLane({
         quitWithoutInstalling();
         return;
       }
-      if (sessionEnds()) return; // that quit has gone on, see above
+      if (sessionEnds()) {
+        // macOS has asked for a quit of its own then, which has gone on (see above). Windows
+        // asks for none.
+        if (osPlatform === "win32") {
+          log.info("[update] Windows is ending the session: quitting without installing");
+          keepForNextQuit();
+          quitWithoutInstalling();
+        }
+        return;
+      }
       installing = true;
       if (stagePrepared === null) downloading = false; // the installer waits for the unpacking
       deferredInstalling = true;

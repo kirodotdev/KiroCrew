@@ -578,7 +578,7 @@ test("public lane: a plain quit whose install fails does not relaunch", async ()
 // A .deb or .rpm whose pkexec could not elevate: no dialog and no notification;
 // the log names the command that installs the staged package by hand, and the
 // quit finishes.
-for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]]) {
+for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo dnf install"]]) {
   test(`public lane: a ${format} install that fails on quit logs the manual command and quits silently`, async () => {
     const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format, appImagePath: "" } });
     const file = `/home/u/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.${format}`;
@@ -595,6 +595,11 @@ for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]
     assert.strictEqual(f.events.at(-1), "quit");
   });
 }
+
+test("the install guide names the manual commands that the log names", () => {
+  const guide = fs.readFileSync(path.join(__dirname, "..", "..", "..", "docs", "guides", "install.md"), "utf8");
+  assert.ok(guide.includes("`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package"));
+});
 
 test("public lane: the logged manual command quotes a package path that has an apostrophe", async () => {
   const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format: "deb", appImagePath: "" } });

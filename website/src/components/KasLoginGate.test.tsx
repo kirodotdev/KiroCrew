@@ -1128,6 +1128,20 @@ describe('KasLoginGate', () => {
     expect(screen.getByTestId('kas-login-fell-back')).toHaveAttribute('role', role)
   })
 
+  it.each([
+    ['gate', KasLoginGate],
+    ['card', KasLoginEmbedded],
+  ] as const)('a refused account gets a code with a link to Support beside it (%s)', async (_chrome, Flow) => {
+    loopbackShape()
+    kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'account_refused' })
+    renderWithProviders(<Flow />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('github', undefined)
+    expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent("Kiro couldn't sign in with this account. Try the code below, or contact Support.")
+    expect(screen.getByRole('link', { name: 'https://support.aws.amazon.com/#/contacts/kiro' })).toBeInTheDocument()
+  })
+
   it('"Use a code instead" cancels the listener and starts the device flow', async () => {
     loopbackShape()
     renderWithProviders(<KasLoginGate />)

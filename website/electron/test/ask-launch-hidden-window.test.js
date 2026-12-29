@@ -16,6 +16,7 @@ const assert = require("node:assert/strict");
 const { createWindowLifecycle } = require("../window-lifecycle");
 const { showLoadingThenConnect } = require("../runtime/gateway/connect-flow");
 const { revealWindowForConnect } = require("../gateway-recovery");
+const { showBehind } = require("../opened-behind");
 const { validOptions } = require("./window-lifecycle-test-helpers");
 const { STORE_KEY: RELAUNCH_KEY } = require("../runtime/window/relaunch-windows");
 
@@ -76,6 +77,10 @@ function windowHarness({
     maximize() { this.calls.push("maximize"); this.maximized = true; }
     showInactive() { this.calls.push("showInactive"); }
     blur() { this.calls.push("blur"); }
+    minimize() { this.calls.push("minimize"); }
+    moveAbove(id) { this.calls.push(`moveAbove:${id}`); }
+    getMediaSourceId() { return `window:${made.indexOf(this)}`; }
+    destroy() { this.calls.push("destroy"); }
     setAlwaysOnTop(on) { this.calls.push(`setAlwaysOnTop:${on}`); }
     setFullScreen(on) { this.calls.push(`setFullScreen:${on}`); this.fullScreen = on; }
     getNormalBounds() { return this.frame; }
@@ -336,6 +341,37 @@ describe("the main window of a start behind the other windows", () => {
     assert.equal("show" in win.opts, false);
     assert.deepEqual(win.calls, ["maximize"]);
     assert.deepEqual(h.lifecycle.createMainWindow({ show: false, behind: true }).calls, []);
+  });
+
+  const COMES = { saved: { ...SAVED, alwaysOnTop: true }, quitting: true, platform: "win32" };
+
+  it("on Windows is shown right above a mark that lies behind everything, and maximized once the person comes to it", () => {
+    const h = windowHarness(COMES);
+    const win = h.lifecycle.createMainWindow({ behind: true });
+    assert.deepEqual([win.opts.show, win.opts.alwaysOnTop], [false, undefined]);
+    assert.deepEqual(win.calls, ["moveAbove:window:1", "showInactive"]);
+    assert.deepEqual(h.made[1].calls, ["showInactive", "minimize", "destroy"], "the mark is gone at once");
+    win.calls.length = 0;
+    win.emit("focus");
+    win.emit("focus");
+    assert.deepEqual(win.calls.sort(), ["maximize", "setAlwaysOnTop:true"], "once");
+  });
+
+  it("on Windows keeps the maximized frame of a person who quits it without having come to it", () => {
+    const h = windowHarness(COMES);
+    const win = h.lifecycle.createMainWindow({ behind: true });
+    win.emit("close", { preventDefault() {} });
+    assert.equal(h.saved("windowState"), 0);
+    win.emit("focus");
+    win.emit("close", { preventDefault() {} });
+    assert.equal(h.data.windowState.maximized, true);
+  });
+
+  it("on Windows still shows without the keyboard when it cannot be placed", () => {
+    const calls = [];
+    class BaseWindow { showInactive() {} minimize() {} getMediaSourceId() { return "window:1"; } destroy() { calls.push("mark gone"); } }
+    showBehind({ moveAbove() { throw new Error("Invalid media source id"); }, showInactive: () => calls.push("showInactive") }, { osPlatform: "win32", BaseWindow });
+    assert.deepEqual(calls, ["mark gone", "showInactive"]);
   });
 });
 

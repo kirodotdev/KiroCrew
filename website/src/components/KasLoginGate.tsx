@@ -60,7 +60,10 @@ const FELL_BACK_LINE = {
   loopback_wrong_address: 'components.kasLogin.loopback_fell_back_wrong_address',
   loopback_exchange_failed: 'components.kasLogin.loopback_fell_back_exchange_failed',
   loopback_failed: 'components.kasLogin.loopback_fell_back_failed',
+  account_refused: 'components.kasLogin.account_refused_body',
 } as const
+// Where Kiro sends a person whose account it refused.
+const KIRO_SUPPORT_URL = 'https://support.aws.amazon.com/#/contacts/kiro'
 // The begin error's DOM id, so the SSO field it names can point at it.
 const SSO_ERROR_ID = 'kas-sso-begin-error'
 const SSO_PREFILLED_ID = 'kas-sso-start-url-prefilled'
@@ -214,6 +217,11 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
     <ErrorNotice
       className={className}
       message={fellBack ? i18nT(FELL_BACK_LINE[fellBack]) : null}
+      footer={
+        fellBack === 'account_refused' ? (
+          <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
+        ) : undefined
+      }
       noHandoffReason="a sign-in is in progress on this screen and the agent may run as the very sign-in being set up or replaced; the code below is the way on"
       testId="kas-login-fell-back"
     />
