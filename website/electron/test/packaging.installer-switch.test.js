@@ -269,13 +269,13 @@ describe("replacing an installed version", () => {
   });
 
   it("says why an update did not go in, unless the app comes back to say it, and closes that box itself", () => {
-    // After a plain quit nothing comes back, whether the update had a window or not. With
-    // a window it can come from a version that shows nothing of a failed update. A
-    // preparation and a headless run are no update. A night's restart has nobody who would
-    // close the box.
+    // With a window it can come from a version that shows nothing of a failed update.
+    // Half way in there is no app that could start. A preparation and a headless run are no
+    // update. A night's restart has nobody who would close the box. The app that comes back
+    // after a plain quit hears that this was without the update (opened-behind.js).
     assert.match(
       block("KiroSayWhy"),
-      /^Function KiroSayWhy\n\$\{If\} \$KiroVisibleUpdate == 1\n\$\{AndIf\} \$KiroReopen != 1\n\$\{OrIfNot\} \$\{Silent\}\nStrCpy \$1 "\$\(KiroNotUpdated\)[^\n]*\$1"\nSystem::Call 'user32::MessageBoxTimeoutW\(p \$HWNDPARENT, w r1, w "\$\(\^SetupCaption\)", i 0x50030, i 0, i 30000\)'\n\$\{EndIf\}$/,
+      /^Function KiroSayWhy\n\$\{If\} \$KiroVisibleUpdate == 1\n\$\{AndIf\} \$KiroReopen != 1\n\$\{OrIfNot\} \$\{Silent\}\n\$\{OrIf\} "\$KiroStuck\$KiroGone" != ""[^\n]*\nStrCpy \$1 "\$\(KiroNotUpdated\)[^\n]*\$1"\nSystem::Call 'user32::MessageBoxTimeoutW\(p \$HWNDPARENT, w r1, w "\$\(\^SetupCaption\)", i 0x50030, i 0, i 30000\)'\n\$\{EndIf\}\n\$\{If\} \$KiroBehind != ""\nStrCpy \$KiroBehind " --open-behind=without-update"\n\$\{EndIf\}$/,
     );
     const failed = block("KiroNotInstalled");
     // The app that a person opens while the box is there can prepare the next try, and what
@@ -319,14 +319,14 @@ describe("replacing an installed version", () => {
     );
   });
 
-  it("brings the app back after a restart, and when it had to end one just opened", () => {
+  it("brings the app back after its own quit, and when it had to end one just opened", () => {
     // Only the app's own update of one person's install comes here: a program of another
     // account does not run from it.
-    assert.match(replace, /Push 20\nCall KiroEndPrograms\nPop \$0\n\$\{If\} \$KiroOpened = 1\nStrCpy \$KiroReopen 1\n\$\{EndIf\}\n\$\{Else\}/);
-    const reopens = /^StrCpy \$KiroReopen 1$/;
-    assert.deepEqual([...elsewhere(reopens, ["customReplaceInstall"]), ...elsewhere(reopens, ["customInit"], wizard)], [], "for no other reason");
+    assert.match(replace, /Push 20\nCall KiroEndPrograms\nPop \$0\n\$\{If\} \$KiroOpened = 1\nStrCpy \$KiroReopen 1\nStrCpy \$KiroBehind ""[^\n]*\n\$\{EndIf\}\n\$\{Else\}/);
+    const reopens = /^StrCpy \$KiroReopen 1\b/;
+    assert.deepEqual([...elsewhere(reopens, ["customReplaceInstall"]), ...elsewhere(reopens, ["customInit", "customInstall"], wizard)], [], "for no other reason");
     assert.match(block("KiroEndUpdate"), /\$\{If\} \$KiroReopen == 1\nCall StartApp/);
-    assert.match(block("customInit", wizard), /StrCpy \$KiroReopen 0\n\$\{If\} \$\{isForceRun\}\nStrCpy \$KiroReopen 1\n\$\{EndIf\}/);
+    assert.match(block("customInit", wizard), /StrCpy \$KiroReopen 0\n\$\{If\} \$\{isForceRun\}\nStrCpy \$KiroReopen 1\n\$\{EndIf\}\nStrCpy \$KiroBehind ""\n\$\{StdUtils\.TestParameter\} \$0 "open-behind"\n\$\{If\} \$0 == "true"\nStrCpy \$KiroBehind " --open-behind"\n\$\{EndIf\}/);
   });
 
   it("ends with 5 for the disk and with 2 for the rest", () => {

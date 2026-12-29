@@ -49,6 +49,8 @@ Decided by the owner on 2026-12-23, not signed off on this page yet: Ask {{produ
 
 Decided by the owner on 2026-12-25, not signed off on this page yet: "the Orb says it can not draw on the screen; I want it to write and draw on the whole screen". The agent draws in an ordinary turn, for D3, when the person asks it to write, draw, mark or point, or asks where something is or how to find it on the screen. This changes Part C, whose only way to draw was a move of a loop that is not built, and one Non-goal. C.0 holds the change.
 
+Decided by the owner on 2026-12-28, not signed off on this page yet: in a voice conversation, the first sentence after the person starts it needs no name, and neither does the next one after a reply, when no decision model answers. Known and accepted: words said to somebody else in that time may go to the agent. This changes D.8's fail-closed rule and one answer of D.9.
+
 | # | Decision |
 |---|---|
 | D1 | The desktop agent is a separate Mac application that the person clicks to open. |
@@ -527,6 +529,7 @@ Every ended utterance in a hands-free session, apart from the name alone (below)
 - Rules in core run first, before any model. The agent's own voice is never sent by itself (D.7). An utterance that starts with the agent's name, or with a greeting and then the name, is meant for the agent, and only that address is removed. The name said anywhere else is a mention, not an address. The name alone sends nothing and opens a follow-up window. An utterance soon after a bare name, or after a whole reply that ended on a question and played to its end, is meant for the agent as a follow-up.
 - Anything else goes to the decision model at a new point, `voice.addressed`, with one Choice over act, reply and none. It needs the strict `desktop_text` consent (E.1), and it asks only a decision model fast enough to answer in time. Act's bar sits well above reply's, so a wrong act is much rarer than a missed one.
 - It fails closed: no consent, no fast enough model, no answer in time, a low score or any error counts as **none**. A session then still takes each utterance that starts with the name and each follow-up.
+- **Changed by the owner on 2026-12-28.** Recognizers often write "Kiro" as another word, so the name alone is a weak sign, and the person's own press to start is a stronger one. As built: when no decision model answered (no consent, no fast enough model, no answer in time, an error), the first utterance that begins within 8 s after the person started listening goes to the agent without the name. So does the first one within 8 s after a whole reply, whatever it ended with. The window takes one utterance, the echo rule stays ahead of it, and a capture the session starts by itself opens none. A low score of a model is still **none**.
 
 What each answer does:
 - **act** and **reply** become the person's send, exactly as a typed send. Every refusal, risk stop and "Needs you" applies. A reply skips the planner (Phase 4) and goes to Plan. Until Phase 4 builds the planner, an act is a send to Plan as well.
@@ -553,6 +556,7 @@ The shipped behaviour: the same section, **Who an utterance is for.** and **What
 - **Choice: the addressee check fails closed to none.**
   - Objection: a person who does not say the name may be ignored.
   - Why it survives: an action nobody asked for moves the person's apps, and a missed one costs a repeat with the name. The pulse and click recover a miss.
+  - Changed on 2026-12-28 (D.8): a model's **none** still holds the words. With no model to answer, one sentence after the person's start and one after each reply now go through without the name, so that a request is not ignored because its name was heard wrong. The owner accepted that a sentence said to somebody else in that time may go too. Every refusal, risk stop and "Needs you" of a send still applies.
 - **Choice: the addressee check runs on the decision model, not the session LLM.**
   - Objection: the session LLM reads context better.
   - Why it survives: the check runs on every utterance, talk between people included. A session-LLM turn costs seconds and would put everyone's talk into the chat. The decision point is fast and bounded, and it drops what it rejects.
@@ -887,7 +891,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 
 - **The planner's `say` line can be steered by text in the target window.** This is bounded by: plain text, 80 characters, the fixed Kiro Crew style with the agent glyph, the same line in the panel, and no action taken from it.
 - **Any local program can show the panel and focus its field through the summon link, and end its listening through the quit link.** It can do nothing else: neither link listens or sends, and neither stops a run.
-- **An utterance from another person or a recording that starts with the name is taken as meant for the agent, unless the self-echo guard holds it.** This is bounded by every refusal, risk stop and "Needs you" of a send, by the island in view, and by Stop.
+- **An utterance from another person or a recording that starts with the name is taken as meant for the agent, unless the self-echo guard holds it.** This is bounded by every refusal, risk stop and "Needs you" of a send, by the island in view, and by Stop. With no decision model, the same is true without the name for the one sentence of a turn window (D.8).
 - **A click into the panel may still activate Kiro Crew.** This is desktop RFC open question 1.
 - **Some display setups never draw protected windows,** so marks do not show there.
 
@@ -919,7 +923,7 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 - **Acting on a stable partial.** Rejected (D.9).
 - **Press-only interruption in v1.** Rejected: the owner asked for duplex (D10), and the self-echo guard falls back to the press per session (D.7).
 - **A session-LLM turn to judge every utterance.** Rejected (D.9).
-- **Answering only when the name is said.** Kept, with the follow-ups, as the fail-closed floor, not the design (D.8).
+- **Answering only when the name is said.** Kept, with the follow-ups and the turn window, as the floor when no decision model answers, not the design (D.8).
 - **Qualifying a decision model by provider name.** Rejected: speed is read from declared values only.
 - **A session-LLM lane for `computer.task`.** Rejected: that lane carries the judge's separate authority.
 - **A System Settings refusal in `_dispatch`.** Rejected: it reverses the recorded behavior.

@@ -3511,7 +3511,9 @@ Details worth knowing:
   passing tests and a skip exits 0, so a canary that quietly stopped running (a
   changed `skipif`, a collection change) would leave the job green while the gate
   it proves went unverified. The step runs that one node id with `-v` and greps for
-  `1 passed`.
+  `1 passed`. The same job runs `website/electron/test/mac-prepare.test.js` by name and
+  fails when one of its tests skips: `mac-switch.py`, which puts a prepared update in the
+  Mac app's place, runs on macOS only.
 - **`backend-test-sandbox` fails loudly rather than skipping.** It clears
   `kernel.apparmor_restrict_unprivileged_userns`, then runs `unshare --mount
   --map-root-user true` as a probe. If the runner image ever stops allowing the

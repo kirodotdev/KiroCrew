@@ -223,6 +223,10 @@ class Features(BaseModel):
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    gateway_settings: bool | None = None
+    """
+    Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+    """
     inbound_webhooks: bool | None = None
     """
     Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
@@ -1654,6 +1658,40 @@ class OwnerQuestionItem(BaseModel):
     recommended_reason: str | None = None
     """
     Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+    """
+
+
+class OwnerSetting(BaseModel):
+    """
+    One gateway-wide setting.
+    """
+
+    restart_pending: bool
+    """
+    True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+    """
+    saved: Any
+    """
+    What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text.
+    """
+    source: str
+    """
+    Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others.
+    """
+    value: str | int | None
+    """
+    The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+    """
+
+
+class OwnerSettings(BaseModel):
+    """
+    The gateway-wide settings the Owner API serves.
+    """
+
+    settings: dict[str, OwnerSetting]
+    """
+    One entry per setting on the list, by its key, such as agent.model.
     """
 
 

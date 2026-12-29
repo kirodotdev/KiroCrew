@@ -26,7 +26,7 @@ from acp_runtime_helpers import _fast_no_report_ceiling  # noqa: F401
 from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
-from test_kas_mcp_reinject_unchanged_set import _BATCH, _old_handle
+from test_kas_mcp_reinject_unchanged_set import _BATCH, _hold_a_job, _old_handle
 
 from kiro_crew.acp import fabric_runtime_session_setup
 from kiro_crew.acp import runtime as acp_runtime
@@ -254,6 +254,46 @@ def _url(world: _World) -> None:
 async def test_a_real_change_reloads(world, change) -> None:
     await world.start()
     change(world)
+
+    await world.reinject()
+
+    assert world.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+
+
+def _other_argv(world: _World) -> None:
+    """A front element shows the server's name alone: its command is in the grant."""
+    world.pooled[0]["args"].append("--verbose")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "change, waits",
+    [(_server_added, True), (_server_removed, False), (_other_argv, False), (_user_bearer, False)],
+)
+async def test_only_an_added_server_waits_for_a_background_job(
+    world, monkeypatch, change, waits
+) -> None:
+    resident = await world.start()
+    held = http_session.granted_frame(resident)["token"]
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    change(world)
+
+    await world.reinject()
+
+    assert world.sent == ([] if waits else [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD])
+    assert world.provider._mcp_reinject_pending is waits
+    if waits:
+        assert http_session.granted_frame(resident)["token"] == held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_lost_grant_waits_for_no_job(world, monkeypatch) -> None:
+    """Nothing the front serves answers the session until it reloads."""
+    resident = await world.start()
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    http_session._GRANTED.pop(resident)
 
     await world.reinject()
 

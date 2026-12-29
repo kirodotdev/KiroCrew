@@ -1451,9 +1451,10 @@ the later of the `github:api` (primary limit) and `github:secondary` (secondary 
 schedules still ahead of now (`shared_cooldown`), because the probe's token is refused
 while either one is spent; the summary names that scope. That is
 neither a success nor a provider error: it is no evidence about the subject at all,
-so it moves NEITHER counter — at `shadow.apply_monitor_probe` and at the production
-counting site, `AutoNudgeService.apply_monitor_probe` in
-`autonudge_service/monitor_records.py`. `_provider_error_decision` is the third place, and it
+so it moves NEITHER counter — at the one counting site both drivers call,
+`monitoring.transitions.record_probe` (from `run_shadow_probe` and from
+`AutoNudgeService.apply_monitor_probe` in `autonudge_service/monitor_records.py`).
+`_provider_error_decision` is the second place, and it
 is the one a counter fix does not reach: it reads the same budget one tick into the
 FUTURE (`consecutive_provider_errors + 1 >= max_provider_errors`), so a watch two
 real errors into a budget of three would be retired by an unrelated scope's
@@ -1474,7 +1475,8 @@ way `decide_monitor` can.
 Two facts about the wiring surprise a reader who goes looking for the decider:
 
 - The decider is reached through the service, not from the controller. The
-  controller calls `apply_monitor_probe`, and that is what calls `decide_monitor`;
+  controller calls `apply_monitor_probe`, and that calls `decide_monitor` through
+  `monitoring.transitions.record_probe`;
   a reader who opens `controller.py` expecting the decision finds only
   `monitor_budget_reason`. Tracing the live path means going through the service to
   reach the place the verdict is made.
@@ -1486,6 +1488,16 @@ Two facts about the wiring surprise a reader who goes looking for the decider:
   the caller that still reaches them. Consolidation is where that flattening goes
   and the branches become live, which is why the function is named here rather
   than treated as dead code to delete.
+
+What a probe, a dispatch, a completion and a stop do to a `MonitorState` is
+`monitoring/transitions.py`: pure functions over the state, with no lock, store,
+timer or loop object. `apply_monitor_probe` and `run_shadow_probe` both call
+`record_probe` (the verdict, the reading, the provider-error accounting and the
+re-alert stamp of a decided wake); the monitor loop's wake claim, verdict and budget
+stops, dispatch, completion charge, approval-stall stop and completion-evidence stop
+call the rest. Each driver keeps its own store, deadline, timer and notice. The
+shadow path keeps its own stop, which names the decision rather than
+`monitor_blocked` and maps a stop through `_terminal_outcome`.
 
 Consolidation therefore merges two halves with different testability. It does not
 lift one already-pure function into place.

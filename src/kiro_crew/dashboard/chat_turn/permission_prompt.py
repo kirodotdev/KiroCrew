@@ -533,6 +533,9 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
+    if _set_aside := getattr(turn, "_mode_set_aside", ""):
+        # The chat's Trust or YOLO is on and a job wake's hold kept it off this call.
+        perm_meta["mode_set_aside"] = _set_aside
     if (turn._no_auto_approve or _override_offer is not None) and (
         grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):
@@ -1016,6 +1019,19 @@ async def _on_permission_prompt(
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
 
+            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
+            # hook cannot hold up or answer the card. The card's close fires
+            # ``ApprovalDecided`` after it, on whichever path decides the card. A
+            # turn a messaging channel started fires neither.
+            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
+                from kiro_crew.hook_approval_events import schedule_approval_requested
+
+                _open_card.hook_requested = schedule_approval_requested(
+                    state, event, session_key=session_key
+                )
+                _open_card.hook_event = event
+                _open_card.hook_session_key = session_key
+
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.
             from kiro_crew.dashboard.state import row_mid
@@ -1332,6 +1348,7 @@ async def _on_permission_prompt(
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
         else:
             # BEFORE approve_tool, not after: the approval response

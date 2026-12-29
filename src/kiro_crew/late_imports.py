@@ -128,6 +128,7 @@ REST_OF_A_TURN = (
     "kiro_crew.dashboard.session_send_receipts",
     "kiro_crew.dashboard.steer_retract",
     "kiro_crew.dashboard.workflow_step_mode",
+    "kiro_crew.hook_approval_events",
     "kiro_crew.hook_scope",
     "kiro_crew.notifications.bridge_approval_note",
     "kiro_crew.person_ask",

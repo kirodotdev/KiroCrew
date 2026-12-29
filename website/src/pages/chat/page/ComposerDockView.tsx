@@ -209,6 +209,7 @@ interface ComposerDockViewProps {
   handleOptimizeResult: (slot: string | null, optimized: string) => void
   tabsCtl: ReturnType<typeof useChatPageResourcesController>['tabsCtl']
   sendHeld: boolean
+  newChatOpening: boolean
   composerBandRef: (el: HTMLDivElement | null) => void
   scrollBottom: (instant?: boolean) => void
   composerRootChange: (v: string) => void
@@ -371,7 +372,7 @@ export default function ComposerDockView({
   setModelFilter, onAgentListKeyDown, onModelListKeyDown, anchorModelBtn, modelBtnRect, messageQuote, onJumpToQuote, applyAutomationChange, automation, automationCreationReady, automationOpen,
   automationSnapshotFailed, setAutomationOpen, prefillHint, setPrefillHint, pasteSlice, pendingFiles, pendingSessions, resizedInfo, unstageSessionRef, uploading, agentBtnRect, anchorAgentBtn,
   projectPickerOpen, setProjectPickerOpen, anchorProjectBtn, projectBtnRect, pendingDirs, composerRef, composerVoiceOptions, isMac, composerUploadFiles, dropTargetProps, handleCapture,
-  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
+  handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, newChatOpening, composerBandRef, scrollBottom, composerRootChange, composerUserEdit, followUpMulti,
   followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, followUpNotes, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
@@ -718,7 +719,8 @@ export default function ComposerDockView({
               collapsible
               /* `uploading` clears when the FIRST of several producers settles; the counted hold keeps the spinner and cancel control up until the last one does. */
               uploading={uploading || sendHeld}
-              holdSend={sendHeld}
+              holdSend={sendHeld || newChatOpening}
+              holdSendReason={!sendHeld && newChatOpening ? i18nT('pages.chatSidebar.creating') : undefined}
               pendingFiles={pendingFiles}
               pendingDirs={pendingDirs}
               resizedInfo={resizedInfo}

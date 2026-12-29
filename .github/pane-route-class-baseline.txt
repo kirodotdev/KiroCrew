@@ -296,6 +296,7 @@ GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
 GET /v1/crew/owner/questions
 GET /v1/crew/owner/questions/{question_id}
+GET /v1/crew/owner/settings
 GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}

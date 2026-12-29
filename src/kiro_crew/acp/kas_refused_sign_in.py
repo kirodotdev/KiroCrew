@@ -7,6 +7,8 @@ out". On the Crew-owned route Crew can ask: it renews the served token once
 
 - The renewal is refused, or nothing is stored: the error stays as it was, with the
   sign-in card.
+- No live token is left and its renewal only failed for now: a terminal error that says
+  the sign-in could not be renewed, with no sign-in card.
 - Crew now holds another token than the engine was served: ``credential_reload`` sends
   the turn down the one reset-and-run-again path every surface has. This engine did
   not ask for a new token, so a new process draws it.
@@ -72,6 +74,16 @@ async def raise_prompt_error(
         raise checked from None
 
 
+def _not_renewed(err: AcpError) -> AcpError:
+    """The error for a renewal that failed without a refusal, with no live token left."""
+    from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED
+
+    later = AcpError(KAS_SIGN_IN_NOT_RENEWED, transient=False, code=err.code, user_worded=True)
+    later.sign_in_not_renewed = True
+    later.raw_detail = err.raw_detail
+    return later
+
+
 async def _checked(runtime: object, err: AcpError) -> AcpError | None:
     """The error to raise in place of *err*, or None to keep it."""
     # ``is True``: only a KAS engine that draws its token from Crew can be checked here.
@@ -90,6 +102,8 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
             return None
         try:
             answer = await kas_host_auth.answer_get_access_token(bundle=bundle)
+        except kas_host_auth.HostSignInNotRenewed:
+            return _not_renewed(err)
         except kas_host_auth.HostAuthCallbackError:
             return None  # No live token to call the person signed in on.
         current = kas_host_auth.token_digest(answer["accessToken"])

@@ -29,6 +29,7 @@ import base64
 import hashlib
 import hmac
 import html
+import json
 import logging
 import re
 import secrets
@@ -59,6 +60,15 @@ _HEADERS = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
 
 _T = TypeVar("_T")
 
+#: ``KasToken.extra`` key marking a sign-in made in the browser, which has a session of
+#: its own, so a sign-out may revoke it. One made with a code has no mark: it can share
+#: its session with the browser page that approved it. Renewals keep it; it is never sent.
+BROWSER_SIGN_IN_EXTRA_KEY = "browser_sign_in"
+
+# The whole time a sign-out's revoke call may take. The local sign-out is already
+# done by then, so this only bounds a shell command's or a shutdown's wait for it.
+REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
+
 # The tab's answer once the code exchange has run. Fixed words: the exchange error
 # can carry the auth service's response body, which never reaches the page.
 _SIGNED_IN_PAGE = (
@@ -77,6 +87,12 @@ NO_PROFILE_PAGE = (
 _EXCHANGE_FAILED_PAGE = (
     "Sign-in could not finish: the sign-in service did not complete it. Go back to "
     "the Kiro Crew dashboard and finish signing in with the code shown there."
+)
+#: Where Kiro sends a person whose account it refused.
+SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
+_REFUSED_PAGE = (
+    "Kiro couldn't sign in with this account. You can try the code in the Kiro Crew "
+    f"dashboard. Contact Support for help: {SUPPORT_URL}"
 )
 # A hit after the first outcome, and a tab of a sign-in a newer one replaced.
 _FINISHED_PAGE = (
@@ -113,6 +129,13 @@ _PORTAL_ERROR_REASONS = {
 
 class PortalAuthError(Exception):
     """Loopback portal login failed."""
+
+
+class AccountRefusedError(PortalAuthError):
+    """The service refused the account itself and sent the person to Support.
+
+    Distinct so the dashboard can name Support beside the code it offers.
+    """
 
 
 class PortalTimeoutError(PortalAuthError):
@@ -299,6 +322,19 @@ def rebuild_redirect_uri(port: int, callback_path: str, login_option: str) -> st
     )
 
 
+def _names_support(body: str) -> bool:
+    """Whether a refused exchange's message sends the person to Support.
+
+    Other 401s (a used code, paused sign-ups) carry no such link.
+    """
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False
+    message = data.get("message") if isinstance(data, dict) else None
+    return isinstance(message, str) and SUPPORT_URL in message
+
+
 async def exchange_code(
     provider: SocialProvider,
     code: str,
@@ -313,6 +349,8 @@ async def exchange_code(
     async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
         if resp.status != 200:
             body = await resp.text()
+            if resp.status == 401 and _names_support(body):
+                raise AccountRefusedError(f"account refused: HTTP {resp.status} {body}")
             raise PortalAuthError(f"token exchange failed: HTTP {resp.status} {body}")
         try:
             data = await resp.json(content_type=None)
@@ -338,7 +376,32 @@ async def exchange_code(
         identity="social",
         refresh_token=data.get("refreshToken"),
         profile_arn=profile_arn,
+        extra={BROWSER_SIGN_IN_EXTRA_KEY: True},
     )
+
+
+async def revoke_sign_in(session: aiohttp.ClientSession, refresh_token: str) -> None:
+    """Ask the sign-in service to revoke a signed-out browser sign-in.
+
+    Best effort: the local sign-out is done, so a failure is only logged, and
+    never with the token.
+    """
+    url = f"{social_service_url()}/logout"
+    try:
+        # Off the loop: on Windows it reads the registry.
+        proxy = await asyncio.to_thread(resolve_proxy, url)
+        async with session.post(
+            url,
+            json={"refreshToken": refresh_token},
+            headers=_HEADERS,
+            proxy=proxy,
+            timeout=REVOKE_TIMEOUT,
+            allow_redirects=False,  # the token goes to this host only
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                logger.warning("sign-out revoke answered HTTP %s", resp.status)
+    except Exception as err:  # noqa: BLE001 - signed out already, whatever failed
+        logger.warning("sign-out revoke failed: %s", type(err).__name__)
 
 
 async def wait_for_callback(
@@ -408,6 +471,8 @@ async def wait_for_callback(
             if not exchange.cancelled():
                 raise
             text = _EXCHANGE_FAILED_PAGE
+        except AccountRefusedError:
+            text = _REFUSED_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = _EXCHANGE_FAILED_PAGE
         else:

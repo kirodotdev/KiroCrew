@@ -146,7 +146,7 @@ export function useKiroAccountReading() {
   // absence of an answer, so hiding it demands a SETTLED verdict: while the
   // config is unread, a dash the user can open beats silently dropping the only
   // surface that reports the failure.
-  const usageSegmentHidden = kiroUsageState === 'none' || kiroUsageState === 'api-key'
+  const usageSegmentHidden = kiroUsageState === 'none' || kiroUsageState === 'api-key' || kiroUsageState === 'api-key-no-credits'
     ? !kiroAccountSpent
     : kiroUsageState === 'failed'
       ? kirocrewCfgLoaded && !kiroAccountSpent

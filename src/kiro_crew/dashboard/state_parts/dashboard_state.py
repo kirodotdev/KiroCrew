@@ -883,7 +883,7 @@ class DashboardState:
         # Chats the boot's resume after restart took from the records and has not
         # handed to a resume run yet; a restart or stop records them as cut.
         self._boot_resume_held: list[str] = []
-        # Set once the boot's resume has ended with chats still held: no run waits on them.
+        # Set once the boot's resume has ended: no run waits on a chat still held.
         self._boot_resume_settled: bool = False
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable

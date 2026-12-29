@@ -116,7 +116,6 @@ from kiro_crew.agent_parts.shared_home import (
     _worktree_declined_spec_hint,
 )
 from kiro_crew.agent_parts.spec_build import (
-    _BACKGROUND_CC_MODEL,
     _MAIN_AGENT_NAME,
     _NATIVE_PROMPT_STUB,
     _SUPERSEDED_NATIVE_PROMPT_STUBS,
@@ -317,6 +316,7 @@ from kiro_crew.config.paths import (
     project_agents_dir,
     shared_kiro_agents_writable,
 )
+from kiro_crew.config.sections_agent_fields import BACKGROUND_CC_MODEL as _BACKGROUND_CC_MODEL
 from kiro_crew.env import (
     mcp_search_path,
     resolved_command_casing,
