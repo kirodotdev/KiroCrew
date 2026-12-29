@@ -851,6 +851,24 @@ describe('ChatInput approval flow', () => {
  * (turn stopped / timed out / process replaced), so it answers 404. The card
  * must clear instead of lingering on screen with every button dead.
  */
+describe('ChatInput with several open approvals', () => {
+  it('leaves the first card in place when a second request arrives, and counts them', async () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+    const button = screen.getByText('Allow once')
+    act(() => {
+      store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: rm -r dir_two', meta: { approval_id: 'ap-two', mid: 'mid-two', tool_input: '{"command":"rm -r dir_two"}', full_command: 'rm -r dir_two', base_command: 'rm', tool_call_id: 'tc-two' } }))
+    })
+    expect(screen.getByTestId('approval-position')).toHaveTextContent('1 of 2')
+    expect(screen.getByText('Allow once')).toBe(button)
+    expect(screen.getByTestId('approval-card')).not.toHaveTextContent('dir_two')
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByTestId('approval-card')).toHaveTextContent('dir_two'))
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+  })
+})
+
 describe('ChatInput orphaned approval (404)', () => {
   const notFound = () => new ApiError(404, 'no pending approval')
 

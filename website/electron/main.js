@@ -269,8 +269,9 @@ function resolvePort() {
 }
 
 // How long the main window may wait for the gateway to be looked for and spawned.
-// With nothing on the port that takes about 40 ms, and the window about 70 ms more.
-const SPAWN_BEFORE_WINDOW_MS = 80;
+// That takes 64 to 80 ms on an M2 Mac, and more on a slower computer. One that is not
+// spawned by then has to wait until the window is built, and the first chat comes 0.3 s later.
+const SPAWN_BEFORE_WINDOW_MS = 250;
 
 const PORT = resolvePort();
 const BACKEND_URL = "http://localhost:" + PORT;

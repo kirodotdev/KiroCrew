@@ -74,6 +74,7 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
  *  language, or '' to show the gateway's text: that text is English, and after an
  *  AWS refusal it ends with AWS's raw answer. */
 function ssoRefusalText(code: string, reason: string): string {
+  if (code === 'browser_not_local') return i18nT('components.relayCrews.refusal_browser_not_local')
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
   if (code === 'start_url_or_region_rejected') {
@@ -770,7 +771,9 @@ function Chooser({
                   ? i18nT('components.kasLogin.sso_start_url_invalid')
                   : beginErrorCode === 'proxy_unsupported'
                     ? i18nT('components.kasLogin.proxy_unsupported_title')
-                    : i18nT('components.kasLogin.could_not_start_sign_in')
+                    : beginErrorCode === 'browser_not_local'
+                      ? i18nT('components.kasLogin.sign_in_failed')
+                      : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
         report={beginErrorReport}
