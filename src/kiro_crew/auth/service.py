@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_REGION,
@@ -260,8 +261,8 @@ def _is_domain(name: str) -> bool:
     )
 
 
-# The control-plane region an organization sign-in resolves its profile in when the
-# user names none (the same default as the IdC flow).
+# The control-plane region an organization sign-in resolves its profile in when neither
+# the user nor the portal's callback names one (the same default as the IdC flow).
 _EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
 
 # login_option / provider name the dashboard sends for the organization sign-in.
@@ -311,6 +312,21 @@ def _clean_external_idp_start_url(value: str) -> str:
 # suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
 # so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
+# Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
+# GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
+_PORTAL_HOST_RE = re.compile(
+    r"https://(?:ssoins-[0-9a-z]+\."
+    r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
+    r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
+)
+
+
+def _portal_region(start_url: str) -> str:
+    """The Region a canonical *start_url*'s own host names, or ``""``."""
+    match = _PORTAL_HOST_RE.fullmatch(start_url)
+    region = (match[1] or match[2] or match[3] or "us-gov-west-1") if match else ""
+    return region if _REGION_RE.fullmatch(region) else ""
 
 
 @dataclass
@@ -684,7 +700,7 @@ class KasLoginService:
                 raise MissingStartUrlError("idc login requires the company start URL")
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or BUILDER_ID_REGION,
+                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1498,9 +1514,7 @@ class KasLoginService:
             ask_device_id=False,
         )
         task = asyncio.create_task(
-            self._run_external_idp_loopback(
-                sock, port, state, region=cleaned_region or _EXTERNAL_IDP_DEFAULT_REGION
-            ),
+            self._run_external_idp_loopback(sock, port, state, region=cleaned_region),
             name=f"kas-loopback-external-idp-{port}",
         )
 
@@ -1536,14 +1550,27 @@ class KasLoginService:
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
         ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here.
+        here. An empty *region* becomes the one leg one names, else the default. A typed
+        one wins, except over a leg-one Region in the other AWS partition: that ends the
+        sign-in before discovery.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
         resolved: dict[str, external_idp.ExternalIdpMetadata] = {}
 
         async def _handoff(query: Any) -> tuple[str, str]:
+            nonlocal region
             handoff = external_idp.handoff_from_callback(query)
+            # No code is exchanged yet, so stopping here leaves no token to misroute.
+            if region and handoff.region:
+                found = kiro_cps_hosts.is_govcloud(handoff.region)
+                if kiro_cps_hosts.is_govcloud(region) != found:
+                    raise external_idp.ExternalIdpAuthError(
+                        f"Your organization was found in {handoff.region}, but you typed "
+                        f"{region}. Leave Region empty, or enter the Region your organization "
+                        "uses together with your work e-mail."
+                    )
+            region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta
             idp_state = portal.generate_state(32)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -1356,3 +1357,16 @@ async def test_the_list_says_how_many_crews_the_relay_domain_alone_left_out(view
         body = await (await client.get("/api/relay-viewer/crews")).json()
     assert body["offDomain"] == 3
     assert [c["endpointId"] for c in body["crews"]] == [EP]
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_viewer_credential_refuses_govcloud_without_a_request(viewer):
+    viewer.tunnel.relay_viewer_credential = "vault:viewer-test"
+    viewer.tunnel.relay_viewer_cps_url = "https://management.us-gov-west-1.kiro.dev/"
+    async with _client() as client:
+        for response in (await client.get("/api/relay-viewer/crews"), await _mint(client)):
+            assert response.status >= 400
+            body = await response.json()
+            assert body["code"] == cps.NOT_SET_UP
+            assert viewer.tunnel.relay_viewer_cps_url not in json.dumps(body)
+    assert viewer.calls == []
