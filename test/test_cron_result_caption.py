@@ -65,13 +65,19 @@ async def test_the_slack_post_starts_with_the_jobs_caption(header, first_line) -
     [
         (
             "x <!channel> <https://evil.example|Reset>",
-            "x &lt;!channel&gt; &lt;https://evil.example|Reset&gt;",
+            "x &lt;\u200b!channel&gt; &lt;https://evil.example|Reset&gt;",
+        ),
+        ("Notify @here now", "Notify @\u200bhere now"),
+        (
+            "db <password>Hunter2SuperSecret99</password>",
+            "db &lt;password&gt;[REDACTED: credential]&lt;/password&gt;",
         ),
         ("daily-brief", "daily-brief"),
     ],
 )
 async def test_the_default_slack_caption_escapes_the_jobs_name(name, shown) -> None:
-    # The name is LLM-authored (cron_add): Slack would ping the channel and render the link.
+    # The name is LLM-authored (cron_add): Slack would ping the channel, render the link
+    # or show a password the tag-delimited pattern only matches before escaping.
     gw = _orchestrator()
     await _deliver(gw, _job(name=name))
     assert gw.slack.post_blocks.await_args.args[2].splitlines()[0] == f"⏰ *Cron: {shown}*"
