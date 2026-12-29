@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.urls import dashboard_socket_path
@@ -39,7 +40,14 @@ _MINT_TIMEOUT_SECS = 20
 class AppGatewayError(RuntimeError):
     """A running gateway refused or could not complete an app lifecycle request."""
 
-    def __init__(self, message: str, *, code: str = "", bots: tuple[str, ...] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "",
+        bots: tuple[str, ...] = (),
+        asks: dict[str, Any] | None = None,
+    ) -> None:
         # This exception is rendered by cli_commands_app on ONE prefixed line, so the
         # terminal boundary is here even when the message came from an HTTP error
         # or response payload, and a line break in it must not start a new line.
@@ -49,6 +57,9 @@ class AppGatewayError(RuntimeError):
         self.code = code
         # The Bots a ``bot_chat_stop_incomplete`` answer names as still running.
         self.bots = bots
+        # What an ``app_update_adds_permissions`` answer waits for a yes to: the new
+        # ``version``, what it adds (``added``) and the ``consent`` to send back.
+        self.asks = asks or {}
         # The serving gateway's own version when the client read it (install and
         # update only), so the CLI can say which gateway refused; "" when unknown.
         self.gateway_version = ""
@@ -83,6 +94,7 @@ def _gateway_error(exc: urllib.error.HTTPError) -> AppGatewayError:
                 body["error"],
                 code=code if isinstance(code, str) else "",
                 bots=stop_failed_bots(body),
+                asks={k: body[k] for k in ("version", "added", "consent") if k in body},
             )
     except Exception:
         # An unreadable or non-JSON body falls back to the status line below.

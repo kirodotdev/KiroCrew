@@ -349,7 +349,7 @@ def _check_route(snap: Snapshot, route: str, corpus: str | None) -> str | None:
 def _config_keys() -> frozenset[str]:
     sys.path.insert(0, str(ROOT / "src"))
     from kiro_crew.config import KiroCrewConfig
-    from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+    from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
     keys = set(_EDITABLE_CONFIG)
 

@@ -47,7 +47,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
     UNIT_INDEX,
     SubagentReplayQueue,
     live_subagent_ids,
-    replay_executor,
+    replay_pool,
     requested_slots,
     startup_restore_wait,
 )
@@ -512,6 +512,7 @@ def _handle_slot_focused(
     prev_task: "asyncio.Task | None",
     *,
     owner: bool,
+    at_once: bool = False,
 ) -> "asyncio.Task | None":
     """React to a client's ``slot_focused`` frame with a resume prefetch.
 
@@ -542,8 +543,14 @@ def _handle_slot_focused(
     ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
     cancel and do nothing else.
 
+    ``at_once`` skips the wait that absorbs tab flipping: the chat is the one a page
+    opened or came back on, or one the person began to type in (``typing``). A start that
+    is staggered after a crash keeps the wait.
+
     Returns the task now pending for this socket, if any.
     """
+    from kiro_crew.dashboard.cautious_boot import start_is_staggered
+
     # circular import: ws -> chat_runner -> handlers/__init__ -> handlers/side -> ws
     from kiro_crew.dashboard.chat_runner import (
         eager_spawn_is_starting,
@@ -551,6 +558,7 @@ def _handle_slot_focused(
         release_eager_spawn,
         schedule_eager_spawn,
     )
+    from kiro_crew.dashboard.start_debounce import start_now
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
@@ -558,6 +566,7 @@ def _handle_slot_focused(
 
     if not owner:
         return prev_task
+    at_once = at_once and not start_is_staggered()
     slot = state.get_slot(slot_key) if isinstance(slot_key, str) and slot_key else None
     if slot is not None:  # opened, focused or typed in: a small machine loads the model now
         warm_embedder_for_person_soon()
@@ -570,6 +579,8 @@ def _handle_slot_focused(
         # The same slot announced again (window focus, tab return, the
         # composer's compose intent) while its prefetch is still pending:
         # keep that load rather than restart it from the debounce.
+        if at_once:
+            start_now(prev_task)
         return prev_task
     if prev_task is not None and not prev_task.done():
         if eager_spawn_is_starting(prev_task):
@@ -617,7 +628,8 @@ def _handle_slot_focused(
     # The owner came back to this chat (``owner`` was checked above): the load
     # stays BACKGROUND in the start queues and is done as one a person is about
     # to wait on (rule: ``acp.mcp_start_wait.person_waits``).
-    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    wait: dict[str, Any] = {"debounce": 0.0} if at_once else {}
+    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True, **wait)
     if task is not None:
         hold_eager_spawn(task)
     return task
@@ -1224,8 +1236,9 @@ async def _serve_ws(
     # Tracked per connection so a focus change (or blur/disconnect) cancels
     # only this socket's speculation, never another window's.
     _focus_task: "asyncio.Task | None" = None
-    # The saved tab whose focus waits for the startup restore to build it.
-    _owed_focus = ""
+    # The saved tab whose focus waits for the startup restore to build it, and whether any
+    # of that tab's frames so far skips the start's wait.
+    _owed_focus, _owed_at_once = "", False
 
     def _replay_viewed(slot_key: object) -> None:
         """Replay a viewed slot's finished runs, the first time this subscription sees it."""
@@ -1237,22 +1250,27 @@ async def _serve_ws(
         ):
             _replay_queue.request(requested_slots([slot_key]) or [])
 
-    def _arm_owed_focus(slot_key: object) -> None:
+    _slot_named = False
+
+    def _arm_owed_focus(slot_key: object, at_once: bool) -> None:
         """Handle this focus once more when the restore has built the tab it names."""
-        nonlocal _owed_focus
+        nonlocal _owed_focus, _owed_at_once
         if slot_key == _owed_focus or not isinstance(slot_key, str):
+            _owed_at_once |= at_once and slot_key == _owed_focus
             return
 
         def _tab_is_back() -> None:
             nonlocal _focus_task
             # Still the tab this socket shows, and the socket is still open.
             if state._foreground_slots.get(id(ws)) == slot_key:
-                _focus_task = _handle_slot_focused(state, slot_key, _focus_task, owner=True)
+                _focus_task = _handle_slot_focused(
+                    state, slot_key, _focus_task, owner=True, at_once=_owed_at_once
+                )
                 _replay_viewed(slot_key)
                 read_skills_ahead(state, slot_key)
 
         if owed_tabs.when_built(state, slot_key, _tab_is_back):
-            _owed_focus = slot_key
+            _owed_focus, _owed_at_once = slot_key, at_once
 
     # This socket's durable subagent replays, one at a time (created on the first
     # ``subscribe_subagents``).
@@ -1589,7 +1607,7 @@ async def _serve_ws(
                                         )
 
                                     _folded, _overflow = await _loop.run_in_executor(
-                                        replay_executor(), copy_context().run, _fold_durable
+                                        await replay_pool(), copy_context().run, _fold_durable
                                     )
                                     # The fold reads every row of every unit it was
                                     # given, so its overflow is the exact count past
@@ -1603,7 +1621,7 @@ async def _serve_ws(
                                     # through the same gates. Reading them here is what
                                     # keeps the opt-out costing the panel nothing.
                                     _records = await _loop.run_in_executor(
-                                        replay_executor(),
+                                        await replay_pool(),
                                         copy_context().run,
                                         functools.partial(
                                             read_panel_records,
@@ -1841,8 +1859,20 @@ async def _serve_ws(
                                     "ws: SEL audit for slot_focused deny failed",
                                     exc_info=True,
                                 )
+                        _announce = data.get("announce") is True
+                        # The first chat a socket names is the one its page opened on: a
+                        # page connects before it knows its chat, so the connect's own
+                        # frame names none.
+                        _at_once = bool(data.get("slot")) and (
+                            _announce or data.get("typing") is True or not _slot_named
+                        )
+                        _slot_named = _slot_named or bool(data.get("slot"))
                         _focus_task = _handle_slot_focused(
-                            state, data.get("slot"), _focus_task, owner=owner_request
+                            state,
+                            data.get("slot"),
+                            _focus_task,
+                            owner=owner_request,
+                            at_once=_at_once,
                         )
                         _replay_viewed(data.get("slot"))
                         if owner_request:
@@ -1852,10 +1882,10 @@ async def _serve_ws(
                                 state,
                                 id(ws),
                                 data.get("slot"),
-                                announce=data.get("announce") is True,
+                                announce=_announce,
                             )
                             note_foreground(state, id(ws), data.get("slot"))
-                            _arm_owed_focus(data.get("slot"))
+                            _arm_owed_focus(data.get("slot"), _at_once)
                             # A due re-walk of the slot's skill scope starts now,
                             # not beside its first prompt build.
                             read_skills_ahead(state, data.get("slot"))

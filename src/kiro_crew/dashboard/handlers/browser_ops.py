@@ -137,6 +137,7 @@ from kiro_crew.browser_harness.supervisor import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
@@ -623,15 +624,6 @@ def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any
 
 #: The shared governance read check, kept under this name as the browser's patch seam.
 _read_permitted = read_permitted
-
-
-def _own_origins(caller: Any) -> tuple[str, ...]:
-    """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
-
-    A :class:`GatewayCaller` (an app's trusted in-gateway code) has none.
-    """
-    app = getattr(caller, "app", None)
-    return tuple((app.get("allowed_origins") if app is not None else None) or ())
 
 
 def session_app(request: web.Request, key: str) -> str:
@@ -1255,9 +1247,12 @@ class GatewayCaller:
 
     remote = ""
 
-    def __init__(self, user: str, path: str = "app.browser") -> None:
+    def __init__(self, user: str, path: str = "app.browser", *, http_app: Any = None) -> None:
         self._user = user
         self.path = path
+        #: The gateway's Application, when the caller knows it: read for the trusted
+        #: front's origins and nothing else (:func:`_own_origins`).
+        self.http_app = http_app
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._user if key == "user" else default
@@ -1425,7 +1420,7 @@ async def run_browser_op(
     granted_host = (
         "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
     )
-    ctx.upload_grant_host = granted_host if op == "upload" else ""
+    ctx.approved_host = granted_host if op in ("upload", "js") else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
     slot = (getattr(state, "_slots", None) or {}).get(key)
     ctx.read_allowed = functools.partial(
@@ -1436,24 +1431,22 @@ async def run_browser_op(
     )
     # Read before the gate spends the answer: an Allow sends the files its card listed.
     listed = browser_card_ask.approved_upload(state, approval) if approval else None
-    trusted_host = (
-        browser_card_ask.approved_trust_host(state, session_key, op, args, approval)
-        if approval
-        else ""
-    )
+    answered = (state, session_key, op, args, approval)
+    trusted_host = browser_card_ask.approved_trust_host(*answered)
+    allowed_host = trusted_host or browser_card_ask.allowed_page_host(*answered)
     carded = (
         None
         if granted_host
         else await browser_card_ask.gate(
-            state, session_key, op, args, approval, ctx.read_allowed, request
+            state, session_key, op, args, approval, ctx.read_allowed, request, supervisor
         )
     )
-    if carded is None and trusted_host:
-        # The person trusted the site the card named: the op re-reads the bound tab
-        # against it first, and an upload again after staging, so a tab that moved
-        # while the card waited or the files were staged gets nothing.
-        granted_host = trusted_host
-        ctx.upload_grant_host = trusted_host if op == "upload" else ""
+    if carded is None and allowed_host:
+        # The person said yes to this step on the site the tab was on: the op re-reads the
+        # bound tab against it first, an upload again after staging and a script again in
+        # the page, so a tab that moved while the card waited or later gets nothing.
+        granted_host = allowed_host
+        ctx.approved_host = allowed_host if op in ("upload", "js") else ""
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
@@ -1525,7 +1518,7 @@ async def run_browser_op(
     if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
         carded = await browser_card_ask.open_card(
-            state, session_key, op, args, ctx.read_allowed, hidden=True, request=request
+            state, session_key, op, args, ctx.read_allowed, True, request, supervisor
         )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"
@@ -1822,8 +1815,7 @@ async def _bound_op(
             # The ref or point the agent sent belongs to the page it left.
             result = moved
         elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
-            # Approved by a host grant, but the tab is on another host now.
-            _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+            # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
             # An app's op is not one of the chat's steps: ``browser.run`` counts the Bot's.
@@ -1922,7 +1914,10 @@ async def _bound_op(
     denied = await _denied_after_op(request, caller_key)
     if denied is not None:
         return denied
-    _audit(request, "allowed")
+    if result.get("code") == browser_host_trust.SCOPE_CHANGED_CODE:
+        _audit(request, "denied", browser_host_trust.SCOPE_CHANGED_CODE)
+    else:
+        _audit(request, "allowed")
     return result
 
 

@@ -119,6 +119,11 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     spawns a replacement under the live account rather than demuxing
     fresh sessions onto the wrong-account process, and the parked
     runtime is killed by a later pass once its in-flight work drains.
+
+    The background runtime's half never makes the caller wait for that runtime's
+    own start, which holds its lock for a second or more: a person's first message
+    after a gateway start passes this gate, and the chat does not run on that
+    runtime. The check then follows the start (:func:`_check_bg_stamp_after_start`).
     """
 
     if not live:
@@ -163,13 +168,16 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
     retired: list[str] = []
     await self._retire_kiro_subagent_runtimes(should_retire=_mismatched, retired=retired)
     flagged.extend(f"subagent-runtime:{parent_key}" for parent_key in retired)
-    bg_retired: list[str] = []
-    await self._retire_kiro_bg_runtime(
-        should_retire=_mismatched,
-        retired=bg_retired,
-        reason="spawn identity mismatch retirement",
-    )
-    flagged.extend(bg_retired)
+    if owner._bg_runtime_lock.locked():
+        _check_bg_stamp_after_start(self, live)
+    else:
+        bg_retired: list[str] = []
+        await self._retire_kiro_bg_runtime(
+            should_retire=_mismatched,
+            retired=bg_retired,
+            reason=_BG_STAMP_MISMATCH,
+        )
+        flagged.extend(bg_retired)
     if flagged:
         self._deps.logger.info(
             "Flagged %d holder(s) whose child spawned under a different "
@@ -178,6 +186,49 @@ async def flag_identity_stamp_mismatches(self: SessionLifecycleService, live: st
             ", ".join(sorted(flagged)),
         )
     return flagged
+
+
+#: What the process record says of a background runtime ended by its stamp.
+_BG_STAMP_MISMATCH = "spawn identity mismatch retirement"
+
+
+def _check_bg_stamp_after_start(lifecycle: SessionLifecycleService, live: str) -> None:
+    """Check the background runtime's stamp once whoever holds its lock is done.
+
+    The check takes its place in the lock's queue before anything else runs, so a
+    background session asked for later finds the runtime already checked. One check
+    waits at a time and compares against the account the newest caller read.
+    """
+    waiting = bool(lifecycle.state.bg_stamp_check_live)
+    lifecycle.state.bg_stamp_check_live = live
+    if waiting:
+        return
+
+    async def _check() -> None:
+        retired: list[str] = []
+        try:
+            await lifecycle._retire_kiro_bg_runtime(
+                should_retire=lambda runtime: identity_stamp_mismatch(
+                    getattr(runtime, "spawn_identity", ""), lifecycle.state.bg_stamp_check_live
+                ),
+                retired=retired,
+                reason=_BG_STAMP_MISMATCH,
+            )
+        except Exception:
+            lifecycle._deps.logger.warning(
+                "The account check of the background runtime failed after its start", exc_info=True
+            )
+        finally:
+            lifecycle.state.bg_stamp_check_live = ""
+        if retired:
+            lifecycle._deps.logger.info(
+                "The background runtime started under a different account than the live one"
+            )
+
+    # Eager: it stands in the lock's queue before a caller that is ready to run does.
+    task = asyncio.eager_task_factory(asyncio.get_running_loop(), _check())
+    lifecycle._owner._background_tasks.add(task)
+    task.add_done_callback(lifecycle._owner._background_tasks.discard)
 
 
 async def retire_kiro_identity_sessions(

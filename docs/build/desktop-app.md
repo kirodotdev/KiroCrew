@@ -85,9 +85,11 @@ The electron-builder configuration lives in
   last usable value, so a later start without a usable one keeps it while that
   file stays executable.
   An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
-  because `env` would read that path as an assignment. The full paths of `env`
+  because `env` would read that path as an assignment. One whose path contains
+  `%` is started through `/usr/bin/env` too, with or without the variable: GLib
+  refuses an entry whose program has a `%`. The full paths of `env`
   and `sh` come from the fixed system folders, never from the `PATH`; when one
-  that the line needs is not there, the launcher is written without the variable.
+  that the line needs is not there, the line starts with the AppImage itself.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
@@ -811,6 +813,43 @@ same way). Key details:
   The build fails if a traced module lacks a valid cache, if the standard
   library or `kiro_crew` is not covered, or if an interpreter started without
   that variable would still write.
+- **Windows: packed.** A Windows install creates, scans and later deletes every file of the
+  app, so the number of files is most of what an install or an update costs. Four steps take
+  it from about 22,200 to about 8,000. They and the ones around them are
+  `finish_windows_backend` (`packaging/desktop-bytecode.sh`), which `build.yml`'s
+  `build-windows-installer` runs on its own tree too, so a pull request that touches them
+  installs and starts what a release would ship:
+  - `packaging/pack_python_modules.py` puts most modules into two archives,
+    `site-packages/_kirocrew_packed.zip` and `kiro_crew/_packed_modules.zip`, each with an
+    index (`.idx`) beside it, and `kiro_crew/packed_modules.py` imports from them
+    ([slack-gateway: Packed modules](../system-specs/modules/slack-gateway.md#packed-modules)).
+    The archives are plain zips with every source uncompressed, and the bytecode of the
+    traced closure beside it. A module stays a file when something could want it as one: it
+    uses `__file__`, a string names its file, code asks for its `__file__`, it lies in a
+    folder that is listed (`KEPT_FOLDERS`, each with its reason), or its package is one that
+    another interpreter runs. The last is `pip` as a whole: `pip --python <another>` starts
+    pip's own files with that interpreter, which knows nothing of the archives. `--list`
+    changes nothing and prints the decision for every module. A tree is packed once: on a
+    packed one this step and the next one stop with an error and leave the archives as they are.
+  - `packaging/pack_botocore_data.py` puts botocore's service descriptions into
+    `botocore/data.zip`. Every AWS service stays available: the build fails unless the packed
+    botocore gives the same answer for every one of them. Each look asks which archive lies
+    there now, because a managed install may lead the folder's name to another version while
+    the gateway runs, also to one that has the files.
+  - `prune_unread_package_files` (`packaging/desktop-bytecode.sh`) deletes headers, import
+    libraries and type stubs of installed packages, and pywin32's samples.
+  - The page's `.br` and `.gz` twins are left out, as on macOS and Linux, except the `.br`
+    of the 14 files its document names (`drop_precompressed_dist`): Defender reads a plain
+    script at its first open, which made the first start after an install 0.5 s slower.
+  Everything after the packing runs the packed tree: the boot image's traced gateway start
+  and the voice check. **To change a module of a finished tree, put a file at its place**: a
+  real file wins over the archive. A packager that lays files over the tree needs nothing
+  else than the boot image step below, which holds for files as before. **A module cannot be
+  taken out of a finished tree that way.** Without a file at its place the packed one
+  answers, so a package that `pip uninstall` removed can still be imported in part, and so
+  can a module that a newer version of a package laid over the tree no longer has. Take
+  modules out before `finish_windows_backend`; nothing in the app uninstalls from its own
+  tree.
 - **Boot image.** Every platform then gets one more file,
   `kiro_crew/__pycache__/gateway-boot.cpython-312.image`, with the modules a gateway
   start loads ([slack-gateway: Boot image](../system-specs/modules/slack-gateway.md#boot-image)).
@@ -1721,7 +1760,8 @@ in-tree notes record that ordering from real windows: `.host-drag-strip`
 elements rendered after a remote pane's iframe re-add drag where the iframe's
 blanket `no-drag` took it away (`InstancesViewport`), and a full-width `drag`
 block following a `no-drag` button swallowed that button's lower half in the
-companion panel (`PanelCard`). Chromium contracts none of this, which is why the
+Crew Companion's old in-tree panel card (removed in #60619; the panel now ships
+from the app's own repository). Chromium contracts none of this, which is why the
 check below is manual.
 
 **The exemption list is document-wide on purpose.** `app-region` is resolved
@@ -1924,10 +1964,12 @@ two failed runs still give `null`. The Windows owner probe
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
 still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
-of 5 s, which reject with how the last one failed. On macOS and Linux it first
-asks lsof about the app's own child alone, because that pid settles the mint
-whoever else listens and one process is several times faster to read than all of
-them; if the child is not the listener it is this snapshot.
+of 5 s, which reject with how the last one failed. On macOS it first asks lsof
+about the app's own child alone, because that pid settles the mint whoever else
+listens and one process is several times faster to read than all of them; if the
+child is not the listener it is this snapshot. On Linux it is this snapshot at
+once: `lsof -p` slows down with the open-file limit there and gets no answer in
+time when that limit is unbounded, as it is in many containers.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
@@ -1999,6 +2041,11 @@ them; if the child is not the listener it is this snapshot.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS a quit that puts in an update opens the app again, behind the other windows
+  when it was a plain quit ([release.md](release.md), "On macOS every quit that puts in an
+  update opens the app again"). To the gateway that quit stays a user stop, so the YOLO and
+  chat trust it keeps end with it, and the connection windows are not reopened. The app that
+  comes back starts its gateway as at any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the
@@ -2683,8 +2730,8 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
-  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
-  About show Restart now only where that IPC would accept the window:
+  `quitAndInstall` honors its relaunch flag. Settings → About shows
+  Restart now only where that IPC would accept the window:
   `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
   `assertLocalDashboard` check and answers a boolean, like
   `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and

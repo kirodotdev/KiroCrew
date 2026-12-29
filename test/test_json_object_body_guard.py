@@ -578,6 +578,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # The All chats pill and the YOLO scope: one mode or scope word and a slot key.
     "mode_scope.py::api_all_chats_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "mode_scope.py::api_yolo_scope": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # One session key: the transcript that ``get_chat_session`` is about to read.
+    "shared_conversation.py::history_read_answer": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_approve.py::api_chat_slot_approve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # An ask answer is at most MAX_TOOL_RESULT_CHARS (8000) of answer text plus an
     # ask id, checked again by _parse_answer_body, so the shared 64 KB default sits
@@ -618,6 +620,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "crew_api_chat_send.py::_send": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # one ``ref``, a string of at most 64 characters
     "crew_api_owner_bot_wake.py::_wake": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # one response id; the bound is the message route's
+    "crew_api_chat_cancel.py::_cancel": ("BODY_MAX", _BOUNDED_EXPLICIT),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, a text of at most 2,000 characters, a time rule, an id and the call's own args
@@ -704,7 +708,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "file_api/grep.py::api_file_grep": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a capped list of paths, each a FILE_READ_SCHEMA path
     "file_api/pinned_io.py::api_file_kinds": ("<default>", _BOUNDED_CONTROL_FIELDS),
-    "file_api/dashboard_config.py::api_dashboard_config": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # the dashboard toggles and numbers, plus a favorites save's two lists
+    # (the new one and its base), each sized to the largest the validator accepts
+    "file_api/dashboard_config.py::api_dashboard_config": (
+        "_MAX_BODY_BYTES + 2 * SESSION_FAVORITES_MAX_JSON_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     # a parent directory and one folder name
     "file_api/browse.py::api_browse_create_dir": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # The four module-local body guards, which read through the helper.

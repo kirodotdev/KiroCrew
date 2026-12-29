@@ -106,6 +106,13 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         raising=False,
     )
     monkeypatch.setattr(
+        macos_ffi,
+        "window_identity",
+        lambda wanted: next(
+            (w for w in (*staged.hidden, *staged.shown) if w.window_id == wanted), None
+        ),
+    )
+    monkeypatch.setattr(
         macos_skylight,
         "on_other_spaces",
         lambda ids: frozenset(ids) & staged.elsewhere,
@@ -123,6 +130,58 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
     monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
     return staged
+
+
+@pytest.mark.parametrize("where", ["on the screen", "on another desktop"])
+@pytest.mark.parametrize("front_title", ["Groceries", ""])
+@pytest.mark.parametrize("length", [10, 5000])
+def test_a_summon_names_no_app_with_a_sibling_whose_title_is_denied_or_too_long(
+    fakes: _Fakes, desk, monkeypatch, front_title: str, length: int, where: str
+) -> None:
+    """One window with a denied title stands for its process. In one too long to read the
+    denied phrase is seen by nobody, so the summon gives nothing: over the real window list."""
+    from kiro_crew.computer_use import enable_state, service
+    from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
+
+    def listed(windows: "dict[int, str]") -> "list[macos_ffi.WindowInfo]":
+        entries = [
+            fakes.new_dict(
+                {
+                    macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(number),
+                    macos_ffi.CG_WINDOW_OWNER_PID: fakes.new_number(_PID),
+                    macos_ffi.CG_WINDOW_OWNER_NAME: fakes.new_string("Safari"),
+                    macos_ffi.CG_WINDOW_NAME: fakes.new_string(title),
+                    macos_ffi.CG_WINDOW_LAYER: fakes.new_number(0),
+                }
+            )
+            for number, title in windows.items()
+        ]
+        found = [macos_ffi._window_info(entry) for entry in entries]
+        return [replace(info, bounds=_FRAME, alpha=1.0) for info in found if info]
+
+    here = {_HERE: front_title}
+    sibling = {_THERE: "t" * length + " Kiro Crew"}
+    if where == "on the screen":
+        here |= sibling
+    desk.elsewhere = {_THERE}
+    monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: listed(here))
+    monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: listed(here | sibling))
+    monkeypatch.setattr(enable_state, "is_enabled", lambda _s=None: True)
+    svc = SimpleNamespace(
+        session_refusal=lambda: None,
+        list_apps=lambda: apps_macos.listing().apps,
+        frontmost=lambda _app: True,
+        anchor_verifier=lambda: None,
+    )
+    monkeypatch.setattr(service, "get_shared_service", lambda: svc)
+    front = panel.read_front_app()
+    if length > 4096:
+        assert front is panel.REFUSED_FRONT
+        assert panel.prompt_front(front).refused
+    elif where == "on the screen":
+        assert front is None
+    else:
+        assert front is not None and front.name == "Safari"  # that window alone is left out
 
 
 def _no_space_is_known(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -669,7 +728,6 @@ class TestAWebPage:
             return b"\xff\xd8\xffjpeg", 10, 10
 
         monkeypatch.setattr(macos_ffi, "capture_window_jpeg", capture)
-        monkeypatch.setattr(macos_ffi, "window_identity", lambda _id: (_PID, 0, _FRAME))
         monkeypatch.setattr(
             capture_macos.capture_identity,
             "capture_unchanged",

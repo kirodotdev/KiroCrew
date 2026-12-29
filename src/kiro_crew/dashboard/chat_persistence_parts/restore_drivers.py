@@ -132,8 +132,10 @@ _TAIL_CLS_BOUND = 1024
 #: ``optionAction`` (``is_option_note_row``), without which the ask the chip
 #: answered reads as waiting on the person, and the mark of a row the person wrote
 #: (``human``), by which the notification inbox names what they asked, and of one that
-#: joined a running turn (``steer``), by which it finds where the turn began. Each is kept
-#: only as a short scalar; a posted note's ``noteSession`` stamp
+#: joined a running turn (``steer``), by which it finds where the turn began, and the ids of
+#: the deliveries a row took (``inboxDeliveryId``), by which ``cut_turn`` tells a wake-up, with the marks of an
+#: automatic retry (``recoveryTurnId``, ``cutTurn``).
+#: Each is kept only as a short scalar, or a short list of them for the ids; a posted note's ``noteSession`` stamp
 #: (``is_posted_note_row``) is kept as ``True``, since the summary reads it as a flag
 #: and a session key can run past the bound. Every other key (tool payloads,
 #: variants, records) is left out of the tail.
@@ -148,8 +150,12 @@ _TAIL_META_KEYS = (
     "optionAction",
     "human",
     "steer",
+    "inboxDeliveryId",
+    "recoveryTurnId",
+    "cutTurn",
 )
 _TAIL_SCALAR_BOUND = 128
+_TAIL_LIST_BOUND = 32
 
 
 def _bounded_text(text: str) -> str:
@@ -165,6 +171,14 @@ def _short_scalar(value: object) -> object | None:
     if isinstance(value, str) and len(value) <= _TAIL_SCALAR_BOUND:
         return value
     return None
+
+
+def _tail_meta_value(value: object) -> object | None:
+    """*value* when a tail row keeps it: a short scalar, or a short list of them."""
+    if isinstance(value, list):
+        short = 0 < len(value) <= _TAIL_LIST_BOUND
+        return value if short and all(_short_scalar(one) is not None for one in value) else None
+    return _short_scalar(value)
 
 
 def _display_tail(rows: list[dict], *, raw: bool = False) -> list[dict]:
@@ -199,7 +213,7 @@ def _display_tail(rows: list[dict], *, raw: bool = False) -> list[dict]:
             kept = {
                 key: value
                 for key in _TAIL_META_KEYS
-                if (value := _short_scalar(meta.get(key))) is not None
+                if (value := _tail_meta_value(meta.get(key))) is not None
             }
             if meta.get("noteSession"):
                 kept["noteSession"] = True
@@ -362,11 +376,13 @@ def _open_slot_restore_plan(
     if looped is not None:
         # A chat a restart record names is built like a looped one: the resume
         # acts only on built tabs, so one left in History would never resume. So is
-        # one the last stop left an interrupted job's turn to.
+        # one the last stop left a turn to: an interrupted job's, or one about an approval
+        # card it closed.
+        from kiro_crew.dashboard.approval_news import owed_worker_names
         from kiro_crew.dashboard.interrupted_job_turns import pending_wake_names
         from kiro_crew.dashboard.restart_resume import recorded_slot_names
 
-        looped = looped | recorded_slot_names() | pending_wake_names()
+        looped = looped | recorded_slot_names() | pending_wake_names() | owed_worker_names()
     return sorted(keys, key=_order), looped
 
 
@@ -1183,9 +1199,22 @@ def _restore_recent_sessions_steps(
         if slot_name is None or slot_name in state._slots:
             continue
         try:
-            meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
-                conv_log, key, s, folders_only=folders_only, cutoff=cutoff
-            )
+            try:
+                meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
+                    conv_log, key, s, folders_only=folders_only, cutoff=cutoff
+                )
+            except Exception as error:
+                # Named at the default level: the person sees a chat missing, and only the
+                # log says which file. No path, no error text: either may quote a row.
+                from kiro_crew.history import transcript_stem
+
+                logger.warning(
+                    "The start goes on without saved chat %s: its file %s could not be read (%s)",
+                    slot_name,
+                    f"{transcript_stem(key)}.jsonl",
+                    type(error).__name__,
+                )
+                raise
             if meta is None or messages is None:
                 continue
             _apply_recent_session(
@@ -1464,23 +1493,41 @@ async def _build_recent_session(
     """
     state, conv_log, reads, files = run.state, run.conv_log, run.reads, run.files
     key = session.get("key", "")
-    meta, messages, _member_id, agent, effort_marker, tail = await files.read(
-        _prefetch_recent_session,
-        conv_log,
-        key,
-        session,
-        folders_only=folders_only,
-        cutoff=cutoff,
-        # A tab a loop drives keeps its window (the next fire reads it),
-        # and so does every tab while which ones a loop drives is unknown.
-        row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
-        reads=reads,
-    )
-    if meta is None or (messages is None and tail is None):
-        return False
-    first_row_at = (
-        await files.read(first_row_time, conv_log, key, meta) if not meta.get("created_at") else ""
-    )
+    try:
+        meta, messages, _member_id, agent, effort_marker, tail = await files.read(
+            _prefetch_recent_session,
+            conv_log,
+            key,
+            session,
+            folders_only=folders_only,
+            cutoff=cutoff,
+            # A tab a loop drives keeps its window (the next fire reads it),
+            # and so does every tab while which ones a loop drives is unknown.
+            row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
+            reads=reads,
+        )
+        if meta is None or (messages is None and tail is None):
+            return False
+        first_row_at = (
+            await files.read(first_row_time, conv_log, key, meta)
+            if not meta.get("created_at")
+            else ""
+        )
+    except (NoAnswer, FolderNotAnswering):
+        raise  # a file that does not answer is named by ``_note_unread``
+    except Exception as error:
+        # As in the inline driver: named at the default level, with no path and no error text.
+        # Once a start: one the open-tab pass could not read is told of already.
+        if slot_name not in run.dropped:
+            from kiro_crew.history import transcript_stem
+
+            logger.warning(
+                "The start goes on without saved chat %s: its file %s could not be read (%s)",
+                slot_name,
+                f"{transcript_stem(key)}.jsonl",
+                type(error).__name__,
+            )
+        raise
     # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
     # seconds stale, so ask both again on the loop before mutating:
     #

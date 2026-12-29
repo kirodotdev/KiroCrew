@@ -145,7 +145,10 @@ use:
   JSON: no read of it raises), and `read_metadata_state`, one uncached read
   with the store's bounded retries of the first transcript that exists among a
   session's stems (`history_files.transcript_stems`, canonical first, the file
-  `ConversationLog._path` resolves). The cached reader in
+  `ConversationLog._path` resolves). After each failed try, `wait_out_hold`
+  lets a Windows program that opened the file without sharing it finish: off the event
+  loop only, while `file_held_open_elsewhere(refuses_reads=True)` sees the hold, for at most
+  `METADATA_HELD_WAIT_SECS` a try. The store's own retried reads wait the same way. The cached reader in
   `history_projection_reads.py` parses with the same function. A process that
   has not loaded the store reads one session's record through it
   (`execution_context.read_session_execution`): a stdio tool server does, for a
@@ -214,6 +217,7 @@ binds from them. New work goes to the owner of its responsibility:
 | `history_archive_tail.py` | a chat's newest rows continued into its `rotate` segments: `newest_first` (the live rows, then each segment read from its end only as far as the reader goes) and `recent` (what `ConversationLog.recent` and `derive_recent` return when the live file holds fewer messages than asked). A chat with no archive is read from its live files alone (`live_or_archived`), and the archive is looked for again after that read, since a first rotation during it moves rows. An archive that cannot be read is logged; `derive_recent` then raises `ArchivedRowsUnreadable`, which carries the newest rows it did read. It does so too for a segment it gets to that holds fewer rows than were written, or is gone without a note from retention that it was clear |
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
+| `history_turn_state.py` | the small file beside a transcript for what changes on every turn (`overlay` reads it, `record` writes it, `forget` removes it), the comparison of two first lines without those times (`same_line`) and whether a recorded turn was still running (`anchor_holds`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
 | `history_locks.py` | the transcript lock: `_locked`, `locked_stems`, `atomic_appends`, the per-stem reentrant lock and cross-process `flock` (`_locked_stem`, `_try_acquire_named_sidecar`, `HistoryLockTimeout`, the acquire bounds), the one-attempt mode `lock_no_wait` and its `HistoryLockBusy`, the holder an acquire timeout names on Linux (the pid and process name `/proc/locks` gives for the sidecar's `flock`; the sidecar itself stays empty), the one warning a hold past `_LONG_HOLD_LOG_S` (2 s) logs with its caller (the two nearest frames outside the lock and `contextlib`, where a run of derivation-seam frames counts as its outermost one, so a deriving reader is named beside the seam entry it called), the deferred release and its proof-of-hold witness, and the delete-in-flight marks |
 | `history_index_hold.py` | building a transcript's index rows without its lock: `files_state` (the live file's and every archive segment's stat), `write_unless_moved` (run the write under `_locked` only if the files are still the ones read; otherwise write nothing and let the next pass read again) and `index_session` (read, derive with `history_index.prepare_row` and drop the old keyword row with `drop(erase=False)`, which skips the WAL truncate an erasure needs, all without the lock; insert the new row under it); `read_hold` keeps the read under the lock on Windows, where an open reader makes a delete or rotation fail; `chunk_session` reads and cuts without the lock and writes through `write_unless_moved` too. On an 80 MB chat the keyword write holds the lock a few seconds (the FTS insert of the whole document) and the chunk write about 1 s |
@@ -793,7 +797,7 @@ an older message ends with the load-failed notice), so a stalled connection or a
 that never moves cannot leave the page loading for good. A socket reconnect has the
 transport send again every read still without an answer (`api/readResend.ts`), inside
 the caller's own call, so a page cut off by a dropped connection can land after the
-reconnect; the resent read keeps the page's deadline. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages (a wheel or touch move the pinned prompt card forwards to the transcript counts as one: on the main page through `transcriptPaging.ts` `noteReaderInput`, in a pane through the `noteReaderInput` that `useEarlierHistoryWalk` returns and `VirtualTranscriptHandle` exposes, which `ChatPane` passes to the card as `onReaderInput`), the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
+reconnect; the resent read keeps the page's deadline. A pane's own first page (`ChatPane`'s hydrate) goes out the same way, ahead and under the same deadline, and a miss shows the pane's history notice with its Retry; while it is out and live rows are already on screen, the earlier-messages bar shows busy above them. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages (a wheel or touch move the pinned prompt card forwards to the transcript counts as one: on the main page through `transcriptPaging.ts` `noteReaderInput`, in a pane through the `noteReaderInput` that `useEarlierHistoryWalk` returns and `VirtualTranscriptHandle` exposes, which `ChatPane` passes to the card as `onReaderInput`), the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
 mode, so a restricted transcript is cached and paged like any other.
 
 ### Warm task brief rows
@@ -1022,7 +1026,7 @@ order, and pins that no owner imports the facade:
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
 | `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle is the shared `IconButton`, which shows the button's name, what the next press does, as its hint after a short intent delay on hover, at once on keyboard focus, and never on a touch tap; it carries no native `title`, and its icon crossfades between lanes and takes no pointer events, so the hover target is the button itself) and its shelf (the active filter chips and the list-level notices) |
 | `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
-| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
+| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), as do the rows the gateway sends with `resume_waiting` (held by its own resume run after a restart; a sign-in instruction wins over both), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
@@ -2054,7 +2058,8 @@ learn-cron-dashboard.md). `open_slots.json` stays the only authority on which ta
 back: a saved row is looked up only by a key the restore owes.
 
 ```json
-{"v": 1, "rules": "<loaded_rules_marker()>", "dir": [mtime_ns, ctime_ns, size, ino],
+{"v": 1, "rules": "<loaded_rules_marker()>",
+ "dir": [mtime_ns, ctime_ns, size, ino, mtime_ns, ctime_ns, size, ino],
  "rows": {"<slot key>": {"s": [mtime_ns, ctime_ns, size, ino], "r": {}}}}
 ```
 
@@ -2083,14 +2088,20 @@ back: a saved row is looked up only by a key the restore owes.
   on, which is not its own for a scheduled job's tab. It deletes the file whole when no
   reader can use it or it cannot be written again.
 - **When the rows stand as they are.** `dir` is the identity the `sessions/` directory
-  had while the rows were collected. While it still has it, no transcript was made,
-  replaced or removed since, and closing a chat, deleting it or taking it off the record
-  does one of the three, so every saved row stands after a single stat. An append moves
-  no directory time and changes only the last line shown. `dir` is written only when the
-  directory stood still from before the first transcript was looked at to after the
-  last, and its last change is over 50 ms old (2.5 s on a filesystem that keeps whole
-  seconds): a second change inside one clock tick would not show. The save at shutdown,
-  which comes right after the last chats are written, waits those 50 ms out. A tab that
+  had while the rows were collected, followed by the four numbers of `.turn-state/` in it
+  once there is one. While both still have it, no transcript was made, replaced or removed
+  since, and closing a chat, deleting it or taking it off the record does one of the
+  three. No turn of the dashboard started or ended either: it appends to its transcript,
+  which moves no directory time, but its start and its end make, replace or remove its
+  small file. So every saved row stands after a look at two directories. A row appended
+  without turn state, such as a channel message, moves neither: the last line, its time and
+  the unread mark can then be older until the live row comes. The same holds when the small
+  file could not be stored, or the process died during a turn, after rows were appended. A
+  `.turn-state/` that is a link or no directory takes no turn state, so no `dir` is written
+  with one. `dir` is written only when both directories stood still from before the first
+  transcript was looked at to after the last, and their last change is over 50 ms old (2.5 s
+  on a filesystem that keeps whole seconds): a second change inside one clock tick would not
+  show. The save at shutdown, which comes right after the last chats are written, waits those 50 ms out. A tab that
   closed while the others were collected gives no row. Past the restore budget this way
   names only the chats sure to come back (pinned, filed, or in the newest places less the
   ones an unnamed tab could take).
@@ -2296,9 +2307,15 @@ no longer destroy older turns.
   trim at the cap moves the count of file lines. `row_digest` feeds its hash at most
   2,047 bytes at once, because `hashlib` lets go of the GIL for more and the save,
   which holds the transcript lock, would wait for it behind every busy thread after
-  each long row. Every other save
-  **re-serializes it in full**. Re-serializing the whole
-  window is what makes in-place edits (stop-event resolution `stopping→stopped`,
+  each long row. A write of the first line alone by
+  this process (a memory pass claiming or renewing its lease, or its last write, which
+  marks how far it read and drops the lease) replaces the file but keeps its rows, so
+  `history_line_writes` notes it and the next save still appends. The note holds no
+  text: the save reads the line from the file. Such a write may be put in place
+  unsynced, so a save that has no new row to append still syncs the file. A line write that
+  rebuilds the file from text, or under the lock because the file changed while the
+  write was staged, is not noted. Every other save **re-serializes it in full**.
+  Re-serializing the whole window is what makes in-place edits (stop-event resolution `stopping→stopped`,
   file-change chips, mcp_oauth banner completion) and any reordering done by
   `_flush_segment` (which moves a trailing `stop_event` to land AFTER the
   finalized assistant reply) persist correctly — there is no fragile position
@@ -2443,6 +2460,50 @@ no longer destroy older turns.
   a temporary chat neither. Each sends the `direction="head"` request with
   `memory_mode`, and the new chat shows the usual incognito or temporary badge
   from the response's `memory_mode`.
+- **Fork into a new folder**: the same message menu lists "Fork into a new
+  folder" last among the fork entries, for a chat that runs on this machine whose
+  project is a git repository's own root (the project-git probe the follow-up
+  card reads), when the gateway's dashboard config answers the read-only
+  `fork_worktree: true`: an older fork route ignores `worktree` and forks in the
+  source's folder. Its line says a new chat starts in a copy of the project
+  folder, placed in the folder that holds it. When the project has changed
+  files, a line under it counts them as not copied (`ForkWorktreeChangedLine`):
+  each time the menu opens it reads the status the Git panel reads
+  (`['git-status', project]`), counts a path listed staged and unstaged once,
+  reads `N+` when that listing is cut, and shows nothing while the read is
+  pending or after it failed. The menu stays open on
+  the entry, reading "Forking…", until the fork settles; a too-large refusal
+  names the entry. It sends the `direction="head"` request with `worktree: true`, and
+  the new chat opens in its own worktree of that project
+  (`chat_fork_worktree.py`): a new `fork-<8 hex>` branch at the commit the source
+  checkout's `HEAD` names, in `<parent>/<repo>-wt-fork-<8 hex>`, made by
+  `handlers/worktree.create_worktree`, the one writer `POST /api/worktree/create`
+  runs, for the same callers (`deny_non_dashboard_caller`). The copy holds that
+  commit only: the source's uncommitted, untracked and ignored files stay in its
+  folder, and nothing there changes beyond the branch and worktree records `git
+  worktree add` writes in the shared repository. `fork_slot` makes the worktree
+  after every transcript check and before the mint, so a refused fork leaves none;
+  a refusal after it (the source changed under the fork) keeps the worktree. The
+  child's `project` is the worktree, marked as a picked folder
+  (`_project_picked`). The copied rows name the source's absolute paths, so the
+  `[PROJECT]` line of a chat whose project is such a copy also names every folder
+  its rows came from, the source and, for a fork of a copy, that copy's own
+  source: a path under one of them in earlier messages means the same path under
+  the copy, the agent edits files only under the copy, and the source's
+  uncommitted changes were not copied (`context_assembly/turn.project_line`).
+  `fork_copy.sources_of` reads them back from the copy's own name, a linked
+  worktree `<source>-wt-fork-<8 hex>`, naming each folder up that chain that
+  still holds a checkout beside it, so
+  nothing is kept per session, and the note goes out with the line in its
+  delivery slot: again after a restart, a cancelled turn or a compaction.
+  Nothing removes the worktree: deleting either chat keeps it and its branch. A
+  non-boolean `worktree` answers 400 `invalid_field_type`. A caller with the
+  internal secret that is not the owner's dashboard answers 403 `owner_only`,
+  audited as `worktree_create`: `/api/chat` admits that secret, and
+  `POST /api/worktree/create` never receives it. Every other refusal of the
+  worktree, a source with no project included, is the route's own; a repository before its first commit answers 400 "This project has no
+  commit yet. Commit once, then fork again.", the line the fork's notice shows. The
+  plain fork, the agent `session_fork` path and promotion are unchanged.
 - **Pinned forks**: a dashboard fork of a pinned session is pinned too, so it
   stays beside its parent in the pinned group. `dashboard.fork_inherits_pin`
   (default true) gates this; when it is false the fork starts unpinned. Agent
@@ -2548,7 +2609,14 @@ no longer destroy older turns.
   |---|---|---|---|---|---|
   | `FORK` | boundary, `_dirty_gen`, length, `_disk_older_count`, `_dirty` | saved through the fork's `rewrite`, then retried | capped restore merges from `_resumed_count`; otherwise `persist` and retry | read as is; the tail carries it | the fork checks after the snapshot |
   | `TRANSFER` | `_dirty_gen`, boundary, length | refused before and after the read | refused | `persist` before every read | refused before and after the read |
-  | `PAGE` | `_dirty_gen`, `_disk_older_count`, durable older count | read through | read through | read through | not checked |
+  | `PAGE` | `_disk_older_count`, durable older count | read through | read through | read through | not checked |
+
+  `PAGE` leaves `_dirty_gen` out because every row of a running turn moves it: held
+  still, it spent all four attempts and the page fell to the full reader, whose cost is
+  the whole transcript. The page reads its disk suffix first and captures the window on
+  the loop after it, the order the full reader has, so a row added during the read is in
+  the page. A trim still spends the attempt, and so does a row that left the window during
+  the read (a rewind, a regenerate): the disk rows already read would bring it back.
 
   The read and the saves stay with each reader -- the fork's plain chained read and
   its guarded truncating rewrite, the transfer's derivation-seam read and assembly,
@@ -3358,17 +3426,50 @@ no longer destroy older turns.
   new slot object, a close that puts its slot back releases the fence, and the
   hand-over drain runs only when the archive did not commit. The empty-window
   merge never erases a close (the codec omits an open close from a merge).
-- **The turn-in-flight marker** (`turn_marker.py`). While a local turn sits
-  between admission and teardown the line carries `turn_in_flight_generation`
-  and a bounded copy of the turn's opening row (`turn_in_flight_prompt`); both
-  are slot-owned, so the full save clears them by omitting them, and the
-  empty-window merge, which cannot delete a key, writes the cleared values (`0`
-  and `null`). Every restore path calls
-  `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
+- **What changes on every turn stays off the first line** (`history_turn_state.py`).
+  A field on that line that moves with each turn would make each turn replace the
+  whole file. Three facts live in `<sessions dir>/.turn-state/<stem>.json` instead,
+  a small owner-only file replaced whole: the running local turn (its generation and
+  the ids of the rows it is anchored to), `last_user_at`, and each participant's
+  `last_at`. `overlay` is its only reader (`_read_metadata_status` and the channel
+  session list call it, so `get_metadata` answers with it applied). Only the slot save
+  writes it, under the transcript lock: `record` after the rows committed, and
+  `ends_with` before the rows that end a turn, naming the last of them, so a process
+  that dies between the two writes leaves a turn that reads as ended; a test holds both. A turn
+  that starts in a chat with no rows (the app's own greeting) is recorded too. `same_line` lets a save append when the first line differs in
+  those times alone. The line keeps the times as of its own last write.
+  Privacy, a close, the creator, the title, tags, the folder, the queue and
+  consolidation progress stay on the line, and a change to one still replaces the
+  file. The file holds no message text. Lost or old, it costs one interruption
+  notice or an older place in a list: `overlay` ignores a file that cannot be read, that is
+  a link or sits in a linked `.turn-state/` (a linked sessions folder or data home is fine), that names
+  another `created_at`, or a time more than five seconds past the transcript's own mtime
+  (a restored backup), and `anchor_holds` ignores a turn whose rows the transcript
+  does not hold, already marks `turn_end`, or ends with the row `ends_with` named. A failed write of the file is
+  logged and does not leave the chat unsaved. A delete and a move to the trash remove it, so a
+  restored chat shows the line's times, and the session sweep removes one whose
+  transcript is gone. A writer that puts back a line it read drops the running turn first
+  (`history_schema.without_running_turn`). An export and the app-host copy leave the file out, and
+  a fork starts without one. An earlier release does not read it: it
+  sees the line's older times and no running turn, and every row. A save that keeps a closed
+  channel chat's older mtime can leave a time past the five seconds, so that chat shows
+  the line's time until its next whole write.
+- **The turn-in-flight marker** (`turn_marker.py`). A local turn's opening row is
+  saved, by an append, before the turn is dispatched, and the turn's generation
+  goes to the turn state above with that save. The teardown marks the newest row
+  `turn_end` before the closing save, so the reply, its end and the cleared turn
+  land together. An earlier release kept the generation and a bounded copy of the
+  opening row (`turn_in_flight_prompt`) on the line; a restore still reads both, and
+  the first save drops them. Every restore path calls
+  `_reconcile_local_turn_marker` once its window is loaded: such a copy with no row of
   its identity anywhere on disk is re-appended, keeping the row's `mid` and
   `sendId`, its attachment lists, its `injectKind` and the marks that say whose
   text it is (`textInjected`, `cardOrigin`, `slackText`, `turnActor`, `appLabel`,
-  `author`), each re-checked, and never the person-typed `human` mark or a
+  `author`) and the inbox deliveries the turn took (`inboxDeliveryId`, one id or a
+  list), so the webhook inbox and a channel server's inbox find the row and do not
+  deliver its message a second time (the row that admission saves carries them too, and for
+  such a turn a save that fails ends the turn with an error before the model gets the
+  message), each re-checked, and never the person-typed `human` mark or a
   directive flag. A Shared Crew restart note finds that row by its `sendId` and
   adds no second user row, nor a second note when the reconcile's row already
   follows it. Unless the newest turn already
@@ -4834,7 +4935,7 @@ conversation is the chat. Any message, the user's or the Bot's, can carry
 one.
 
 **Flag.** The feature ships behind `dashboard.crewmate_threads` (`config/sections_dashboard.py`,
-default `False`; editable from the dashboard, `handlers/core_config_schema.py` `_EDITABLE_CONFIG`,
+default `False`; editable from the dashboard, `dashboard/core_config_schema.py` `_EDITABLE_CONFIG`,
 and read live -- the config watcher's snapshot, else a load off the loop -- so a
 toggle takes effect on the next request without a restart). Off, the three routes
 below answer `404 {"error": "not found", "code": "slot_not_found"}` -- the same

@@ -64,7 +64,11 @@ if TYPE_CHECKING:
         _requeue_owed_completion,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_marker import _retire_local_turn_marker
+    from kiro_crew.dashboard.chat_turn.turn_marker import (
+        _gateway_shutdown_requested,
+        _retire_local_turn_marker,
+        land_turn_end,
+    )
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _emit_error,
         _emit_stale,
@@ -668,6 +672,10 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # shutdown check in _run_chat's finally must still see the marker to preserve it.
         if _stop_reason != STOP_REASON_CANCELLED:
             _retire_local_turn_marker(slot, _local_turn_marker_generation)
+            land_turn_end(turn)
+        elif _stop_pressed(turn) and not _gateway_shutdown_requested(state):
+            # A Stop did end it: the mark rides this save, not a later rewrite.
+            land_turn_end(turn)
         # Record consumption in the process guard and durable stamp before
         # this save, so neither a restart nor a later drain replays context
         # the native session already holds. The guard is registered first

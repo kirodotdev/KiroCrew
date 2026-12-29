@@ -418,6 +418,26 @@ def _save_slot_to_history(
             def _refusal_under_lock(meta: dict) -> str | None:
                 return _stale_queue_refusal(meta) or _replaced_refusal()
 
+            window_pending, log = getattr(slot, "window_pending", False), state.conversation_log
+
+            def _committed_under_lock() -> None:
+                if after_commit_under_lock is not None:
+                    after_commit_under_lock()
+                # A slot whose rows are not loaded has not read the state left for it
+                # yet, and one that was replaced must not touch its successor's.
+                if window_pending or _replaced_refusal() is not None:
+                    return
+                from kiro_crew import history_turn_state
+
+                # ``{}``: the times a reader gets now are stored again with the turn.
+                history_turn_state.record(
+                    log._path(history_key),
+                    "{}",
+                    json.dumps(log.get_metadata(history_key)),
+                    slot._turn_in_flight_generation,
+                    slot._turn_in_flight_anchor,
+                )
+
             refusal = _metadata_line.merge_empty_window(
                 state.conversation_log,
                 slot,
@@ -446,7 +466,7 @@ def _save_slot_to_history(
                 mutes_opened_override=mutes_opened_override,
                 muted_override=muted_override,
                 source_links_off_override=source_links_off_override,
-                after_commit_under_lock=after_commit_under_lock,
+                after_commit_under_lock=_committed_under_lock,
                 turn_timeout_override=turn_timeout_override,
                 autocompact_override=autocompact_override,
                 after_commit_on_transcript=after_commit_on_transcript,
@@ -765,7 +785,10 @@ def _save_slot_to_history(
                     )
                 )
             else:
-                # The file already holds everything but the new rows.
+                # The file already holds everything but the new rows, and its first
+                # line stays as the last full write left it.
+                assert slot._append_basis is not None  # ``appendable_tail`` compared it
+                meta_str = slot._append_basis[3]
                 # The prefix cache stays valid only while its ``disk_older`` does.
                 _cache = slot._frozen_prefix_cache
                 frozen_prefix = _cache[3] if _cache and _cache[2] == disk_older else None
@@ -798,6 +821,18 @@ def _save_slot_to_history(
                     _preserve_mtime = path.stat().st_mtime
                 except OSError:
                     _preserve_mtime = None
+
+            # Function scope: an owner imports only what the facade imports.
+            from kiro_crew import history_turn_state
+            from kiro_crew.dashboard.row_digests import newest_written_row
+
+            # What the rows leave off the first line goes beside the transcript. Not for
+            # a line that stays another live slot's: that slot keeps its own state.
+            keeps_turn_state = not (
+                rows_only and existing_meta and not _line_is_this_slots(slot, existing_meta)
+            )
+            if keeps_turn_state and slot._turn_in_flight_generation <= 0:
+                history_turn_state.ends_with(path, newest_written_row(window))
 
             try:
                 # The rename carries the transcript budget so a Windows reader
@@ -855,6 +890,14 @@ def _save_slot_to_history(
             if after_commit_on_transcript is not None:
                 after_commit_on_transcript()
             _record_pending_memory_mode(pending_mode_target, _mode)
+            if keeps_turn_state:
+                history_turn_state.record(
+                    path,
+                    meta_str,
+                    json.dumps(meta_line) + "\n",
+                    slot._turn_in_flight_generation,
+                    slot._turn_in_flight_anchor,
+                )
             # The write committed: the deferred-note drop records it retired
             # are now safe to consume (see ``build_full_line``). Discard is
             # idempotent, and a record consumed here is not needed again —

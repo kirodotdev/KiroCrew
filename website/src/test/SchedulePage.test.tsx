@@ -751,6 +751,45 @@ describe('SchedulePage job detail dialog', () => {
       expect.objectContaining({ jobId: 'job-1' }),
     ))
   })
+
+  it.each([
+    ['with runs', ['job-1', 'job-2']],
+    ['with no run of its own', ['job-2']],
+  ])('names the job Executions is filtered to, %s, and lists every job again on one press', async (_, ranJobs) => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob(), mkJob({ id: 'job-2', name: 'Weekly backup' })] })
+    const runs = ranJobs.map(id => ({
+      job_id: id, job_name: `run of ${id}`, run_id: `r-${id}`, started_at: 1_770_000_000, duration_ms: 1000, status: 'success', trigger: 'manual',
+    }))
+    vi.mocked(api).cronHistoryAll.mockImplementation(async ({ jobId }: { jobId?: string } = {}) => (
+      { runs: runs.filter(r => !jobId || r.job_id === jobId) }
+    ) as never)
+    onTestFinished(() => { vi.mocked(api).cronHistoryAll.mockReset().mockResolvedValue({ runs: [] } as never) })
+
+    renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByText('List'))
+    fireEvent.click(await screen.findByText('Executions'))
+
+    await screen.findByText(ranJobs.includes('job-1') ? 'run of job-1' : 'No execution history yet')
+    expect(screen.queryByText('run of job-2')).not.toBeInTheDocument()
+
+    const clear = screen.getByRole('button', { name: 'Clear filter: Nightly report' })
+    // A long name wraps: a cut one could not be read on a touch screen.
+    expect(within(clear).getByText('Clear filter: Nightly report')).toHaveClass('[overflow-wrap:anywhere]')
+    expect(clear.querySelector('.truncate')).toBeNull()
+    clear.focus()
+    fireEvent.click(clear)
+
+    expect(await screen.findByText('run of job-2')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Clear filter/ })).not.toBeInTheDocument()
+    // The pressed button is gone; focus stays in the view, not on the body.
+    expect(document.activeElement).toContainElement(screen.getByText('run of job-2'))
+    expect(document.body).not.toHaveFocus()
+  })
 })
 
 describe('SchedulePage failed-job error surface', () => {

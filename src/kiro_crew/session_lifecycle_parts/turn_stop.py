@@ -347,11 +347,18 @@ async def stop_turn(
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
     ack_budget: float | None = None,
+    holder: Any = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
 
     *ack_budget* replaces ``agent.soft_stop_budget_secs`` as the wait for the
     cancel's acknowledgement, for a caller that knows the turn acknowledges late.
+
+    *holder* fences the stop to one turn: the task that holds the session's turn
+    permit for it (``turn_holder``). It is read in the step that cancels and again
+    in the reset's own lock hold, so a turn that gave the session back while its
+    cancel was unanswered never costs the next holder its session. A stop that
+    finds another holder, or none, answers ``"idle"`` and restarts nothing.
 
     *owned_by* narrows the queue clear to the entries it selects, for a Stop
     pressed by ONE member of a shared session: every member of a Slack thread
@@ -365,6 +372,9 @@ async def stop_turn(
     logger = self._deps.logger
     key = owner._fold_key(key)
     session = owner._sessions.get(key)
+    if holder is not None and (session is None or session.turn_owner is not holder):
+        logger.info("stop_turn outcome=idle session=%s (another turn holds it)", key)
+        return "idle"
     # BEFORE the Stop is recorded: a Stop this method declines is not a Stop
     # the turn saw, and recording it would make the compaction path below
     # read its own later failure as user-cancelled. ``getattr`` because the
@@ -430,8 +440,32 @@ async def stop_turn(
     # across the abort's await too.
     ck = canonical_key(key)
     marker = asyncio.current_task()
-    torn = closed = False
+    torn = closed = handed_on = False
+
+    def _park_late() -> None:
+        # ``reset`` pops the session and unlinks whatever its queue still
+        # holds. A caller that asked to keep the queue has usually detached
+        # it already, but an entry admitted between that detach and the pop
+        # sits on the session now: parked here, so the successor handoff
+        # (``hand_queue_to_successor``) delivers it too.
+        late = tuple(session.queue) if session is not None and preserve_queue else ()
+        if session is not None and late:
+            session.queue.clear()
+            _park_queue(owner, key, late)
+
+    def _handed_on() -> bool:
+        # The reset's ``refuse_if``, read in the lock hold that pops the session.
+        nonlocal handed_on
+        # Only passed with a holder, and a holder means the session was there.
+        handed_on = session is None or session.turn_owner is not holder
+        if not handed_on:
+            _park_late()
+        return handed_on
+
     if owner._sessions.get(key) is session:
+        if holder is not None and session.turn_owner is not holder:
+            logger.info("stop_turn outcome=idle session=%s (the turn gave it back)", key)
+            return "idle"
         # Tracked like a respawn until the reset returns, so a ``remove`` or
         # ``destroy`` during the abort or the reset's teardown marks it.
         if marker is not None:
@@ -439,23 +473,26 @@ async def stop_turn(
         try:
             # Abort pooled gateway work before killing the owning provider.
             await owner._send_abort_for_session(key, session)
-            if preserve_queue and owner._sessions.get(key) is session:
-                # ``reset`` pops the session and unlinks whatever its queue still
-                # holds. A caller that asked to keep the queue has usually detached
-                # it already, but an entry admitted between that detach and this
-                # line sits on the session now: parked here, so the successor
-                # handoff (``hand_queue_to_successor``) delivers it too.
-                late = tuple(session.queue)
-                if late:
-                    session.queue.clear()
-                    _park_queue(owner, key, late)
             # The runs that share this parent's process die with it, so the reset
             # stops them first, by name, after its pop (``stop_shared_children``).
-            torn = await owner.reset(key, expect_session=session, stop_shared_children=True)
+            if holder is not None:
+                torn = await owner.reset(
+                    key,
+                    expect_session=session,
+                    stop_shared_children=True,
+                    refuse_if=_handed_on,
+                )
+            else:
+                if owner._sessions.get(key) is session:
+                    _park_late()
+                torn = await owner.reset(key, expect_session=session, stop_shared_children=True)
         finally:
             if marker is not None:
                 closed = self.state.closed_respawns.pop(marker, None) is not None
                 _untrack_respawn(self.state, ck, marker)
+    if handed_on:
+        logger.info("stop_turn outcome=idle session=%s (the turn gave it back)", key)
+        return "idle"
     elapsed = self._deps.monotonic() - t0
     logger.info(
         "stop_turn outcome=hard-done session=%s elapsed=%.2fs",

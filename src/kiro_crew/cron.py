@@ -187,6 +187,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     _STORE_VERSION,
     CronPendingMismatch,
     CronStoreBusy,
+    CronStoreHeld,
     CronStoreUnreadable,
     StoreDocument,
     UnknownFields,
@@ -582,6 +583,9 @@ class CronService:
     # claimed, and a job that falls due meanwhile stays due. hold_claims sets it
     # on the instance; the class default covers a service built without __init__.
     _claims_held: bool = False
+    # True from the first line of stop() until the next start(): a manual run asked for
+    # meanwhile would start a child that the stop has already passed by.
+    _stopped: bool = False
 
     def __init__(
         self,
@@ -633,6 +637,11 @@ class CronService:
         # _save consults it so a degraded-to-empty job list is never persisted
         # over a store that still holds records — see _save's refusal.
         self._load_failed: bool = False
+        # Set at the first hold another program puts on the store that _sync's read
+        # sees, cleared once a read confirms the cache or a load installs its jobs:
+        # raise_if_store_unreadable refuses meanwhile, as the latch does, with
+        # CronStoreHeld.
+        self._read_held: bool = False
         # Set while a loop-stall breaker pass is pending: each pass sets it, and a
         # marker sweep that runs to its end clears it, unless it kept a marker while
         # the store could not be read or whose job lacks the park that run's cut

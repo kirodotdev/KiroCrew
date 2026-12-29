@@ -740,6 +740,15 @@ class AcpRuntime:
         # The one deferred scan a spawn schedules when its own saw no
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
+        # The shell commands the engine runs in sessions of their own, as
+        # ``pid -> start id``, and the one scan that records them at a tool
+        # frame (``tool_commands``). An observed death ends the ones still running.
+        self._tool_commands: dict[int, str] = {}
+        self._tool_command_scan: asyncio.Task[None] | None = None
+        # Set by a tool frame while a scan runs: it reads the tree again at once.
+        self._tool_command_wake: asyncio.Event | None = None
+        # The one pass that ends them, shared by every death observer and the kill.
+        self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()
@@ -865,6 +874,8 @@ class AcpRuntime:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        # The folders this spawn handed its wrap as its own (project, scratch).
+        self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail

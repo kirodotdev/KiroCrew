@@ -511,7 +511,9 @@ async def _record_and_forward_terminal_output(
     async with sess.output_lock:
         data, marks = _take_end_marks(sess, data)
         became_ready = _consume_ready_marker(sess, data)
-        if sess.winpty is not None and not sess.shell_ready:
+        # A ConPTY session with a ready marker (PowerShell) waits for it: the first
+        # byte is ConPTY's own start-up, before the profile runs.
+        if sess.winpty is not None and not sess.shell_ready and sess.ready_marker is None:
             sess.shell_ready = True
             became_ready = True
         if sess.run_output_from is not None:

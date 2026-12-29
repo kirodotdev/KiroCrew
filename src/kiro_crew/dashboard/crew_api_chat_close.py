@@ -5,8 +5,8 @@ The machine owner only, with the checks of the chat's stream route: neither path
 ``APP_SERVED_ROUTES``, so the owner gate refuses an app credential, and a Shared Crew
 teammate gets ``403 owner_only``. Which chats: the ids ``GET /v1/crew/chats``
 lists, also once the chat is closed (``crew_api_closed_chats``); any other id is
-``404 not_found``, or ``503 instance_unavailable`` when a saved chat could not be read,
-since the id may be that chat's. A close only archives, and no route here deletes a chat.
+``404 not_found``, or ``503 instance_unavailable`` when it may be the id of a saved chat
+that could not be read. A close only archives, and no route here deletes a chat.
 
 The close is the dashboard's own (``conductor_close.close_as_person``): it cancels a
 running turn, saves the conversation as closed, and for a conductor or a Bot's own chat
@@ -112,7 +112,7 @@ def _being_closed(state: Any, chat: str, ctx: Any) -> bool:
 async def _look(state: Any, chat: str) -> tuple[Any, ClosedChat | None, bool]:
     """The open chat *chat* as the stream route finds it, else the closed one, and whether
     a close of it is not over, which outranks the closed one. Raises when the chats cannot
-    be read, or not all of them and *chat* is not among the others."""
+    be read, or *chat* is not found and may be one that could not be read."""
     from kiro_crew.dashboard.crew_api_chat_stream_route import _find
     from kiro_crew.dashboard.crew_api_chats import _Context
     from kiro_crew.dashboard.crew_api_closed_chats import find_closed
@@ -133,7 +133,7 @@ async def _look(state: Any, chat: str) -> tuple[Any, ClosedChat | None, bool]:
         found = await _find(state, chat)
         busy = found is None and _being_closed(state, chat, ctx)
         if found is None and not busy and not complete:
-            raise RuntimeError("not every saved chat could be read")
+            raise RuntimeError("a saved chat that may have this id could not be read")
     return found, closed, busy
 
 

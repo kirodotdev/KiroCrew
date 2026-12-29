@@ -154,6 +154,10 @@ from kiro_crew.dashboard.crew_api_response_stream import (  # noqa: F401
     Events,
     encode,
 )
+from kiro_crew.dashboard.crew_api_result_agents import (
+    NEEDS_RESULT_TOOL,
+    without_result_tool_off_loop,
+)
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.crew_api_stream_pool import StreamBusy, stream_ask, stream_write
 from kiro_crew.dashboard.crew_api_turn_stream import _TurnStream
@@ -557,6 +561,15 @@ async def _cap_refusal(state: DashboardState, slot: Any) -> Refusal | None:
         "capability_unavailable",
         turn_credit_cap.NEEDS_CREDITS,
     )
+
+
+async def _result_refusal(parsed: ParsedRequest) -> Refusal | None:
+    """Why *parsed*'s agent cannot give its answer as data, or ``None``."""
+    if parsed.output_format is None:
+        return None
+    if not await without_result_tool_off_loop([parsed.model]):
+        return None
+    return Refusal(422, "capability_unavailable", NEEDS_RESULT_TOOL)
 
 
 async def _audit(
@@ -1079,6 +1092,10 @@ def _start_nudge(
     Its prompt is the gateway's (``crew_api_structured_output.NUDGE``), marked as
     injected text, and the turn is charged to the caller as the first one was. Called
     while the request's handler still holds the session's turns.
+
+    It has a turn time limit of its own, as every continuation turn has, so a request can
+    run for two of them. Only the time left would end a second attempt that starts late
+    and answers today.
     """
     nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
     remote = crew_api_owner_remote.admitted(request) is not None
@@ -1247,7 +1264,11 @@ async def _run(
     lease: asyncio.Task[None] | None = None
     expiry: asyncio.Task[None] | None = None
     try:
-        refusal = await _cap_refusal(state, slot) or await _engine_refusal(request, state, slot)
+        refusal = (
+            await _result_refusal(parsed)
+            or await _cap_refusal(state, slot)
+            or await _engine_refusal(request, state, slot)
+        )
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
@@ -1296,7 +1317,7 @@ async def _run(
             # servers read its tool policy when the turn starts them.
             prompt = _with_instruction(prompt, structured.instruction(parsed.output_format))
             result = _ResultRun(
-                structured.attach(slot, parsed.output_format),
+                structured.attach(slot, parsed.output_format, grant or remote),
                 functools.partial(_start_nudge, request, state, slot, grant),
                 lambda: bool((store.live.get(response_id) or {}).get(STOP_ASKED)),
             )
@@ -1362,7 +1383,9 @@ async def _run(
                     if not kept and request.get(_STARTED) is not None:
                         # A turn answered ``queued`` reads as ended, never as gone: a
                         # reply that cannot be kept keeps a short failed record instead.
-                        response = answering.response("failed", error="the reply was not kept")
+                        response = backgrounds.short_end(
+                            response, answering.response("failed", error="the reply was not kept")
+                        )
                         kept = await _record(store, response, items, None, caller)
                 # The end event tells what a read finds; none when nothing can be read.
                 ended_as = response["status"] if kept else None
@@ -1416,17 +1439,24 @@ async def _run(
                 return await _stream(
                     request, state, slot, task, answering, _keep, stream_of_turn, result, hold
                 )
-            final = await _answer_turn(
-                # No caller waits on a background turn: there is no reader to lose.
-                None if background is not None else request,
-                state,
-                slot,
-                task,
-                answering,
-                None,
-                stream_of_turn,
-                result,
-            )
+            try:
+                final = await _answer_turn(
+                    # No caller waits on a background turn: there is no reader to lose.
+                    None if background is not None else request,
+                    state,
+                    slot,
+                    task,
+                    answering,
+                    None,
+                    stream_of_turn,
+                    result,
+                )
+            except Refusal as raised:
+                final = answering.reply("failed", error=raised.message)
+                # A turn its grant's stop ended by raising ran: its caller is told that.
+                if hold is None or not hold.raised(raised, final):
+                    raise
+                answering.kept.update(final)
             if hold is not None:
                 hold.mark(answering.kept, final)
             # The record keeps the reply alone: the tool items are the live answer's.
@@ -1443,10 +1473,10 @@ async def _run(
             # A turn answered ``queued`` that failed before its record reads as ended,
             # never as gone: it keeps a short failed record, once (``_keep``), while it
             # still holds its conversation, so no continuation or delete runs between.
+            failed = answering.response("failed", error="the turn did not finish")
+            backgrounds.raised_unverified(store.live.get(response_id), failed)
             try:
-                await asyncio.shield(
-                    _keep(answering.response("failed", error="the turn did not finish"), None)
-                )
+                await asyncio.shield(_keep(failed, None))
             except (Exception, asyncio.CancelledError):  # the shutdown step marks it lost
                 logger.warning("Crew API response %s: no failed record kept", response_id)
         cancelled: asyncio.CancelledError | None = None
@@ -1529,11 +1559,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENDED_SILENT,
         _STOP_DECLINED,
         _STOPPED,
+        TIME_LIMIT,
         WAKE_SECS,
         CallerGone,
         _as_data,
         _client_gone,
+        _look_secs,
         _settled,
+        _stop_pressed,
         _stop_took_effect,
     )
 

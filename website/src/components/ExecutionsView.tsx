@@ -1,6 +1,6 @@
-import { useState, useEffect, Fragment } from 'react'
+import { useState, useEffect, useRef, Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -34,7 +34,28 @@ const fmtDuration = (ms: number) => {
 
 const fmtTime = (ts: number) => fmtDateTimeNumeric(ts)
 
-export default function ExecutionsView({ selectedJobId }: { selectedJobId?: string }) {
+/**
+ * The runs of every job, or of `job` alone. The filter button names that job
+ * and stands above every state of the list: loading, failed, empty or filled.
+ */
+export default function ExecutionsView({ job, onClearJob }: { job?: { id: string; name: string }; onClearJob?: () => void }) {
+  // The button leaves the page when pressed, so keyboard focus goes to the view.
+  const viewRef = useRef<HTMLDivElement>(null)
+  return (
+    <div ref={viewRef} tabIndex={-1} className="outline-none">
+      {job && (
+        <Btn className="mb-3 max-w-full text-left" onClick={() => { viewRef.current?.focus(); onClearJob?.() }}>
+          <X size={12} aria-hidden="true" className="shrink-0" />
+          {/* Wraps, never truncates: an empty list names the job nowhere else, and touch has no hover. */}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{i18nT('pages.artifactsPage.scope_clear', { name: job.name })}</span>
+        </Btn>
+      )}
+      <ExecutionsList selectedJobId={job?.id} />
+    </div>
+  )
+}
+
+function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
   const pager = usePagerFocus()

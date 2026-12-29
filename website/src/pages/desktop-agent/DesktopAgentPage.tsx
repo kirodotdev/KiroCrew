@@ -22,6 +22,7 @@ import { actAs } from './desktopAgentActs'
 import { OrbButton, SurfaceGhost, type GhostLife } from './DesktopAgentGhost'
 import { PauseControl, StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
+import { ContextChips } from './DesktopAgentContextChips'
 import { HideTipContext, HideTipLine, useHideTip } from './DesktopAgentHide'
 import { KeptRow, VoiceBar } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
@@ -37,6 +38,12 @@ import { useAttention } from './useAttention'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
+
+/** How long the panel is closed with no words before what "this" was is dropped. */
+export const FORGET_AFTER_MS = 5_000
+/** How long an open panel keeps it: less than the gateway does (`CONTEXT_MAX_AGE_SECS`), so a
+ *  chip never names what is gone. */
+const KEEP_CONTEXT_MS = 540_000
 
 /** Status keys that say the agent cannot run here at all. */
 const UNAVAILABLE_KEYS = new Set(['desktopAgent.panel.computer_use_off', 'desktopAgent.panel.status_unavailable'])
@@ -216,6 +223,24 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const voiceNeeds = !live && needsStep
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live, hovers: pinned })
   const { attended, hold } = attention
+  // What a summon found selected or open waits for words only while the panel is open for
+  // them. It has a moment, which a start of listening takes too.
+  const { context, forgetContext, refreshContext } = panel
+  const read = context?.read
+  const closed = !attended && !listening && !panel.speaking && !panel.sendsHeard && !panel.text
+  useEffect(() => {
+    if (!read || !closed) return
+    const timer = setTimeout(forgetContext, FORGET_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [closed, read, forgetContext])
+  useEffect(() => {
+    if (!read) return
+    const timer = setTimeout(forgetContext, KEEP_CONTEXT_MS)
+    return () => clearTimeout(timer)
+  }, [read, forgetContext])
+  // Pointing at the icon while it listens shows what goes with the next words, as it is now.
+  const pointedAt = attended && listening && !live
+  useEffect(() => { if (pointedAt) refreshContext() }, [pointedAt, refreshContext])
   const [neededStep, setNeededStep] = useState(needsStep)
   if (neededStep !== needsStep) {
     setNeededStep(needsStep)
@@ -262,7 +287,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const { focusField } = panel
   const runs = live || view.ending !== null
   const { expand } = view
-  const openRun = useCallback(() => { hold(); expand() }, [hold, expand])
+  // A panel that kept the keys hears no focus: what goes with the field's words is read here.
+  const openRun = useCallback(() => { hold(); expand(); refreshContext() }, [hold, expand, refreshContext])
   const openIcon = useCallback(() => {
     if (runs) { openRun(); return }
     hold()
@@ -329,12 +355,15 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // written down go by themselves, so they are on their way.
   const ring = icon && panel.sendsHeard && !live && !listening ? 'sending' : orbRing(icon && listening ? { ...orb, ending: null } : orb)
   const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' }) : 'none'
-  const life: GhostLife = !inView || stopping ? 'none' : ghost === 'waiting' ? 'call' : orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
+  const life: GhostLife = !inView || stopping || orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
   // The menu bar item's face, taken in the render that rules it, so the
   // state report that carries it goes with the live state it belongs to. A
   // badge comes only once the surface shows the face it is of, so an ending
   // read as it shows puts none there first.
   const menuBar = trayFace({ ...orb, card: calls })
+  // Not while the folded face still covers it, or the panel is out of view.
+  const runOpen = opened && inView && view.shown
+  if (panel.runOpen !== runOpen) panel.setRunOpen(runOpen)
   if (panel.tray !== menuBar && (menuBar === 'rest' || view.shown)) panel.setTray(menuBar)
   // A question's card says the question it opens at, once, as it comes: its
   // answers so far are read then, and not again as the person gives more.
@@ -481,7 +510,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {/* A reply that says its helpers are at it is no longer so once nobody can tell. */}
         {!view.stale && feed.reply && !panel.helpersLost && <Reply feed={feed} slot={slot} />}
         {extras}
-        <div className="border-t border-border"><FieldRow panel={panel} foot fieldRef={carryField} /></div>
+        <div className="border-t border-border"><FieldRow panel={panel} foot fieldRef={carryField} /><ContextChips panel={panel} seen={inView && view.shown} foot /></div>
       </div>
     )
   } else {
@@ -504,6 +533,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         data-testid="desktop-agent-island"
       >
         <FieldRow panel={panel} failed={voiceFailedFace} fieldRef={carryField} orbRef={orbRef} atLeast={grantsShow ? FIELD_FACE_GRANTS : 0} />
+        <ContextChips panel={panel} seen={inView && view.shown} />
         {kept && <KeptRow panel={panel} />}
         {extras}
         <HideTipLine panel={panel} />

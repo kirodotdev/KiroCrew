@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         LLMProvider,
         _app_cancel_denied,
         _append_session_switch_notice,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _configured_backend_for_slot,
@@ -136,6 +137,7 @@ async def reload_slot_session(
     notice: str,
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    refuse_if: Callable[[str], bool] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -163,6 +165,8 @@ async def reload_slot_session(
       returned as-is.
     * ``busy(session_key)`` -- the fast-path busy probe, refusing with
       ``turn_in_flight``.
+    * ``refuse_if(session_key)`` -- optional: busy-ness the reset cannot see, read
+      in its pop's lock hold; true declines that reset. Passed on only when set.
 
     Refused with 409 while a turn is in flight (killing an in-flight ACP
     process orphans the streaming prompt: resume refusals, empty responses)
@@ -261,6 +265,7 @@ async def reload_slot_session(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        declines = {} if refuse_if is None else {"refuse_if": lambda: refuse_if(session_key)}
 
         async def _reset() -> bool:
             # SessionManager.reset pops the session before its shutdown can
@@ -273,7 +278,9 @@ async def reload_slot_session(
             nonlocal teardown_incomplete
             prior_provider = state.sessions.get_provider(session_key)
             try:
-                return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+                return await _reset_slot_session(
+                    state, slot, session_key, skip_if_busy=True, **declines
+                )
             except Exception:
                 if (
                     prior_provider is not None
@@ -545,6 +552,10 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # The reset below would stop a background job of this chat (the agent switch's check).
+        jobs_409 = _background_jobs_response(pre_provider, "change the workspace")
+        if jobs_409 is not None:
+            return jobs_409
         prior_workspace = slot.workspace
         prior_project = slot.project
         # Commit as identity tokens (the agent handler's _CommitToken
@@ -884,6 +895,14 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         denied = _app_cancel_denied(request, slot, "chat.slot_project", session_key)
         if denied is not None:
             return denied
+        if project != slot.project:
+            # The next message restarts the agent in the new folder, which would stop a
+            # background job of this chat (the agent switch's check).
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "change the folder"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         if not project:
             try:
                 await state.sessions.aprepare_cwd_clear()

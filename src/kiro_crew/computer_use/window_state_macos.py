@@ -120,17 +120,23 @@ def parked(
     or by the window list, is left out by itself, and so is one whose title did not come; an
     app with no other is refused. So is one the target policy refuses, with nothing asked of it,
     if it has a window here that is off the screen. Only a window on the Space the
-    person has now is read here: one elsewhere is ``other_space_macos``'s.
+    person has now, or a minimized one on none, is read here: one elsewhere is
+    ``other_space_macos``'s.
     """
     found: list[AppRef] = []
     refused: list[AppRef] = []
     try:
         off = [w for w in other_space_macos.app_windows_off_screen() if w.pid not in represented]
         here = macos_skylight.on_current_space(w.window_id for w in off)
+        # Some versions of macOS put a minimized window on no Space. The helpers of apps are
+        # there too, mostly without a title and of processes that are not in the Dock.
+        nowhere = macos_skylight.on_no_space(
+            w.window_id for w in off if w.title or apps_macos.has_dock_icon(w.pid)
+        )
         titles: dict[int, dict[int, str]] = {}
         names: dict[int, str] = {}
         for window in off:
-            if window.window_id in here and window.owner_name:
+            if window.window_id in here | nowhere and window.owner_name:
                 titles.setdefault(window.pid, {})[window.window_id] = window.title
                 names[window.pid] = window.owner_name
         cfg = enable_state.load_policy_config()
@@ -141,44 +147,72 @@ def parked(
             if policy.check_app(app, cfg, verify_anchor=lambda _app: None) is not None:
                 refused.append(app)
                 continue
-            windows, denied = _parked_windows(app, wanted, cfg)
+            read = by_accessibility(app, wanted, cfg)
+            windows = [
+                ref
+                for ref in read.usable
+                if ref.off_screen and (ref.window_id in here or ref.off_screen == OFF_MINIMIZED)
+            ]
             found += sorted(windows, key=lambda ref: not ref.window_title)[:1]
-            if denied and not windows:
+            unread = read.silent or any(read.unread.values())
+            # What did not answer in time may be one that may not be used.
+            if not windows and (unread or any(read.refused.values())):
                 refused.append(app)
     except Exception:
         logger.debug("hidden and minimized windows could not be read", exc_info=True)
     return Found(tuple(found), tuple(refused))
 
 
-def _parked_windows(
-    app: AppRef, titles: "dict[int, str]", cfg: PolicyConfig
-) -> "tuple[list[AppRef], bool]":
-    """The windows that may be used, and whether there is one that may not."""
-    found, denied = [], False
+class Handed(NamedTuple):
+    """What accessibility says now about windows of one app."""
+
+    #: Those whose title came and is allowed, each with the state it is in.
+    usable: "tuple[AppRef, ...]"
+    #: Those whose title is refused, by id, with the state they are in.
+    refused: "dict[int, str]"
+    #: The same for those whose title did not come: they are not known to be allowed.
+    unread: "dict[int, str]"
+    #: Something did not answer in time, so there can be more to know.
+    silent: bool
+
+
+def by_accessibility(
+    app: AppRef, titles: "dict[int, str]", cfg: PolicyConfig, far: "Collection[int]" = ()
+) -> Handed:
+    """The windows of *app* that it hands out, of those in *titles*, which has the title that
+    the window list gives each. Those of the ids *far*, on another Space, are looked for when the
+    app does not hand them out. BLOCKING, so only for an app the target policy allows."""
+    usable: dict[int, AppRef] = {}
+    refused: dict[int, str] = {}
+    unread: dict[int, str] = {}
     with (
         macos_ffi.ax_read_scope() as scope,
         macos_ffi.ax_application(app.pid) as app_elem,
-        closing(other_space_macos.handed_windows(app_elem)) as windows,
+        closing(other_space_macos.handed_windows(app_elem, far)) as windows,
     ):
         hidden = macos_ffi.ax_bool_opt(app_elem, _AX_HIDDEN) is True
         for window in windows:
             window_id = macos_ffi.ax_window_id(window)
             minimized = macos_ffi.ax_bool_opt(window, _AX_MINIMIZED) is True
-            if window_id not in titles or not (hidden or minimized):
-                continue
-            now = other_space_macos.title_now(window)
-            both = (titles[window_id], now or "")
-            # One whose title did not come is not known to be allowed.
-            if now is None or any(policy.title_is_refused(title, cfg) for title in both):
-                denied = True
+            if window_id not in titles or window_id in {**usable, **refused, **unread}:
                 continue
             # Minimized says more: it takes no keys, and it comes up over everything.
-            state = OFF_MINIMIZED if minimized else OFF_HIDDEN
+            state = OFF_MINIMIZED if minimized else OFF_HIDDEN if hidden else ""
+            now = other_space_macos.title_now(window)
+            both = (titles[window_id], now or "")
+            if any(policy.title_is_refused(title, cfg) for title in both):
+                refused[window_id] = state
+                continue
+            # A title the window list shortened says nothing about what it leaves out.
+            if now is None or (not now and other_space_macos.ELIDED in titles[window_id]):
+                unread[window_id] = state
+                continue
             title = both[1] or both[0]
-            found.append(replace(app, window_id=window_id, window_title=title, off_screen=state))
-        # What did not answer in time may be one that may not be used.
-        denied = denied or scope.timed_out
-    return found, denied
+            usable[window_id] = replace(
+                app, window_id=window_id, window_title=title, off_screen=state
+            )
+        silent = bool(scope.timed_out)
+    return Handed(tuple(usable.values()), refused, unread, silent)
 
 
 def await_put_back() -> None:
@@ -298,7 +332,8 @@ def show_now(app: AppRef) -> None:
 def _target(app: AppRef) -> "Iterator[tuple[Any, Any]]":
     """The app's element and the one of its window, or ``None`` for one not handed out."""
     with macos_ffi.ax_application(app.pid) as app_elem:
-        with closing(other_space_macos.handed_windows(app_elem)) as windows:
+        also = (app.window_id,)
+        with closing(other_space_macos.handed_windows(app_elem, also)) as windows:
             yield app_elem, next(
                 (w for w in windows if macos_ffi.ax_window_id(w) == app.window_id), None
             )
@@ -324,14 +359,27 @@ def _closed(app: AppRef) -> bool:
     with macos_ffi.ax_read_scope() as scope, _target(app) as (app_elem, window):
         if window is not None:
             return False
-        most = other_space_macos.MAX_AX_WINDOWS
-        with macos_ffi.ax_owned_attr(app_elem, other_space_macos.AX_WINDOWS) as (value, err):
-            if err != macos_ffi.AX_ERR_SUCCESS:
-                return False
-            listed = macos_ffi.cf_array_items(value, limit=most + 1)
-            ids = {macos_ffi.ax_window_id(macos_ffi.ax_bound(one)) for one in listed}
-        named = len(listed) <= most and 0 not in ids and not scope.timed_out
-        return named and app.window_id not in ids
+        ids = _ids_listed(app_elem)
+        return ids is not None and app.window_id not in ids and not scope.timed_out
+
+
+def _ids_listed(app_elem: Any) -> "set[int] | None":
+    """The ids of all windows the app lists, or ``None`` when that may not be all of them."""
+    most = other_space_macos.MAX_AX_WINDOWS
+    with macos_ffi.ax_owned_attr(app_elem, other_space_macos.AX_WINDOWS) as (value, err):
+        if err != macos_ffi.AX_ERR_SUCCESS:
+            return None
+        listed = macos_ffi.cf_array_items(value, limit=most + 1)
+        ids = {macos_ffi.ax_window_id(macos_ffi.ax_bound(one)) for one in listed}
+    return ids if len(listed) <= most and 0 not in ids else None
+
+
+def all_listed(app: AppRef) -> "set[int] | None":
+    """The ids of all windows *app* lists, or ``None`` when that may not be all of them. One of
+    this Space that is not among them is closed, or a tab behind another one. BLOCKING."""
+    with macos_ffi.ax_read_scope() as scope, macos_ffi.ax_application(app.pid) as app_elem:
+        ids = _ids_listed(app_elem)
+        return None if scope.timed_out else ids
 
 
 def _write(app: AppRef, state: str, value: bool) -> bool:
@@ -397,10 +445,13 @@ def _put_back(app: AppRef, was: "tuple[str, ...]", *, shown: bool, behind: bool)
 
 __all__ = [
     "Found",
+    "Handed",
     "SHOW_WAIT_SECS",
     "Shown",
+    "all_listed",
     "as_it_was",
     "await_put_back",
+    "by_accessibility",
     "frame",
     "is_hidden",
     "parked",

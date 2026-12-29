@@ -1178,6 +1178,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         vcall,
     )
     from kiro_crew.computer_use.windows_ffi_uia import (  # noqa: F401
+        _VIEW_SCAN_SECS,
         CACHED_WALK_PROPERTIES,
         MAX_WALK_SECS,
         UiaTimedOut,
@@ -1185,8 +1186,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _answered,
         _any_has_children,
         _cached_children,
+        _overlaps,
         _safearray_doubles,
         _variant,
+        _with_children_in_view,
         bstr_value,
         cached_prop,
         create_cache_request,

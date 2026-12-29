@@ -67,10 +67,10 @@ async def test_a_bot_remade_while_its_report_is_taken_gets_no_report_turn(
     await _settle()
     saved = store.save
 
-    def removal_written_while_the_bot_is_remade(path, pending):
+    def removal_written_while_the_bot_is_remade(path, pending, *fenced):
         if THREAD not in pending:
             binding.update(remade)
-        return saved(path, pending)
+        return saved(path, pending, *fenced)
 
     monkeypatch.setattr(store, "save", removal_written_while_the_bot_is_remade)
     state.thread.running = False

@@ -439,6 +439,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     SUCCESSOR_UNKNOWN,
     _digest_hold_secs,
     _env_float,
+    _max_spawn_depth,
     _resolve_injection_timeout,
 )
 from kiro_crew.subagent_parts.run_output import (  # noqa: F401

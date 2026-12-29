@@ -38,7 +38,7 @@ from kiro_crew.dashboard.channel_slots import note_slot_closed
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERY_TURN_META_KEY
 from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
-from kiro_crew.dashboard.crew_api_errors import answers_refusals_in_contract_shape
+from kiro_crew.dashboard.crew_api_errors import is_crew_api_path
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.handlers import members as m
 from kiro_crew.dashboard.routes import crew_api
@@ -363,7 +363,7 @@ async def test_a_body_that_is_not_declared_json_is_415(world, declared) -> None:
 
 def test_a_gates_refusal_is_written_as_a_contract_error() -> None:
     """The 503 while the start-up clean-up runs is answered before the route."""
-    assert answers_refusals_in_contract_shape(f"/v1/crew/owner/bots/{BOT}/wake")
+    assert is_crew_api_path(f"/v1/crew/owner/bots/{BOT}/wake")
 
 
 @pytest.mark.asyncio

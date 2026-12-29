@@ -541,9 +541,8 @@ class McpResourceSubscriptionsConfig:
             "headersHelper prints (run in the sandbox stdio MCP servers run in; "
             "on POSIX hosts only, never on Windows), renewed when it expires; it "
             "never uses the chats' own sign-in. A server with neither is refused "
-            "(not_signed_in). Needs Resource Subscriptions on, and at least one "
-            "stdio MCP server routed through the gateway: remote subscriptions run "
-            "in the service the gateway's broker starts. "
+            "(not_signed_in). Needs Resource Subscriptions on; no stdio MCP server "
+            "has to be routed through the gateway. "
             "Takes effect after a restart; a subscribe made after turning it off "
             "is refused at once. Default False -- opt-in.",
             restart=True,
