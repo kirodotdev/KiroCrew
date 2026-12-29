@@ -581,7 +581,7 @@ describe('ChatSidebar — Switch All Sessions effort', () => {
     expect(lines()).toEqual([
       'Switched 1 session: A',
       '1 session was busy and was not switched: Debug the flaky e2e suite',
-      '1 of them is idle now, so Switch moves it without stopping a reply: Debug the flaky e2e suite',
+      '1 of them is idle now and can switch without stopping a reply: Debug the flaky e2e suite',
     ])
     expect(switchBtn().textContent).toBe('Switch 1 session')
   })
