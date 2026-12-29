@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,10 +33,22 @@ from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 _TOLD = "Read this first."
+
+
+@pytest.fixture(name="real_look", autouse=True)
+def _looks_at_once(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The look for new files ends as it starts: no answer here races its thread."""
+    real = deferred_approvals.look_for_new_files
+    monkeypatch.setattr(
+        deferred_approvals,
+        "look_for_new_files",
+        lambda event, client: deferred_approvals.files_it_creates(event, client),
+    )
+    return real
 
 
 def _write(path: str, request_id: str = "req-1", raw: Any = None) -> AcpEvent:
@@ -107,15 +120,49 @@ def test_the_yes_is_used_only_by_an_agent_that_heard_of_the_file() -> None:
     assert deferred_approvals.take_late_answer(slot, "k") is yes
 
 
-def test_a_yes_whose_news_was_cancelled_is_gone() -> None:
-    """The person cancelled it in the queue, or its turn ended before the model read it."""
-    slot = _ChatSlot("chat-1")
-    _held(slot)
-    entry = slot.queue_append("news")
-    slot.queue_remove_by_id(entry)
-    assert not deferred_approvals.is_waiting(slot, "k"), "no card is open, so one is drawn"
-    assert deferred_approvals.take_late_answer(slot, "k") is None
-    assert not slot._late_answers
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unread", [False, True], ids=["cancelled in the queue", "turn failed"])
+async def test_the_agent_that_never_heard_is_told_once_and_gets_no_card(
+    tmp_path: Path, prompts: list, unread: bool  # noqa: F811
+) -> None:
+    file = tmp_path / "notes.txt"
+    calls = _own_turn(
+        events=[_write(str(file), "req-2"), _write(str(file), "req-3"), _DONE], message="go on"
+    )
+    if unread:
+        # The turn that opens with the news ends before the model reads it.
+        def rename(ctx: Any) -> None:
+            for kept in ctx.slot._late_answers.values():
+                kept.unheard = "news"
+
+        calls = _own_turn(
+            events=[_DONE],
+            message="news",
+            setup=rename,
+            allocation_error=RuntimeError("no session"),
+            then=calls,
+        )
+    record = await run_turn(
+        _own_turn(
+            events=[
+                _write(str(file)),
+                _click_later(20, Do(lambda _ctx: file.write_text("the person's") and None)),
+                _click_later(25, _click()),
+                _DONE,
+            ],
+            # ``prompts`` takes what the chat is handed, as a person who cancels it does.
+            then=calls,
+        )
+    )
+    last = record.then if not unread else record.then and record.then.then
+    assert last is not None
+    # The one row is the yes that was used; no card waits for an answer.
+    assert [json.loads(card["cls"])["resolved"] for card in last.approval_cards] == ["approved"]
+    assert [call.args[0] for call in last.calls("reject_tool")] == ["req-2"]
+    assert [call.args[0] for call in last.calls("approve_tool")] == ["req-3"]
+    [notice] = [call.args[0] for call in last.calls("steer")]
+    assert _TOLD in notice and str(file) in notice
+    assert "card is still open" not in notice
 
 
 @pytest.mark.parametrize("queued", [True, False])
@@ -211,45 +258,46 @@ async def test_a_sub_agents_late_yes_says_it_too(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answers", [True, False], ids=["answered", "left open"])
-async def test_a_slow_look_for_the_file_holds_no_card_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: bool
+@pytest.mark.parametrize("ends", ["late", "with an error"])
+async def test_the_look_for_the_file_holds_no_card_and_no_turn_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_look: Any, ends: str
 ) -> None:
-    monkeypatch.setattr(deferred_approvals, "APPROVAL_FOREGROUND_SECS", 0)
     file = tmp_path / "notes.txt"
-    looked = threading.Event()
-    look = deferred_approvals.files_it_creates
+    may_look = threading.Event()
 
-    def slow(event: Any, client: Any) -> list[str]:
-        assert looked.wait(30)
-        return look(event, client)
+    def look(event: Any, client: Any) -> list[str]:
+        assert may_look.wait(30)
+        if ends == "late":
+            return [str(file)]
+        raise OSError("the share is gone")
 
-    monkeypatch.setattr(deferred_approvals, "files_it_creates", slow)
-    drawn = asyncio.Event()
-    answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-
-    async def card() -> bool:
-        drawn.set()
-        return await answer
-
-    late = LateApprovals(waiting=lambda _on: None, authority=lambda: "")
-    asked = asyncio.ensure_future(late.ask(_write(str(file)), AsyncMock(), "card", card, bool))
+    monkeypatch.setattr(deferred_approvals, "look_for_new_files", real_look)
+    monkeypatch.setattr(deferred_approvals, "files_it_creates", look)
     try:
-        await await_until(drawn)  # while the look still runs
-        if answers:
+        # The card is drawn and the turn goes on, while the look still runs.
+        late, client, answer = await _late_yes(file, monkeypatch)
+        if ends == "late":
             answer.set_result(True)
-            assert await asked is True, "a yes waits for no look"
-            return
+            told = await late.next_prompt() or ""
+            assert told and _TOLD not in told, "a yes waits for no look"
     finally:
-        looked.set()
-    with pytest.raises(ApprovalDeferred):
-        await asked
-    file.write_text("the person's")
-    answer.set_result(True)
-    monkeypatch.setattr(
-        deny_notice, "steer_notice_into_refused_turn", AsyncMock(return_value=False)
-    )
-    assert str(file) in (await late.next_prompt() or "").split(_TOLD)[1]
+        may_look.set()
+    if ends != "late":
+        file.write_text("the person's")
+        answer.set_result(True)
+        told = await late.next_prompt() or ""
+        assert told and _TOLD not in told
+        assert await late.ask(_write(str(file)), client, "card", AsyncMock(), bool) is True
+
+
+@pytest.mark.asyncio
+async def test_the_look_is_there_for_an_answer_that_comes_after_it(
+    tmp_path: Path, real_look: Any
+) -> None:
+    creates = real_look(_write(str(tmp_path / "new.txt")), None)
+    assert creates == [], "the caller goes on at once"
+    await async_wait_until(lambda: bool(creates))
+    assert creates == [str(tmp_path / "new.txt")]
 
 
 @pytest.mark.parametrize(

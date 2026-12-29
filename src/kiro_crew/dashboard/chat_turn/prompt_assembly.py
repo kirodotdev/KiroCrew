@@ -104,7 +104,6 @@ if TYPE_CHECKING:
         _take_context_cap_seed,
     )
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
-    from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
         rows_before_regenerate_target,
@@ -1683,17 +1682,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     if turn._admission_slot is not None and not turn._admission_slot.handed_off:
         turn._admission_slot.release()
         turn._admission_slot = None
-    if turn._consumed_reported:
-        from kiro_crew.dashboard.deferred_approvals import note_heard
+    from kiro_crew.dashboard.stop_report_hold import settle_prompt_notices
 
-        note_heard(turn.slot, turn.message)
-    # Settle only notices the model consumed; otherwise requeue them at the
-    # front, still owed, so they are announced again rather than lost.
-    if turn._drained_subagent_notices:
-        if turn._consumed_reported:
-            settle_drained_subagent_notices(state, turn.slot, turn._drained_subagent_notices)
-        else:
-            turn.slot._pending_subagent_failures[:0] = turn._drained_subagent_notices
+    settle_prompt_notices(state, turn)
     # Replay settlement belongs on the one path every turn exit crosses.
     # A clean, non-synthetic landed end_turn is the only ordinary terminal
     # whose fresh native transcript is durable enough to replace the prior

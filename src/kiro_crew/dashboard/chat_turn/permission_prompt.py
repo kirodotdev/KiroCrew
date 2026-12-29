@@ -259,6 +259,9 @@ async def _on_permission_prompt(
         # The same call again while its card is open: that card answers both.
         await _decline_for_now(turn, event)
         return _Flow.CONTINUE
+    if _warning := deferred_approvals.take_warning(slot, _defer_key):
+        await _decline_for_now(turn, event, _warning)
+        return _Flow.CONTINUE
     # Interactive approval — send to frontend, wait for decision
     #
     # WHO/WHAT declines this tool, when it is declined. Both stay
@@ -1039,9 +1042,7 @@ async def _on_permission_prompt(
             turn._card_waited = (str(event.request_id), fut)
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
-                    _creates = await asyncio.to_thread(
-                        deferred_approvals.files_it_creates, event, client
-                    )
+                    _creates = deferred_approvals.look_for_new_files(event, client)
                     if not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(

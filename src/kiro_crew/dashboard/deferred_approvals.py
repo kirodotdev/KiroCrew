@@ -135,6 +135,8 @@ class LateAnswer:
     #: call makes one. Only a turn that opens with it, and those after it, may use the yes
     #: (:func:`note_heard`). To any other the call counts as waiting while this is on its way.
     unheard: str = ""
+    #: The part of :attr:`unheard` that is about the file, for :func:`take_warning`.
+    warning: str = ""
     #: ``approval_defer._pass_on_answer`` has yet to hand :attr:`unheard` to a turn.
     passing: bool = False
 
@@ -322,6 +324,26 @@ def files_it_creates(event: Any, client: Any) -> list[str]:
     return creates
 
 
+def look_for_new_files(event: Any, client: Any) -> list[str]:
+    """:func:`files_it_creates` for a card, filled in once the look has ended. The card, its
+    window and an answer wait for none of it: a slow disk or a dead share holds nothing back.
+    Empty until then and after a look that failed, so a yes says nothing of such files."""
+    creates: list[str] = []
+
+    def looked(look: asyncio.Task[list[str]]) -> None:
+        if look.cancelled():
+            return
+        if error := look.exception():
+            logger.debug("Could not look for the files a call creates", exc_info=error)
+        else:
+            creates.extend(look.result())
+
+    asyncio.ensure_future(asyncio.to_thread(files_it_creates, event, client)).add_done_callback(
+        looked
+    )
+    return creates
+
+
 def _is_there(path: str) -> bool | None:
     """Whether *path* leads to something now. ``None`` when the file gate does not admit it:
     then it is not looked at, so a network share is not touched unasked."""
@@ -338,7 +360,7 @@ def files_made_since(creates: list[str]) -> list[str]:
     return [path for path in creates if path == _MORE_FILES or _is_there(path)]
 
 
-def _made_meanwhile(files: list[str]) -> str:
+def made_meanwhile(files: list[str]) -> str:
     """What an approval adds when the call would write into *files*, made after the person saw
     a card for new ones. Their yes stays: it counts if they still want the call."""
     if not files:
@@ -390,7 +412,7 @@ def answer_text(
             "another call and that step must not run twice, make one call for only the steps "
             "that are left. In every other case make the same call now, with exactly the same "
             "arguments: a changed call can need a new approval. Then finish the work that "
-            "waited for it." + _made_meanwhile(made or [])
+            "waited for it." + made_meanwhile(made or [])
         )
     if expired:
         return (
@@ -679,11 +701,24 @@ def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:
     return slot._late_answers.get(key) is answer
 
 
+def take_warning(slot: Any, key: str) -> str:
+    """What the agent of *slot* never heard about the yes kept for the call *key* names, and
+    cannot hear any more: its turn was cancelled in the queue, or ended before the model read
+    it. The call is declined with it, once and with no card. From then on the yes counts as
+    told. ``""`` when there is nothing to say, or the yes would answer nothing anyway."""
+    kept = slot._late_answers.get(key) if key else None
+    if kept is None or not kept.unheard or not kept.allowed or kept.by_mode:
+        return ""
+    if platform_compat.deadline_now() >= kept.expires_at or not holds_now(kept.holds):
+        return ""
+    kept.unheard = ""
+    return kept.warning
+
+
 def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
     """The approval kept for the call *key* names, removed; ``None`` when no person's is in
     time, or what it holds on is gone (:func:`holds_now`). Await nothing before using it.
-    One the agent was to hear something about and never did (its turn was cancelled in the
-    queue, or ended before the model read it) is gone too: the call draws a card."""
+    One the agent is still to hear something about answers nothing (:func:`take_warning`)."""
     answer = slot._late_answers.get(key) if key else None
     if answer is None or not answer.allowed:
         return None
