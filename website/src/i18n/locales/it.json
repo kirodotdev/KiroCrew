@@ -9955,6 +9955,7 @@
         "done": "Fatto"
       },
       "errorCard": {
+        "signed_out_settled": "In questo momento l’accesso a Kiro non era attivo. I messaggi successivi hanno ricevuto risposta.",
         "kiro_cli_signed_out": "Non hai effettuato l’accesso a Kiro. Esegui uno di questi comandi nel terminale.",
         "kiro_cli_signed_in": "Hai effettuato l’accesso a Kiro. Invia di nuovo il messaggio per continuare.",
         "resume": "Riprendi",

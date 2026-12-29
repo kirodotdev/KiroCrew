@@ -9765,6 +9765,7 @@
         "done": "Erledigt"
       },
       "errorCard": {
+        "signed_out_settled": "Kiro war hier abgemeldet. Spätere Nachrichten wurden beantwortet.",
         "kiro_cli_signed_out": "Du bist nicht bei Kiro angemeldet. Führe einen dieser Befehle in deinem Terminal aus.",
         "kiro_cli_signed_in": "Du bist bei Kiro angemeldet. Sende deine Nachricht erneut, um fortzufahren.",
         "resume": "Wieder aufnehmen",

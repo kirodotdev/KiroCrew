@@ -10910,6 +10910,7 @@
         "turn_credits_title": "Alt ajanlar dahil tüm turun kredisi. Motor, tek bir alt ajanın kredisini bildirmez."
       },
       "errorCard": {
+        "signed_out_settled": "Bu noktada Kiro oturumu kapalıydı. Sonraki mesajlar yanıtlandı.",
         "both_hint": "İkisini de yapın: “{{pick}}” bu oturumu düzeltir, “{{default}}” ise varsayılan bu modele ayarlıysa yeni oturumların aynı modelde başlamasını önler. Ardından mesajınızı yeniden gönderin.",
         "capabilities_changed": "Bu botun ajan dosyası Özelleştir dışında değiştirildi. Özelleştir'i açın, değişikliği inceleyip kaydedin, ardından mesajınızı yeniden gönderin.",
         "capabilities_foreign_copy": "Bu bot başka bir botun özel ajanını kullanıyor. {{name}} adlı botu açın, {{field}} altında kendine ait bir ajan seçin, ardından mesajınızı yeniden gönderin.",

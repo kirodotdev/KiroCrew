@@ -9575,6 +9575,7 @@
         "done": "완료"
       },
       "errorCard": {
+        "signed_out_settled": "이 시점에는 Kiro에서 로그아웃된 상태였습니다. 이후 메시지에는 답변이 왔습니다.",
         "kiro_cli_signed_out": "Kiro에 로그인하지 않았습니다. 터미널에서 다음 명령 중 하나를 실행하세요.",
         "kiro_cli_signed_in": "Kiro에 로그인되었습니다. 계속하려면 메시지를 다시 보내세요.",
         "resume": "재개",

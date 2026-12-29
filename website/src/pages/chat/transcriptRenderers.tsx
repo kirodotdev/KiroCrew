@@ -464,6 +464,11 @@ export function authRequiredIsNewest(messages: readonly ChatMessage[]): boolean 
   return isAuthRequired(messages[idx]) || isKiroCliSignIn(messages[idx])
 }
 
+/** True when a later turn has an answer with text, so an earlier turn's failure is settled. */
+function answeredAfter(messages: readonly ChatMessage[], index: number): boolean {
+  return messages.slice(index + 1).some(m => m.role === 'assistant' && !isSystemNoticeRow(m) && !!m.content?.trim())
+}
+
 /** Index of the last `error` row, so only that one offers Continue. Derived
  *  from the transcript the list already handed us rather than asked of the
  *  host, which would let the two drift apart. */
@@ -926,6 +931,10 @@ export function createTranscriptRenderers(
         const transient = resolveGatewayNotice(toolLimitsRow, ctx.messages, ctx.index)
         if (transient?.card === 'notice') {
           return ctx.row(<NoticeCard content={transient.text} tone={transient.tone} />)
+        }
+        // Kiro answered again since, so the sign-in this row asks for is done: no button.
+        if (isAuthRequired(m) && isKasSignedOut(m) && answeredAfter(ctx.messages, ctx.index)) {
+          return ctx.row(<NoticeCard content={i18nT('pages.chat.errorCard.signed_out_settled')} tone="info" />)
         }
         const unentitled = isModelUnentitled(m)
         // A model the backend refused for capacity or a rollout, after the

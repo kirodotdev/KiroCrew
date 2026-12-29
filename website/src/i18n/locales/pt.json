@@ -9955,6 +9955,7 @@
         "done": "Concluído"
       },
       "errorCard": {
+        "signed_out_settled": "A sessão do Kiro estava encerrada neste ponto. As mensagens seguintes foram respondidas.",
         "kiro_cli_signed_out": "Você não entrou no Kiro. Execute um destes comandos no seu terminal.",
         "kiro_cli_signed_in": "Você entrou no Kiro. Envie sua mensagem de novo para continuar.",
         "resume": "Retomar",
