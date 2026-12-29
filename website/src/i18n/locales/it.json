@@ -1283,6 +1283,13 @@
       "owned_by": "Alcuni file di {{productName}} in {{home}} appartengono a {{owner}}, quindi {{productName}} non riesce a leggerli.",
       "unusable": "Alcuni file di {{productName}} in {{home}} non sono utilizzabili da questo account, quindi {{productName}} non riesce a leggerli."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco pieno: i nuovi messaggi non vengono salvati",
+      "title_quota": "Quota del disco raggiunta: i nuovi messaggi non vengono salvati",
+      "title_read_only": "La cartella dei dati è di sola lettura: i nuovi messaggi non vengono salvati",
+      "message_free_space": "Libera spazio sul disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta.",
+      "message_read_only": "Rendi di nuovo scrivibile il disco che contiene la cartella dei dati di {{productName}}. Lascia {{productName}} in esecuzione finché questo avviso non scompare: i messaggi non salvati vanno persi se si arresta."
+    },
     "mateWorkers": {
       "approvals_label": "Approvazioni degli strumenti dalle sessioni di questo Bot: {{n}}",
       "trust": "Fidati di questa sessione",
@@ -3873,7 +3880,7 @@
       "setup_intro_unknown_platform": "Avvia un agente di programmazione sull'<0>host del gateway</0>, poi la dashboard si aprirà automaticamente.",
       "gateway_host": "Host del gateway",
       "use_other_coding_agents": "Usa altri agenti di programmazione",
-      "other_agents_intro": "Usi già un altro agente di programmazione? {{productName}} può eseguirlo al posto di Kiro CLI. Scegline uno installato sull’host del gateway.",
+      "other_agents_intro": "Usi già un altro agente di programmazione? {{productName}} può eseguirlo al posto di Kiro Agent. Scegline uno installato sull’host del gateway.",
       "other_agents_checking": "Verifica degli agenti installati…",
       "other_agents_unavailable": "Impossibile controllare gli altri agenti su questo host. Puoi sceglierne uno in seguito in Impostazioni > Harness dell’agente.",
       "could_not_check_coding_agent": "Impossibile controllare quale agente di programmazione è configurato.",
@@ -3902,6 +3909,7 @@
       "agent_restart_required_detail": "{{name}} è installato sull’host del gateway. Premi Controlla di nuovo per rilevarlo. Se questa riga resta, riavvia {{productName}} su quell’host.",
       "agent_unverified_detail": "{{productName}} non è riuscito a confermare che {{name}} sia installato. Premi Controlla di nuovo per verificare l’installazione prima di usare questo agente. La configurazione resta aperta finché l’agente scelto non è pronto. Puoi cambiare agente qui, oppure più tardi in Impostazioni > Harness dell’agente.",
       "agent_ready_to_use": "{{name}} è installato e pronto all’uso.",
+      "agent_version_unreadable_detail": "{{name}} è installato, ma {{productName}} non riesce a leggerne la versione qui. {{productName}} funziona solo con la versione {{version}}. Con un’altra, il primo messaggio viene rifiutato.",
       "sandbox_blocked_agent_detail": "{{productName}} esegue {{name}} in una sandbox che tiene le tue credenziali fuori dalla sua portata. Questo host al momento non può fornire quella sandbox, quindi {{name}} resta non disponibile finché non potrà.",
       "sandbox_windows_agent_detail": "{{productName}} esegue {{name}} in una sandbox che tiene le tue credenziali fuori dalla sua portata. {{productName}} non può creare quella sandbox per {{name}} su Windows nativo, quindi {{name}} non funziona qui. Scegli qui un agente che funziona su Windows, oppure esegui {{productName}} in WSL, su Linux o su macOS per usare {{name}}.",
       "workload_pod_no_sandbox": "Questo host non può creare una sandbox, come in un pod Kubernetes Restricted. Perché il container sia l'unico confine, imposta questo e riavvia {{productName}}.",
@@ -4113,6 +4121,8 @@
       "ctrl_click_to_copy": "Ctrl/Cmd+clic per copiare",
       "download_d": "Scarica (d)",
       "download_image": "Scarica immagine",
+      "file_peek_click_to_open": "Fai clic per aprire",
+      "file_peek_failed_to_load": "Impossibile caricare l'anteprima",
       "generating_diagram": "generazione del diagramma…",
       "image_failed_to_load": "Impossibile caricare l'immagine",
       "image_file_no_longer_exists": "Il file immagine non esiste più",
@@ -4398,7 +4408,13 @@
         "cron_deny_refused_body": "La regola {{rule}} ha rifiutato: {{command}}. Questa regola non può essere consentita per un job.",
         "cron_deny_refused_body_about": "La regola {{rule}} ha rifiutato: {{command}}. Su questa regola: {{about}}. Questa regola non può essere consentita per un job.",
         "cron_deny_allow_once_action": "Consenti una volta e riesegui ora",
-        "cron_deny_review_action": "Rivedi nel job"
+        "cron_deny_review_action": "Rivedi nel job",
+        "wake_waits_title": "Un risveglio attende in una chat chiusa",
+        "wake_waits_named_title": "Un risveglio attende in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_waits_event_body": "Era previsto per {{due}}. Arriva quando apri la chat.",
+        "wake_chat_deleted_title": "Risveglio di una chat eliminata",
+        "wake_chat_deleted_body": "“{{text}}” era previsto per {{due}}. La chat è stata eliminata, quindi non può arrivare."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",
@@ -5133,7 +5149,8 @@
       "run": "Esegui",
       "run_anyway": "Esegui comunque",
       "title": "Esegui nel terminale",
-      "title_copy": "Copia nel terminale"
+      "title_copy": "Copia nel terminale",
+      "written_for_linux_or_macos": "Questo blocco è scritto per Linux o macOS. Un terminale Windows potrebbe eseguirlo in modo diverso."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Parti da una pianificazione predefinita — la esamini e la salvi prima che venga eseguito qualcosa.",
@@ -5941,7 +5958,8 @@
       "update_available": "Aggiornamento disponibile",
       "update_ready": "Aggiornamento pronto",
       "update_when_i_restart": "Aggiorna al riavvio",
-      "installing": "Installazione dell'aggiornamento…"
+      "installing": "Installazione dell'aggiornamento…",
+      "did_not_install": "L'aggiornamento non si è installato"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc per annullare, clicca sul microfono per terminare",
@@ -8683,7 +8701,7 @@
       "close": "Chiudi",
       "confirm_uninstall": "Conferma la disinstallazione",
       "copy_command": "Copia comando",
-      "cron_yes": "Cron: sì",
+      "cron_yes": "Eseguire a orari programmati",
       "desktop_app_hint": "L'attivazione funziona da qui, ma la finestra dell'app richiede l'app desktop di {{productName}}.",
       "details": "Dettagli",
       "disable": "Disattiva",
@@ -8730,7 +8748,7 @@
       "memory_value": "Memoria: {{value}}",
       "memory_yes": "Memoria: sì",
       "min_product_version": "{{productName}} minimo: v{{version}}",
-      "network_yes": "Rete: sì",
+      "network_yes": "Usare la rete",
       "hidden_sessions_desc": "Le chat che crea come proprie chat private restano fuori dalla barra laterale e dall'elenco delle sessioni; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",
       "next": "Avanti",
       "once_launched_the_app_will_automatically_connect": "Una volta avviata, l'app si connetterà automaticamente a questa istanza di {{productName}} e apparirà in App.",
@@ -8759,7 +8777,7 @@
       "screenshots": "Screenshot",
       "self_managed": "Autogestito",
       "starting_install": "Avvio dell'installazione…",
-      "storage_yes": "Archiviazione: sì",
+      "storage_yes": "Conservare dati propri",
       "sync": "Sincronizza",
       "sync_app_from_its_source_directory": "Sincronizza l'app dalla sua directory di origine",
       "trust_repository_and_update": "Autorizza il repository e aggiorna",
@@ -9962,6 +9980,7 @@
         "done": "Fatto"
       },
       "errorCard": {
+        "signed_out_settled": "In questo momento l’accesso a Kiro non era attivo. I messaggi successivi hanno ricevuto risposta.",
         "kiro_cli_signed_out": "Non hai effettuato l’accesso a Kiro. Esegui uno di questi comandi nel terminale.",
         "kiro_cli_signed_in": "Hai effettuato l’accesso a Kiro. Invia di nuovo il messaggio per continuare.",
         "resume": "Riprendi",
@@ -10204,7 +10223,8 @@
         "tool_call_blocked": "Chiamata allo strumento bloccata",
         "tool_stopped_responding": "Lo strumento ha smesso di rispondere",
         "turn_interrupted": "Turno interrotto",
-        "turn_stalled": "Turno in stallo"
+        "turn_stalled": "Turno in stallo",
+        "wake_up": "Risveglio programmato"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Cambia la tua palette di colori nelle impostazioni di visualizzazione",
@@ -11642,7 +11662,7 @@
         "stopped_session_close": "Fermata alla chiusura della sessione della chat",
         "stopped_shutdown": "Fermata allo spegnimento di Kiro",
         "stopped_memory": "Fermata perché usava troppa memoria",
-        "stopped_trust_expired": "Fermata perché la concessione di fiducia che la permetteva è scaduta",
+        "stopped_trust_expired": "Fermata perché la modalità YOLO che la permetteva è terminata",
         "stopped_time_limit": "Fermata perché ha raggiunto il limite di 2 ore",
         "stopped_run_deadline": "Fermata perché l’esecuzione è terminata o ha raggiunto un limite",
         "waiting_for_approval": "In attesa della tua approvazione",
@@ -13425,6 +13445,8 @@
         "pod_host_sign_in_desc_summary": "Le macchine di test di Dev Fleet accedono come te, a meno che abbiano un proprio accesso. Le loro chat contano nel tuo piano.",
         "visual_refresh": "Rinnovo visivo",
         "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
+        "link_peeks": "Anteprime dei link",
+        "link_peeks_desc": "Un link della chat a un file locale con riferimento di riga mostra una dozzina di righe intorno a quella riga quando il puntatore vi si ferma. Ogni primo passaggio legge quelle righe sul computer del gateway.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Finché usi il loro accesso aziendale, non puoi chattare con l’agente su questo computer.",
         "app_browser_sdk": "Accesso delle app al browser",
@@ -14933,7 +14955,10 @@
         "always_allow_refused_set_elsewhere": "Consenti sempre è gestito da un file di impostazioni locale su questo computer, quindi non si può modificare qui.",
         "always_allow_refused_crew_owned": "Gli strumenti di {{productName}} chiedono sempre.",
         "always_allow_refused_other": "Questi strumenti non possono essere sempre consentiti in questo momento.",
+        "ask_locked": "“Chiedi” bloccato",
         "ask_refused_allowed_elsewhere": "Gli strumenti sempre consentiti sono impostati da {{productName}}, da un’app o da un file di impostazioni. Per questi “Chiedi” non è disponibile.",
+        "ask_refused_by_source": "Gli strumenti bloccati sono sempre consentiti da {{source}}. Modificalo lì per usare “Chiedi”.",
+        "ask_refused_no_tool_list": "Prima riconnetti {{server}}, poi riprova.",
         "share_refused_one": "{{count}} server che vuoi condividere non è condiviso: {{names}}. Ogni chat avvia il proprio server MCP.",
         "share_refused_many": "{{count}} server che vuoi condividere non sono condivisi: {{names}}. Ogni chat avvia il proprio server MCP.",
         "share_refused_other": "{{count}} server che vuoi condividere non sono condivisi: {{names}}. Ogni chat avvia il proprio server MCP.",
@@ -17647,6 +17672,7 @@
         "holder_hint": "macOS concede questo permesso all’app che ha avviato {{productName}}.",
         "holder_hint_unknown": "macOS concede questo permesso all’app che ha avviato {{productName}}, come Terminale o l’app desktop.",
         "ask_accessibility": "Chiedi Accessibilità a macOS",
+        "ask_screen_recording": "Chiedi Registrazione dello schermo a macOS",
         "grant_asked": "macOS lo sta chiedendo ora.",
         "grant_already_granted": "Già consentito.",
         "grant_already_asked": "Già chiesto. Attivalo in Impostazioni di Sistema.",
@@ -19349,6 +19375,7 @@
         "where_to_find_the_app_token": "Dove trovare il token dell’app",
         "where_to_find_the_bot_token": "Dove trovare il token bot",
         "manifest_unavailable": "Impossibile caricare il manifest dell'app Slack. Crea l'app manualmente seguendo la guida di configurazione.",
+        "private_channel_mentions": "Con questo manifest, in un canale privato il bot legge solo i messaggi che lo menzionano. Perché li legga tutti, copia il manifest, togli il # davanti a {{scope}} e {{event}} e usa la tua copia per creare o aggiornare l’app.",
         "copy_manifest_failed": "Impossibile copiare il manifest negli appunti.",
         "verified_and_saved": "Verificato con Slack e salvato.",
         "connect_error_invalid_auth": "Slack ha rifiutato i token salvati (invalid_auth). Sostituiscili qui sotto, poi fai clic su Riconnetti.",
@@ -21482,7 +21509,7 @@
       "fresh_start": "Ricomincia da capo",
       "fresh_start_failed": "Non è stato possibile ricominciare da capo. La conversazione è rimasta.",
       "fresh_start_confirm_title": "Far ricominciare questo Bot da capo?",
-      "fresh_start_confirm_body": "Quello che sta facendo si ferma e dimentica questa conversazione. I messaggi restano qui, ripiegati.",
+      "fresh_start_confirm_body": "La risposta in corso e i suoi processi in background si fermano, e dimentica questa conversazione. I worker che ha avviato continuano. I messaggi restano qui, ripiegati.",
       "fresh_start_confirm_action": "Ricomincia da capo",
       "fresh_start_failed_queued": "Ci sono ancora messaggi in coda. Aspetta che finiscano, poi riprova Ricomincia da capo.",
       "fresh_start_failed_busy": "Il Bot sta ancora lavorando e non si è fermato. Fermalo prima, poi riprova.",
@@ -22243,6 +22270,7 @@
       "staged_many": "{{count}} modifiche non ancora applicate",
       "staged_other": "{{count}} modifiche non ancora applicate",
       "saved_not_in_chats": "Salvato. Le nuove chat ce l’hanno. Una chat aperta potrebbe aver bisogno di un riavvio.",
+      "change_restarts_chats": "Se aggiungi, rimuovi, attivi o disattivi un server, le tue chat aperte possono riavviarsi. Una chat che sta rispondendo si riavvia quando finisce la risposta, ma le sue chiamate in corso ai server condivisi possono non riuscire.",
       "later": "Più tardi",
       "restart_hint": "Hai modificato tu un file di config? Riavvia le chat aperte per usarlo.",
       "remove_title": "Rimuovere {{name}}?",
@@ -24190,6 +24218,7 @@
       "state_failed": "Impossibile raggiungere {{productName}}",
       "allow_mic": "Consenti il microfono in Impostazioni",
       "busy": "Sta ancora lavorando alla richiesta precedente",
+      "start_helper": "Avviare un assistente: {{task}}?",
       "not_taken": "Aspetta che questa chat sia libera, poi invia di nuovo.",
       "not_taken_editor": "Finisci di modificare il messaggio in attesa nella chat, poi invia di nuovo.",
       "not_taken_stopping": "Aspetta un momento, poi invia di nuovo.",

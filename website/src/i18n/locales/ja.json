@@ -1217,6 +1217,13 @@
       "owned_by": "{{home}} にある一部の {{productName}} ファイルは {{owner}} の所有なので、{{productName}} は読み取れません。",
       "unusable": "{{home}} にある一部の {{productName}} ファイルはこのアカウントでは使えないため、{{productName}} は読み取れません。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "ディスクがいっぱいです：新しいメッセージは保存されていません",
+      "title_quota": "ディスククォータに達しました：新しいメッセージは保存されていません",
+      "title_read_only": "データフォルダーが読み取り専用です：新しいメッセージは保存されていません",
+      "message_free_space": "{{productName}} のデータフォルダーがあるディスクの空き容量を増やしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。",
+      "message_read_only": "{{productName}} のデータフォルダーがあるディスクを再び書き込み可能にしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。"
+    },
     "mateWorkers": {
       "approvals_label": "この Bot のセッションからのツール承認: {{n}}",
       "trust": "このセッションを信頼",
@@ -3729,7 +3736,7 @@
       "setup_intro_unknown_platform": "<0>ゲートウェイホスト</0>でコーディングエージェントを起動すると、ダッシュボードが自動的に開きます。",
       "gateway_host": "ゲートウェイホスト",
       "use_other_coding_agents": "他のコーディングエージェントを使う",
-      "other_agents_intro": "すでに別のコーディングエージェントを使っていますか？{{productName}} は Kiro CLI の代わりにそれを実行できます。ゲートウェイホストにインストール済みのものを選びます。",
+      "other_agents_intro": "すでに別のコーディングエージェントを使っていますか？{{productName}} は Kiro Agent の代わりにそれを実行できます。ゲートウェイホストにインストール済みのものを選びます。",
       "other_agents_checking": "インストール済みのエージェントを確認しています…",
       "other_agents_unavailable": "このホストの他のエージェントを確認できませんでした。後から「設定 > エージェントハーネス」で選択できます。",
       "could_not_check_coding_agent": "どのコーディングエージェントが設定されているか確認できませんでした。",
@@ -3758,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}} はゲートウェイホストにインストール済みです。「再度確認」を押すと取り込みます。それでもこの表示が残る場合は、そのホスト上で {{productName}} を再起動してください。",
       "agent_unverified_detail": "{{productName}} は {{name}} がインストールされていることを確認できませんでした。このエージェントを使用する前に、「再度確認」を押してインストールを確認します。選んだエージェントの準備ができるまで、セットアップは開いたままになります。エージェントはここで切り替えることも、後から「設定 > エージェントハーネス」で切り替えることもできます。",
       "agent_ready_to_use": "{{name}} はインストール済みで、すぐに使用できます。",
+      "agent_version_unreadable_detail": "{{name}} はインストール済みですが、{{productName}} はここでそのバージョンを読み取れません。{{productName}} で使用できるのはバージョン {{version}} だけです。それ以外では、最初のメッセージが拒否されます。",
       "sandbox_blocked_agent_detail": "{{productName}} は {{name}} を、認証情報に手が届かないサンドボックス内で実行します。このホストは現在そのサンドボックスを用意できないため、用意できるまで {{name}} は利用できません。",
       "sandbox_windows_agent_detail": "{{productName}} は {{name}} を、認証情報に手が届かないサンドボックス内で実行します。ネイティブの Windows では {{productName}} が {{name}} 用のこのサンドボックスを作れないため、ここでは {{name}} を実行できません。ここで Windows で動作するエージェントを選ぶか、{{name}} を使うには {{productName}} を WSL、Linux、または macOS で実行してください。",
       "workload_pod_no_sandbox": "このホストではサンドボックスを作れません（Kubernetes の Restricted Pod など）。コンテナを唯一の境界にするには、これを設定して {{productName}} を再起動してください。",
@@ -3969,6 +3977,8 @@
       "ctrl_click_to_copy": "Ctrl/Cmd+クリックでコピー",
       "download_d": "ダウンロード (d)",
       "download_image": "画像をダウンロード",
+      "file_peek_click_to_open": "クリックして開く",
+      "file_peek_failed_to_load": "プレビューを読み込めませんでした",
       "generating_diagram": "ダイアグラムを生成中…",
       "image_failed_to_load": "画像を読み込めませんでした",
       "image_file_no_longer_exists": "画像ファイルはもう存在しません",
@@ -4242,7 +4252,13 @@
         "cron_deny_refused_body": "ルール {{rule}} が拒否しました: {{command}}。このルールはジョブごとに許可できません。",
         "cron_deny_refused_body_about": "ルール {{rule}} が拒否しました: {{command}}。このルールについて: {{about}}。このルールはジョブごとに許可できません。",
         "cron_deny_allow_once_action": "1 回許可して今すぐ再実行",
-        "cron_deny_review_action": "ジョブで確認"
+        "cron_deny_review_action": "ジョブで確認",
+        "wake_waits_title": "閉じたチャットで再開が待機中です",
+        "wake_waits_named_title": "「{{chat}}」で再開が待機中です",
+        "wake_waits_body": "「{{text}}」の予定時刻は {{due}} でした。チャットを開くと届きます。",
+        "wake_waits_event_body": "予定時刻は {{due}} でした。チャットを開くと届きます。",
+        "wake_chat_deleted_title": "削除済みチャットの再開",
+        "wake_chat_deleted_body": "「{{text}}」の予定時刻は {{due}} でした。チャットが削除されているため届きません。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
@@ -4931,7 +4947,8 @@
       "run": "実行",
       "run_anyway": "それでも実行",
       "title": "ターミナルで実行",
-      "title_copy": "ターミナルにコピー"
+      "title_copy": "ターミナルにコピー",
+      "written_for_linux_or_macos": "このブロックは Linux または macOS 用です。Windows のターミナルでは動作が異なる場合があります。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "既成スケジュールから開始します — 実行される前に、内容を確認して保存できます。",
@@ -5731,7 +5748,8 @@
       "update_available": "アップデートあり",
       "update_ready": "アップデート準備完了",
       "update_when_i_restart": "再起動したときに更新",
-      "installing": "アップデートをインストールしています…"
+      "installing": "アップデートをインストールしています…",
+      "did_not_install": "アップデートはインストールされませんでした"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Escキーでキャンセル、マイクをクリックして終了",
@@ -8357,7 +8375,7 @@
       "close": "閉じる",
       "confirm_uninstall": "アンインストール確認",
       "copy_command": "コマンドをコピー",
-      "cron_yes": "Cron: はい",
+      "cron_yes": "スケジュールに沿って実行",
       "desktop_app_hint": "ここから有効にできますが、アプリ独自のウィンドウには {{productName}} デスクトップアプリが必要です。",
       "details": "詳細",
       "disable": "無効",
@@ -8402,7 +8420,7 @@
       "memory_value": "メモリ: {{value}}",
       "memory_yes": "メモリ: はい",
       "min_product_version": "最小 {{productName}}: v{{version}}",
-      "network_yes": "ネットワーク: はい",
+      "network_yes": "ネットワークを使用",
       "hidden_sessions_desc": "アプリが自分専用として作成したチャットは、サイドバーやセッション一覧に表示されません。アプリのページから開いてください。その他のチャットは引き続きアプリの下に表示されます。非表示のチャットの承認や質問は引き続き届きます。",
       "next": "次へ",
       "once_launched_the_app_will_automatically_connect": "起動後、アプリはこの {{productName}} インスタンスに自動的に接続され、アプリに表示されます。",
@@ -8431,7 +8449,7 @@
       "screenshots": "スクリーンショット",
       "self_managed": "自己管理",
       "starting_install": "インストール開始中…",
-      "storage_yes": "ストレージ: はい",
+      "storage_yes": "独自のデータを保存",
       "sync": "同期",
       "sync_app_from_its_source_directory": "ソースディレクトリからアプリを同期",
       "trust_repository_and_update": "リポジトリを信頼してアップデートする",
@@ -9580,6 +9598,7 @@
         "done": "完了"
       },
       "errorCard": {
+        "signed_out_settled": "この時点では Kiro からサインアウトしていました。以降のメッセージには返信がありました。",
         "kiro_cli_signed_out": "Kiro にサインインしていません。ターミナルで次のいずれかのコマンドを実行してください。",
         "kiro_cli_signed_in": "Kiro にサインインしました。続けるにはメッセージをもう一度送信してください。",
         "resume": "再開",
@@ -9814,7 +9833,8 @@
         "tool_call_blocked": "ツール呼び出しがブロックされました",
         "tool_stopped_responding": "ツールが応答しなくなりました",
         "turn_interrupted": "ターンが中断されました",
-        "turn_stalled": "ターンが停止しています"
+        "turn_stalled": "ターンが停止しています",
+        "wake_up": "予約した再開"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "表示設定でカラーパレットを変更できます",
@@ -11130,7 +11150,7 @@
         "stopped_session_close": "チャットのセッションが閉じたときに停止しました",
         "stopped_shutdown": "Kiro の終了時に停止しました",
         "stopped_memory": "メモリを使いすぎたため停止しました",
-        "stopped_trust_expired": "許可していた信頼の付与が期限切れになったため停止しました",
+        "stopped_trust_expired": "許可していたYOLOが終了したため停止しました",
         "stopped_time_limit": "2時間の上限に達したため停止しました",
         "stopped_run_deadline": "実行が終了したか上限に達したため停止しました",
         "waiting_for_approval": "承認を待っています",
@@ -12759,6 +12779,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet のテストマシンは、独自のサインインがない限り、あなたとしてサインインします。そのチャットはあなたのプランに計上されます。",
         "visual_refresh": "ビジュアルリフレッシュ",
         "visual_refresh_desc": "作成中のダッシュボードの新しい見た目です。まだ何も変わりません。",
+        "link_peeks": "リンクのプレビュー",
+        "link_peeks_desc": "行番号付きのローカルファイルへのチャットリンクにポインターを置くと、その行の前後約12行を表示します。初回のホバーごとにゲートウェイホスト上でその行を読み取ります。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "「設定 > リモートクルー」の「Crew を追加」に、Kiro が管理するリモートマシンを加えます。その会社用サインインを使っている間は、このコンピューターのエージェントとチャットできません。",
         "app_browser_sdk": "アプリのブラウザーアクセス",
@@ -14203,7 +14225,10 @@
         "always_allow_refused_set_elsewhere": "「常に許可」はこのコンピューターのローカル設定ファイルで管理されているため、ここでは変更できません。",
         "always_allow_refused_crew_owned": "{{productName}} 自体のツールは常に確認されます。",
         "always_allow_refused_other": "これらのツールは現在、常に許可にできません。",
+        "ask_locked": "「確認する」はロック中",
         "ask_refused_allowed_elsewhere": "「常に許可」のツールは、{{productName}}、アプリ、または設定ファイルで決められています。これらに「確認する」は選べません。",
+        "ask_refused_by_source": "ロックされたツールは {{source}} で常に許可されています。「確認する」を選ぶには、そこで変更してください。",
+        "ask_refused_no_tool_list": "先に {{server}} を再接続してから、もう一度お試しください。",
         "share_refused_other": "共有に設定した {{count}} 個のサーバーが共有されていません: {{names}}。チャットごとに MCP サーバーを個別に起動します。",
         "share_refused_review": "共有を開く",
         "share_status_failed": "共有に設定したサーバーが承認済みか確認できませんでした。",
@@ -16769,6 +16794,7 @@
         "holder_hint": "macOS はこの権限を、{{productName}} を起動したアプリに与えます。",
         "holder_hint_unknown": "macOS はこの権限を、ターミナルやデスクトップアプリなど、{{productName}} を起動したアプリに与えます。",
         "ask_accessibility": "macOS にアクセシビリティを求める",
+        "ask_screen_recording": "macOS に画面収録を求める",
         "grant_asked": "macOS が今たずねています。",
         "grant_already_granted": "すでに許可されています。",
         "grant_already_asked": "すでにたずねました。システム設定でオンにしてください。",
@@ -18425,6 +18451,7 @@
         "where_to_find_the_app_token": "アプリトークンの場所",
         "where_to_find_the_bot_token": "ボットトークンの場所",
         "manifest_unavailable": "Slack アプリのマニフェストを読み込めませんでした。セットアップガイドを参考にアプリを手動で作成してください。",
+        "private_channel_mentions": "このマニフェストでは、プライベートチャンネルでボットが読み取るのは自分へのメンションがあるメッセージだけです。すべて読み取らせるには、マニフェストをコピーし、{{scope}} と {{event}} の前の # を削除して、そのコピーでアプリを作成または更新してください。",
         "copy_manifest_failed": "マニフェストをクリップボードにコピーできませんでした。",
         "verified_and_saved": "Slack で確認され、保存されました。",
         "connect_error_invalid_auth": "Slack が保存されたトークンを拒否しました（invalid_auth）。以下のトークンを置き換えてから、「再接続」をクリックしてください。",
@@ -20508,7 +20535,7 @@
       "fresh_start": "リセットして再開",
       "fresh_start_failed": "リセットできませんでした。会話はそのままです。",
       "fresh_start_confirm_title": "この Bot をリセットして再開しますか？",
-      "fresh_start_confirm_body": "作業中のことは止まり、この会話を忘れます。メッセージは折りたたんでここに残ります。",
+      "fresh_start_confirm_body": "いまの返信とバックグラウンドジョブは止まり、この会話を忘れます。開始済みのメンバーは作業を続けます。メッセージは折りたたんでここに残ります。",
       "fresh_start_confirm_action": "リセットして再開",
       "fresh_start_failed_queued": "まだキューにメッセージがあります。終わるのを待ってから、もう一度リセットしてください。",
       "fresh_start_failed_busy": "Bot はまだ作業中で止まりませんでした。先に止めてから、もう一度お試しください。",
@@ -21217,6 +21244,7 @@
       "in_connections_other": "<names/> は<connectionsLink>接続</connectionsLink>にあります。",
       "staged_other": "未適用の変更が {{count}} 件",
       "saved_not_in_chats": "保存しました。新しいチャットで使えます。開いているチャットでは再起動が必要な場合があります。",
+      "change_restarts_chats": "サーバーを追加、削除、オン、オフにすると、開いているチャットが再起動することがあります。応答中のチャットは応答が終わってから再起動しますが、共有サーバーへの実行中の呼び出しは失敗することがあります。",
       "later": "後で",
       "restart_hint": "設定ファイルを自分で変更した場合は、開いているチャットを再起動すると反映されます。",
       "remove_title": "{{name}} を削除しますか？",
@@ -23126,6 +23154,7 @@
       "state_failed": "{{productName}} に接続できません",
       "allow_mic": "設定でマイクを許可してください",
       "busy": "前のリクエストをまだ処理中です",
+      "start_helper": "ヘルパーを開始しますか: {{task}}",
       "not_taken": "このチャットが空くまで待ってから、もう一度送信してください。",
       "not_taken_editor": "チャットで待機中のメッセージの編集を終えてから、もう一度送信してください。",
       "not_taken_stopping": "少し待ってから、もう一度送信してください。",

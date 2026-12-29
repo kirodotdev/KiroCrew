@@ -25,6 +25,7 @@ from named_cases_helpers import named_cases
 
 from kiro_crew import name_grant, platform_compat
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.trust_patterns import extract_base_command
 
 
 @pytest.fixture(autouse=True)
@@ -576,6 +577,102 @@ class TestEnvironment:
         # The 5.1 profile dirs stay clear.
         assert name_grant.windows_environment_refusal() is None
         assert name_grant.name_grant_refusal("find /c x nul") is None
+
+
+class TestEmptySearchPathEntry:
+    """The ``;`` that ends a default Windows ``PATH`` does not switch every grant off."""
+
+    @pytest.mark.parametrize("empty_at", ["lead", "middle", "end"])
+    def test_an_empty_entry_never_reaches_a_windows_child(self, monkeypatch, tmp_path, empty_at):
+        # A default Windows user PATH ends with `;`. The child gets no empty entry, so
+        # nothing it starts can read one as the current directory, and the check
+        # searches the same PATH.
+        one, two = str(tmp_path / "one"), str(tmp_path / "two")
+        entries = {"lead": ["", one, two], "middle": [one, "", two], "end": [one, two, ""]}
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("PATH", os.pathsep.join(entries[empty_at]))
+        child = name_grant.augmented_path(os.environ["PATH"]).split(os.pathsep)
+        assert "" not in child
+        assert child.index(one) < child.index(two)
+        assert name_grant._path_is_ambiguous() is False
+
+    @pytest.mark.parametrize("entry", [".", "bin", " "])
+    def test_a_relative_entry_still_refuses_on_windows(self, monkeypatch, tmp_path, entry):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), entry]))
+        assert entry in name_grant.augmented_path(os.environ["PATH"]).split(os.pathsep)
+        assert name_grant._path_is_ambiguous() is True
+
+
+class TestGrantNeverHolds:
+    """The approval card asks this before it offers a grant by name."""
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "Add-Content a.txt x",
+            "Set-Content",
+            "cmd /c dir",
+            "Invoke-Expression x",
+            "tools/run.exe",
+            # A backslash path has no base grant, so only the whole text shows it.
+            ".\\build.cmd --now",
+            "ping localhost; .\\build.cmd",
+            # An approval pins `ping`, but none makes the later cmdlet hold.
+            "ping localhost; Remove-Item a.txt",
+        ],
+    )
+    def test_a_command_refused_by_its_own_text(self, win, command):
+        assert name_grant.name_grant_refusal(command) is not None
+        assert name_grant.grants_never_hold(command, extract_base_command(command))[0] is True
+
+    def test_a_program_an_approval_can_cover_is_still_offered(self, win):
+        system_dir, user_dir, _ = win
+        _file(system_dir, "ping.exe")
+        _file(user_dir, "gh.exe")
+        assert name_grant.name_grant_refusal("gh pr list").code == name_grant.UNWITNESSED
+        for command in ("ping localhost", "gh pr list | ping x", "Get-Content a.txt", ""):
+            answer = name_grant.grants_never_hold(command, extract_base_command(command))
+            assert answer == (False, False), command
+
+    def test_every_stage_is_judged_on_its_own(self, monkeypatch):
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        command = "grep x f | /usr/bin/sort"
+        base = extract_base_command(command)
+        assert base == "grep,/usr/bin/sort"
+        assert name_grant.grants_never_hold(command, base) == (False, False)
+
+    @pytest.mark.parametrize(
+        ("command", "answer"),
+        [
+            ("git status && ./build.sh", (True, False)),
+            ("grep x f | xargs rm", (True, False)),
+            ("./build.sh", (True, True)),
+            ("./a.sh; xargs rm", (True, True)),
+            # The saved grants name `if`, `then` and `fi`, which no command starts with.
+            ("if make; then ./build.sh; ./verify.sh; fi", (True, True)),
+            # Text the check cannot read programs from; `git` still takes its own grant.
+            ('git commit -m "one\ntwo"', (True, False)),
+            ("echo $(date)", (True, False)),
+        ],
+    )
+    def test_one_refused_program_ends_only_the_exact_grant(self, monkeypatch, command, answer):
+        """The grant for any arguments is stored for each program, so ``git`` keeps its own."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert name_grant.grants_never_hold(command, extract_base_command(command)) == answer
+
+    def test_no_program_file_is_touched(self, win, monkeypatch):
+        """The agent writes this text, and nobody has answered the card yet."""
+
+        def _touched(*_args, **_kwargs):
+            raise AssertionError("a file was looked up before the card was answered")
+
+        for name in ("_windows_which", "_identity", "_content_digest", "_agent_search_path"):
+            monkeypatch.setattr(name_grant, name, _touched)
+        monkeypatch.setattr(os.path, "realpath", _touched)
+        for command in ("gh", "//server/share/tool.exe x", "C:/tools/gh.exe; ping x"):
+            base = extract_base_command(command)
+            assert name_grant.grants_never_hold(command, base) == (False, False)
 
 
 class TestResolutionOrder:

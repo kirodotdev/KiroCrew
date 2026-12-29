@@ -606,7 +606,15 @@ def _loose_pattern(canonical: str) -> re.Pattern[str]:
 #: Listed routes whose ``{token}`` the router lets span segments (``{name:.+}``). Every
 #: other token on the lists is one segment; ``test_pane_route_class`` pins both to the
 #: live router.
-_SPANNING_TOKEN_ROUTES = frozenset({"/api/skills/{name}/-/file"})
+_SPANNING_TOKEN_ROUTES = frozenset(
+    {
+        "/api/prompts/{name}",
+        "/api/skills/{name}",
+        "/api/skills/{name}/-/file",
+        "/api/skills/{name}/-/tree",
+        "/api/steering/{key}",
+    }
+)
 
 
 def _routed_pattern(canonical: str) -> re.Pattern[str]:
@@ -630,8 +638,15 @@ def _loose_patterns(routes: frozenset[tuple[str, str]]) -> _Patterns:
 #: Reads an app's pod call (``ctx.pods.api``, ``ctx.hosts.pod_api``) is refused beside the
 #: owner-only ones, each with the words its refusal says. A pod runs as its owner, so the
 #: first two answer for the folders of the computer it runs on, not for the pod's own
-#: data; the rest hand back the audit rows and whole exports of the pod's memory, chats,
-#: knowledge and prompts. Unlike :data:`OWNER_ONLY_READS` they need not be pane reads.
+#: data; the next five hand back the audit rows and whole exports of the pod's memory,
+#: chats, knowledge and prompts. Unlike :data:`OWNER_ONLY_READS` they need not be pane
+#: reads.
+#:
+#: The rest answer from the owner's home (prompts, skills, steering, a project folder,
+#: agents), hand back a sign-in prompt, call out of the pod, or sit under a route that
+#: does: a ``{token}`` matches any run of characters, so a listed route takes the live
+#: routes under it, and each of those is named here too (the other reads under
+#: ``/api/skills/``, a launch job's task).
 APP_REFUSED_READS: dict[tuple[str, str], str] = {
     ("GET", "/api/browse-files"): "a listing of files on the pod's computer",
     ("GET", "/api/file-search"): "a search of file names on the pod's computer",
@@ -640,6 +655,36 @@ APP_REFUSED_READS: dict[tuple[str, str], str] = {
     ("GET", "/api/chat/slots/{slot}/export"): "a chat's export",
     ("GET", "/api/knowledge/export"): "the knowledge export",
     ("GET", "/api/telemetry/prompt-as-sent"): "a prompt as it was sent",
+    ("GET", "/api/browse-dirs"): "a listing of folders on the pod's computer",
+    ("GET", "/api/path-complete"): "a completion of file names on the pod's computer",
+    ("GET", "/api/project/tree"): "a project folder's file tree",
+    ("GET", "/api/project/git"): "a project folder's git state",
+    ("GET", "/api/agents/catalog"): "the agent catalog",
+    ("GET", "/api/prompts"): "a read of prompt files",
+    ("GET", "/api/prompts/{name}"): "a read of prompt files",
+    ("GET", "/api/steering"): "a read of steering files",
+    ("GET", "/api/steering/{key}"): "a read of steering files",
+    ("GET", "/api/chat/slots/{slot}/steering"): "a read of steering files",
+    ("GET", "/api/skills"): "the skills API",
+    ("GET", "/api/skills/-/audit"): "the skills API",
+    ("GET", "/api/skills/-/budget"): "the skills API",
+    ("GET", "/api/skills/-/trust"): "the skills API",
+    ("GET", "/api/skills/-/uninstalled"): "the skills API",
+    ("GET", "/api/skills/-/pending"): "the skills API",
+    ("GET", "/api/skills/-/pending/{slug}"): "the skills API",
+    ("GET", "/api/skills/-/discover"): "the skills API",
+    ("GET", "/api/skills/-/discover/preview"): "the skills API",
+    ("GET", "/api/skills/{name}/-/tree"): "the skills API",
+    ("GET", "/api/skills/{name}"): "the skills API",
+    ("GET", "/api/cloud/launch"): "a read of cloud launch jobs",
+    ("GET", "/api/cloud/launch/{id}/task"): "a read of cloud launch jobs",
+    ("GET", "/api/cloud/launch/{id}"): "a read of cloud launch jobs",
+    ("GET", "/api/app-store/search"): "an app store search",
+    ("GET", "/api/mcp/discover"): "an MCP server lookup",
+    ("GET", "/api/update/check"): "an update check",
+    ("GET", "/api/discord/intents"): "a check of the Discord bot's intents",
+    ("GET", "/api/slack/manifest/status"): "the Slack app's manifest status",
+    ("GET", "/api/decisions/provider"): "the list of decision model presets",
 }
 
 _LISTED_PATTERNS = _loose_patterns(_DENY_LISTED)

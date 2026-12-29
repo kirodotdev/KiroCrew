@@ -76,6 +76,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE_REFUSAL,
     EMPTY_TURN_NOTICE_UNCLOSED,
     EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK,
+    GATEWAY_EXIT_TURN_NOTICE,
     STEP_LIMIT_TURN_NOTICE,
     UNFINISHED_TURN_NOTICE,
 )
@@ -664,6 +665,7 @@ class TurnDriver:
         soft_confirm_yolo: Callable[[], bool] | None = None,
         stopped: Callable[[], bool] | None = None,
         turn_awaited: Callable[[], bool] | None = None,
+        gateway_exiting: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         # A surface a person drives passes its own YOLO check: a cloud command
@@ -754,6 +756,7 @@ class TurnDriver:
         # behaviour, so a stand-in predating the parameter still works.
         self.closing_gate, self.prompt_gate = closing_gate, prompt_gate
         self.stopped = stopped  # a user Stop since the claim, read by ``retry_refused_model``
+        self.gateway_exiting = gateway_exiting  # a cancel then is the exit's, not a person's
         # Whether something waits for this turn to end; None: it waits each card out.
         self.turn_awaited, self.cards = turn_awaited, late_cards.of_turn(None)
 
@@ -1719,6 +1722,18 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif (
+                    event.stop_reason == STOP_REASON_CANCELLED
+                    and self.gateway_exiting is not None
+                    and self.gateway_exiting()
+                    and not (self.stopped is not None and self.stopped())
+                ):
+                    # Same shape as the cap: no person stopped it, so the reader is told.
+                    separator = "\n\n" if accumulated.strip() else ""
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=TEXT_CHUNK, text=separator + GATEWAY_EXIT_TURN_NOTICE)
+                    )
+                    accumulated += separator + GATEWAY_EXIT_TURN_NOTICE
                 elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
                     # An ``error:`` terminal after text: what streamed is the start
                     # of an answer the turn never finished, and the textless verdict

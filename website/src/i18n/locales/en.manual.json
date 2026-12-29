@@ -2193,7 +2193,7 @@
       "setup_intro_unknown_platform": "Get a coding agent running on the <0>gateway host</0>, then the dashboard will open automatically.",
       "gateway_host": "Gateway host",
       "use_other_coding_agents": "Use other coding agents",
-      "other_agents_intro": "Already use another coding agent? {{productName}} can run it instead of Kiro CLI. Pick one that is installed on the gateway host.",
+      "other_agents_intro": "Already use another coding agent? {{productName}} can run it instead of Kiro Agent. Pick one that is installed on the gateway host.",
       "other_agents_checking": "Checking which agents are installed…",
       "other_agents_unavailable": "Could not check the other agents on this host. You can choose one later in Settings > Agent Harness.",
       "could_not_check_coding_agent": "Could not check which coding agent is set up.",
@@ -2222,6 +2222,7 @@
       "agent_restart_required_detail": "{{name}} is installed on the gateway host. Press Check again to pick it up. If this line is still here after that, restart {{productName}} on that host.",
       "agent_unverified_detail": "{{productName}} could not confirm that {{name}} is installed. Press Check again to verify the installation before using this agent. Setup stays open until your chosen agent is ready. You can switch agents here, or later in Settings > Agent Harness.",
       "agent_ready_to_use": "{{name}} is installed and ready to use.",
+      "agent_version_unreadable_detail": "{{name}} is installed, but {{productName}} can't read its version here. {{productName}} works only with version {{version}}. With another one, the first message is refused.",
       "sandbox_blocked_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so {{name}} stays unavailable until it can.",
       "sandbox_windows_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. {{productName}} cannot build that sandbox for {{name}} on native Windows, so {{name}} does not run here. Choose an agent here that runs on Windows, or run {{productName}} under WSL, on Linux or on macOS to use {{name}}.",
       "workload_pod_no_sandbox": "This host can't build a sandbox, as in a Kubernetes Restricted pod. To make the container the only boundary, set this and restart {{productName}}.",
@@ -2549,7 +2550,13 @@
         "cron_deny_refused_body": "Rule {{rule}} refused: {{command}}. This rule cannot be allowed for a job.",
         "cron_deny_refused_body_about": "Rule {{rule}} refused: {{command}}. About this rule: {{about}}. This rule cannot be allowed for a job.",
         "cron_deny_allow_once_action": "Allow once and rerun now",
-        "cron_deny_review_action": "Review in job"
+        "cron_deny_review_action": "Review in job",
+        "wake_waits_title": "Wake-up waiting in a closed chat",
+        "wake_waits_named_title": "Wake-up waiting in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
+        "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
+        "wake_chat_deleted_title": "Wake-up of a deleted chat",
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -5211,6 +5218,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -6558,6 +6566,7 @@
         "copy_failed": "Copy failed"
       },
       "errorCard": {
+        "signed_out_settled": "Kiro was signed out at this point. Later messages were answered.",
         "feature_request_form": "Open the GitHub form (uses no monthly usage)",
         "feature_request_form_hint": "Your monthly usage is used up — file your request on GitHub with this form instead. This form skips the agent: it opens the GitHub issue form for you to fill in yourself and uses none of your monthly usage.",
         "limit_resets_at": "The limit resets on {{time}}.",
@@ -7008,7 +7017,7 @@
         "stopped_session_close": "Stopped when the chat's session closed",
         "stopped_shutdown": "Stopped when Kiro shut down",
         "stopped_memory": "Stopped because it used too much memory",
-        "stopped_trust_expired": "Stopped because the trust grant that allowed it expired",
+        "stopped_trust_expired": "Stopped because the YOLO that allowed it ended",
         "stopped_time_limit": "Stopped at the 2-hour limit",
         "stopped_run_deadline": "Stopped because its run ended or reached a limit",
         "waiting_for_approval": "Waiting for your approval",
@@ -7026,6 +7035,9 @@
         "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
         "move_all_failed": "Couldn't move the running tasks to the background.",
         "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
+      },
+      "recoveryCard": {
+        "wake_up": "Wake-up"
       }
     },
     "chatPage": {
@@ -8431,7 +8443,10 @@
         "always_allow_refused_set_elsewhere": "Always allow is managed by a local settings file on this computer, so it can't be changed here.",
         "always_allow_refused_crew_owned": "{{productName}}'s own tools always ask.",
         "always_allow_refused_other": "These tools can't be always allowed right now.",
+        "ask_locked": "Ask is locked",
         "ask_refused_allowed_elsewhere": "The tools on Always allow are set by {{productName}}, an app or a settings file. Ask is not available for them.",
+        "ask_refused_by_source": "The locked tools are always allowed by {{source}}. Change it there to use Ask.",
+        "ask_refused_no_tool_list": "Reconnect {{server}} first, then try again.",
         "share_refused_one": "{{count}} server set to share is not shared: {{names}}. Each chat launches its own MCP server.",
         "share_refused_other": "{{count}} servers set to share are not shared: {{names}}. Each chat launches its own MCP server.",
         "share_refused_review": "Open Sharing",
@@ -9591,6 +9606,7 @@
         "where_to_find_the_app_token": "Where to find the app token",
         "where_to_find_the_bot_token": "Where to find the bot token",
         "manifest_unavailable": "Could not load the Slack app manifest. Create the app by hand from the setup guide.",
+        "private_channel_mentions": "In a private channel, this manifest lets the bot read only messages that mention it. To let it read all, copy the manifest, remove the # before {{scope}} and {{event}}, and create or update the app with your copy.",
         "copy_manifest_failed": "Could not copy the manifest to the clipboard.",
         "verified_and_saved": "Verified with Slack and saved.",
         "connect_error_invalid_auth": "Slack rejected the stored tokens (invalid_auth). Replace them below, then click Reconnect.",
@@ -11953,6 +11969,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+        "link_peeks": "Link peeks",
+        "link_peeks_desc": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",
@@ -12223,7 +12241,7 @@
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",
       "fresh_start_confirm_title": "Give this bot a fresh start?",
-      "fresh_start_confirm_body": "Anything it's working on stops, and it forgets this conversation. The messages stay here, folded away.",
+      "fresh_start_confirm_body": "Its current reply and its background jobs stop, and it forgets this conversation. Workers it started keep going. The messages stay here, folded away.",
       "fresh_start_confirm_action": "Fresh start",
       "fresh_start_failed_queued": "Messages are still queued. Wait for them to finish, then try Fresh start again.",
       "fresh_start_failed_busy": "The bot is still working and didn't stop. Stop it first, then try Fresh start again.",

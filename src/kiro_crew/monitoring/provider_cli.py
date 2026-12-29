@@ -35,7 +35,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.sel import sel
 
 _PASSTHROUGH = {
-    "glab": frozenset({"GLAB_CONFIG_DIR", "GITLAB_TOKEN"}),
+    "glab": frozenset({"GLAB_CONFIG_DIR", "GITLAB_HOST", "GITLAB_TOKEN"}),
     "az": frozenset({"AZURE_CONFIG_DIR", "AZURE_DEVOPS_EXT_PAT", "AZURE_EXTENSION_DIR"}),
 }
 _MONITOR_PROVIDER_CLIS = frozenset({"gh", *_PASSTHROUGH})

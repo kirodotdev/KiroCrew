@@ -139,12 +139,12 @@ class TestRendering:
         # ``groups:history`` opt-in is in every manifest without code channels,
         # and the real scope line in every manifest with them.
         raw = slack_manifest.raw_template()
-        assert "      # - groups:history  #@!code_channels\n" in raw
+        assert "      #- groups:history  #@!code_channels\n" in raw
         for combo in COMBOS:
             text = slack_manifest.render("x", features=combo)
             off = slack_manifest.CODE_CHANNELS not in combo
             bot = yaml.safe_load(text)["oauth_config"]["scopes"]["bot"]
-            assert ("      # - groups:history\n" in text) is off
+            assert ("      #- groups:history\n" in text) is off
             assert ("groups:history" in bot) is not off
             assert "#@" not in text
 

@@ -3,6 +3,7 @@ import type { ChatMessage } from '../../types'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import { isResumePress, opensTurn } from './RecoveryCard'
 import type { NoticeTone } from './NoticeCard'
 
@@ -1096,11 +1097,13 @@ type Outcome = 'answered' | 'failed' | 'pending'
  *   without settling: a message typed during the backoff is written at send
  *   time while the re-queued replay still runs, so it proves neither outcome.
  *
- * Other roles (tool, notice…) are transparent.
+ * Other roles (tool, notice…) are transparent, and so is a sub-agent card the
+ * gateway wrote (`isGatewaySubagentCard`), which is no reply.
  */
 function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome {
   for (let j = index + 1; j < messages.length; j++) {
     const row = messages[j]
+    if (isGatewaySubagentCard(row)) continue
     const r = row.role
     if (r === 'assistant' || r === 'streaming') return 'answered'
     if (r === 'user') return 'pending'
@@ -1142,9 +1145,19 @@ function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: n
   for (let j = newestAttempt(m, messages, index) + 1; j < messages.length; j++) {
     const row = messages[j]
     if (isResumePress(row)) return outcomeAfter(messages, j) === 'answered'
+    if (isGatewaySubagentCard(row)) continue
     if (row.role === 'assistant' || row.role === 'streaming' || row.role === 'error' || opensTurn(row)) return false
   }
   return false
+}
+
+/**
+ * Whether a model turn after this row wrote an answer. `turn_stats` marks one: a
+ * local command's reply, a job's end and a system notice carry none, and a turn
+ * still streaming has none yet.
+ */
+function modelAnsweredAfter(messages: readonly ChatMessage[], index: number): boolean {
+  return messages.slice(index + 1).some(m => m.role === 'assistant' && !!m.meta?.turn_stats && !!m.content?.trim())
 }
 
 /**
@@ -1183,8 +1196,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`). Every other family never
- * settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out row once a
+ * later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1197,6 +1210,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    // Kiro answered since, so the sign-in this row asks for is done.
+    if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
+    }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
     if (recovered && resumedAfter(m, messages, index)) {
       return { card: 'notice', text: i18nT(recovered), tone: 'info' }

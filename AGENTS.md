@@ -239,6 +239,8 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   run: off the socket, from an envelope Slack sent again, or from Slack's history
   on a backfill; one it read back from its own files is not
   ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
+  A wake-up that such a turn sets for its chat runs as such a turn
+  ([2026-12-28](docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
   grant for what those entries keep untrusted (under `*`: a bot or an app's post, a

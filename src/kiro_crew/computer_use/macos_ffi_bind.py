@@ -200,9 +200,19 @@ K_CG_EVENT_SOURCE_STATE_PRIVATE = -1
 # ``kCGEventSourceStateHIDSystemState``: the table Apple documents as the combined state
 # of the hardware event sources posting from the HID system. Read, never posted from: it
 # is where ``CGEventSourceButtonState`` sees a button the operator is holding, which the
-# private table above cannot see. Whether it also shows a press posted to the HID event
-# tap has not been measured (``macos_ffi.mouse_button_down``).
+# private table above cannot see. A press posted to the HID event tap shows in it too.
 K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
+# ``kCGEventSourceStateCombinedSessionState``: every event source of the login session.
+# Read, never posted from. The input of a person who controls this Mac over Screen Sharing
+# shows here and not in the HID table.
+K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION = 0
+#: The tables the person's input is read from, whichever way it reaches this Mac. Measured
+#: on macOS 26: an event posted to a pid or through SkyLight shows in neither, in front or
+#: behind, and one posted to the HID event tap shows in both, at the same moment.
+INPUT_SOURCE_STATES = (
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+)
 # kCGScrollEventUnitLine. The enum has exactly TWO members — ``Pixel`` (0) and
 # ``Line`` (1); there is no page unit, so a "page" of scrolling is expressed as a
 # line count in the delta, not by the unit. Named accurately here because the old
@@ -404,6 +414,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFBooleanGetValue", c_bool, [c_void_p]),
     # ── CoreFoundation: data (the ImageIO encode sink, a keyboard layout's bytes) ──
     (LIB_CF, "CFDataGetTypeID", _CF_TYPE_ID, []),
+    (LIB_CF, "CFDataCreate", c_void_p, [c_void_p, c_char_p, c_long]),
     (LIB_CF, "CFDataCreateMutable", c_void_p, [c_void_p, c_long]),
     (LIB_CF, "CFDataGetLength", c_long, [c_void_p]),
     (LIB_CF, "CFDataGetBytePtr", POINTER(c_ubyte), [c_void_p]),
@@ -479,7 +490,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
     # The displays that are on, the main one first, for the desktop agent's drawings.
     (LIB_CG, "CGGetActiveDisplayList", c_int32, [c_uint32, POINTER(c_uint32), POINTER(c_uint32)]),
-    # Whether a mouse button is held, read from the HID system state. Read only.
+    # Whether a mouse button is held, read from INPUT_SOURCE_STATES. Read only.
     (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
     (LIB_CG, "CGEventSourceCreate", c_void_p, [c_int32]),
@@ -557,8 +568,14 @@ _SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
 # through while that process lives. It is exported by libproc but not declared in its
 # public header, so it is optional too: without it the responsible app reads "unknown".
 _SYM_RESPONSIBLE_PID = "responsibility_get_pid_responsible_for_pid"
+# ``_AXUIElementCreateWithRemoteToken`` makes an element from a process id and the number the
+# app has for it. An app hands out no window of another Space but its focused and its main
+# one, and this is the only way to any other (``other_space_macos._by_id``). Optional: without
+# it such a window is not reached.
+_SYM_AX_FROM_TOKEN = "_AXUIElementCreateWithRemoteToken"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_AX, _SYM_AX_FROM_TOKEN, c_void_p, [c_void_p]),
     (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
     (LIB_PROC, _SYM_RESPONSIBLE_PID, c_int, [c_int]),
 )
@@ -742,6 +759,11 @@ def ax_get_window_function() -> Any:
     symbol makes the caller match windows by title and ``AXMain`` instead.
     """
     return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
+
+
+def ax_from_token_function() -> Any:
+    """``_AXUIElementCreateWithRemoteToken`` as the bind pass declared it, or ``None``."""
+    return getattr(_frameworks().ax, _SYM_AX_FROM_TOKEN, None)
 
 
 def cg_session_dictionary_function() -> Any:

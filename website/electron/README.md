@@ -250,7 +250,8 @@ runs the gateway, so a reserved chord can always be given back.
   is offered and on, and "Stop" while a run is live and this app runs its
   gateway, the agent or its preview turned off or its panel gone included, placed by the owner-agnostic
   `extraItems` of `close-hide-notice.js` `trayMenuTemplate`. Stop, like the
-  shortcut pressed during a run, is the shell's stop: the shell stops the run at
+  shortcut pressed during a run (the second press while only sub-agents work: the
+  first opens the field), is the shell's stop: the shell stops the run at
   the gateway itself, so a hung or reloading panel cannot swallow it, and tells
   an open panel (`desktop-agent:shell-stop`) so it ends its own listening and
   sends. The panel sends no stop of its own for it, so one press is one stop
@@ -349,6 +350,8 @@ process.
 
 - `guide-window.js`: a `type: "panel"` window, frameless and transparent, at the
   floating level, shown with `showInactive()` so System Settings keeps focus.
+  It takes clicks and the drag but never the keyboard (`focusable: false`), so
+  the password macOS asks for after the drop goes to its own window.
   Its title stays "Kiro Crew". It loads the dashboard's `/desktop-agent/guide`
   route signed in as the desktop agent's panel is, admitted through
   `ipcRegistrar.admitLocalSurface`; its links open nothing and its top frame

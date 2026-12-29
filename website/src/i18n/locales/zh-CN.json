@@ -1217,6 +1217,13 @@
       "owned_by": "{{home}} 里部分 {{productName}} 文件属于 {{owner}}，所以 {{productName}} 无法读取它们。",
       "unusable": "{{home}} 里部分 {{productName}} 文件无法被当前账户使用，所以 {{productName}} 无法读取它们。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "磁盘已满：新消息未保存",
+      "title_quota": "已达到磁盘配额：新消息未保存",
+      "title_read_only": "数据文件夹为只读：新消息未保存",
+      "message_free_space": "请在存放 {{productName}} 数据文件夹的磁盘上释放空间。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。",
+      "message_read_only": "请让存放 {{productName}} 数据文件夹的磁盘重新可写。在此提示消失前请保持 {{productName}} 运行：一旦停止，未保存的消息将会丢失。"
+    },
     "mateWorkers": {
       "approvals_label": "来自此 Bot 会话的工具批准：{{n}}",
       "trust": "信任此会话",
@@ -3729,7 +3736,7 @@
       "setup_intro_unknown_platform": "在<0>网关主机</0>上运行一个编程代理，然后仪表板会自动打开。",
       "gateway_host": "网关主机",
       "use_other_coding_agents": "使用其他编程代理",
-      "other_agents_intro": "已经在用其他编程代理？{{productName}} 可以代替 Kiro CLI 运行它。选择一个已安装在网关主机上的代理。",
+      "other_agents_intro": "已经在用其他编程代理？{{productName}} 可以代替 Kiro Agent 运行它。选择一个已安装在网关主机上的代理。",
       "other_agents_checking": "正在检查已安装的代理…",
       "other_agents_unavailable": "无法检查此主机上的其他代理。你可以稍后在“设置 > 代理运行框架”中选择。",
       "could_not_check_coding_agent": "无法检查已设置的是哪个编程代理。",
@@ -3758,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}} 已安装在网关主机上。点击“重新检查”以识别它。如果这行仍然出现，请在该主机上重启 {{productName}}。",
       "agent_unverified_detail": "{{productName}} 无法确认 {{name}} 是否已安装。使用此代理前，点击“重新检查”验证安装。在你选择的代理准备就绪之前，安装设置会保持打开。你可以在这里切换代理，也可以稍后在“设置 > 代理运行框架”中切换。",
       "agent_ready_to_use": "{{name}} 已安装，可以使用。",
+      "agent_version_unreadable_detail": "{{name}} 已安装，但 {{productName}} 无法在此读取其版本。{{productName}} 只支持 {{version}} 版本。如果是其他版本，第一条消息会被拒绝。",
       "sandbox_blocked_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。此主机目前无法提供该沙箱，因此在它能够提供之前 {{name}} 将一直不可用。",
       "sandbox_windows_agent_detail": "{{productName}} 只会在沙箱中运行 {{name}}，让它触及不到你的凭据。{{productName}} 无法在原生 Windows 上为 {{name}} 创建该沙箱，因此 {{name}} 无法在这里运行。请在这里选择一个能在 Windows 上运行的代理，或在 WSL、Linux 或 macOS 上运行 {{productName}} 以使用 {{name}}。",
       "workload_pod_no_sandbox": "这台主机无法创建沙箱，例如 Kubernetes Restricted Pod。要让容器成为唯一的边界，请设置这一项并重启 {{productName}}。",
@@ -3969,6 +3977,8 @@
       "ctrl_click_to_copy": "Ctrl/Cmd+点击复制",
       "download_d": "下载（d）",
       "download_image": "下载图片",
+      "file_peek_click_to_open": "点击打开",
+      "file_peek_failed_to_load": "预览加载失败",
       "generating_diagram": "正在生成图表…",
       "image_failed_to_load": "图片加载失败",
       "image_file_no_longer_exists": "图片文件已不存在",
@@ -4242,7 +4252,13 @@
         "cron_deny_refused_body": "规则 {{rule}} 拒绝了：{{command}}。此规则不能为任务单独允许。",
         "cron_deny_refused_body_about": "规则 {{rule}} 拒绝了：{{command}}。关于此规则：{{about}}。此规则不能为任务单独允许。",
         "cron_deny_allow_once_action": "允许一次并立即重跑",
-        "cron_deny_review_action": "在任务中查看"
+        "cron_deny_review_action": "在任务中查看",
+        "wake_waits_title": "一个已关闭的会话有唤醒在等待",
+        "wake_waits_named_title": "“{{chat}}”有唤醒在等待",
+        "wake_waits_body": "“{{text}}”本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_waits_event_body": "它本应在 {{due}} 触发。打开该会话后就会触发。",
+        "wake_chat_deleted_title": "已删除会话的唤醒",
+        "wake_chat_deleted_body": "“{{text}}”本应在 {{due}} 触发。所属会话已删除，因此无法触发。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",
@@ -4931,7 +4947,8 @@
       "run": "运行",
       "run_anyway": "仍然运行",
       "title": "在终端中运行",
-      "title_copy": "复制到终端"
+      "title_copy": "复制到终端",
+      "written_for_linux_or_macos": "这段代码是为 Linux 或 macOS 写的，在 Windows 终端里运行结果可能不同。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "从预设计划开始 — 在任何任务运行前，你先审阅并保存。",
@@ -5731,7 +5748,8 @@
       "update_available": "有可用更新",
       "update_ready": "更新已就绪",
       "update_when_i_restart": "重启时更新",
-      "installing": "正在安装更新…"
+      "installing": "正在安装更新…",
+      "did_not_install": "更新没有装上"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc 取消，点击麦克风完成",
@@ -8357,7 +8375,7 @@
       "close": "关闭",
       "confirm_uninstall": "确认卸载",
       "copy_command": "复制命令",
-      "cron_yes": "Cron：是",
+      "cron_yes": "按计划运行",
       "desktop_app_hint": "在这里可以启用，但该应用自己的窗口需要 {{productName}} 桌面端才能使用。",
       "details": "详情",
       "disable": "禁用",
@@ -8402,7 +8420,7 @@
       "memory_value": "记忆：{{value}}",
       "memory_yes": "记忆：是",
       "min_product_version": "最低 {{productName}}：v{{version}}",
-      "network_yes": "网络：是",
+      "network_yes": "使用网络",
       "hidden_sessions_desc": "它作为自身私有对话创建的对话不显示在侧边栏和会话列表中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",
       "next": "下一步",
       "once_launched_the_app_will_automatically_connect": "启动后，此应用会自动连接到此 {{productName}} 实例并出现在“应用”中。",
@@ -8431,7 +8449,7 @@
       "screenshots": "截图",
       "self_managed": "自管理",
       "starting_install": "正在开始安装…",
-      "storage_yes": "存储：是",
+      "storage_yes": "保存自己的数据",
       "sync": "同步",
       "sync_app_from_its_source_directory": "从源目录同步应用",
       "trust_repository_and_update": "信任该仓库并更新",
@@ -9580,6 +9598,7 @@
         "done": "完成"
       },
       "errorCard": {
+        "signed_out_settled": "此时 Kiro 已退出登录。之后的消息已得到回复。",
         "kiro_cli_signed_out": "你尚未登录 Kiro。请在终端中运行以下任一命令。",
         "kiro_cli_signed_in": "你已登录 Kiro。请重新发送你的消息以继续。",
         "resume": "恢复",
@@ -9814,7 +9833,8 @@
         "tool_call_blocked": "工具调用被阻止",
         "tool_stopped_responding": "工具停止响应",
         "turn_interrupted": "轮次被中断",
-        "turn_stalled": "轮次停滞"
+        "turn_stalled": "轮次停滞",
+        "wake_up": "定时唤醒"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "在“显示”设置中更改你的配色方案",
@@ -11130,7 +11150,7 @@
         "stopped_session_close": "对话的会话关闭时停止",
         "stopped_shutdown": "Kiro 关闭时停止",
         "stopped_memory": "因占用内存过多而停止",
-        "stopped_trust_expired": "因允许它的信任授权已过期而停止",
+        "stopped_trust_expired": "因允许它的 YOLO 已结束而停止",
         "stopped_time_limit": "因达到 2 小时上限而停止",
         "stopped_run_deadline": "因本次运行已结束或达到上限而停止",
         "waiting_for_approval": "等待你批准",
@@ -12759,6 +12779,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet 测试机器以你的身份登录，除非它们有自己的登录。它们的对话计入你的套餐。",
         "visual_refresh": "视觉焕新",
         "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
+        "link_peeks": "链接速览",
+        "link_peeks_desc": "聊天中指向本地文件且带行号的链接，鼠标停留时会显示该行前后约十二行内容。每次首次悬停都会在网关主机上读取这些行。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
@@ -14203,7 +14225,10 @@
         "always_allow_refused_set_elsewhere": "“始终允许”由这台电脑上的本地设置文件管理，无法在这里更改。",
         "always_allow_refused_crew_owned": "{{productName}} 自己的工具总是会询问。",
         "always_allow_refused_other": "这些工具现在不能设为始终允许。",
+        "ask_locked": "“询问”已锁定",
         "ask_refused_allowed_elsewhere": "设为“始终允许”的工具由 {{productName}}、应用或设置文件决定，不能改为“询问”。",
+        "ask_refused_by_source": "带锁的工具由 {{source}} 始终允许。要使用“询问”，请在那里修改。",
+        "ask_refused_no_tool_list": "请先重新连接 {{server}}，然后重试。",
         "share_refused_other": "{{count}} 个设为共享的服务器未被共享：{{names}}。每个聊天都会启动自己的 MCP 服务器。",
         "share_refused_review": "打开共享",
         "share_status_failed": "无法检查设为共享的服务器是否已获批准。",
@@ -16769,6 +16794,7 @@
         "holder_hint": "macOS 会把此权限授予启动了 {{productName}} 的应用。",
         "holder_hint_unknown": "macOS 会把此权限授予启动了 {{productName}} 的应用，例如终端或桌面应用。",
         "ask_accessibility": "向 macOS 请求辅助功能权限",
+        "ask_screen_recording": "向 macOS 请求屏幕录制权限",
         "grant_asked": "macOS 正在询问。",
         "grant_already_granted": "已经允许。",
         "grant_already_asked": "已经询问过。在系统设置中开启。",
@@ -18425,6 +18451,7 @@
         "where_to_find_the_app_token": "在哪里查找应用令牌",
         "where_to_find_the_bot_token": "在哪里查找机器人令牌",
         "manifest_unavailable": "无法加载 Slack 应用清单。请按设置指南手动创建应用。",
+        "private_channel_mentions": "使用此清单时，机器人在私有频道中只读取提及它的消息。要让它读取所有消息，请复制清单，删除 {{scope}} 和 {{event}} 前的 #，然后用你的副本创建或更新应用。",
         "copy_manifest_failed": "无法将清单复制到剪贴板。",
         "verified_and_saved": "已通过 Slack 验证并保存。",
         "connect_error_invalid_auth": "Slack 拒绝了已存储的令牌（invalid_auth）。请在下方替换它们，然后点击“重新连接”。",
@@ -20508,7 +20535,7 @@
       "fresh_start": "重新开始",
       "fresh_start_failed": "重新开始没有完成，对话已保留。",
       "fresh_start_confirm_title": "让这个 Bot 重新开始吗？",
-      "fresh_start_confirm_body": "它正在做的事会停止，它会忘记这段对话。消息会折叠起来留在这里。",
+      "fresh_start_confirm_body": "它当前的回复和后台任务会停止，它会忘记这段对话。它启动的 worker 会继续运行。消息会折叠起来留在这里。",
       "fresh_start_confirm_action": "重新开始",
       "fresh_start_failed_queued": "还有排队的消息。等它们完成后，再试一次重新开始。",
       "fresh_start_failed_busy": "Bot 还在工作，没有停下。先停止它，再试一次。",
@@ -21217,6 +21244,7 @@
       "in_connections_other": "<names/> 在<connectionsLink>“连接”</connectionsLink>页面。",
       "staged_other": "{{count}} 项更改尚未应用",
       "saved_not_in_chats": "已保存。新聊天会使用它，已打开的聊天可能需要重启才能用上。",
+      "change_restarts_chats": "添加、移除、打开或关闭服务器可能会重启已打开的聊天。正在回复的聊天会在回复结束后重启，但它正在对共享服务器进行的调用可能会失败。",
       "later": "稍后",
       "restart_hint": "自己改了配置文件？重启已打开的聊天即可生效。",
       "remove_title": "要移除 {{name}} 吗？",
@@ -23126,6 +23154,7 @@
       "state_failed": "无法连接 {{productName}}",
       "allow_mic": "请在设置中允许使用麦克风",
       "busy": "仍在处理上一个请求",
+      "start_helper": "启动一个助手：{{task}}？",
       "not_taken": "请等这个对话空闲后再发送。",
       "not_taken_editor": "请先编辑完对话中等待发送的消息，然后再发送。",
       "not_taken_stopping": "请稍等片刻再发送。",

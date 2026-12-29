@@ -338,6 +338,13 @@ describe('a red row whose turn already recovered', () => {
     expect(resolveGatewayNotice(legacy, [legacy, resumed, answer], 0)?.text).toBe(GN.turn_interrupted_restart_recovered)
   })
 
+  it('reads past the sub-agent cards a restart left, before and after the Continue', () => {
+    const row = errorRow('turn_interrupted_restart')
+    const card = msg('assistant', { content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card], 0)).toMatchObject({ card: 'error' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card, answer], 0)).toMatchObject({ card: 'notice' })
+  })
+
   it('keeps the red ask until a Continue below it has answered', () => {
     const row = errorRow('turn_interrupted_restart')
     expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart })
@@ -936,6 +943,23 @@ describe('the KAS signed-out row', () => {
     // Plain words: no engine jargon or Settings path reaches the reader.
     expect(card).not.toHaveTextContent(/relay|KAS|Settings/)
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+    cleanup()
+  })
+
+  it.each([
+    ['a finished turn with text', 'Hello again', { turn_stats: { elapsed_ms: 1 } }, false],
+    ['only the file changes of its own turn', '', { turn_stats: { elapsed_ms: 1 } }, true],
+    ['the reply of a local command', 'Commands: /help', { localCommand: true }, true],
+  ])('keeps its Sign in button until a later answer: %s', (_name, content, meta, keeps) => {
+    const r = row({ route: 'bundle' })
+    const later = [msg('user', { content: 'hi' }), msg('assistant', { content, meta })]
+    renderWith(mergeRenderers(createTranscriptRenderers({ slot: 's1', onOpenSignIn: () => undefined })), r, { messages: [r, ...later] })
+    if (keeps) {
+      expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+    } else {
+      expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+      expect(screen.getByTestId('notice-card')).toHaveTextContent('Kiro was signed out at this point. Later messages were answered.')
+    }
     cleanup()
   })
 
