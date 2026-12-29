@@ -95,6 +95,7 @@ from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellat
 from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
     _fold_bare_pins,
+    _forget_warm_pick,
     _model_is_a_launch_argument,
     _pool_template_pick,
     _revalidated_pin,
@@ -1192,12 +1193,10 @@ async def _get_or_create_impl(
                         )
                     advertised: list[str] = []
                     if pool_model:
-                        try:
+                        with contextlib.suppress(Exception):  # defensive: keeps []
                             advertised = self._deps.advertised_model_ids(
                                 provider.available_models()
                             )
-                        except Exception:  # pragma: no cover - defensive
-                            advertised = []
                         _namespace = self._deps.provider_model_namespace(provider)
                         _foreign_scope = not self._deps.model_pin_applies(
                             model,
@@ -1230,8 +1229,7 @@ async def _get_or_create_impl(
                         # separate decisions. A foreign pin inherits this
                         # harness's current pooled model, and the warm process's
                         # own startup refusal is not about this pin.
-                        cast(Any, provider).client.model_pin_refused = ""
-                        cast(Any, provider).client.picked_model = ""
+                        _forget_warm_pick(provider)
                         self._deps.logger.info(
                             "Pool post-claim: model %s belongs to another harness, "
                             "not %s; leaving the claimed process on %s",
@@ -1240,11 +1238,9 @@ async def _get_or_create_impl(
                             pool_model,
                         )
                     elif pool_model and switch_model != comparable_pool:
-                        # This claim decides the model afresh, so the warm
-                        # process's refusal of its own pin and the pool-default
-                        # pick do not describe it.
-                        cast(Any, provider).client.model_pin_refused = ""
-                        cast(Any, provider).client.picked_model = ""
+                        # This claim decides the model afresh, so the warm process's
+                        # pin refusal and pool-default pick do not describe it.
+                        _forget_warm_pick(provider)
                         _send_model = switch_model
                         if advertised and self._deps.model_is_unusable(switch_model, advertised):
                             # A literal miss can be a stale `<namespace>::`

@@ -62,6 +62,13 @@ async def _revalidated_pin(provider: Any, model: str, deps: Any) -> str:
     return deps.resolve_pin_spelling(model, fresh, provider)
 
 
+def _forget_warm_pick(provider: Any) -> None:
+    """Clear the warm process's pin refusal and pick: this claim decides the model."""
+    client = cast(Any, provider).client
+    client.model_pin_refused = ""
+    client.picked_model = ""
+
+
 def _pool_template_pick(cfg: Any, pool_agent: str, provider: Any, deps: Any) -> str:
     """The pool template's ``templates.<name>.model`` scoped to *provider*'s harness.
 
