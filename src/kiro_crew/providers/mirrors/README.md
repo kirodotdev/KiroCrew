@@ -315,6 +315,7 @@ a tool they switched off answers anyway.
 | `copilot` | `mirror` | `relay` | `copilot.py` — the `session/new` array, whose stdio half Copilot CLI drops on the wire, so the spawn writes that half to an owner-only `--additional-mcp-config` launch file (`acp/harness/copilot.py`) |
 | `strands` | `mirror` | `relay` | `strands.py` — the whole projected array goes to an owner-only `--mcp-config` launch file (`acp/harness/strands.py`), since the Strands CLI refuses a non-empty `session/new` array in its Python-project mode |
 | `antigravity` | `mirror` | `relay` | `antigravity.py`, wire face only — Antigravity 1.4.4 was driven with a stdio server and called `server/discover` and `tools/list`; no authenticated permission request has confirmed a stable per-call MCP identity, so none is relied on. `hooks` is `translated`: Crew runs the spec's hooks on each permission request, and native tool kinds plus `_meta.mcp` feed `harness_tool_names.py` |
+| `mistral-vibe` | `broker-only` | — | `vibe-acp` consumes the `session/new` `mcpServers` array itself (``SessionOptions.mcp_servers``), so the array IS the channel and carries Crew's pooled broker stubs — captured live on 3.0.3 (``test/fixtures/acp_frames/mistral-vibe/routing-live.jsonl``). What does not travel is the agent spec's own server list or its per-tool deny set: no mirror translates them, so a dashboard tool-off withholds the whole server stub rather than one tool of it |
 
 ## Verify against the adapter, not against the last mirror
 
