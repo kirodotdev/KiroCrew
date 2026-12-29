@@ -20,6 +20,7 @@ import pytest
 from test_chat_session_not_found_recovery import _client, _drain, _state, _wire
 
 from kiro_crew.acp.kas_host_auth import answer_get_access_token, token_digest
+from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
@@ -60,8 +61,11 @@ def vault(tmp_path, monkeypatch):
 class _Kiro:
     """The service and the engines on it. *accepts* names the tokens Kiro takes."""
 
-    def __init__(self, accepts: set[str]) -> None:
+    def __init__(self, accepts: set[str], *, asks_again: bool = False) -> None:
         self.accepts = accepts
+        # The engine asks for a new token when refused, and sends once more with it.
+        self.asks_again = asks_again
+        self.sent: list[str] = []
         self.engines: list[str] = []
         self.prompts: list[str] = []
         self.rewinds = 0
@@ -73,10 +77,19 @@ class _Kiro:
         rt._acp_backend = ACP_BACKEND_KAS
         rt._kas_host_auth = True
         rt._kas_served_token_digest = token_digest(token)
+        rt.send_response = AsyncMock()
         handle = AcpSessionHandle("s1", asyncio.Queue(), rt)
 
         async def stream(message):
+            nonlocal token
             self.prompts.append(message)
+            self.sent.append(token)
+            if token not in self.accepts and self.asks_again:
+                await rt._answer_host_request(
+                    9, METHOD_KAS_AUTH_GET_ACCESS_TOKEN, {"forceRefresh": True}
+                )
+                token = rt.send_response.await_args.args[1]["accessToken"]
+                self.sent.append(token)
             taken = token in self.accepts
             if taken:
                 yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
@@ -226,3 +239,65 @@ async def test_resume_on_the_final_row_sends_the_refused_message_again(
     assert _notices(slot)[-1] == _SIGNED_IN
     resend = unsent_resend(slot.messages, slot._unsent_resends)
     assert resend is not None and resend[0] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_renews_by_itself_ends_signed_in_with_one_renewal(
+    vault, tmp_path, monkeypatch
+):
+    kiro = _Kiro(accepts=set(), asks_again=True)
+    slot, refresh = await _send(tmp_path, monkeypatch, kiro, _token("at-2"), _token("at-3"))
+    assert _notices(slot) == [_SIGNED_IN]
+    assert (kiro.sent, len(kiro.engines), refresh.await_count) == (["at-1", "at-2"], 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_renews_by_itself_answers_with_no_retry_row(
+    vault, tmp_path, monkeypatch
+):
+    kiro = _Kiro(accepts={"at-2"}, asks_again=True)
+    slot, refresh = await _send(tmp_path, monkeypatch, kiro, _token("at-2"))
+    assert _notices(slot) == []
+    assert (kiro.sent, len(kiro.engines), refresh.await_count) == (["at-1", "at-2"], 1, 1)
+
+
+async def _refused_again(kiro: _Kiro) -> str:
+    """Another engine (a chat title's) is refused; returns the token it is then served."""
+    client = (await kiro.start())[0]
+    with pytest.raises(Exception, match="signed in"):
+        async for _event in client.stream("title"):
+            pass
+    return kiro.sent[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_renewed_token_is_renewed_again_only_after_the_window(vault, monkeypatch):
+    from kiro_crew.acp import kas_refused_sign_in
+
+    kiro = _Kiro(accepts=set(), asks_again=True)
+    refresh = AsyncMock(side_effect=[_token("at-2"), _token("at-3")])
+    monkeypatch.setattr("kiro_crew.auth.refresh._refresh", refresh)
+    assert await _refused_again(kiro) == "at-2"
+    assert await _refused_again(kiro) == "at-2"
+    assert refresh.await_count == 1
+    for digest in kas_refused_sign_in._renewed_at:
+        kas_refused_sign_in._renewed_at[digest] -= kas_refused_sign_in.RENEWED_TOKEN_SECS + 1
+    assert await _refused_again(kiro) == "at-3"
+    assert refresh.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_new_sign_in_inside_the_window_is_served_at_once(vault, monkeypatch):
+    kiro = _Kiro(accepts=set(), asks_again=True)
+    refresh = AsyncMock(side_effect=[_token("at-2")])
+    monkeypatch.setattr("kiro_crew.auth.refresh._refresh", refresh)
+    client = (await kiro.start())[0]
+    with pytest.raises(Exception, match="signed in"):
+        async for _event in client.stream("first"):
+            pass
+    vault.save(_token("at-new"))
+    kiro.accepts.add("at-new")
+    async for _event in client.stream("second"):
+        pass
+    assert kiro.sent == ["at-1", "at-2", "at-2", "at-new"]
+    assert refresh.await_count == 1

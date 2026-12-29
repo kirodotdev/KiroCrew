@@ -30,6 +30,7 @@ from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
 from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, token_digest
+from kiro_crew.acp.kas_refused_sign_in import note_renewed, renewed_lately
 from kiro_crew.acp.kas_transport import (
     KAS_AUTH_CALLBACK_ERROR_CODE,
     METHOD_KAS_AUTH_GET_ACCESS_TOKEN,
@@ -392,10 +393,12 @@ async def _answer_host_request(
     A credential request whose *params* carry ``forceRefresh: true`` (the
     engine's word that the service refused the token it holds) names the
     token this runtime last served, so the answer renews it instead of
-    serving it again.
+    serving it again. A token that a refusal already led to is not renewed
+    again for a while (``kas_refused_sign_in``): the stored one is served.
     """
     force = isinstance(params, dict) and params.get("forceRefresh") is True
-    rejected = self._kas_served_token_digest if force else None
+    refused = self._kas_served_token_digest if force else None
+    rejected = None if renewed_lately(refused) else refused
     try:
         result = await self._harness.answer_request(method, rejected_digest=rejected)
     except HostAuthCallbackError as exc:
@@ -416,6 +419,10 @@ async def _answer_host_request(
         except AcpRuntimeDead:
             pass
         return
+    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
+    digest = token_digest(served) if isinstance(served, str) and served else None
+    if refused is not None and digest is not None and digest != refused:
+        note_renewed(digest)
     try:
         await self.send_response(request_id, result)
     except AcpRuntimeDead:
@@ -423,9 +430,8 @@ async def _answer_host_request(
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
-    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
-    if isinstance(served, str) and served:
-        self._kas_served_token_digest = token_digest(served)
+    if digest is not None:
+        self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:
         self._kas_host_auth_logged = True
         logger.info(

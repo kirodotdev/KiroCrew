@@ -8,10 +8,13 @@ out". On the Crew-owned route Crew can ask: it renews the served token once
 - The renewal is refused, or nothing is stored: the error stays as it was, with the
   sign-in card.
 - Crew now holds another token than the engine was served: ``credential_reload`` sends
-  the turn down the one reset-and-run-again path every surface has. The engine keeps
-  the token it was served, so only a new process draws the new one.
+  the turn down the one reset-and-run-again path every surface has. This engine did
+  not ask for a new token, so a new process draws it.
 - Anything else, a renewed token refused as well included: a terminal error that says
   the person is signed in.
+
+An engine that asks for the renewal itself (``forceRefresh``) has made the one renewal:
+its new token is recorded here too, so a refusal of it is terminal at once.
 """
 
 from __future__ import annotations
@@ -24,12 +27,29 @@ from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
 
 #: How long a token drawn after a refusal is not renewed again when it is refused too:
-#: long enough for the retried turn's engine to start and ask.
+#: long enough for the retried turn's engine to start and ask. Holds for a renewal Crew
+#: made and for one an engine asked for.
 RENEWED_TOKEN_SECS = 120.0
 
 #: Digests of the tokens a refusal led to, with when. Process-wide, as the vault is, so
 #: chats refused together make one renewal.
 _renewed_at: dict[str, float] = {}
+
+
+def note_renewed(digest: str) -> None:
+    """Record a token drawn after a refusal. The first record keeps its time, so later
+    engines served the same token do not hold off its renewal for longer."""
+    if not renewed_lately(digest):
+        _renewed_at[digest] = time.monotonic()
+
+
+def renewed_lately(digest: str | None) -> bool:
+    """Whether *digest* is a token a refusal led to within :data:`RENEWED_TOKEN_SECS`."""
+    now = time.monotonic()
+    for old in [d for d, at in _renewed_at.items() if now - at > RENEWED_TOKEN_SECS]:
+        del _renewed_at[old]
+    return digest is not None and digest in _renewed_at
+
 
 _REQUEST_ID_TAIL = re.compile(r" \(request_id: [0-9a-fA-F-]+\)$")
 
@@ -62,11 +82,8 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
     if workload_identity.active():
         return None  # No person's sign-in is involved.
     served: str | None = getattr(runtime, "_kas_served_token_digest", None)
-    now = time.monotonic()
-    for digest in [d for d, at in _renewed_at.items() if now - at > RENEWED_TOKEN_SECS]:
-        del _renewed_at[digest]
     retry = False
-    if served is None or served not in _renewed_at:
+    if not renewed_lately(served):
         bundle = bool(getattr(getattr(runtime, "kas_spawn_route", None), "bundle", False))
         if await kas_host_auth.sign_in_refused(served, bundle=bundle):
             return None
@@ -77,7 +94,7 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
         current = kas_host_auth.token_digest(answer["accessToken"])
         retry = current != served
         if retry:
-            _renewed_at[current] = time.monotonic()
+            note_renewed(current)
     request_id = _REQUEST_ID_TAIL.search(str(err))
     refused = AcpError(
         KIRO_REFUSED_TEXT + (request_id.group(0) if request_id else ""),

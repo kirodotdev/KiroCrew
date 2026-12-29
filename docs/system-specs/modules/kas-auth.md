@@ -948,7 +948,12 @@ machine-mode, workload-identity or API-key engine keeps its error.
 | No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
-too, it ends the turn with `KIRO_REFUSED_TEXT`. The error then carries
+too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
+When the engine did (`forceRefresh` above), the callback records the new token
+(`note_renewed`), so Crew neither renews nor runs the turn again; and a `forceRefresh`
+for a recorded token is answered with the stored one, so other engines refused with it,
+a chat title's included, make no renewal. Both read the vault, so a new sign-in is
+served at once. The error then carries
 `AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
 that row sends the refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a

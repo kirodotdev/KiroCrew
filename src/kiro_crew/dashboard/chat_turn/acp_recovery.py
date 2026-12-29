@@ -719,8 +719,8 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # new session plus history replay only when that load fails). ONE
     # retry per landed turn: a backend that loses it again ends here.
     # A credential failure rides the same path, worded for its cause.
-    # So does a prompt Kiro refused with a token Crew has since renewed: the engine
-    # keeps the one it was served.
+    # So does a prompt Kiro refused with a token Crew has since renewed: this engine
+    # did not ask for the new one.
     _creds = acp_error_needs_fresh_credentials(exc)
     _refused = getattr(exc, "signed_in_refused", False) is True
     logger.warning(
