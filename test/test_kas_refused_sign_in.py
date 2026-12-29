@@ -12,6 +12,7 @@ refresh and the engine, which keeps the token it drew at its start, as KAS does.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -24,6 +25,7 @@ from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, JsonRpcMessage
+from kiro_crew.auth.login import control_plane
 from kiro_crew.auth.refresh import RefreshRejected
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
@@ -301,3 +303,69 @@ async def test_a_new_sign_in_inside_the_window_is_served_at_once(vault, monkeypa
         pass
     assert kiro.sent == ["at-1", "at-2", "at-2", "at-new"]
     assert refresh.await_count == 1
+
+
+_USED = "arn:aws:codewhisperer:us-east-1:111122223333:profile/USED"
+_OTHER = "arn:aws:codewhisperer:us-east-1:111122223333:profile/OTHER"
+
+
+def _company_vault(vault, **changes) -> None:
+    vault.delete("social")
+    token = replace(
+        _token("at-1"), provider="Enterprise", identity="identity_center", profile_arn=_USED
+    )
+    vault.save(replace(token, **changes))
+
+
+def _profiles(monkeypatch, *arns: str, incomplete: bool = False, error=None) -> AsyncMock:
+    listing = control_plane.ProfileListing(
+        [control_plane.KiroProfile(arn, "n") for arn in arns], "u", 1, incomplete
+    )
+    asked = AsyncMock(return_value=listing, side_effect=error)
+    monkeypatch.setattr(control_plane, "list_available_profiles", asked)
+    monkeypatch.setattr("kiro_crew.auth.service._relay_viewer_cps_url", AsyncMock(return_value=""))
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_profile_is_said_at_once_with_no_renewal(vault, tmp_path, monkeypatch):
+    _company_vault(vault)
+    asked = _profiles(monkeypatch, _OTHER)
+    slot, refresh = await _send(tmp_path, monkeypatch, _Kiro(set()))
+    assert _notices(slot) == [(None, "kiro_profile_gone")]
+    row = next(m for m in slot.messages if m.get("role") == "error")
+    assert "Your Kiro profile is no longer available." in row["content"]
+    refresh.assert_not_awaited()
+    asked.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "changes"),
+    [
+        ({"arns": (_USED, _OTHER)}, {}),  # still there
+        ({"arns": ()}, {}),  # none listed
+        ({"arns": (_OTHER,), "incomplete": True}, {}),  # a host did not answer
+        ({"arns": (_OTHER,), "error": aiohttp.ClientConnectionError()}, {}),
+        ({"arns": (_OTHER,)}, {"identity": "social", "provider": "Google"}),
+    ],
+)
+async def test_nothing_else_is_called_a_deleted_profile(
+    vault, tmp_path, monkeypatch, listed, changes
+):
+    _company_vault(vault, **changes)
+    _profiles(monkeypatch, *listed.pop("arns"), **listed)
+    renewed = replace(vault.resolve(), access_token="at-2")
+    slot, refresh = await _send(tmp_path, monkeypatch, _Kiro(set()), renewed)
+    assert _notices(slot)[-1] == (None, "signed_in_refused")
+    refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_profile_changed_since_the_engine_started_is_not_blamed(vault, monkeypatch):
+    _company_vault(vault)
+    asked = _profiles(monkeypatch, _OTHER)
+    from kiro_crew.acp.kas_refused_profile import profile_gone
+
+    assert await profile_gone(vault, token_digest("another token")) is False
+    asked.assert_not_awaited()

@@ -72,3 +72,8 @@ KIRO_REFUSED_TEXT = (
     "to start. Wait a minute, then send it again. If it keeps happening, ask your admin to "
     "check your Kiro subscription."
 )
+#: The same end when the chosen Kiro profile was deleted.
+KIRO_PROFILE_GONE_TEXT = (
+    "Your Kiro profile is no longer available. Choose another one in Settings → Kiro account, "
+    "then send your message again."
+)

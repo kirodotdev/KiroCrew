@@ -158,6 +158,7 @@ const NOTICE_FAMILIES = {
   sign_in_renewed_retrying: { role: 'error', card: 'error' },
   signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
+  kiro_profile_gone: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
@@ -291,6 +292,7 @@ const COPY_KEY = {
   sign_in_renewed_retrying: 'pages.chat.gatewayNotice.sign_in_renewed_retrying',
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
+  kiro_profile_gone: 'pages.chat.gatewayNotice.kiro_profile_gone',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
@@ -1171,6 +1173,11 @@ function modelAnsweredAfter(messages: readonly ChatMessage[], index: number): bo
  */
 export function isKasSignedOut(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kas_signed_out'
+}
+
+/** True for the row of a chat whose chosen Kiro profile was deleted. */
+export function isKiroProfileGone(m: ChatMessage): boolean {
+  return shapeOf(m)?.token === 'kiro_profile_gone'
 }
 
 /**

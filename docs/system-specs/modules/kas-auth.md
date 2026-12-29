@@ -1001,6 +1001,16 @@ one sentence covers a dead sign-in, an account whose subscription is not active 
 a token refused before its expiry. Only an engine on Crew's sign-in is checked; a
 machine-mode, workload-identity or API-key engine keeps its error.
 
+A company sign-in's chosen profile can be deleted, and Kiro refuses that with the same
+sentence. So before any renewal `acp/kas_refused_profile.profile_gone` reads the sign-in's
+profile list, once per refused turn and for at most 10 s. A complete, non-empty list without
+the profile in use ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
+beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
+the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
+row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume
+then sends the message again on the new profile. A profile an edition pins, a social sign-in
+and an LTS build are not checked: nothing can be chosen there.
+
 | After the one renewal | The turn |
 |---|---|
 | Refused, or nothing stored | Ends signed out, with the sign-in card |

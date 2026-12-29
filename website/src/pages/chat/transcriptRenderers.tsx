@@ -45,7 +45,8 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, isKiroProfileGone, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
+import KiroProfileGoneChooser from './KiroProfileGoneChooser'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -1032,7 +1033,7 @@ export function createTranscriptRenderers(
         // unresolved project-changed row offers it; an older one is settled.
         const projectSwitch =
           refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
-        return ctx.row(
+        const card = (
           <ErrorCard
             content={transient ? transient.text : m.content}
             resumeContent={
@@ -1084,8 +1085,11 @@ export function createTranscriptRenderers(
             repairImages={o.repairImages}
             attempts={attempts}
             disclosureKey={ctx.key}
-          />,
+          />
         )
+        // Only where the surface acts on this gateway's own sign-in, as the sign-in button is.
+        const chooser = newest && !!o.onOpenSignIn && isKiroProfileGone(m)
+        return ctx.row(chooser ? <>{card}<KiroProfileGoneChooser ts={(attempts?.at(-1) ?? m).ts} /></> : card)
       },
     },
     // Replaces the SDK's `user` entry (same id) ONLY when the host asks for it:

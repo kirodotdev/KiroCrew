@@ -10852,6 +10852,7 @@
         "cron_run_read_only": "La transcripción de esta ejecución de cron se puede leer aquí, pero no responder. Inicia un chat nuevo para darle seguimiento.",
         "archive_failed_turn_cancelled": "No se pudo archivar esta pestaña después de cancelar su turno en curso. La pestaña se conservó, pero ese turno no terminó — envía tu mensaje de nuevo para continuar.",
         "kas_signed_out": "No has iniciado sesión en Kiro. Inicia sesión en Ajustes → Cuenta de Kiro y luego envía tu mensaje de nuevo.",
+        "kiro_profile_gone": "Tu perfil de Kiro ya no está disponible. Elige otro en Ajustes → Cuenta de Kiro y luego envía tu mensaje de nuevo.",
         "sign_in_renewed_retrying": "Kiro rechazó este mensaje. Se renovó tu inicio de sesión. Intentándolo una vez más…",
         "signed_in_refused": "Has iniciado sesión, pero Kiro rechazó este mensaje. Una suscripción nueva puede tardar un minuto en funcionar. Espera un minuto y luego envía tu mensaje de nuevo. Si sigue pasando, pide a tu administrador que revise tu suscripción de Kiro.",
         "sign_in_not_renewed": "No se pudo renovar tu sesión de Kiro. No necesitas volver a iniciar sesión. Vuelve a intentarlo en un minuto. Si sigue pasando, revisa tu red.",
