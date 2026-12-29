@@ -371,10 +371,10 @@ async def close_for(state: "DashboardState", conductor_key: str) -> None:
 
 
 def _fresh(state: Any, key: str, slot: Any) -> bool:
-    """Whether *slot*, a ready worker's, still holds *key* and has run nothing."""
-    return (
-        slot is not None and state._slots.get(key) is slot and not (slot.running or slot.messages)
-    )
+    """Whether *slot*, a ready worker's, still holds *key*, is not closing and has run nothing."""
+    if slot is None or state._slots.get(key) is not slot or slot.is_closing:
+        return False
+    return not (slot.running or slot.messages)
 
 
 async def _close(state: "DashboardState", key: str, opened: Any) -> None:
