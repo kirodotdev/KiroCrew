@@ -9287,6 +9287,7 @@
         "woke": "Last message {{when}}",
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
+        "paused_program_missing": "A program it needs is missing or cannot run",
         "paused_target_gone": "Its chat, Bot or agent is gone",
         "paused_by_hand": "Paused by hand",
         "paused_after_failures": "Paused after failures",
