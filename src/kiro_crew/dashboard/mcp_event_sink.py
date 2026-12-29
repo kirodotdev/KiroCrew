@@ -204,6 +204,8 @@ async def start_mcp_events(
     a chat reaches one only through its own ``monitor_watch`` call
     (``session_directive_apply_monitor``), never through ``subscribe``."""
     from kiro_crew.mcp_gateway.event_holder import EventHolders, HolderSpecStore
+    from kiro_crew.mcp_gateway.holder_launch import with_current_launch
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
     from kiro_crew.scheduling.default_store import events_inbox
 
     no_crons = getattr(orch, "_no_crons", False)
@@ -234,6 +236,9 @@ async def start_mcp_events(
         source,
         servers=servers,
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
+        current=lambda spec: with_current_launch(
+            spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
+        ),
     )
     source.bind(holders)
     found = McpEvents(source, holders, servers, owned, bots)
@@ -321,7 +326,9 @@ async def answer(
     rights."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
-        return "MCP event subscriptions are off on this Kiro Crew."
+        from kiro_crew.scheduling.default_store import events_not_running
+
+        return await asyncio.to_thread(events_not_running)
     op = body.get("op")
     # The generic calls never reach a server the gateway owns: its rows come from the
     # chat's own monitor_watch call, which its tool limits have judged. Read only by the

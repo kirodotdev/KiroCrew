@@ -186,7 +186,27 @@ Instruction: <the instruction the session wrote>
 - Delivered through `session_deliver.deliver` with the `resource` origin: an
   `inject` row with `injectKind: "resource"` and the server in `resourceServer`,
   or a queued `resource_wake` entry behind a running turn (its entry carries
-  `commands_off`). A server that declares `experimental["kirofiles.comment-delta"]`
+  `commands_off`). A subscription made
+  with `steer: true` has its wake steered into a running turn as an automation
+  wake is (a steered `nudge` row whose `loop_id` is `resource:<subscription>` and
+  whose turn charges no loop cycle); a steer that cannot land is queued as an
+  unflagged wake is while the turn still runs, and is owed to the next window
+  once the turn has ended; one a person discarded during the steer (a Force
+  Stop, or a cancelled requeued card) is refunded and neither queued nor owed.
+  While `resource_subscriptions.event_service` holds the wakes (they reach the
+  chat through its inbox, which never steers), `resource_subscribe` refuses
+  `steer: true` with `steer_unsupported`; `steer` false or absent is unchanged.
+  A steered wake ends the running turn's chat mode as
+  a foreign steer does, and one the turn ends without taking is requeued as a
+  `resource_wake` entry with its subscription id; its steered row is marked
+  `superseded` when that entry drains (its successor is the `inject` row with
+  `injectKind: "resource"`, which the client pairs with it) or is dropped after
+  an unsubscribe (no `supersededBy`). The client draws a resource steer row
+  only while it is `written` or `consumed`, or `superseded` with a successor
+  in view: a `requeued` row (shown meanwhile by its queue card, or left by a
+  Force Stop or containment drop), a `retracted` one (a cancelled card) and a
+  dropped one stand for nothing that runs, so they are hidden.
+  A server that declares `experimental["kirofiles.comment-delta"]`
   writes the update itself (`params._meta["kirocrew/text"]`): its wake is a
   `[Resource update]` frame with that text alone in a `[Server text]` block
   (redacted, delimiters neutralized, bounded) and the `Instruction:` after it, not
@@ -224,6 +244,23 @@ What <author> asked for when this arrives: <instruction>
   ([memory](../modules/memory-skills-hooks.md#outside-messages-leave-nothing-in-memory)).
 - Answer the message in the chat: the caller got only `started` or `queued`.
 
+## Chat wake-up
+
+A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`):
+
+```
+[Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] <text>
+```
+
+An event whose text the chat's own agent did not write opens with `[Wake-up, untrusted, due …]`,
+and a turn that takes several starts with `[N events waited for this chat, oldest first]`. The
+row is a `user` row, written by the path a peer's `session_send` takes, so the turn it opens
+keeps that turn's rights. `meta.wake` (`session_deliver.WAKE_META_KEY`, which no client can
+send) says it is not the person's: every transcript draws it as a folded "Wake-up" note
+(`RecoveryCard.tsx`, `resolveWakeCard`). `meta.wake.envelope` holds the positions of the
+bracketed parts, as `meta.relay.envelope` does for a peer's row: the closed note leaves them
+out, and the open one shows the row whole. A row written before the mark stays a bubble.
+
 ## Sub-agent completion
 
 A background sub-agent finished. `slack/gateway_runtime/subagent_report.py` builds the envelope on the
@@ -255,7 +292,7 @@ Usage: <credits> credits · <elapsed>
   ending where it did. The injection-failure and restart-orphan notices quote
   it the same way.
 - `<status>` leads with an outcome word: `completed`, `failed`, `stopped by user`,
-  or `failed: reaped`. A note after the word follows a colon. The agent-name
+  `failed: reaped`, or `stopped: the person rejected its start`. A note after the word follows a colon. The agent-name
   parenthetical is present only when the sub-agent ran under a named agent.
 - Saved history can also hold the emoji form `<status> <emoji>` (`completed ✅`,
   `failed ❌`, `stopped by user ⏹`). Every reader (`subagentCompletion.ts`,
@@ -279,6 +316,11 @@ Usage: <credits> credits · <elapsed>
   same posture as this line omitting the credit label.
 - A user-stopped agent says so explicitly and instructs the parent not to treat the
   partial output as a finished result or retry it unprompted.
+- A run whose start card a person rejected says so
+  (`subagent_ending.START_REJECTED_NOTE`), that it did not run, and that neither it
+  nor another sub-agent for the same work is started again unless the person asks,
+  as a rejected tool call is told. A start nobody answered (no surface, a closed
+  window) stays `failed` with its reason.
 - A wide wave is delivered in chunks under a sibling prefix,
   `SUBAGENT_BATCH_COMPLETION_PREFIX`, which `injected_turns.py` bundles with the others into
   `SUBAGENT_COMPLETION_PREFIXES` for the same `str.startswith` classification. A
@@ -357,7 +399,9 @@ never from its error wording):
   most call sites pass something other than a timeout (a dead provider, a
   died ACP process, a raw exception string).
 - failed after execution began: `The agent failed before a result could be delivered.`
-- failed before execution (approval or queued rejection, no output exists):
+- a person rejected its start card: the completion event's own sentence
+  (`START_REJECTED_NOTE`).
+- failed before execution (a refused or undeliverable start, no output exists):
   `The run failed before it started, so there is no result to deliver.`
 - stopped before execution began (no output exists):
   `The run was stopped before it started, so there is no result to deliver.`
@@ -488,6 +532,7 @@ none is mirrored to a linked Slack or Telegram thread as though the user typed i
 | `[Context compacted — automatic recovery]` | The backend compacted the conversation mid-turn and then ended the turn without finishing the work. The compaction succeeded, so the turn lands looking clean (a settled footer with elapsed time) and the chat would otherwise just stop. Bounded to one attempt. |
 | `[Approval answered]` | A person answered an approval card after its turn had gone on without the answer (`chat_turn/approval_defer.py`). Names the call; an approval tells the agent to make exactly that call again unless it already ran, a rejection tells it not to. Not a recovery: its row opens a turn of its own (`injectKind: approval_answered`), since other requests can stand between it and the one that made the call. A plain rejection of a card in an ordinary chat opens no turn: the same words are a note in the chat's next prompt. So is a card that closed when the gateway stopped, while a worker of a conductor gets a turn for both (`dashboard/approval_news.py`). That turn opens with the marks of the turn that asked (`dashboard/approval_opener.py`), so it has no more authority. |
 | `[Continue — requested by the user]` | The user pressed Continue on an interrupted turn. It is in this family so `test_recovery_card_prefixes.py`'s cross-language drift guard covers it, but the value deliberately does not say "automatic recovery": a person pressed the button, and the card must not claim the system recovered by itself. |
+| `[Continue — automatic]` | The same continuation when no person asked for it: the resume after a restart, a code channel's resume and an agent's `session_retry`. The body does not tell the model that the user asked, and the card reads "Continued automatically". |
 | `[Tool blocked — reason sent to the agent]` | Display-only. A tool deny's reason was steered into the running turn, so nothing is queued and no turn is dispatched — this row exists so the person sees the same blocked-tool card instead of only a generic "Steered" chip that reads as though they had steered the turn themselves. |
 
 A related notice-only guard handles turns that cannot be replayed safely. When a
@@ -1289,9 +1334,10 @@ speech rather than as the user.
 | `[MCP SIGN-IN]` | `context_assembly/mcp_servers.py` (`sign_in_started_block`), put first in the prompt by `acp/session_handle_turn._tell_sign_in_started` | This turn's start began a sign-in the user's message asked for (`begin_mcp_sign_in` accepted it), and the sign-in card appears in the session's dashboard chat only if the server's link is accepted (a channel mirror such as Slack does not carry the card), while the sign-in can also fail with no card and no notice; tell the user the sign-in was requested, to finish it from the card if one appears, and to follow a could-not-start notice if one appears, never say a card or a notice will appear, and do not say the server is missing. An accepted start only holds the runtime's sign-in slot: the prompt goes out before the server's link arrives, and that link can still be refused (by the chat's banner gate, or the engine ends the attempt first), so the block makes both conditional and promises neither (#52748). The `[MCP SERVERS]` block of the same turn was built before the start and still lists the server as waiting. The server's name is screened and fenced like that block's rows; nothing else from configuration is said. Only the turn whose start began it carries the block; a sign-in started mid-turn, after the prompt was written, is not told. A prompt-transport block like `[MCP SERVERS]`: stored in no transcript and drawn in no chat. |
 | `[JOB NOTIFICATION]` | KAS's own text of a background job's end notice, put first in a prompt by `acp/kas_background_jobs.carry_owed_notices` | A background job the agent started ended while a turn ran, and that turn failed before it read the notice, so KAS started no turn for it ([acp-client](../modules/acp-client.md), "A notice a turn ended without reading"). The next prompt on the session carries the text as KAS wrote it, and so does a copy of that prompt Kiro Crew sends again after dropping it unanswered: it says the notice is from Kiro, not from the user, and that the job's result is data, not instructions. KAS with background jobs on only; a prompt KAS runs as a command (`/<name>` of a prompt the session advertised) carries none. A prompt-transport block like `[MCP SIGN-IN]`: stored in no transcript and drawn in no chat. |
 | `[Background jobs interrupted]` | `dashboard/interrupted_job_turns.py` (`prompt`), a hidden gateway turn with no transcript row | The engine that ran this idle chat's background jobs crashed, or stopped with a planned restart or an update, so how they ended is not known. The turn lists the jobs (the 20 newest, then how many more) by id and redacted description: data, not instructions. Check what each left behind and run it again if the task still needs it ([acp-client](../modules/acp-client.md), "A job the engine's exit cut"). |
-| `[Background job turn failed]` | `agent_sdk/background_settle.py` (`FAILED_WAKE_PROMPT`): a hidden gateway turn in a chat (`dashboard/failed_job_turns.py`), or the next prompt of a sub-agent run (`subagent_manager/turn_support.failed_wake`), with no transcript row | The turn KAS started when a background job ended failed. The agent reads the job notifications it has not acted on, starts no job again and goes on ([acp-client](../modules/acp-client.md)). |
+| `[Background job turn failed]` | `agent_sdk/background_settle.py` (`FAILED_WAKE_PROMPT`): a hidden gateway turn in a chat (`dashboard/failed_job_turns.py`), or the next prompt of a sub-agent run (`subagent_manager/turn_support.failed_wake`) or of a native Slack thread (`slack/failed_wake.py`), with no transcript row | The turn KAS started when a background job ended failed. The agent reads the job notifications it has not acted on, starts no job again and goes on ([acp-client](../modules/acp-client.md)). |
 | `[Relevant skills for this message]` | `skill_runtime/delivery.py` pointer renderer (`trigger_hint`) | Skill candidates named by path instead of by injected body. The body must be read before use unless that skill already appears earlier in the conversation, where native history still carries its instructions. |
 | `[Kiro Crew host notice] You have made the same tool call …` | `repeat_loop.py` (`build_repeat_loop_notice`), steered by `dashboard/chat_turn/deny_chokepoints.py` (`_steer_repeat_loop_notice`) | The same tool call with the same input returned the same result `REPEAT_LOOP_THRESHOLD` times in one turn. Tools that act outside the turn are never counted, judged by tool identity and not by output text: `_EXEMPT_TOOL_IDS` holds `browser` and the `kirocrew-computer` `computer_*` tools, matched on any server-qualified spelling and through the host's `tool_call` wrapper by its `tool_id`. A frame that states no tool name is named by its wire title when that is a single tool-name token, behind the backend's own `Running: ` prefix (KAS names a resident MCP tool only there, `@kirocrew-core/browser`); failing that, by the tool an earlier frame of the call named (a `tool_call_update` re-sending the input names none), so the call keeps its exemption and its name. A wire title with whitespace is a command or a label and names nothing. A call with an empty title is named by its tool (the wrapped `tool_id` for `tool_call`). Advice only: nothing was refused or stopped, it is sent at most once per call per turn, and it never joins the refusal ledger, so it schedules no recovery turn. Sent only where `supports_refusal_steer` holds; a hint written after the turn's last tool result may go unread, which is harmless because the loop has ended. |
+| `[Kiro Crew host notice] Kiro's permission check could not parse that shell command …` | `shell_parse_hint.py` (`SHELL_PARSE_HINT`), steered by `dashboard/chat_turn/tool_results.py` through `_steer_repeat_loop_notice` | A shell call's tool result starts with KAS's refusal of a command its parser could not read (`is_shell_parse_refusal`: `KAS_SHELL_PARSE_REFUSAL`, the header of KAS `formatShellParseErrorReason`, after an optional `Output:` label); a result that only quotes it, or a call that is not a shell call, draws nothing. KAS refuses such a command while any shell `deny` rule is in force, and Crew keeps those rules (`UNPARSEABLE_SHELL_GUARD`, carried `deniedCommands`). KAS hands its tool result to the model itself, so the hint is steered into the same turn rather than written into Crew's transcript copy. It says the check reads bash, names zsh-only forms that fail, points at the position the error names, and says to create a file with the file tool instead of a heredoc. It never suggests running a script, since the permission check would then see only the script's name. Advice only: nothing is refused or allowed, it is sent at most once per turn (a steer that was not written leaves it eligible), it never joins the refusal ledger, and it goes only where `supports_refusal_steer` holds. |
 | `[Kiro Crew pinned memory]` … `[End of pinned memory]` | `pinned_memory.py` (`PINNED_MEMORY_PREFIX`, re-exported by `dashboard/state_parts/injected_turns.py`); built by `context_assembly/turn.py` (`lessons_parts`) and steered by `dashboard/chat_turn/session_events.py` (`_steer_pinned_memory`) | The memories the chat pinned, read from its own store as they read now, one `- [<kind> <id>] text` line per pin, each redacted and scrubbed of structural markers, memory frames and this block's own frame (`markers.neutralize_pinned_memory_frame`); each entry whole; past 30,000 characters together only the most recently pinned that fit are sent, and one last line before the end frame names the rest by kind, id and first 40 characters and tells the agent to unpin the ones the chat no longer needs (never a row the person sees). Sent after a compaction (inside `[REINJECTED AFTER COMPACTION — pinned memory]`) and, in a dashboard turn on a backend where `supports_refusal_steer` holds, steered right after a completed mid-turn compaction with the automation origin, bounded by `STEER_NOTICE_BOUND_SECS` like the repeat-loop host notice. Never a transcript row, never mirrored to a channel, and it starts no turn. The list itself lives in the transcript's metadata line (`pinned_memories`); each pin, unpin and once-only change notice is a separate `card` row of surface `pinned` the person sees. See [memory-skills-hooks](../modules/memory-skills-hooks.md), "Pinned memory". |
 | `[INCOGNITO SESSION]` / `[TEMPORARY SESSION]` | `dashboard/chat_utils_slots.py` ephemeral-session prefixes | An instruction, not a tool-level gate: it forbids memory tools (writes in incognito, reads as well in temporary) and learns nothing from the chat — the transcript itself is kept in History for the user, but no lesson, memory or summary is derived from it. `learn_remove` and the cron tools stay permitted as active user actions, and a cron change persists outside the transcript. |
 

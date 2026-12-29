@@ -710,6 +710,10 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_background=_worker_slot_background,
         slot_running=_slot_turn_running,
     )
+    from kiro_crew.autonudge import join_loop_jobs
+
+    # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
         """The crew log unit the loop's owner slot is serving on, or ``""``.

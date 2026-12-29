@@ -25,6 +25,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
 ``_refusal_fallback_candidate``, ``_refusal_fallback_primary``,
 ``_refusal_fallback_session_key``, ``_refusal_pick_gen``, ``_retry_wait_until``, ``_reports_held``, ``_held_reports``,
+``_person_stops``,
 ``_deferred_flush_dirty``, ``_deferred_flush_task``, ``_deferred_steer_delivered``, ``_deferred_steer_injected``,
 ``_deferred_steer_ended_gen``, ``_deferred_steer_receipts``, ``_deferred_steers``,
 ``_session_not_found_retry_used``, ``_stale_recovery_exhausted_emitted``,
@@ -46,7 +47,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
 ``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
 ``_turn_pre_steer``,
-``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
+``_turn_user_sent``, ``_turn_person_asked``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
@@ -118,6 +119,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # (``dashboard/stop_report_hold.py``).
     self._reports_held = False
     self._held_reports = []
+    # How many Stops of a person this Bot thread has had, the ones that found it held
+    # too: a restart's own Stop is told from a later one by it (``crew_api_owner_bot_restart``).
+    self._person_stops = 0
     # IDs of sub-agents whose results were already delivered inline via the
     # blocking spawn_sub_agents MCP tool.  _subagent_done skips injection
     # for these to prevent a duplicate turn that clobbers [OPTIONS:] buttons.
@@ -149,6 +153,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # ConnectionReset) retries on the interactive stream path. Distinct
     # budget from prompt-busy / pipe-death; reset on a completed turn.
     self._transient_5xx_retries = 0
+    # The turn a crash cut, as a Resume's prompt carries it, until such a prompt lands
+    # (``cut_turn``). In memory only: a restarted gateway builds it again.
+    self._owed_cut_turn = ("", "")
     # time.monotonic() at the current transient ladder's first retry, the
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
@@ -549,6 +556,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that is not the user's clears it (`chat_delivery`), so the guide routes
     # that act for the user refuse them.
     self._turn_user_sent = False
+    # Whether the running turn holds a request of the person: it is user-sent, or a steer
+    # of theirs went into it. Unlike `_turn_user_sent` it is no authority, so another
+    # session's steer never clears it. A conductor's close reads it
+    # (`person_message_open`). Reset beside `_turn_user_sent`.
+    self._turn_person_asked = False
     # Sound provenance fails toward the chime. It stays True only while every
     # turn (`turn_entry._turn_open`) and steer (`chat_delivery`) in the run is
     # positively known automation. The run's final `chat_done` reports it as

@@ -502,14 +502,15 @@ describe("first-download installer design contract", () => {
     );
     const startAppContract = /Function StartApp[\s\S]*?!define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"/;
     // StartApp may diverge from electron-builder's locked template in EXACTLY
-    // ONE expression: the launch target. Upstream launches $launchLink, which
+    // TWO expressions: what the app is told after a plain quit ($KiroBehind,
+    // opened-behind.js), and the launch target. Upstream launches $launchLink, which
     // installSection.nsh resolves to the Start Menu shortcut when one exists --
     // and an update does not necessarily repoint that shortcut, because
     // registryAddInstallInfo records KeepShortcuts="true". A shortcut left
     // naming a previous install root makes the post-update relaunch start the
     // OLD executable, which is the update loop this diverges to prevent. So the
-    // assertion rewrites our launch line back to upstream's and demands
-    // equality: the one intended difference is pinned, and any OTHER drift from
+    // assertion rewrites our lines back to upstream's and demands
+    // equality: the intended differences are pinned, and any OTHER drift from
     // the template still fails here.
     const oursStartApp = normalizedNsisBlock(installer, startAppContract);
     const upstreamStartApp = normalizedNsisBlock(assistedInstallerTemplate, startAppContract);
@@ -533,9 +534,9 @@ describe("first-download installer design contract", () => {
       "upstream StartApp no longer launches $launchLink -- re-derive this divergence"
     );
     assert.equal(
-      oursStartApp.replace(oursLaunch, upstreamLaunch),
+      oursStartApp.replace(oursLaunch, upstreamLaunch).replace('StrCpy $1 "--updated$KiroBehind"', 'StrCpy $1 "--updated"'),
       upstreamStartApp,
-      "customFinishPage may diverge from the locked StartApp contract ONLY in its launch target"
+      "customFinishPage may diverge from the locked StartApp contract ONLY in its launch target and in what it tells the app"
     );
     assert.match(buildWorkflow, /test-windows-installer\.ps1/);
     assert.match(runtimeScript, /^\$MaxInstallSeconds = 200$/m);
@@ -656,22 +657,21 @@ describe("first-download installer design contract", () => {
     const backendResource = pkg.build.extraResources.find(
       resource => resource.from === "backend-dist"
     );
-    const buildScript = fs.readFileSync(
-      path.join(REPO_ROOT, "packaging", "build-desktop.sh"),
+    // One function finishes the tree, for the release build and for the pull request's job.
+    const steps = fs.readFileSync(
+      path.join(REPO_ROOT, "packaging", "desktop-bytecode.sh"),
       "utf8"
     );
+    const buildScript = steps.slice(steps.indexOf("finish_windows_backend() {"));
     assert.deepEqual(backendResource.filter, ["**/*"]);
     assert.match(buildScript, /rm -rf[\s\S]*?include libs tcl/);
     assert.match(buildScript, /llama_cpp_libs\/linux_aarch64/);
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+      /include libs tcl[\s\S]*?precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
-    assert.match(
-      buildWorkflow,
-      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
-    );
+    assert.match(buildWorkflow, /^\s*finish_windows_backend "\$out"\r?$/m);
   });
 
   it("bundles the voice runtime, downloads models on demand, and gates supported targets", () => {
@@ -762,8 +762,9 @@ describe("first-download installer design contract", () => {
         `${name} must cover every default electron-builder installer language`
       );
     }
-    // The same text shows after a plain quit, which leaves the app closed, so no
-    // language may promise a reopen: no product name, no word for "again".
+    // The same text shows when nothing starts at the end (an app that has come back
+    // without this update once, one from before that), so no language may promise a
+    // reopen: no product name, no word for "again".
     for (const [, language, text] of installer.matchAll(/^LangString KiroUpdateProgress (\d+) "(.*)"$/gm)) {
       assert.doesNotMatch(
         text,
@@ -787,7 +788,7 @@ describe("first-download installer design contract", () => {
     // An update never reaches the finish page: it ends inside the install section.
     assert.match(
       installer,
-      /!macro customInstall\n[\s\S]*?\$\{If\} \$KiroVisibleUpdate == 1\n {4}SetErrorLevel 0\n {4}Call KiroEndUpdate\n/
+      /!macro customInstall\n[\s\S]*?\$\{If\} \$KiroVisibleUpdate == 1\n {4}SetErrorLevel 0\n {4}\$\{If\} \$KiroBehind != ""\n {6}StrCpy \$KiroReopen 1[^\n]*\n {4}\$\{EndIf\}\n {4}Call KiroEndUpdate\n/
     );
     assert.match(
       installer,

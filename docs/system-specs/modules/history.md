@@ -148,7 +148,11 @@ use:
   `ConversationLog._path` resolves). After each failed try, `wait_out_hold`
   lets a Windows program that opened the file without sharing it finish: off the event
   loop only, while `file_held_open_elsewhere(refuses_reads=True)` sees the hold, for at most
-  `METADATA_HELD_WAIT_SECS` a try. The store's own retried reads wait the same way. The cached reader in
+  `METADATA_HELD_WAIT_SECS` a try. The store's own retried reads wait the same way. The
+  reads of one pass over many transcripts, or through one `RestoreFiles` (a try of the start's
+  restore, or of the chats and merges it left for later), share one
+  `METADATA_HELD_WAIT_SECS` (`history_patience.HeldWait`), so many held files do not add
+  their waits together; a turn's own read has the whole of it. The cached reader in
   `history_projection_reads.py` parses with the same function. A process that
   has not loaded the store reads one session's record through it
   (`execution_context.read_session_execution`): a stdio tool server does, for a
@@ -797,7 +801,7 @@ an older message ends with the load-failed notice), so a stalled connection or a
 that never moves cannot leave the page loading for good. A socket reconnect has the
 transport send again every read still without an answer (`api/readResend.ts`), inside
 the caller's own call, so a page cut off by a dropped connection can land after the
-reconnect; the resent read keeps the page's deadline. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages (a wheel or touch move the pinned prompt card forwards to the transcript counts as one: on the main page through `transcriptPaging.ts` `noteReaderInput`, in a pane through the `noteReaderInput` that `useEarlierHistoryWalk` returns and `VirtualTranscriptHandle` exposes, which `ChatPane` passes to the card as `onReaderInput`), the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
+reconnect; the resent read keeps the page's deadline. A pane's own first page (`ChatPane`'s hydrate) goes out the same way, ahead and under the same deadline, and a miss shows the pane's history notice with its Retry; while it is out and live rows are already on screen, the earlier-messages bar shows busy above them. A BACKGROUND pane (a Bot DM on the Members page, a split pane) pages its OWN older history with the separate `loadOlderSlotMessages` thunk, which reads from that pane's own cursor (`slotPaneNextBefore`, written beside the page by `writeSlotPage`) and tracks its in-flight / failed state per slot in `slotPaneLoadingOlder` / `slotPaneOlderError`, so one pane's walk never blocks or reddens another's; `loadOlderMessages` walks only the active slot. Either thunk reaches a pane through the `earlier` model `ChatPane` hands `VirtualTranscript`, and supplying that model arms the automatic walk as well as the bar: `chat-core/transcript/useEarlierHistoryWalk.ts` polls the host's `onLoad` in under the main page's gates (the bar on screen, a real gesture on the scroller within `REAL_GESTURE_AUTH_MS` buying `OLDER_WALK_MAX_PAGES_PER_INPUT` pages (a wheel or touch move the pinned prompt card forwards to the transcript counts as one: on the main page through `transcriptPaging.ts` `noteReaderInput`, in a pane through the `noteReaderInput` that `useEarlierHistoryWalk` returns and `VirtualTranscriptHandle` exposes, which `ChatPane` passes to the card as `onReaderInput`), the scroller settled but the reader recently scrolling or gesturing, not bottom-followed, every mounted row measured, the no-gesture fill only for a transcript too short to scroll and within the same page budget). Those predicates and tunings are the ones `pages/chat/pagination.ts` exports and the page's `transcriptPaging.ts` reads, so a Bot DM pages back exactly as the main page does, and the bar remains the visible affordance, the control for a scroll method the walk cannot see, and the retry after a failed page. None of these owners filters rows by memory
 mode, so a restricted transcript is cached and paged like any other.
 
 ### Warm task brief rows
@@ -1026,7 +1030,7 @@ order, and pins that no owner imports the facade:
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
 | `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle is the shared `IconButton`, which shows the button's name, what the next press does, as its hint after a short intent delay on hover, at once on keyboard focus, and never on a touch tap; it carries no native `title`, and its icon crossfades between lanes and takes no pointer events, so the hover target is the button itself) and its shelf (the active filter chips and the list-level notices) |
 | `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
-| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
+| `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, whose rows note the scheduled jobs that report to each session (`reportingJobNames`, blocking nothing), archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), as do the rows the gateway sends with `resume_waiting` (held by its own resume run after a restart; a sign-in instruction wins over both), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
@@ -2460,6 +2464,50 @@ no longer destroy older turns.
   a temporary chat neither. Each sends the `direction="head"` request with
   `memory_mode`, and the new chat shows the usual incognito or temporary badge
   from the response's `memory_mode`.
+- **Fork into a new folder**: the same message menu lists "Fork into a new
+  folder" last among the fork entries, for a chat that runs on this machine whose
+  project is a git repository's own root (the project-git probe the follow-up
+  card reads), when the gateway's dashboard config answers the read-only
+  `fork_worktree: true`: an older fork route ignores `worktree` and forks in the
+  source's folder. Its line says a new chat starts in a copy of the project
+  folder, placed in the folder that holds it. When the project has changed
+  files, a line under it counts them as not copied (`ForkWorktreeChangedLine`):
+  each time the menu opens it reads the status the Git panel reads
+  (`['git-status', project]`), counts a path listed staged and unstaged once,
+  reads `N+` when that listing is cut, and shows nothing while the read is
+  pending or after it failed. The menu stays open on
+  the entry, reading "Forking…", until the fork settles; a too-large refusal
+  names the entry. It sends the `direction="head"` request with `worktree: true`, and
+  the new chat opens in its own worktree of that project
+  (`chat_fork_worktree.py`): a new `fork-<8 hex>` branch at the commit the source
+  checkout's `HEAD` names, in `<parent>/<repo>-wt-fork-<8 hex>`, made by
+  `handlers/worktree.create_worktree`, the one writer `POST /api/worktree/create`
+  runs, for the same callers (`deny_non_dashboard_caller`). The copy holds that
+  commit only: the source's uncommitted, untracked and ignored files stay in its
+  folder, and nothing there changes beyond the branch and worktree records `git
+  worktree add` writes in the shared repository. `fork_slot` makes the worktree
+  after every transcript check and before the mint, so a refused fork leaves none;
+  a refusal after it (the source changed under the fork) keeps the worktree. The
+  child's `project` is the worktree, marked as a picked folder
+  (`_project_picked`). The copied rows name the source's absolute paths, so the
+  `[PROJECT]` line of a chat whose project is such a copy also names every folder
+  its rows came from, the source and, for a fork of a copy, that copy's own
+  source: a path under one of them in earlier messages means the same path under
+  the copy, the agent edits files only under the copy, and the source's
+  uncommitted changes were not copied (`context_assembly/turn.project_line`).
+  `fork_copy.sources_of` reads them back from the copy's own name, a linked
+  worktree `<source>-wt-fork-<8 hex>`, naming each folder up that chain that
+  still holds a checkout beside it, so
+  nothing is kept per session, and the note goes out with the line in its
+  delivery slot: again after a restart, a cancelled turn or a compaction.
+  Nothing removes the worktree: deleting either chat keeps it and its branch. A
+  non-boolean `worktree` answers 400 `invalid_field_type`. A caller with the
+  internal secret that is not the owner's dashboard answers 403 `owner_only`,
+  audited as `worktree_create`: `/api/chat` admits that secret, and
+  `POST /api/worktree/create` never receives it. Every other refusal of the
+  worktree, a source with no project included, is the route's own; a repository before its first commit answers 400 "This project has no
+  commit yet. Commit once, then fork again.", the line the fork's notice shows. The
+  plain fork, the agent `session_fork` path and promotion are unchanged.
 - **Pinned forks**: a dashboard fork of a pinned session is pinned too, so it
   stays beside its parent in the pinned group. `dashboard.fork_inherits_pin`
   (default true) gates this; when it is false the fork starts unpinned. Agent
@@ -2565,7 +2613,14 @@ no longer destroy older turns.
   |---|---|---|---|---|---|
   | `FORK` | boundary, `_dirty_gen`, length, `_disk_older_count`, `_dirty` | saved through the fork's `rewrite`, then retried | capped restore merges from `_resumed_count`; otherwise `persist` and retry | read as is; the tail carries it | the fork checks after the snapshot |
   | `TRANSFER` | `_dirty_gen`, boundary, length | refused before and after the read | refused | `persist` before every read | refused before and after the read |
-  | `PAGE` | `_dirty_gen`, `_disk_older_count`, durable older count | read through | read through | read through | not checked |
+  | `PAGE` | `_disk_older_count`, durable older count | read through | read through | read through | not checked |
+
+  `PAGE` leaves `_dirty_gen` out because every row of a running turn moves it: held
+  still, it spent all four attempts and the page fell to the full reader, whose cost is
+  the whole transcript. The page reads its disk suffix first and captures the window on
+  the loop after it, the order the full reader has, so a row added during the read is in
+  the page. A trim still spends the attempt, and so does a row that left the window during
+  the read (a rewind, a regenerate): the disk rows already read would bring it back.
 
   The read and the saves stay with each reader -- the fork's plain chained read and
   its guarded truncating rewrite, the transfer's derivation-seam read and assembly,

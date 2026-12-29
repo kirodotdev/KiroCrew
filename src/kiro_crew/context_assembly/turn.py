@@ -976,9 +976,29 @@ def project_line(
             "This is the codebase you are working in for this session. "
             "File search, @-mentions, and code references are scoped to "
             "this directory. Prefer files and patterns from this project "
-            "when answering questions.\n\n"
+            f"when answering questions.{_copy_note(project)}\n\n"
         )
     return ""
+
+
+def _copy_note(project: str) -> str:
+    """What a fork's own copy adds to its ``[PROJECT]`` line, ``""`` for any other folder.
+
+    The copied rows name their sources' absolute paths. The note rides the line, so it
+    goes out in the line's delivery slot whenever the line does.
+    """
+    from kiro_crew.fork_copy import sources_of
+
+    sources = sources_of(project)
+    if not sources:
+        return ""
+    named = " or ".join(sources)
+    return (
+        f" {project} is a separate git worktree of {sources[0]}, on its own branch. "
+        f"A path under {named} in earlier messages means the same path under {project}: "
+        f"edit files only under {project}, never under {named}. "
+        f"Uncommitted changes in {named} were not copied here."
+    )
 
 
 def rail_parts(

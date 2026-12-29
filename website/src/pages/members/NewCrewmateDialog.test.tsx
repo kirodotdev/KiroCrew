@@ -558,7 +558,7 @@ describe('NewCrewmateDialog', () => {
       const reads = vi.mocked(api.memoryOwnerlessStores).mock.calls.length
       fireEvent.click(screen.getByTestId('crewmate-create-submit'))
       expect(await screen.findByTestId('crewmate-create-error')).toHaveTextContent(
-        'That memory can no longer be used, so nothing was created',
+        'That memory can no longer be used. Pick another, or start with an empty memory.',
       )
       await waitFor(() => expect(vi.mocked(api.memoryOwnerlessStores).mock.calls.length).toBeGreaterThan(reads))
       // The pick is put back where the user can see it, not kept as a stale value

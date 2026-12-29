@@ -1253,3 +1253,127 @@ class TestQueuedBehindWaitingWork:
     ) -> None:
         meta = await self._queued_meta(monkeypatch, trusted=False)
         assert meta[CARD_ORIGIN_META_KEY] is True
+
+
+async def _wake(state: Any, slot: Any) -> None:
+    """A listed sender's wake-up in *slot*'s chat, as the inbox hands it over
+    (``inbox_worker._receive``, whose call is pinned in ``test_inbox_worker.py``)."""
+    text = "[Wake-up this chat scheduled for itself] list the folder"
+    assert await deliver.deliver_to_session(
+        lambda: state, f"dashboard:{slot.key}", text, trusted=True
+    )
+    await _turn_ended(slot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+@pytest.mark.parametrize("sender", [OWNER, OTHER])
+async def test_a_wake_a_listed_senders_turn_sets_runs_as_that_turn_did(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: str,
+    sender: str,
+) -> None:
+    """The turn may give a wake-up its own right, the wake's turn takes the chat's grant with
+    no card, may give the same right again, and never follows the chat's mode."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    _script_turns(client, [_permission(tool_input=_LS), _complete()], turns=2)
+    rights: list[tuple[object, bool]] = []
+
+    async def approved(_request_id: str) -> None:
+        rights.append(
+            (wake_rights.setter_follows(slot), deny_override.turn_follows_chat_mode(slot))
+        )
+
+    client.approve_tool.side_effect = approved
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(sender)) is True
+        await _turn_ended(slot)
+        assert wake_rights.setter_follows(slot) is False  # no turn runs
+        await _wake(state, slot)
+
+    assert rights == [(wake_rights.LISTED, False)] * 2
+    assert _cards(slot) == []
+
+
+@pytest.mark.asyncio
+async def test_a_wake_of_a_listed_sender_asks_in_a_chat_on_normal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mode is the chat's when the wake runs, not when it was set."""
+    state, client = _runner_state(tmp_path)
+    slot = _slot()
+    slot._empty_response_retries = 2
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    async with _host_delivery(monkeypatch, tmp_path, state, slot):
+        await _wake(state, slot)
+    client.approve_tool.assert_not_awaited()
+    assert len(_cards(slot)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["wildcard direct message", "not proven live", "launch grant"])
+async def test_a_sender_kept_untrusted_gives_a_wake_no_right(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    """Whoever the recorded decisions keep untrusted sets a wake-up that asks, as their turn
+    does."""
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    message = _message(OTHER)
+    if why == "wildcard direct message":
+        message = _message(WILD)
+    elif why == "not proven live":
+        message = _message(OTHER, live="false")
+    else:
+        monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    listed: list[bool] = []
+
+    async def stream(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        listed.append(deny_override.turn_is_listed_senders(slot))
+        yield _permission(tool_input=_LS)
+        yield _complete()
+
+    client.stream = stream
+
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(message) is True
+        await _turn_ended(slot)
+
+    assert listed == [False]
+    client.approve_tool.assert_not_awaited()
+    assert len(_cards(slot)) == 1
+
+
+@pytest.mark.asyncio
+async def test_other_text_in_a_listed_senders_turn_ends_the_right(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Text of someone else steered into the turn: a wake-up it sets then asks."""
+    from kiro_crew.channel_host import wake_rights
+    from kiro_crew.dashboard import deny_override
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+    rights: list[object] = []
+
+    async def approved(_request_id: str) -> None:
+        rights.append(wake_rights.setter_follows(slot))
+        deny_override.note_steer(slot, loop_wake=False, outside_text=True)
+        rights.append(wake_rights.setter_follows(slot))
+
+    client.approve_tool.side_effect = approved
+    async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
+        assert await host_deliver(_message(OTHER)) is True
+        await _turn_ended(slot)
+    assert rights == [wake_rights.LISTED, False]

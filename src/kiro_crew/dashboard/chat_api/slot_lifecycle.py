@@ -55,6 +55,7 @@ from kiro_crew.dashboard.slot_close_handoff import (
     _hand_off_cards_when_the_turn_ends,
     _notify_unsaved_messages,
     _reopen_after_failed_close,
+    close_archive,
 )
 
 _T = TypeVar("_T")
@@ -876,14 +877,12 @@ async def _close_slot(
     # ``finally``, on every exit.
     _teardown_basis = _begin_teardown(state, name)
     try:
-        if state._slots.pop(name, None) is slot:
+        if popped := state._slots.pop(name, None) is slot:
             # Only now has the close become real: a refusal above leaves the chat open
             # with its waiting owner wakes.
-            from kiro_crew.dashboard import yolo_lineage
             from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
             chat_closed(state, name)
-            yolo_lineage.note_closed(slot)
         # Release any blocking wait before cancelling the task: a question pending on
         # the blocking POST /api/ask-question path holds an MCP worker on an open
         # HTTP request, and the slot is going away, so nobody will answer its card.
@@ -1015,19 +1014,17 @@ async def _close_slot(
             archived_ok = await _timed_close_stage(
                 name,
                 "archive save",
-                save_slot_off_loop(
+                close_archive(
+                    save_slot_off_loop,
                     state,
                     slot,
-                    closed=True,
-                    closed_at=closed_at,
-                    best_effort=False,
-                    after_commit_under_lock=slot.note_close_recorded,
+                    closed_at,
                     # Discriminated, not raw: this archive writes the ORIGINAL's
                     # routed transcript, and a divergent same-name takeover (an
                     # unbound recreate over a linked tab) took the key without
                     # touching that file — its moved watch must not refuse the
                     # archive the divergent branch of this close deliberately runs.
-                    takeover_basis=_teardown_drain_basis(state, name, slot, _teardown_basis),
+                    lambda: _teardown_drain_basis(state, name, slot, _teardown_basis),
                 ),
             )
         except Exception:
@@ -1313,6 +1310,9 @@ async def _close_slot(
             state.push_slot_removed(name)
     finally:
         SlotRegistry.close_takeover_basis(state, _teardown_basis)
+        from kiro_crew.dashboard import yolo_lineage
+
+        yolo_lineage.note_close_ended(state, name, slot, popped)
         await _notify_unsaved_messages(state, slot)
     # The app was already told, and compensated if the persist above failed — see
     # the notify block before the pop and the rollback in the except branch.
@@ -1435,8 +1435,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             closed: list[str] = []
             failed: list[str] = []
         else:
+            agent = request.get("internal_auth") is True
             closed, failed = await close_as_person(
-                state, slot, name, pre_pop_check=check, before_worker=check.add
+                state, slot, name, pre_pop_check=check, before_worker=check.add, by_agent=agent
             )
     except SlotCloseError as exc:
         if exc.status == 403:
@@ -1591,11 +1592,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
         if not removed:
             candidate.cancel_close()
             continue
-        from kiro_crew.dashboard import yolo_lineage
         from kiro_crew.dashboard.crew_api_owner_bot_wake import chat_closed
 
         chat_closed(state, name)
-        yolo_lineage.note_closed(removed)
         # Same teardown takeover watch as the single-tab close, for the same
         # window: opened before any teardown await so a resume beginning while
         # this pass cancels the task or waits on the archive is observed by
@@ -1732,17 +1731,15 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                     if not drained.rows_committed:
                         failed.append(name)
                     continue
-                archived_ok = await save_slot_off_loop(
+                archived_ok = await close_archive(
+                    save_slot_off_loop,
                     state,
                     removed,
-                    closed=True,
-                    closed_at=closed_at,
-                    best_effort=False,
-                    after_commit_under_lock=removed.note_close_recorded,
+                    closed_at,
                     # Discriminated for the same reason as the single-tab close:
                     # a divergent takeover's moved watch must not refuse the
                     # archive of a transcript it never touches.
-                    takeover_basis=_teardown_drain_basis(state, name, removed, _teardown_basis),
+                    lambda: _teardown_drain_basis(state, name, removed, _teardown_basis),
                 )
             except Exception:
                 logger.error(
@@ -1926,6 +1923,9 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                 _resettle_restricted_key(state, name)
         finally:
             SlotRegistry.close_takeover_basis(state, _teardown_basis)
+            from kiro_crew.dashboard import yolo_lineage
+
+            yolo_lineage.note_close_ended(state, name, removed, True)
             _close_registration.close()
             await _notify_unsaved_messages(state, removed)
         # Re-check identity ONE more time, and KEY-scoped here rather than

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection
 from kiro_crew import project_mcp_files, security
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
+from kiro_crew.security.paths import write_protected_home_target_split
 from kiro_crew.security.paths_resolver import _WIN_LOCAL_NS_RE
 
 if TYPE_CHECKING:
@@ -77,8 +78,13 @@ def _claude_write_ask_rules() -> tuple[str, ...]:
     floor matches them (``matches_store``, ``project_mcp_write``). Blocking (resolves the
     roots); call it off the loop.
     """
+    return _write_ask_rules_for(write_protected_home_targets())
+
+
+def _write_ask_rules_for(targets: Collection[str]) -> tuple[str, ...]:
+    """:func:`_claude_write_ask_rules` on *targets*."""
     rules: list[str] = []
-    for target in write_protected_home_targets():
+    for target in targets:
         pattern = _claude_root_pattern(target)
         rules.extend((f"Edit({pattern})", f"Edit({pattern}/**)"))
     names = (*native_allow_stores.PROJECT_ALLOW_STORES, *project_mcp_files.PROJECT_MCP_FILES)
@@ -99,11 +105,23 @@ def _claude_cut_first_write_asks() -> frozenset[str]:
     later = set(security.write_protected_home_targets()) - set(
         security.write_protected_home_targets(leaves)
     )
+    return _cut_first_rules_for(later)
+
+
+def _cut_first_rules_for(later: Collection[str]) -> frozenset[str]:
+    """:func:`_claude_cut_first_write_asks` on the targets only those leaves add."""
     patterns = [_claude_root_pattern(target) for target in later]
     rules = {rule for p in patterns for rule in (f"Edit({p})", f"Edit({p}/**)")}
     return frozenset(
         rules | {f"Edit(//**/{n})" for n in native_allow_stores.ASK_CUT_FIRST_PROJECT_STORES}
     )
+
+
+def _claude_write_ask_rule_sets() -> tuple[tuple[str, ...], frozenset[str]]:
+    """:func:`_claude_write_ask_rules` and :func:`_claude_cut_first_write_asks` from ONE
+    root lookup, so the second cannot be lost on its own. Blocking; call it off the loop."""
+    targets, later = write_protected_home_target_split(native_allow_stores.ASK_CUT_FIRST_LEAVES)
+    return _write_ask_rules_for(targets), _cut_first_rules_for(later)
 
 
 def _respelled_home_asks(rules: Collection[str]) -> frozenset[str]:
@@ -146,8 +164,8 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
     client._claude_write_asks_cut_first = frozenset()
     client._claude_respelled_asks = frozenset()
     try:
-        rules = await asyncio.wait_for(
-            asyncio.to_thread(_claude_write_ask_rules),
+        rules, cut_first = await asyncio.wait_for(
+            asyncio.to_thread(_claude_write_ask_rule_sets),
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
@@ -157,16 +175,9 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             "(%s), so this session's file-edit tools reach those files without asking Crew",
             type(exc).__name__,
         )
-        rules = ()
+        rules, cut_first = (), frozenset()
     client._claude_write_asks = rules
-    try:
-        cut_first = await asyncio.wait_for(
-            asyncio.to_thread(_claude_cut_first_write_asks),
-            timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
-        )
-        client._claude_write_asks_cut_first = cut_first
-    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
-        logger.debug("the asks to cut first could not be read (%s)", type(exc).__name__)
+    client._claude_write_asks_cut_first = cut_first
     try:
         client._claude_respelled_asks = await asyncio.wait_for(
             asyncio.to_thread(_respelled_home_asks, _own_claude_file_asks(client)),

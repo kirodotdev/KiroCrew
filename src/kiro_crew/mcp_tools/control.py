@@ -25,7 +25,6 @@ import sys as _sys
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
@@ -144,7 +143,9 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         seconds=seconds,
         reason_safe=reason_safe,
         identified=identified,
-        until_pid=int(until_pid) if until_pid is not None else None,
+        # 0 and 1 are what an agent with no process to watch sends. Neither names
+        # one (0 is the caller's group, 1 is init), so it waits the plain duration.
+        until_pid=int(until_pid) if until_pid is not None and until_pid >= 2 else None,
     )
 
 
@@ -332,7 +333,9 @@ class _WaitStep(DeferredTool):
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                f"waiting again. Was waiting for: {self.reason_safe}"
+                "waiting again. If the user asked for this at a set time and you have "
+                f"`schedule`, first schedule it in the {max(15, round(self.seconds - waited))}s "
+                f"left: else it is lost. Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_end":
             return (
@@ -393,6 +396,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: the hook's execution identity is unavailable; Global was not used"
     if execution.memory_mode != "persistent":
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+    if is_grants(execution.app):
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="register_hook", outcome="denied"
+        )
+        return "Error: a turn started by an app cannot register a hook"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     # After the member prefix: a member's id always holds a ":", so only a Global
@@ -456,12 +466,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 # "Not saved", never "not registered": an id registered earlier
                 # keeps its previous entry.
                 return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
-    # Resolve webhook URL
-    parsed = urlparse(mcp_core._api_base())
-    base = f"{parsed.scheme}://{parsed.hostname}"
-    if parsed.port:
-        base += f":{parsed.port}"
-    url = f"{base}/api/hooks/agent"
+    url = f"{mcp_core._api_base()}/api/hooks/agent"
     hook_id_safe, _ = redact_exfiltration_urls(hook_id)
     hook_id_safe, _ = redact_credentials(hook_id_safe)
     session_key_safe = f"hook:{hook_id_safe}"

@@ -134,7 +134,8 @@ export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
   reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
-  /** The chat's turn is over and sub-agents of the run, or their report, still work. */
+  /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
+   *  approval card of it is still open. */
   helpers?: boolean
   /** How many Stops the gateway has taken since it started. */
   stops?: number
@@ -182,7 +183,7 @@ export interface DuplexVoiceChoice {
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
-export type DesktopAgentAddressee = 'act' | 'reply' | 'none'
+export type DesktopAgentAddressee = 'act' | 'reply' | 'none' | 'unjudged'
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
  *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
@@ -348,9 +349,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
     setDuplexVoiceChoice: (provider: string) =>
       put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
-    /** Whether an utterance the voice session heard was meant for the agent. Every
-     *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
-     *  utterance nobody judged is not taken. */
+    /** Whether an utterance the voice session heard was meant for the agent, or
+     *  `unjudged` when the gateway says that no decision model answered. Every
+     *  failure of the request reads as `none`, a check past `ADDRESSED_DEADLINE_MS`
+     *  included. */
     desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
       try {
         return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
@@ -367,6 +369,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
           if (!r.ok) return 'none'
           const body: unknown = await r.json().catch(() => null)
           const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
+          // The gateway read only the clip: the rest may hold what it would refuse.
+          if (answer === 'unjudged') return clipForAddressee(text) === text ? answer : 'none'
           return answer === 'act' || answer === 'reply' ? answer : 'none'
         })
       } catch {

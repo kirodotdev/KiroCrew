@@ -582,6 +582,33 @@
         }
       }
     },
+    "/v1/crew/owner/settings": {
+      "get": {
+        "operationId": "get_v1_crew_owner_settings",
+        "summary": "The gateway-wide settings on a fixed list",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerSettings"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/artifacts": {
       "get": {
         "operationId": "get_v1_crew_owner_artifacts",
@@ -882,6 +909,34 @@
           "503": {
             "$ref": "#/components/responses/Error"
           }
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/restart": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_restart",
+        "summary": "Give a Bot's own chat another engine process",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "Idempotency-Key", "in": "header", "required": false, "schema": {"type": "string", "minLength": 1, "maxLength": 255}},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The old engine process ended",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRestart"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
         }
       }
     },
@@ -1776,6 +1831,28 @@
           "plan": {"type": "object", "required": ["apply"]}
         }
       },
+      "OwnerSettings": {
+        "type": "object",
+        "required": ["settings"],
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "type": "object",
+            "additionalProperties": {"$ref": "#/components/schemas/OwnerSetting"}
+          }
+        }
+      },
+      "OwnerSetting": {
+        "type": "object",
+        "required": ["value", "saved", "source", "restart_pending"],
+        "additionalProperties": false,
+        "properties": {
+          "value": {"type": ["string", "integer", "null"]},
+          "saved": {"description": "What config.json stores, in the version the gateway accepted; null when it stores nothing"},
+          "source": {"enum": ["default", "config", "local_override"]},
+          "restart_pending": {"type": "boolean"}
+        }
+      },
       "OwnerCardDecision": {
         "type": "object",
         "required": ["decision"],
@@ -1829,6 +1906,17 @@
         "type": "object",
         "required": ["ok", "staged"],
         "properties": {"ok": {"type": "boolean"}, "staged": {"type": "boolean"}, "token": {"type": "string"}}
+      },
+      "OwnerBotRestart": {
+        "type": "object",
+        "required": ["object", "bot", "stopped", "replaced", "queued"],
+        "properties": {
+          "object": {"const": "bot.restart"},
+          "bot": {"type": "string"},
+          "stopped": {"type": "boolean"},
+          "replaced": {"const": true},
+          "queued": {"type": "integer"}
+        }
       },
       "OwnerBotHealth": {
         "type": "object",

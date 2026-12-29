@@ -133,10 +133,11 @@ Ready and shows no permission row. Otherwise, when a permission reads as missing
 under that permission's row, the buttons for the first one, Accessibility before
 Screen Recording:
 **Open System Settings**, which opens that permission's pane once per click,
-and, for Accessibility in the Kiro Crew desktop app when the app started Kiro
-Crew itself, **Ask macOS for Accessibility**: a click has macOS show its own
-request for the app, and you turn the switch on in System Settings. macOS
-shows that request only once, so the app asks at most once each time it opens,
+and, in the Kiro Crew desktop app when the app started Kiro
+Crew itself, **Ask macOS for Accessibility** or **Ask macOS for Screen Recording**:
+a click has macOS show its own request for the app and opens System Settings with a
+small guide under it, and you turn the switch on there. macOS
+shows that request only once, so the app asks at most once for each permission each time it opens,
 and only right after your click. When Kiro Crew was started some other way, from
 a terminal say, or macOS names no app, the app cannot ask for it, so there is no
 such button. Once it has asked, the button goes away and Open System Settings is
@@ -158,9 +159,9 @@ such as "Turn on Accessibility for Terminal", and **Continue setup** opens the s
 permission: Accessibility first, then Screen Recording. Each step says what to
 turn on, with the card's info icon beside it, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
-works although it reads as missing. On the Accessibility step where the card has
-it, **Ask macOS for Accessibility** takes the place of Run check until the app
-has asked. When macOS holds Kiro Crew's own program responsible, no switch can
+works although it reads as missing. Where the card has
+it, the **Ask macOS** button takes the place of Run check until the app
+has asked, or of Open System Settings when a check did not pass. When macOS holds Kiro Crew's own program responsible, no switch can
 help, so the step asks you to start Kiro Crew from the desktop app or a terminal
 you keep open, as the card does, and says that your open chats restart and your
 messages stay. Its one button is **Close**. The dialog moves on
@@ -861,7 +862,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   |---|---|
   | The ghost floats and blinks | Nothing runs |
   | A ring that turns | Your request runs |
-  | A bell, and the ghost waves | It waits for your answer |
+  | A bell | It waits for your answer |
   | A microphone, or a speaker | It listens, or reads a reply aloud |
   | Two bars | The run is paused |
   | A check, a square or a red triangle | The run is done, stopped or not done |
@@ -888,7 +889,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      fold it back; it folds by itself as you leave it.
      The steps and the reply keep their newest line in view, and fade at the top
      when there is more above; scroll up to read it.
-  4. When it needs a permission or asks a question, the ghost waves with a bell until you
+  4. When it needs a permission or asks a question, the icon shows a bell until you
      answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
      Stop beside it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
@@ -958,7 +959,11 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
-  Talk over a reply to stop it. It takes what you say when you start with its
+  Talk over a reply to stop it. Your first sentence after you start listening needs no name, and
+  neither does your next one after it finishes reading a reply. Each must begin within 8 seconds, and the
+  one after it needs the name again. In those seconds it also takes what you say to somebody else. If you use the decision
+  model below, that model decides instead. A reply you stopped does not count.
+  At any other time, it takes what you say when you start with its
   name ("Kiro, open my mail" or "Hey Kiro, open my mail"). Only that name is taken
   out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?". Its name later in
   a sentence, as in "Tell Kiro Crew to open Mail", does not count as talking to it. A request whose transcript has a stray word before the name, such as a "you" the recognizer writes after a long silence, does not start with its name either, so it is not sent: it is held for one press of **Send**, which shows the words it holds, unless the decision model below takes it. It also takes what you start to say within 8 seconds
@@ -968,7 +973,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
   Settings > Developer > Feature Previews. If you say something else to it while the
   decision model is still judging earlier words, the earlier words are held for
-  **Send** instead of going after what you said since. Without that switch, only the speech
+  **Send** instead of going after what you said since. Without that switch, or when the model gives no answer, only the speech
   above is taken. The panel finds the end of what you said from the pause alone
   and does not run AI Cleanup on it, so before that choice what it hears goes
   only to the speech recognizer. Speech it ignores, also speech that repeats what it
@@ -1134,6 +1139,22 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   left mouse button. Right clicks and drags are not held back like that. Reading the
   screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
   Crew stops the run, and the menu bar's Stop stays until it has.
+- **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
+  write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
+  card, and tells you its name, its time and the app it works in. Only your own request in the
+  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
+  click and keystroke asks you first, so somebody must be there; a step that nobody
+  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
+  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
+  going, while the Mac is locked and while Kiro Crew is closed. Open the panel once after you
+  start Kiro Crew, or the routine is skipped; you may hide it again, and it comes up when the
+  routine starts and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
+  with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
   waits for your answer, a small microphone while it listens, and how a run ended that you did
   not look at yet, a small check for done or a small triangle for not done. Each badge has its own

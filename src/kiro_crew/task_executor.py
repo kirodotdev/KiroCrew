@@ -452,12 +452,13 @@ async def execute_single_task(
             success = False
             review_unverified = True
         elif not review_ok:
+            undone = False
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run, task)
+                    undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
-            else:  # what the step did is still there, so it must not be done twice
+            if not undone:  # what the step did is still there, so it must not be done twice
                 task.resume_hint = rejected_step_hint(task.error)
             task.status = TaskStatus.FAILED
             success = await execute_task(
