@@ -185,7 +185,8 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             )
             if not result.ok and not result.record_written:
                 return _failed(result.error_code or "update_failed")
-            logger.info("The old files of %s are in %s", name, backup)
+            if backup.exists():
+                logger.info("The old files of %s are in %s", name, backup)
             try:
                 await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
             except TrustConflict:  # the config changed since the check above

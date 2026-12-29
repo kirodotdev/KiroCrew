@@ -1333,8 +1333,8 @@ def update_app(
         with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
             protected_app_state.write_update_stem(name, None)
         if _adoption is not None and _adoption.keep_old is not None:
-            # shortcut: a kill right here leaves the old files in the staging folder, where
-            # the leftover sweep removes them; move them inside the transaction if it happens.
+            # A kill right here leaves them in the staging folder, where the leftover sweep
+            # keeps them while the heal is unfinished (``heal_unfinished``).
             try:
                 _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.move(retired, _adoption.keep_old)

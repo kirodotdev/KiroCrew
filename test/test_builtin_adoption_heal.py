@@ -255,6 +255,7 @@ async def test_a_kill_before_the_old_files_move_keeps_them(world, monkeypatch):
 
     [kept] = dest.parent.glob(f".kirocrew-update/.{NAME}-kept-*")
     assert (kept / "my-note.txt").read_text(encoding="utf-8") == "local edit"
+    assert not manager_adopt._SWAP_LEFTOVER_RE.fullmatch(kept.name)
     assert await _stage() == {NAME: "healed"}
     assert _trusted(world.home) == [NAME]
 

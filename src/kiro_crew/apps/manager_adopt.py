@@ -391,7 +391,11 @@ def _sweep_dead_leftovers(name: str) -> bool:
         if _leftover_owner_dead(_tree_stem(tree)):
             # "new" is the fetched tree; the others are the only copy of the old files.
             if keep and not tree.name.startswith(_update_tree_prefix(name, "new")):
-                tree.rename(tree.with_name(f".{name}-kept-{tree.name.lstrip('.')}"))
+                # Phase and stem only: the full tree name would read as a leftover again.
+                phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
+                kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
+                tree.rename(kept)
+                logger.warning("The old files of %s are kept in %s", name, kept)
             else:
                 _remove_any_shape(tree)
             removed = True
