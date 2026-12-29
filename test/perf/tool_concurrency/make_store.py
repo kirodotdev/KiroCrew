@@ -55,7 +55,7 @@ def _paragraphs() -> list[tuple[str, str]]:
 
 def _library(path: Path, chunks: list[tuple[str, str, list[float]]]) -> int:
     """Write the Knowledge Library: one source, *chunks* (title, text, vector) as its items."""
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     from kiro_crew.knowledge.embedder import (
         InProcessEmbedder,
@@ -80,7 +80,7 @@ def _library(path: Path, chunks: list[tuple[str, str, list[float]]]) -> int:
         # The search keeps only vectors stamped with the query's own embedding space.
         library.db.execute(
             "UPDATE items SET embedding_sig = ?, embedded_at = ?",
-            (signature, datetime.now().isoformat()),
+            (signature, datetime.now(timezone.utc).isoformat()),
         )
         library.db.commit()
         library.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
