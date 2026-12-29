@@ -215,7 +215,7 @@ export function createConnectionsEndpoints({ post, put, del, j, jfetch: fetch }:
     // whose URL could not be compared) names no file, and a gateway predating the
     // field sends none.
     connectionsDisconnect: (slug: string) =>
-      post('/api/connections/disconnect', { slug }).then(j) as Promise<{ ok: boolean; grantRemoved: boolean; grantSurviving: string[]; entryRemoved: boolean; grantSharedWith: string[]; grantCensusIncomplete: boolean; grantCensusUnreadable?: string[]; agentSpecRewritten?: boolean }>,
+      post('/api/connections/disconnect', { slug }).then(j) as Promise<{ ok: boolean; grantRemoved: boolean; grantSurviving: string[]; entryRemoved: boolean; grantSharedWith: string[]; grantCensusIncomplete: boolean; grantCensusUnreadable?: string[]; agentSpecRewritten?: boolean; gatewayRestartRequired?: boolean }>,
     // Operator-registered OAuth clients for providers that refuse dynamic client
     // registration (Settings → OAuth Apps). The list is readable by any dashboard
     // user (it is what the gallery's "needs configuration" card is built from and

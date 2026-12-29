@@ -31,4 +31,4 @@ const tokenPath = (slug: string) => `/api/connections/${encodeURIComponent(slug)
  *  the connection's entry with it. The token goes in the body only, and no answer
  *  ever carries it back. Disconnect is what forgets it. */
 export const saveAccessToken = (slug: string, token: string) =>
-  apiTransport.post(tokenPath(slug), { token }).then(apiTransport.j) as Promise<{ ok: boolean; agent_spec_rewritten?: boolean }>
+  apiTransport.post(tokenPath(slug), { token }).then(apiTransport.j) as Promise<{ ok: boolean; agent_spec_rewritten?: boolean; gateway_restart_required?: boolean }>

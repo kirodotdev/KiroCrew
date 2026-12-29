@@ -12640,6 +12640,7 @@
       "disconnect_census_incomplete_source": "L'autorizzazione memorizzata è stata conservata perché non è stato possibile leggere {{source}} per escludere che un altro server la utilizzi. Correggi o rimuovi quel file e disconnetti di nuovo.",
       "disconnect_entry_left_alone": "La configurazione del server non è stata modificata. Puoi gestire questa voce dalla scheda Server MCP.",
       "disconnect_spec_not_rewritten": "Questa copia di {{productName}} non è riuscita ad aggiornare la configurazione dell’agente, quindi le nuove chat caricano ancora questa connessione. Apri la pagina «Log» per vedere il motivo.",
+      "old_token_copy_left": "Il gateway potrebbe avere ancora il vecchio token nei suoi file dell’agente. Riavvia il gateway per rimuoverlo: Impostazioni → Informazioni → Riavvia il gateway.",
       "disconnect_entry_not_ours": "L'autorizzazione memorizzata è stata rimossa. La configurazione del server non è stata modificata. Puoi gestire questa voce dalla scheda Server MCP.",
       "connect_hand_written_row": "{{provider}} è configurato a mano nel tuo mcp.json come \"{{name}}\", che {{productName}} non modifica. Rimuovi quella voce, poi premi Connetti per aggiungere {{provider}} qui.",
       "connect_rendered_copy_only": "{{provider}} non è più nel tuo mcp.json, ma {{productName}} conserva ancora una propria copia di \"{{name}}\". Rimuovi \"{{name}}\" in Server MCP, quindi premi Connetti per aggiungere {{provider}} qui.",

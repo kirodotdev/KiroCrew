@@ -6,13 +6,14 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
 import { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
+import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import type { McpApplyChange, McpServer } from '../../types'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { onlyInAgentConfig } from '../overview/mcpServerModel'
 import { saveAccessToken, type ConnectionServerRow, type ConnectionStatusRow } from './connectionsPageApi'
 import { errorIndicatesProviderRejection, uninstallOnCancel, type ConnectionAction, type Feedback } from './connectionsPageCardState'
-import { disconnectOutcome, notAppliedFeedback } from './connectionsPageOutcomes'
+import { disconnectOutcome, notAppliedFeedback, oldTokenCopyLeftFeedback } from './connectionsPageOutcomes'
 import { CONNECTION_PROVIDERS, serverForConnection, type ConnectionProvider } from './registry'
 import { without, type ConnectionsPageState } from './useConnectionsPageState'
 
@@ -159,7 +160,11 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
    *  token. A refusal is thrown to the dialog that holds the typed token. */
   const connectWithToken = async (provider: ConnectionProvider, token: string): Promise<void> => {
     const saved = await saveAccessToken(provider.slug, token)
-    if (agentSpecNotRewritten(saved)) say(provider.slug, notAppliedFeedback())
+    const copyLeft = saved?.gateway_restart_required === true
+    if (agentSpecNotRewritten(saved)) {
+      const notApplied = notAppliedFeedback()
+      say(provider.slug, copyLeft ? { ...notApplied, text: joinSentences([notApplied.text, oldTokenCopyLeftFeedback().text]) } : notApplied)
+    } else if (copyLeft) say(provider.slug, oldTokenCopyLeftFeedback())
     else setFeedback(current => without(current, [provider.slug]))
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] }),

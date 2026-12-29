@@ -198,6 +198,7 @@ async def api_connections_access_token_post(request: web.Request) -> web.Respons
     if blocked:
         _audit(request, "post", "denied", f"provider:{slug} reason=blocked_by_policy")
         return _refused(blocked, "blocked_by_policy", 403)
+    replaced = await asyncio.to_thread(_holds_token, slug)
     try:
         await asyncio.to_thread(_check_entry_free, provider)
         verdict = await tokens.check_access_token(provider, token)
@@ -224,8 +225,60 @@ async def api_connections_access_token_post(request: web.Request) -> web.Respons
 
         mounted = await asyncio.to_thread(mcp_custom._loaded_by_new_sessions, [slug])
         mcp_custom._tell_running_sessions(request, mounted)
+    # A token saved over another (Change token) leaves the old one in the copies; a
+    # first token has no old copy to take out.
+    left = await drop_old_token_copies(request.app.get("state")) if replaced else False
     _audit(request, "post", "ok", f"provider:{slug}")
-    return web.json_response({"ok": True, "slug": slug, "agent_spec_rewritten": rewritten})
+    return web.json_response(
+        {
+            "ok": True,
+            "slug": slug,
+            "agent_spec_rewritten": rewritten,
+            "gateway_restart_required": left,
+        }
+    )
+
+
+async def drop_old_token_copies(state: Any) -> bool:
+    """Take an old access token out of the gateway's copies once it changed or went.
+
+    The running broker writes its agent overlays again, and every engine waiting in
+    the warm pool, started with the old token, is shut down so no new chat gets it
+    (a start in flight is refused at its enqueue, ``retire_stale_credentials``).
+    When the refresh did not apply, engines started later still read the old copy.
+    Returns
+    True when an overlay may still hold the old token until the next gateway start.
+    An open chat keeps its own copy until it is closed.
+    """
+    from kiro_crew.mcp_gateway.overlay_refresh import rewrite_after_token_change
+
+    left = await rewrite_after_token_change()
+    sessions = getattr(state, "sessions", None)
+    if sessions is None:
+        return left
+    try:
+        stale = await sessions.retire_stale_credentials()
+    except Exception:  # noqa: BLE001 -- the token change itself already landed
+        logger.warning("could not drain the warm pool after a token change", exc_info=True)
+        return left
+    for provider in stale:
+        # Each shutdown is bounded and falls back to a hard kill inside the pool.
+        task = asyncio.create_task(
+            sessions._discard_pool_provider(provider, "Warm pool token change")
+        )
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+    if stale and not left:
+        sessions._schedule_replenish()
+    return left
+
+
+def _holds_token(slug: str) -> bool:
+    """Whether the vault holds a token for *slug*; an unreadable vault counts as one. Blocking."""
+    try:
+        return tokens.open_vault().get(tokens.access_token_name(slug)) is not None
+    except Exception:  # noqa: BLE001 -- fail closed: then the copies are rewritten
+        return True
 
 
 async def _remove(slug: str) -> tuple[bool, bool]:
@@ -263,5 +316,13 @@ async def api_connections_access_token_delete(request: web.Request) -> web.Respo
         return _refused("the token could not be removed", "save_failed", 500)
     # A chat that is open must not keep the signed-in server past this answer.
     _mcp._mark_live_sessions(request)
+    left = await drop_old_token_copies(request.app.get("state")) if removed else False
     _audit(request, "delete", "ok", f"provider:{slug} removed={removed}")
-    return web.json_response({"ok": True, "slug": slug, "agent_spec_rewritten": rewritten})
+    return web.json_response(
+        {
+            "ok": True,
+            "slug": slug,
+            "agent_spec_rewritten": rewritten,
+            "gateway_restart_required": left,
+        }
+    )

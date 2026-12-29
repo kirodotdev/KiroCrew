@@ -12000,6 +12000,7 @@
       "disconnect_census_incomplete_source": "{{source}}을(를) 읽을 수 없어 다른 서버의 사용 여부를 확인할 수 없었기 때문에 저장된 권한이 유지되었습니다. 해당 파일을 수정하거나 제거한 후 다시 연결 해제하세요.",
       "disconnect_entry_left_alone": "서버 구성은 변경되지 않았습니다. 이 항목은 MCP 서버 탭에서 관리할 수 있습니다.",
       "disconnect_spec_not_rewritten": "이 {{productName}}에서 에이전트 구성을 업데이트하지 못해 새 채팅에서도 이 연결이 로드됩니다. 이유는 '로그' 페이지에서 확인하세요.",
+      "old_token_copy_left": "게이트웨이의 에이전트 파일에 이전 토큰이 아직 남아 있을 수 있습니다. 제거하려면 게이트웨이를 다시 시작하세요: 설정 → 정보 → 게이트웨이 다시 시작.",
       "disconnect_entry_not_ours": "저장된 권한을 삭제했습니다. 서버 구성은 변경되지 않았습니다. 이 항목은 MCP 서버 탭에서 관리할 수 있습니다.",
       "connect_hand_written_row": "{{provider}}이(가) 직접 작성한 mcp.json에 ‘{{name}}’(으)로 설정되어 있으며, {{productName}}은(는) 이 파일을 변경하지 않습니다. 그 항목을 삭제한 다음 연결을 눌러 여기에서 {{provider}}을(를) 추가하세요.",
       "connect_rendered_copy_only": "{{provider}}이(가) 직접 작성한 mcp.json에서 삭제되었지만 {{productName}}에 ‘{{name}}’의 자체 사본이 아직 남아 있습니다. MCP 서버에서 ‘{{name}}’을(를) 제거한 다음, 연결을 눌러 여기에서 {{provider}}을(를) 추가하세요.",

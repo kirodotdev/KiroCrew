@@ -281,6 +281,15 @@ describe('GitHub with an access token', () => {
     expect(within(card('github')).getByRole('alert')).toHaveTextContent('Saved, but this copy of Kiro Crew could not update the agent config')
   })
 
+  it('says on the card that a copy of the old token is left until a restart', async () => {
+    tokens.save.mockResolvedValue({ ok: true, agent_spec_rewritten: true, gateway_restart_required: true })
+    const setup = await openToken()
+    fireEvent.change(within(setup).getByLabelText('GitHub token'), { target: { value: TOKEN } })
+    press(setup, 'Connect')
+    await gone()
+    expect(within(card('github')).getByRole('alert')).toHaveTextContent('Restart the gateway to remove it')
+  })
+
   it('shows the connection the gateway added with the token', async () => {
     const setup = await openToken()
     tokens.save.mockImplementation(async () => {

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from session_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -130,3 +130,29 @@ async def test_a_pool_still_on_and_current_starts_after_the_permit_wait():
     assert built[0].start.await_count == 1
     assert mgr._warm_pool.qsize() == 1
     assert mgr._warm_pool.get_nowait()[0] is built[0]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_started_across_a_credential_change_is_not_pooled():
+    """A token changed while an engine starts: that engine is discarded, not enqueued."""
+    mgr, _ = _make_manager(pool_size=1)
+    built: list = []
+    mgr._provider_factory = _counting_factory(built)
+    started, go_on = asyncio.Event(), asyncio.Event()
+    first = _make_provider()
+
+    async def _slow_start() -> None:
+        started.set()
+        await go_on.wait()
+
+    first.start = AsyncMock(side_effect=_slow_start)
+    mgr._provider_factory.side_effect = [first, _make_provider()]
+    fill = asyncio.create_task(mgr._fill_warm_pool())
+    await await_until(started, what="the first engine starts")
+    assert await mgr.retire_stale_credentials() == []
+    go_on.set()
+    await await_until(fill, what="the refill ends")
+
+    assert first.shutdown.await_count == 1, "the engine started with the old token is discarded"
+    assert mgr._warm_pool.qsize() == 1
+    assert mgr._warm_pool.get_nowait()[0] is not first

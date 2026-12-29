@@ -170,6 +170,8 @@ class WarmSessionPool:
         self.state = state if state is not None else self._state_from_owner()
         # Bumped by ``mark_mcp_config_changed``; a fill compares it across its start.
         self._mcp_config_generation = 0
+        # Bumped by ``retire_stale_credentials``; a fill started before it is refused.
+        self._credential_generation = 0
 
     def _state_from_owner(self) -> WarmPoolState:
         cfg = self._owner._cfg
@@ -292,6 +294,17 @@ class WarmSessionPool:
         does not re-inject ignores the mark, as it does everywhere else.
         """
         self._mcp_config_generation += 1
+
+    async def retire_stale_credentials(self) -> list[LLMProvider]:
+        """Take every warm engine started with a credential that changed out of the pool.
+
+        Bumped before the drain, so a fill whose start began before the change is
+        refused at its enqueue re-check and discarded there, whatever order it and
+        the drain run in. Returns the drained engines, not shut down.
+        """
+        self._credential_generation += 1
+        async with self._pool_fill_lock:
+            return await self.drain_warm_pool()
 
     def mark_identity_epoch(self) -> None:
         """Disqualify every already-queued provider from future claims.
@@ -468,6 +481,7 @@ class WarmSessionPool:
                     # The MCP generation this start projects from; compared at the
                     # enqueue re-check (``mark_mcp_config_changed``).
                     mcp_generation = self._mcp_config_generation
+                    credential_generation = self._credential_generation
                     pre_spawn = await pre_spawn_identity(
                         getattr(self._owner, "spawn_identity_reader", None)
                     )
@@ -513,6 +527,7 @@ class WarmSessionPool:
                         factory_ok = (
                             self._owner._provider_factory is factory
                             and self._warm_pool.qsize() < self._pool_size
+                            and self._credential_generation == credential_generation
                         )
                         stale_identity = self._claimed_under_previous_identity(provider, spawn_time)
                         if factory_ok and not stale_identity:

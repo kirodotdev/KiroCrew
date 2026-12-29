@@ -362,6 +362,11 @@ def _mark_identity_epoch(self: SessionManager) -> None:
     self._pool.mark_identity_epoch()
 
 
+async def retire_stale_credentials(self: SessionManager) -> list:
+    """Drain the warm engines started with a credential that changed, fenced (pool)."""
+    return await self._pool.retire_stale_credentials()
+
+
 async def drain_warm_pool(self: SessionManager) -> list:
     """Remove and return all queued warm providers."""
     return await self._pool.drain_warm_pool()

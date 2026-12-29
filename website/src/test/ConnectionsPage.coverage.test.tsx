@@ -670,6 +670,29 @@ describe('a connected provider', () => {
     expect(alert).toHaveTextContent('new chats still load this connection')
   })
 
+  it('warns when the gateway may still hold the removed token', async () => {
+    mcpServers.mockResolvedValue(connected)
+    connectionsDisconnect.mockResolvedValue({
+      ok: true,
+      grantRemoved: true,
+      grantSurviving: [],
+      entryRemoved: true,
+      grantSharedWith: [],
+      grantCensusIncomplete: false,
+      agentSpecRewritten: true,
+      gatewayRestartRequired: true,
+    })
+    mount()
+
+    await disconnect('notion')
+
+    // The token is gone from the config, but a copy may be left until a restart: a
+    // repair for the user to make, so a warning that names the restart.
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Disconnected.')
+    expect(alert).toHaveTextContent('Restart the gateway to remove it')
+  })
+
   it('does not blame the agent spec when the Disconnect removed no entry', async () => {
     mcpServers.mockResolvedValue(connected)
     connectionsDisconnect.mockResolvedValue({

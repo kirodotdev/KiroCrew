@@ -81,6 +81,11 @@ export function notAppliedFeedback(): Feedback {
   return { kind: 'error', text: i18nT('components.agentSpecNotRewrittenNotice.saved_but_not_applied') }
 }
 
+/** A new token is saved, but a copy of the old one is left until the gateway restarts. */
+export function oldTokenCopyLeftFeedback(): Feedback {
+  return { kind: 'warning', text: i18nT('pages.connectionsPage.old_token_copy_left') }
+}
+
 type DisconnectResult = Awaited<ReturnType<typeof api.connectionsDisconnect>>
 
 /**
@@ -132,14 +137,17 @@ export function disconnectOutcome(
   // Only when the entry actually left the config: a click that removed nothing
   // changed nothing the agent spec should follow.
   const specNotRewritten = result.agentSpecRewritten === false && result.entryRemoved
+  // The gateway's copies of the agent files may still hold the removed token.
+  const copyLeft = result.gatewayRestartRequired === true
   const line = disconnectFeedback(
     provider,
     joinSentences([
       grantClause,
       entryClause,
       specNotRewritten ? i18nT('pages.connectionsPage.disconnect_spec_not_rewritten') : '',
+      copyLeft ? i18nT('pages.connectionsPage.old_token_copy_left') : '',
     ]),
-    survived || specNotRewritten ? 'error' : censusGap || entryNotOurs ? 'warning' : 'info',
+    survived || specNotRewritten ? 'error' : censusGap || entryNotOurs || copyLeft ? 'warning' : 'info',
   )
   const pages = tokenListPagesOf(provider, authKind)
   return {
