@@ -861,7 +861,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   |---|---|
   | The ghost floats and blinks | Nothing runs |
   | A ring that turns | Your request runs |
-  | A bell, and the ghost waves | It waits for your answer |
+  | A bell | It waits for your answer |
   | A microphone, or a speaker | It listens, or reads a reply aloud |
   | Two bars | The run is paused |
   | A check, a square or a red triangle | The run is done, stopped or not done |
@@ -888,7 +888,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
      fold it back; it folds by itself as you leave it.
      The steps and the reply keep their newest line in view, and fade at the top
      when there is more above; scroll up to read it.
-  4. When it needs a permission or asks a question, the ghost waves with a bell until you
+  4. When it needs a permission or asks a question, the icon shows a bell until you
      answer, and the menu bar icon shows a bell too. Point at the ghost or click it to open the card, with
      Stop beside it. A long request scrolls, with **Allow** at its end and
      **Deny** always in view; words beside Deny say so until you are there. A long question scrolls in its own box, and Dismiss and
