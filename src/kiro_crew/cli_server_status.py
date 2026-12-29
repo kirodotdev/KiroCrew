@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 from kiro_crew.config.loader import read_local_secret
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 from kiro_crew.port_resolution import resolve_client_port
 
 
@@ -36,7 +36,7 @@ def _status(args: argparse.Namespace) -> None:
     a connection it accepted and then dropped, or an unexpected body -- exits 0.
     """
     port = resolve_client_port(getattr(args, "port", None))
-    url = f"http://127.0.0.1:{port}/api/status"
+    url = f"http://{loopback_url_host(port)}:{port}/api/status"
     try:
         with loopback_urlopen(url, timeout=3) as resp:
             data = json.loads(resp.read())
@@ -140,9 +140,9 @@ def _owner_get(port: int, route: str, *, operation: str) -> dict | None:
     """
     from kiro_crew import cli_server_peer as peer  # in-function: see ``deadline_expired`` above
 
-    base = f"http://{peer._CLI_LOOPBACK}:{port}"
+    base = f"http://{peer.loopback_url_host(port)}:{port}"
     try:
-        secret = read_local_secret(port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(port, dial_host=peer.loopback_dial_host(port))
         if not secret:
             return None
         mint = urllib.request.Request(
