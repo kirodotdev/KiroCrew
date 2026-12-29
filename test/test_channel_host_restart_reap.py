@@ -464,7 +464,7 @@ def test_assign_tree_job_finishes_before_cancellation_returns(tmp_path, monkeypa
     asyncio.run(scenario())
 
 
-def test_kill_and_reap_reports_an_unconfirmed_tree_stop(monkeypatch):
+def test_kill_and_reap_falls_back_and_returns_none(monkeypatch):
     from kiro_crew import platform_compat_kill as pck
 
     class Proc:
@@ -485,5 +485,5 @@ def test_kill_and_reap_reports_an_unconfirmed_tree_stop(monkeypatch):
 
     proc = Proc()
     monkeypatch.setattr(pck, "kill_process_tree_async", refuse)
-    assert asyncio.run(pck.kill_and_reap(proc)) is False
+    assert asyncio.run(pck.kill_and_reap(proc)) is None
     assert proc.killed

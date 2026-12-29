@@ -693,21 +693,12 @@ class ServerProcess:
 
     async def _end_retained_tree_job(self, proc: asyncio.subprocess.Process) -> bool:
         """End *proc*'s retained Windows tree Job, if it has one. True when ended."""
-        from kiro_crew.platform_compat import (
-            _TREE_JOBS,
-            _TREE_JOBS_LOCK,
-            IS_WINDOWS,
-            _end_tree_job,
-        )
+        from kiro_crew.platform_compat import IS_WINDOWS, end_tree_job
 
         pid = getattr(proc, "pid", None)
         if not IS_WINDOWS or type(pid) is not int or pid <= 1:
             return False
-        with _TREE_JOBS_LOCK:
-            registered = pid in _TREE_JOBS
-        if not registered:
-            return False
-        return bool(await asyncio.to_thread(_end_tree_job, pid))
+        return bool(await asyncio.to_thread(end_tree_job, pid))
 
     async def _reap(self, proc: asyncio.subprocess.Process) -> bool:
         from kiro_crew.platform_compat import IS_WINDOWS, terminate_and_reap

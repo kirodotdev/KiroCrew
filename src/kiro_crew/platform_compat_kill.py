@@ -567,6 +567,17 @@ def _end_tree_job(pid: int, *, expected: tuple[int, int] | None = None) -> bool:
         return True
 
 
+def end_tree_job(pid: int) -> bool:
+    """End the tree Job :func:`start_in_tree_job` put *pid* in, if it still holds one.
+
+    A launcher may exit while the Job's descendants (a channel server and its
+    helpers) still run: this ends them through the retained Job handle only,
+    never by signalling a pid, so a recycled pid is never touched. A no-op
+    returning False when *pid* has no retained Job. Never raises.
+    """
+    return _end_tree_job(pid)
+
+
 def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> bool:
     """Kill *pid* only while its verified identity is PINNED OPEN.
 
@@ -1045,7 +1056,7 @@ def _communicate_until_stopped(
                 raise
 
 
-async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None = None) -> bool:
+async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None = None) -> None:
     """Kill *proc* AND its descendants, then wait for it under a bound.
 
     The shared cleanup for a PIPE-stdio child whose ``communicate()`` was
@@ -1080,12 +1091,10 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
 
     The whole sequence runs in a shielded inner task (see
     :func:`_run_cleanup_shielded`). A child whose own TERM handling matters
-    uses :func:`terminate_and_reap` instead. Returns True when the tree stop
-    was confirmed or no tree signal was needed, False when a tree kill failed
-    and only the pid-scoped fallback ran.
+    uses :func:`terminate_and_reap` instead.
     """
 
-    async def _cleanup() -> bool:
+    async def _cleanup() -> None:
         # Bare-name lookup so a test can pin the probe (see
         # ``_shares_own_process_group``) without reaching into ``os``.
         #
@@ -1096,9 +1105,8 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
         # reach a stranger's tree. A child that has not been reaped yet still
         # owns its pid. This is the same ``reaped=proc.returncode is not None``
         # test ``_isolated_group_of_live_child`` / ``terminate_and_reap`` use.
-        tree_needed = proc.returncode is None and not _shares_own_process_group(proc.pid)
         tree_killed = False
-        if tree_needed:
+        if proc.returncode is None and not _shares_own_process_group(proc.pid):
             # Bare-name lookup resolves through this module's namespace at
             # call time, where a patch of ``kiro_crew.platform_compat.
             # kill_process_tree_async`` lands too (``kiro_crew._facade_mirror``),
@@ -1120,25 +1128,22 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
                 proc.communicate(),
                 timeout=REAP_TIMEOUT_SECS if timeout is None else timeout,
             )
-        return tree_killed or not tree_needed
 
-    return await _run_cleanup_shielded(_cleanup())
+    await _run_cleanup_shielded(_cleanup())
 
 
-async def _run_cleanup_shielded(coro: Coroutine[Any, Any, Any]) -> Any:
+async def _run_cleanup_shielded(coro: Coroutine[Any, Any, None]) -> None:
     """Run a kill-and-reap *coro* to completion even if the caller is cancelled.
 
     A (repeat) cancellation of the caller landing mid-cleanup must not abandon
     the kill or leave the child un-reaped: the cancellation is absorbed until
-    the cleanup finishes and then re-delivered once. Returns the cleanup's
-    result when it was not cancelled.
+    the cleanup finishes and then re-delivered once.
     """
     cleanup = asyncio.ensure_future(coro)
     cancelled = False
-    result = None
     while True:
         try:
-            result = await asyncio.shield(cleanup)
+            await asyncio.shield(cleanup)
             break
         except asyncio.CancelledError:
             # Either the CALLER was (re-)cancelled while the shield kept the
@@ -1149,7 +1154,6 @@ async def _run_cleanup_shielded(coro: Coroutine[Any, Any, Any]) -> Any:
                 break
     if cancelled:
         raise asyncio.CancelledError
-    return result
 
 
 def _isolated_group_of_live_child(pid: int, *, reaped: bool) -> int | None:
@@ -1193,7 +1197,7 @@ async def terminate_and_reap(
     grace: float,
     reap_timeout: float | None = None,
     pinned: Sequence[tuple[int, str]] = (),
-) -> bool:
+) -> None:
     """Stop *proc*'s process group gracefully: SIGTERM, up to *grace*, then SIGKILL.
 
     For a child whose own cleanup matters: an installer that moved the install
@@ -1222,8 +1226,7 @@ async def terminate_and_reap(
 
     Otherwise (Windows, a child already reaped, or one that does not lead its
     own group) this is :func:`kill_and_reap`. Shielded like it: a cancellation
-    of the caller is re-delivered after the stop has finished. Returns True
-    when the stop was confirmed (group path or :func:`kill_and_reap` result).
+    of the caller is re-delivered after the stop has finished.
     """
     reap = REAP_TIMEOUT_SECS if reap_timeout is None else reap_timeout
 
@@ -1240,11 +1243,12 @@ async def terminate_and_reap(
                     subprocess_executor(), _signal_each, list(pinned), SIGKILL
                 )
 
-    async def _cleanup() -> bool:
+    async def _cleanup() -> None:
         pgid = _isolated_group_of_live_child(proc.pid, reaped=proc.returncode is not None)
         if pgid is None:
             await _sigkill_pinned()
-            return await kill_and_reap(proc, timeout=reap)
+            await kill_and_reap(proc, timeout=reap)
+            return
         loop = asyncio.get_running_loop()
         deadline = loop.time() + grace
         with contextlib.suppress(Exception):
@@ -1269,9 +1273,8 @@ async def terminate_and_reap(
                 with contextlib.suppress(Exception):
                     await drain
                 await proc.wait()
-        return True
 
-    return await _run_cleanup_shielded(_cleanup())
+    await _run_cleanup_shielded(_cleanup())
 
 
 def terminate_and_reap_sync(
