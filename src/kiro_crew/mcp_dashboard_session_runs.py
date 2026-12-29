@@ -1503,10 +1503,22 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
         if row.get("truncated"):
             text_body += " …[truncated]"
         read_lines.append(f"[{row.get('index')}] {row.get('role')}: {text_body}")
-    if any(row.get("role") == "user" for row in msg_rows):
+
+    def head_of(kept: range) -> str:
         # Above the rows, by position: a row's own text can claim anything.
-        typed = [str(row.get("index")) for row in msg_rows if row.get("typed_by_person") is True]
-        head_line += f"\nRows the person typed: {', '.join(typed) or 'none'}."
+        if not any(row.get("role") == "user" for row in msg_rows):
+            return head_line
+        typed = [i for i, row in enumerate(msg_rows) if row.get("typed_by_person") is True]
+        shown = ", ".join(str(msg_rows[i].get("index")) for i in typed if i in kept)
+        line = f"{head_line}\nRows the person typed: {shown or 'none'}."
+        # Older rows the reply leaves out: its cursor is already past them.
+        missed = [str(msg_rows[i].get("index")) for i in typed if i < kept.start]
+        if missed:
+            line += (
+                f" Left out of this reply for length: {', '.join(missed)}. "
+                f"Read with since={missed[0]} to see what the person asked."
+            )
+        return line
 
     def cursor_line(resume: int | None) -> str:
         if resume is None and "next_since" not in resp:
@@ -1523,7 +1535,7 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
         )
 
     return fit_read_reply(
-        head_line,
+        head_of,
         read_lines,
         [row.get("index") for row in msg_rows],
         cursor_line,
