@@ -4,6 +4,8 @@
  * draws on (a circle, an arrow, a word) and attaches the result as ONE PNG.
  *
  * - The image is locked, so a stray drag can't move or delete it.
+ * - The image opens zoomed to fit the pad, but a small one is never blown up
+ *   past its own size (100 %), where it would look blurry.
  * - Attach stays held until something is drawn on top: an untouched copy of
  *   the image is not an annotation.
  * - Only the PNG is attached: a `.excalidraw` sidecar would carry the whole
@@ -205,6 +207,14 @@ describe('SketchDialog keeping the image in the annotation', () => {
     const [target, opts] = pad.scrollToContent.mock.calls[0] as [Array<{ id: string }>, Record<string, unknown>]
     expect(target.map(e => e.id)).toEqual(['background'])
     expect(opts).toMatchObject({ fitToViewport: true, animate: false })
+  })
+
+  it('shows a small image at its own size: the fit zooms out to the pad, never in past 100 %', async () => {
+    open()
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    await waitFor(() => expect(pad.scrollToContent).toHaveBeenCalledTimes(1))
+    const [, opts] = pad.scrollToContent.mock.calls[0] as [unknown, Record<string, unknown>]
+    expect(opts).toMatchObject({ fitToViewport: true, maxZoom: 1 })
   })
 
   it('offers no "Reset the canvas", which would delete the image with the strokes', async () => {

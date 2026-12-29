@@ -405,10 +405,11 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
       setImageGone(sawBackground.current && !image)
       // `initialData.scrollToContent` only centres the image at 100 %, and a
       // staged image (up to 1568 px) is wider than the pad on most screens.
-      // Once it is on the canvas, zoom it to fit, once.
+      // Once it is on the canvas, zoom it to fit, once. `maxZoom: 1` keeps a
+      // small image at its own size instead of blowing it up to fill the pad.
       if (image && !fitted.current) {
         fitted.current = true
-        api.scrollToContent([image], { fitToViewport: true, viewportZoomFactor: 0.95, animate: false })
+        api.scrollToContent([image], { fitToViewport: true, viewportZoomFactor: 0.95, maxZoom: 1, animate: false })
       }
     }
     // An annotation lives only for this open: neither the in-memory scene nor
