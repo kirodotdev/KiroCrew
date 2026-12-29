@@ -80,7 +80,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 
-from kiro_crew import platform_compat
+from kiro_crew import kiro_cps_hosts, platform_compat
 from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.credential_patterns import AWS_KEY_ID
 from kiro_crew.platform.context import redact_via_context
@@ -1387,7 +1387,7 @@ class LeaseHostTokenSource:
     def _lease_url(self) -> str:
         """Where this call goes, or ``""``, after ``_credential()``; GovCloud: never a set URL."""
         arn = self._personal_profile_arn()
-        if (arn or "").startswith("arn:aws-us-gov:"):
+        if kiro_cps_hosts.is_govcloud_arn(arn or ""):
             return ""
         default = built_in_lease_url(arn) if self._profile_arn is not None else self._built_in_url
         return self._renew_url or default

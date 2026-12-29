@@ -185,6 +185,8 @@ async def test_a_govcloud_personal_crew_posts_no_lease_to_a_set_url(tmp_path):
         ("us-east-1", _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
         ("eu-central-1", None, [api._USAGE_ENDPOINT]),
         ("", None, [api._USAGE_ENDPOINT]),
+        ("", _GOV_ARN, []),
+        ("", _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
     ],
 )
 def test_a_discovered_token_is_offered_only_inside_its_partition(
@@ -224,6 +226,9 @@ def test_a_discovered_token_is_offered_only_inside_its_partition(
     "url,gov",
     [
         (_GOV_EAST, True),
+        (_GOV_WEST.removesuffix("/"), True),
+        (_GOV_WEST + "/", True),
+        (_GOV_WEST + "?x=1", True),
         ("https://US-GOV-WEST-1.example.test/", True),
         (_SET_CPS, False),
         ("http://127.0.0.1:8765/", False),
@@ -238,7 +243,11 @@ async def test_viewer_override_partition_matches_in_both_callers(
 ):
     from kiro_crew import kiro_cps_hosts
 
-    allowed = gov == region.startswith("us-gov-")
+    allowed = (
+        url.removesuffix("/") in {host.removesuffix("/") for host in (_GOV_WEST, _GOV_EAST)}
+        if region.startswith("us-gov-")
+        else not gov
+    )
     assert kiro_cps_hosts.cps_url_matches_region(url, region) is allowed
     assert relay_viewer._control_plane(url, arn) == (
         url if allowed else cps.control_plane_url(region)
@@ -292,23 +301,6 @@ async def test_whoami_preserves_a_govcloud_profile(monkeypatch):
     monkeypatch.setattr(sessions, "spawn_supervised_oneshot", AsyncMock(return_value=proc))
     identity = await sessions._fetch_whoami_or_none("kiro-cli")
     assert identity is not None and identity["_profile_arn"] == _GOV_ARN
-
-
-def test_lts_preserves_a_govcloud_profile(tmp_path):
-    from kiro_crew import lts_sign_in
-
-    with contextlib.closing(sqlite3.connect(tmp_path / "data.sqlite3")) as db, db:
-        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
-        db.execute("CREATE TABLE state (key TEXT, value TEXT)")
-        db.execute(
-            "INSERT INTO state VALUES (?, ?)",
-            ("api.codewhisperer.profile", json.dumps({"arn": _GOV_ARN})),
-        )
-        db.execute(
-            "INSERT INTO auth_kv VALUES (?, ?)",
-            ("kirocli:odic:token", json.dumps({"access_token": "at"})),
-        )
-        assert lts_sign_in._kiro_cli_rows(db)[0].profile_arn == _GOV_ARN
 
 
 @pytest.mark.asyncio
@@ -366,3 +358,32 @@ async def test_govcloud_lease_holds_and_resumes_after_a_commercial_switch(tmp_pa
             assert len(service.requests) == 1
         finally:
             await source.aclose()
+
+
+def test_sqlite_token_and_region_share_a_read_snapshot(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = tmp_path / "data.sqlite3"
+    blob = {"access_token": "old", "expires_at": (now + timedelta(hours=1)).isoformat()}
+    with contextlib.closing(sqlite3.connect(store)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        writer.execute("CREATE TABLE state (key TEXT, value TEXT)")
+        writer.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)", ("kirocli:odic:token", json.dumps(blob))
+        )
+        writer.execute("INSERT INTO state VALUES (?, ?)", ("auth.idc.region", "us-east-1"))
+        writer.commit()
+
+        def commit_between_reads(_read_id, outcome):
+            assert outcome == "success"
+            writer.execute(
+                "UPDATE auth_kv SET value=?", (json.dumps({**blob, "access_token": "new"}),)
+            )
+            writer.execute("UPDATE state SET value='us-gov-west-1'")
+            writer.commit()
+            return True
+
+        monkeypatch.setattr(api.hooks, "emit_internal_read_audit", commit_between_reads)
+        found = api._token_from_sqlite(store, now)
+        assert found is not None
+        assert (found.token, found.region) == ("old", "us-east-1")

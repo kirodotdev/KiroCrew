@@ -484,6 +484,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
         hooks.emit_internal_read_audit(_SQLITE_AUDIT_READ_ID, "unreadable")
         return None
     try:
+        con.execute("BEGIN")
         audited = False
         for key in _SQLITE_TOKEN_KEYS:
             try:
@@ -1501,9 +1502,13 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             logger.debug("Kiro usage API: %s; falling back to text scrape", reason)
             break
         # A token never leaves its partition. shortcut: one whose store names no
-        # Region is not judged and goes where ``expected_arn`` says, else us-east-1.
+        # Region is allowed only for a commercial or absent expected profile.
         # Resolved once per token from the whoami ARN so ListAvailableProfiles and
         # GetUsageLimits hit the same regional host (control 1: still a file literal).
+        if not candidate.region and kiro_cps_hosts.is_govcloud_arn(expected_arn or ""):
+            reason = "a credential names no AWS partition"
+            logger.debug("Kiro usage API: skipping one: %s", reason)
+            continue
         endpoint = _usage_endpoint(expected_arn)
         govcloud = kiro_cps_hosts.is_govcloud(candidate.region)
         if govcloud and not expected_arn:

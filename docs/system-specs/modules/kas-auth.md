@@ -610,11 +610,16 @@ other partition. The relay lease Regions (`CONTROL_PLANE_REGIONS`,
 `tunnel.relay_lease_region`) stay commercial, since the relay has no GovCloud host, and a
 `KIRO_API_KEY` usage read, whose key names no partition, asks the commercial hosts only.
 An operator-set `tunnel.relay_viewer_cps_url` is asked for profiles and Crews only
-when its partition matches the sign-in's: a host label starting with `us-gov-`
-marks GovCloud, and loopback counts as commercial. A personal Crew's GovCloud
+when its partition matches the sign-in's: GovCloud accepts only the fixed
+GovCloud endpoints (ignoring one trailing slash); commercial sign-ins refuse any
+host with a `us-gov-` label, and loopback counts as commercial. An explicit viewer
+credential with a refused override stops without contacting any host. A personal Crew's GovCloud
 sign-in cannot host because the relay has no GovCloud Region. Hosting holds without
 sending a lease and checks for a later commercial sign-in. A kiro-cli or SSO cache
 token whose store names its Region is offered to that partition's host or to none.
+A token with no Region is skipped when the expected profile ARN names GovCloud.
+The SQLite token and Region are read in one transaction, so a concurrent sign-in
+cannot mix their snapshots.
 For a kiro-cli OIDC token with no Region in its blob, the same store's
 `state` row `auth.idc.region` supplies it. Social and external IdP tokens do not
 inherit that row. A token with neither a Region nor an expected profile ARN still

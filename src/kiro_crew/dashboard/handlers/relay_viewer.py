@@ -166,13 +166,14 @@ async def _settings() -> Optional[tuple[str, str, str]]:
     return url, ref, domain if url else ""
 
 
-def _control_plane(cps_url: str, profile_arn: str) -> str:
+def _control_plane(cps_url: str, profile_arn: str, ref: str = "") -> str:
     """*cps_url* when it is set, else the built-in control plane for the sign-in's region.
 
     The built-in hosts are the ones sign-in already sends this bearer to. With no
     profile (the test credential, a Builder ID sign-in) or a value that is not a
     profile ARN, it is the table's us-east-1 host, as sign-in does. An override
-    is used only when its host belongs to the profile's partition.
+    is used only when its host belongs to the profile's partition. An explicit
+    credential with a refused override stops rather than reaching another host.
     """
     from kiro_crew import kiro_cps_hosts
     from kiro_crew.auth.login.control_plane import (
@@ -187,6 +188,10 @@ def _control_plane(cps_url: str, profile_arn: str) -> str:
         region = ""
     if cps_url and kiro_cps_hosts.cps_url_matches_region(cps_url, region):
         return cps_url
+    if cps_url and ref:
+        from kiro_crew.relay_viewer import cps
+
+        raise cps.CpsRefused(cps.NOT_SET_UP, "the control plane does not match the credential")
     return control_plane_url(region)
 
 
@@ -417,7 +422,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
         crews = await _with_sign_in(
             ref,
             lambda bearer, token_type, profile_arn: cps.list_crew_endpoints(
-                _control_plane(cps_url, profile_arn),
+                _control_plane(cps_url, profile_arn, ref),
                 bearer,
                 crew_domain=crew_domain,
                 token_type=token_type,
@@ -587,7 +592,7 @@ async def _mint_checked(
     ) -> tuple[cps.CrewEndpoint, cps.CrewAccessToken]:
         # Listed again on each call because the list is the only source of the
         # Crew's URL (and its domain check), so the URL is the one CPS gives now.
-        url = _control_plane(cps_url, profile_arn)
+        url = _control_plane(cps_url, profile_arn, ref)
         crew = next(
             (
                 c

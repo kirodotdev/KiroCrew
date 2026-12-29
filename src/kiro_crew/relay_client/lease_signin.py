@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from kiro_crew.kiro_cps_hosts import is_govcloud_arn
 from kiro_crew.relay_client.lease import (
     TOKEN_TYPE_EXTERNAL_IDP,
     LeaseCredentialError,
@@ -95,7 +96,7 @@ async def read_lease_sign_in(
     profile_arn = token.profile_arn or ""
     if not profile_arn.strip():
         raise LeaseSignInCannotHost("the Crew's Kiro sign-in names no Kiro profile")
-    if profile_arn.strip().startswith("arn:aws-us-gov:"):
+    if is_govcloud_arn(profile_arn.strip()):
         raise LeaseSignInCannotHost("the relay has no GovCloud Region")
     bearer = (token.access_token or "").strip()
     if not bearer or not all(33 <= ord(ch) < 127 for ch in bearer):
@@ -122,4 +123,4 @@ def stored_sign_in_can_host() -> bool:
     if token is None or token.identity not in PERSONAL_OWNER_IDENTITIES:
         return False
     profile_arn = (token.profile_arn or "").strip()
-    return bool(profile_arn) and not profile_arn.startswith("arn:aws-us-gov:")
+    return bool(profile_arn) and not is_govcloud_arn(profile_arn)
