@@ -278,11 +278,15 @@ async def worker_turn_not_started(
     """
     from kiro_crew import conductor_wake, work_ledger
 
+    earlier = worker_ended.current(worker_session_key)
     noted = await asyncio.to_thread(
         work_ledger.note_undelivered, worker_session_key, work_ledger.NOT_STARTED
     )
     if noted is None:
         return
+    if earlier is not None:
+        # This start is the newer event. A Stop pressed during the write above is not dropped.
+        worker_ended.forget(worker_session_key, earlier)
     if turn_task is not None:
         await asyncio.wait({turn_task})
     conductor_wake.wake_for_undelivered_report(noted["conductor_slot_key"], noted["item_id"])

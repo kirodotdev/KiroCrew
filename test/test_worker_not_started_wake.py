@@ -106,6 +106,40 @@ def test_a_persons_stop_after_a_failed_start_is_told_as_the_persons(item_id, mon
     assert again == []
 
 
+def test_a_failed_start_after_a_persons_stop_is_told_as_the_failed_start(
+    item_id, pushed, monkeypatch
+):
+    monkeypatch.setattr(worker_ended, "_ended", {})
+    ended = worker_ended.note(WORKER, worker_ended.STOPPED)
+    probe, stopped = _patrol()
+    assert len(stopped) == 1 and ended.field in stopped[0]
+
+    # The conductor sent the work again and that turn failed before its prompt.
+    asyncio.run(undelivered_call_watch.worker_turn_not_started(WORKER, None))
+    _probe, failed = _patrol(probe=probe)
+    _probe, again = _patrol(probe=probe)
+    assert failed == [_wake(item_id)]
+    assert again == []
+    assert pushed == [(CONDUCTOR, item_id)]
+
+
+def test_a_stop_pressed_while_a_failed_start_is_written_keeps_the_persons_words(
+    item_id, pushed, monkeypatch
+):
+    monkeypatch.setattr(worker_ended, "_ended", {})
+    write = work_ledger.note_undelivered
+
+    def _stop_meanwhile(*args):
+        worker_ended.note(WORKER, worker_ended.STOPPED)
+        return write(*args)
+
+    worker_ended.note(WORKER, worker_ended.STOPPED)
+    monkeypatch.setattr(work_ledger, "note_undelivered", _stop_meanwhile)
+    asyncio.run(undelivered_call_watch.worker_turn_not_started(WORKER, None))
+    _probe, briefs = _patrol()
+    assert len(briefs) == 1 and "stopped_by=person" in briefs[0]
+
+
 def test_a_worker_that_is_running_again_wakes_nobody(item_id):
     work_ledger.note_undelivered(WORKER, work_ledger.NOT_STARTED)
     _probe, briefs = _patrol(running=True)

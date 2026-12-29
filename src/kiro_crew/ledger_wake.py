@@ -1045,7 +1045,7 @@ def stall_brief(
     description is left out for the same reason: it is the command the worker ran.
     """
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
-    # A person's Stop comes after the start that failed, so it is the newer word.
+    # A failed start drops an earlier Stop's note, so with both set the Stop is the newer.
     never_ran = not_started and not ended_by_person
     state = "closed" if closed else "not_started" if never_ran else "idle"
     text = f"{text} worker={state}"
