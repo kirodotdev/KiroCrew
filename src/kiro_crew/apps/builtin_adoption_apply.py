@@ -303,10 +303,12 @@ async def staging_pass(
     now: Callable[[], datetime],
     staged: Callable[[str], Awaitable[Any]] | None = None,
     healed: Callable[[str], Awaitable[Any]] | None = None,
+    heal: bool = True,
 ) -> dict[str, str]:
     """One STAGE pass over every pin in name order: ``{name: outcome}``. *staged* is awaited
     with each name it staged, before the next is fetched. An app whose adoption the config
-    lost is adopted again (``builtin_adoption_heal``), and *healed* awaited with its name."""
+    lost is adopted again (``builtin_adoption_heal``), and *healed* awaited with its name;
+    *heal* False leaves those alone."""
     from kiro_crew.apps.builtin_adoption_heal import heal_lost_adoption
 
     pins = load_adoption_pins()
@@ -314,7 +316,7 @@ async def staging_pass(
     for name in sorted(pins):
         try:
             outcomes[name] = await _stage_one(pins[name], now())
-            if outcomes[name] == "skipped":
+            if heal and outcomes[name] == "skipped":
                 restored = await heal_lost_adoption(pins[name])
                 outcomes[name] = restored
         except asyncio.CancelledError:
@@ -364,12 +366,18 @@ async def staging_loop(
     pause = sleep or asyncio.sleep
     if not load_adoption_pins():
         return
+    # A lost adoption is healed on the start's own pass only: what could not run then
+    # is not running. A later retry could meet an app started since, on a setting
+    # switched off again.
+    heal = True
     while True:
         outcomes = await staging_pass(
             now=clock,
             staged=partial(_bring_back, state=state),
             healed=partial(_start_healed, state=state),
+            heal=heal,
         )
+        heal = False
         wait = await asyncio.to_thread(_seconds_until_next, clock())
         errored = "error" in outcomes.values()
         if wait is None:

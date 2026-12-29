@@ -59,6 +59,8 @@ def heal_candidate(pin: AdoptionPin) -> bool:
         return False
     if _version_newer(record.version, pin.version):
         return False  # never a downgrade
+    if record.sourceCommit != pin.commit and not _version_newer(pin.version, record.version):
+        return False  # other code under the same version may be the newer one
     if _marked(pin.name):
         return False  # a revoke or an uninstall keeps the marker
     if loosening_provenance.leaf_pending(loosening_provenance.LEAF_CONFIG):

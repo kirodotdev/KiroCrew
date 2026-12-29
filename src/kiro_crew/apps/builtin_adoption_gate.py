@@ -146,7 +146,7 @@ def may_run_now(name: str) -> bool:
         from kiro_crew.apps.execution import third_party_ceiling_closed
         from kiro_crew.apps.manager import get_app
 
-        record = get_app(name)
+        record = get_app(name, grant_rows=False)
         if not record or not record.get("enabled") or record.get("sessionApprovalConsentPending"):
             return False
         return third_party_ceiling_closed(name) is None

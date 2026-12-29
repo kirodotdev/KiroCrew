@@ -11917,8 +11917,9 @@ built-in keeps running, and the next boot tries again. The pass logs one warning
 naming the pending file and every waiting pin, each trace at DEBUG. Recording the
 legacy nav of an already adopted app waits the same way, logged at DEBUG only.
 
-**Healing a lost adoption** (`apps/builtin_adoption_heal.py`, called from the STAGE
-pass). A save from a stale copy of `config.json` can drop an adoption's marker and grant
+**Healing a lost adoption** (`apps/builtin_adoption_heal.py`, called from a start's first
+STAGE pass only, so a later retry cannot meet an app started since; a record on another
+commit than the pin's is healed only for a strictly newer pin version). A save from a stale copy of `config.json` can drop an adoption's marker and grant
 together; the config writer now refuses a write that drops a marker (`config/bot_loss.py`),
 and this puts back what was already lost. A pin qualifies when its ledger reads `adopted`,
 no marker exists (revoke and uninstall keep it), the record is installed from the pin's

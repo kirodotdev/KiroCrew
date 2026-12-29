@@ -135,8 +135,12 @@ async def test_a_revoke_keeps_the_marker_and_is_never_healed(world):
 
 @pytest.mark.parametrize(
     "change",
-    [{"sourceUrl": "https://github.com/someone/else"}, {"version": "99.0.0"}],
-    ids=["another-repository", "newer-than-the-pin"],
+    [
+        {"sourceUrl": "https://github.com/someone/else"},
+        {"version": "99.0.0"},
+        {"sourceCommit": "f" * 40},
+    ],
+    ids=["another-repository", "newer-than-the-pin", "other-commit-same-version"],
 )
 async def test_a_record_that_does_not_match_the_pin_is_granted_nothing(world, change):
     await _adopt()
@@ -186,6 +190,33 @@ async def test_a_heal_killed_mid_swap_is_recovered_and_healed(world):
     assert _trusted(world.home) == [NAME]
     assert (dest / "data" / "store.txt").read_text(encoding="utf-8") == "user data"
     assert (dest / ".app_secret").read_bytes() == b"keep-this"
+
+
+async def test_only_the_first_pass_of_a_start_heals(world, monkeypatch):
+    await _adopt()
+    passes: list[bool] = []
+
+    async def fail_once(pin, now):
+        passes.append(True)
+        if len(passes) == 1:
+            _drop(world.home, *_TRUST_KEYS)  # lost after this start's pass read it
+            raise RuntimeError("another pin keeps the loop going")
+        return "skipped"
+
+    async def healer(_pin):
+        raise AssertionError("a later pass never heals")
+
+    async def no_wait(_seconds):
+        pass
+
+    async def first_healer(_pin):
+        monkeypatch.setattr(builtin_adoption_heal, "heal_lost_adoption", healer)
+        return "skipped"
+
+    monkeypatch.setattr(builtin_adoption_apply, "_stage_one", fail_once)
+    monkeypatch.setattr(builtin_adoption_heal, "heal_lost_adoption", first_healer)
+    await adoption.stage_builtin_adoptions(sleep=no_wait)
+    assert len(passes) >= 2
 
 
 async def test_a_failed_fetch_leaves_the_app_and_is_tried_again(world, monkeypatch):
