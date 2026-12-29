@@ -2375,6 +2375,10 @@ the account the newest caller read.
   newest turn reads it that way (the sign-in and other error cards, the repeated
   session start count, the unsent-message resend, the usage-limit wait), so Resume
   never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
@@ -8896,7 +8900,8 @@ term is the only memory bound at the start gates, and a widened width is the one
 gateway that booted with the memory free already keeps for its whole life, never a
 wider one. The memory checks that stand apart from the gates are not touched: while
 host memory is critical `resource_status.admission_check` defers background work (an
-`every` or `at` cron firing, a task-runner step, a background helper turn), and
+`every` or `at` cron firing, except a reminder (`notify_only`), which starts no agent; a
+task-runner step; a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
 would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,
