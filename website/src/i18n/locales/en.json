@@ -7400,7 +7400,16 @@
       "graph_scale_network": "Full scale {{max}} · last {{seconds}}",
       "graph_scale_percent": "Full scale 100% · last {{seconds}}",
       "session_storage_detail_one": "{{sessions}} session · {{reclaimable}} reclaimable",
-      "session_storage_detail_other": "{{sessions}} sessions · {{reclaimable}} reclaimable"
+      "session_storage_detail_other": "{{sessions}} sessions · {{reclaimable}} reclaimable",
+      "net_limits_heading": "EC2 network limits ({{iface}})",
+      "net_limit_bw_in": "Inbound bandwidth",
+      "net_limit_bw_out": "Outbound bandwidth",
+      "net_limit_pps": "Packets per second",
+      "net_limit_conntrack": "Tracked connections",
+      "net_limit_linklocal": "Metadata / DNS / NTP",
+      "net_limit_conntrack_available": "Connections available",
+      "net_limit_now": "Last {{secs}} s",
+      "net_limit_total": "Since {{time}}"
     },
     "projectDetailPage": {
       "analyzing_task_and_building_step_by_step_plan": "Analyzing task and building step-by-step plan",

@@ -15385,7 +15385,16 @@
       "working_directory_row": "작업 디렉터리: <value/>",
       "graph_scale_network": "전체 눈금 {{max}} · 최근 {{seconds}}",
       "graph_scale_percent": "전체 눈금 100% · 최근 {{seconds}}",
-      "session_storage_detail_other": "세션 {{sessions}}개 · {{reclaimable}} 회수 가능"
+      "session_storage_detail_other": "세션 {{sessions}}개 · {{reclaimable}} 회수 가능",
+      "net_limits_heading": "EC2 네트워크 한도({{iface}})",
+      "net_limit_bw_in": "인바운드 대역폭",
+      "net_limit_bw_out": "아웃바운드 대역폭",
+      "net_limit_pps": "초당 패킷 수",
+      "net_limit_conntrack": "추적 중인 연결",
+      "net_limit_linklocal": "메타데이터·DNS·NTP",
+      "net_limit_conntrack_available": "사용 가능한 연결",
+      "net_limit_now": "최근 {{secs}}초",
+      "net_limit_total": "{{time}} 이후"
     },
     "popoutFrame": {
       "session": "세션",

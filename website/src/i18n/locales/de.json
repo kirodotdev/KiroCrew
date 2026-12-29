@@ -15791,7 +15791,16 @@
       "graph_scale_network": "Vollausschlag {{max}} · letzte {{seconds}}",
       "graph_scale_percent": "Vollausschlag 100 % · letzte {{seconds}}",
       "session_storage_detail_one": "{{sessions}} Sitzung · {{reclaimable}} freigebbar",
-      "session_storage_detail_other": "{{sessions}} Sitzungen · {{reclaimable}} freigebbar"
+      "session_storage_detail_other": "{{sessions}} Sitzungen · {{reclaimable}} freigebbar",
+      "net_limits_heading": "EC2-Netzwerklimits ({{iface}})",
+      "net_limit_bw_in": "Eingehende Bandbreite",
+      "net_limit_bw_out": "Ausgehende Bandbreite",
+      "net_limit_pps": "Pakete pro Sekunde",
+      "net_limit_conntrack": "Verfolgte Verbindungen",
+      "net_limit_linklocal": "Metadaten / DNS / NTP",
+      "net_limit_conntrack_available": "Verfügbare Verbindungen",
+      "net_limit_now": "Letzte {{secs}} s",
+      "net_limit_total": "Seit {{time}}"
     },
     "popoutFrame": {
       "session": "Sitzung",

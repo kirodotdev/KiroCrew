@@ -17471,7 +17471,16 @@
       "used": "Kullanılan",
       "used_pct": "Kullanılan",
       "utilization": "Kullanım",
-      "working_directory_row": "Çalışma dizini: <value/>"
+      "working_directory_row": "Çalışma dizini: <value/>",
+      "net_limits_heading": "EC2 ağ sınırları ({{iface}})",
+      "net_limit_bw_in": "Gelen bant genişliği",
+      "net_limit_bw_out": "Giden bant genişliği",
+      "net_limit_pps": "Saniye başına paket",
+      "net_limit_conntrack": "İzlenen bağlantılar",
+      "net_limit_linklocal": "Meta veriler / DNS / NTP",
+      "net_limit_conntrack_available": "Kullanılabilir bağlantılar",
+      "net_limit_now": "Son {{secs}} sn",
+      "net_limit_total": "Başlangıç: {{time}}"
     },
     "popoutFrame": {
       "session": "Oturum",

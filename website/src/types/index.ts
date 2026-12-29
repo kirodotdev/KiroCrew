@@ -26,6 +26,8 @@ export type {
   InstanceBotsRow,
   InstanceBots,
   RemoteUpdateJob,
+  NetLimitKey,
+  NetLimits,
 } from './index.gateway'
 export type {
   CronJob,

@@ -28,7 +28,7 @@ import kiro_crew
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home
-from kiro_crew.dashboard import entry_gate, system_windows_probes
+from kiro_crew.dashboard import ena_limits, entry_gate, system_windows_probes
 from kiro_crew.dashboard.state import (
     DashboardState,
 )
@@ -819,6 +819,17 @@ def _collect_system_metrics() -> dict[str, object]:
     except Exception:
         # No readable interface counters: the network fields are left out.
         pass
+
+    # EC2 network limits (ENA allowance counters); absent on non-ENA hosts.
+    # Guarded like the probes above: an unexpected error here costs only this
+    # section, never the rest of the metrics response.
+    try:
+        net_limits = ena_limits.sample()
+    except Exception:
+        logger.debug("EC2 network limit counters unavailable", exc_info=True)
+        net_limits = None
+    if net_limits is not None:
+        data["net_limits"] = net_limits
 
     # Disk — cross-platform (shutil.disk_usage works on all platforms)
     try:

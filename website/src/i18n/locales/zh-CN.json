@@ -15385,7 +15385,16 @@
       "working_directory_row": "工作目录：<value/>",
       "graph_scale_network": "满量程 {{max}} · 最近 {{seconds}}",
       "graph_scale_percent": "满量程 100% · 最近 {{seconds}}",
-      "session_storage_detail_other": "{{sessions}} 个会话 · 可回收 {{reclaimable}}"
+      "session_storage_detail_other": "{{sessions}} 个会话 · 可回收 {{reclaimable}}",
+      "net_limits_heading": "EC2 网络限制（{{iface}}）",
+      "net_limit_bw_in": "入站带宽",
+      "net_limit_bw_out": "出站带宽",
+      "net_limit_pps": "每秒数据包数",
+      "net_limit_conntrack": "跟踪的连接",
+      "net_limit_linklocal": "元数据 / DNS / NTP",
+      "net_limit_conntrack_available": "可用连接",
+      "net_limit_now": "最近 {{secs}} 秒",
+      "net_limit_total": "自 {{time}} 起"
     },
     "popoutFrame": {
       "session": "会话",

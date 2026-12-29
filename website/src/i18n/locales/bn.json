@@ -15791,7 +15791,16 @@
       "graph_scale_network": "পূর্ণ স্কেল {{max}} · সর্বশেষ {{seconds}}",
       "graph_scale_percent": "পূর্ণ স্কেল 100% · সর্বশেষ {{seconds}}",
       "session_storage_detail_one": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য",
-      "session_storage_detail_other": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য"
+      "session_storage_detail_other": "{{sessions}}টি সেশন · {{reclaimable}} পুনরুদ্ধারযোগ্য",
+      "net_limits_heading": "EC2 নেটওয়ার্ক সীমা ({{iface}})",
+      "net_limit_bw_in": "ইনবাউন্ড ব্যান্ডউইথ",
+      "net_limit_bw_out": "আউটবাউন্ড ব্যান্ডউইথ",
+      "net_limit_pps": "প্রতি সেকেন্ডে প্যাকেট",
+      "net_limit_conntrack": "ট্র্যাক করা সংযোগ",
+      "net_limit_linklocal": "মেটাডেটা / DNS / NTP",
+      "net_limit_conntrack_available": "উপলব্ধ সংযোগ",
+      "net_limit_now": "গত {{secs}} সেকেন্ড",
+      "net_limit_total": "{{time}} থেকে"
     },
     "popoutFrame": {
       "session": "সেশন",

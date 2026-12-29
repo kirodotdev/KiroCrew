@@ -15791,7 +15791,16 @@
       "graph_scale_network": "पूर्ण स्केल {{max}} · पिछले {{seconds}}",
       "graph_scale_percent": "पूर्ण स्केल 100% · पिछले {{seconds}}",
       "session_storage_detail_one": "{{sessions}} सत्र · {{reclaimable}} पुनः प्राप्त करने योग्य",
-      "session_storage_detail_other": "{{sessions}} सत्र · {{reclaimable}} पुनः प्राप्त करने योग्य"
+      "session_storage_detail_other": "{{sessions}} सत्र · {{reclaimable}} पुनः प्राप्त करने योग्य",
+      "net_limits_heading": "EC2 नेटवर्क सीमाएँ ({{iface}})",
+      "net_limit_bw_in": "इनबाउंड बैंडविड्थ",
+      "net_limit_bw_out": "आउटबाउंड बैंडविड्थ",
+      "net_limit_pps": "प्रति सेकंड पैकेट",
+      "net_limit_conntrack": "ट्रैक किए गए कनेक्शन",
+      "net_limit_linklocal": "मेटाडेटा / DNS / NTP",
+      "net_limit_conntrack_available": "उपलब्ध कनेक्शन",
+      "net_limit_now": "पिछले {{secs}} सेकंड",
+      "net_limit_total": "{{time}} से"
     },
     "popoutFrame": {
       "session": "सेशन",

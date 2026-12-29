@@ -16603,7 +16603,16 @@
       "session_storage_detail_one": "{{sessions}} сессия · {{reclaimable}} можно освободить",
       "session_storage_detail_few": "{{sessions}} сессии · {{reclaimable}} можно освободить",
       "session_storage_detail_many": "{{sessions}} сессий · {{reclaimable}} можно освободить",
-      "session_storage_detail_other": "{{sessions}} сессии · {{reclaimable}} можно освободить"
+      "session_storage_detail_other": "{{sessions}} сессии · {{reclaimable}} можно освободить",
+      "net_limits_heading": "Сетевые лимиты EC2 ({{iface}})",
+      "net_limit_bw_in": "Входящая пропускная способность",
+      "net_limit_bw_out": "Исходящая пропускная способность",
+      "net_limit_pps": "Пакетов в секунду",
+      "net_limit_conntrack": "Отслеживаемые соединения",
+      "net_limit_linklocal": "Метаданные / DNS / NTP",
+      "net_limit_conntrack_available": "Доступно соединений",
+      "net_limit_now": "Последние {{secs}} с",
+      "net_limit_total": "С {{time}}"
     },
     "popoutFrame": {
       "session": "Сессия",

@@ -16197,7 +16197,16 @@
       "graph_scale_percent": "Scala piena 100% · ultimi {{seconds}}",
       "session_storage_detail_one": "{{sessions}} sessione · {{reclaimable}} recuperabili",
       "session_storage_detail_many": "{{sessions}} sessioni · {{reclaimable}} recuperabili",
-      "session_storage_detail_other": "{{sessions}} sessioni · {{reclaimable}} recuperabili"
+      "session_storage_detail_other": "{{sessions}} sessioni · {{reclaimable}} recuperabili",
+      "net_limits_heading": "Limiti di rete EC2 ({{iface}})",
+      "net_limit_bw_in": "Larghezza di banda in entrata",
+      "net_limit_bw_out": "Larghezza di banda in uscita",
+      "net_limit_pps": "Pacchetti al secondo",
+      "net_limit_conntrack": "Connessioni tracciate",
+      "net_limit_linklocal": "Metadati / DNS / NTP",
+      "net_limit_conntrack_available": "Connessioni disponibili",
+      "net_limit_now": "Ultimi {{secs}} s",
+      "net_limit_total": "Da {{time}}"
     },
     "popoutFrame": {
       "session": "Sessione",

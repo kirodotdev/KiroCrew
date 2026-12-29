@@ -15385,7 +15385,16 @@
       "working_directory_row": "作業ディレクトリ：<value/>",
       "graph_scale_network": "フルスケール {{max}} · 直近 {{seconds}}",
       "graph_scale_percent": "フルスケール 100% · 直近 {{seconds}}",
-      "session_storage_detail_other": "{{sessions}} セッション · {{reclaimable}} 回収可能"
+      "session_storage_detail_other": "{{sessions}} セッション · {{reclaimable}} 回収可能",
+      "net_limits_heading": "EC2 ネットワーク制限（{{iface}}）",
+      "net_limit_bw_in": "受信帯域幅",
+      "net_limit_bw_out": "送信帯域幅",
+      "net_limit_pps": "秒あたりのパケット数",
+      "net_limit_conntrack": "追跡中の接続",
+      "net_limit_linklocal": "メタデータ / DNS / NTP",
+      "net_limit_conntrack_available": "利用可能な接続",
+      "net_limit_now": "直近 {{secs}} 秒",
+      "net_limit_total": "{{time}} 以降"
     },
     "popoutFrame": {
       "session": "セッション",
