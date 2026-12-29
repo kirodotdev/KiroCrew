@@ -24,8 +24,8 @@ const CHANNEL = "unsaved-edit:set";
  *
  * Only a window's own main frame may set it, and only with a boolean: an
  * iframe inside the page, or any other value, is dropped. The flag goes when
- * its document goes: a navigation to another document (a reload included), the
- * page's renderer ending, or the contents being destroyed.
+ * its document goes: another main-frame document committed (a reload
+ * included), the page's renderer ending, or the contents being destroyed.
  *
  * @param {object} deps
  * @param {{on: (channel: string, fn: Function) => void}} deps.ipcMain
@@ -41,8 +41,14 @@ function createUnsavedEdits({ ipcMain, webContents }) {
     if (watched.has(id)) return;
     watched.add(id);
     const clear = () => { unsaved.delete(id); };
-    contents.on("did-start-navigation", (details) => {
-      if (details && details.isMainFrame && !details.isSameDocument) clear();
+    // Clear once a replacement main-frame document commits, a page or an
+    // error page, not when a navigation starts: a started navigation can
+    // still be refused (`will-navigate`, `will-redirect`), stopped, or end as
+    // a 204 or a download, and then the edit is still open. An in-page move
+    // commits neither event.
+    contents.on("did-navigate", clear);
+    contents.on("did-fail-provisional-load", (_event, _code, _text, _url, isMainFrame) => {
+      if (isMainFrame) clear();
     });
     contents.on("render-process-gone", clear);
     contents.once("destroyed", () => {

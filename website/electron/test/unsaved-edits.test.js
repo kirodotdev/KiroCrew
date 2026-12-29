@@ -61,15 +61,22 @@ test("a throwing sender getter is dropped, not thrown", () => {
   assert.equal(edits.count(), 0);
 });
 
-test("clears on another document, a gone renderer and destroyed; keeps a same-document move", () => {
+test("clears when another document commits, a gone renderer and destroyed; keeps a move that commits nothing", () => {
   const { edits, contents, send } = rig();
   const a = contents();
   send(a, true);
-  a.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
-  a.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
-  assert.equal(edits.count(), 1, "pushState and a subframe load keep it");
   a.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
-  assert.equal(edits.count(), 0, "reload or navigate clears it");
+  assert.equal(edits.count(), 1, "a started navigation can still be refused or stopped, so it keeps it");
+  a.emit("did-navigate-in-page", {}, "http://localhost/x#h", true);
+  a.emit("did-frame-navigate", {}, "http://localhost/frame", 200, "OK", false);
+  a.emit("did-fail-provisional-load", {}, -324, "ERR_EMPTY_RESPONSE", "http://localhost/frame", false);
+  assert.equal(edits.count(), 1, "pushState and a subframe load or error keep it");
+  a.emit("did-navigate", {}, "http://localhost/", 200, "OK");
+  assert.equal(edits.count(), 0, "a committed reload or new page clears it");
+
+  send(a, true);
+  a.emit("did-fail-provisional-load", {}, -324, "ERR_EMPTY_RESPONSE", "http://localhost/fail", true);
+  assert.equal(edits.count(), 0, "a committed main-frame error page clears it");
 
   send(a, true);
   a.emit("render-process-gone", {}, { reason: "crashed" });
