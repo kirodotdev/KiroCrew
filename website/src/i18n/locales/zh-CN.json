@@ -12173,6 +12173,10 @@
       "run_on_kiro_agent_how": "在设置 → {{tab}}中选择 Kiro Agent。",
       "google_client_how": "选择“{{type}}”，把每个地址添加到“{{field}}”下，并勾选“{{option}}”。"
     },
+    "connectPage": {
+      "no_handler": "此版本的 {{productName}} 无法打开此链接。请更新 {{productName}}，然后重新打开该链接。",
+      "link_used": "此连接链接已被使用或不完整。请从发送该链接的应用重新打开它。"
+    },
     "contextBreakdown": {
       "axis_turn_n": "第 {{n}} 轮",
       "caption_chars": "各行按字符计；这一轮没有报告 token 总数。",

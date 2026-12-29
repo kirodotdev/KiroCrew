@@ -12173,6 +12173,10 @@
       "run_on_kiro_agent_how": "설정 → {{tab}}에서 Kiro Agent를 선택하세요.",
       "google_client_how": "‘{{type}}’ 유형을 선택하고 ‘{{field}}’에 주소를 하나씩 추가한 다음 ‘{{option}}’ 항목을 선택하세요."
     },
+    "connectPage": {
+      "no_handler": "이 버전의 {{productName}}에서는 이 링크를 열 수 없습니다. {{productName}}을(를) 업데이트한 다음 링크를 다시 여세요.",
+      "link_used": "이 연결 링크는 이미 사용되었거나 불완전합니다. 링크를 보낸 앱에서 링크를 다시 여세요."
+    },
     "contextBreakdown": {
       "axis_turn_n": "{{n}}번째 턴",
       "caption_chars": "행은 문자 수입니다. 이 턴은 토큰 합계를 알려 주지 않았습니다.",

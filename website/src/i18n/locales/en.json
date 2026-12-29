@@ -5304,6 +5304,10 @@
       "hide_sessions_count_one": "Hide {{n}} session",
       "hide_sessions_count_other": "Hide {{n}} sessions"
     },
+    "connectPage": {
+      "no_handler": "This version of {{productName}} can't open this link. Update {{productName}}, then open the link again.",
+      "link_used": "This connect link was already used or is incomplete. Open the link again from the app that sent it."
+    },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
       "caption_chars": "Rows are in characters; this turn reported no token total.",
