@@ -219,6 +219,63 @@ describe('PortabilityTab template warnings', () => {
     expect(screen.getByTestId('portability-export-warning').textContent).toContain('reviewer')
   })
 
+  async function exportOfSize(bytes: number, limit: string | null, withChats = false) {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['x'.repeat(bytes)]), {
+      status: 200,
+      headers: limit === null ? {} : { 'X-Kirocrew-Import-Max-Bytes': limit },
+    })))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:x'
+      static revokeObjectURL = () => {}
+    })
+    render(<PortabilityTab />)
+    if (withChats) fireEvent.click(screen.getByRole('checkbox', { name: 'Include chat history' }))
+    fireEvent.click(screen.getByRole('button', { name: /download export/i }))
+    await screen.findByText('Download started.')
+  }
+
+  it('says when the download is larger than Import accepts, with both sizes', async () => {
+    await exportOfSize(2500, '2000')
+    expect(screen.getByTestId('portability-export-too-large').textContent).toBe(
+      "Import Configuration takes files up to 2kB and can't restore this 2.5kB backup. Use kirocrew snapshot and kirocrew restore in a terminal instead; they leave out chats and agent templates.",
+    )
+  })
+
+  it('brings the size line into view, since it renders under the export button', async () => {
+    const scrolled = vi.fn()
+    const before = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      await exportOfSize(2500, '2000')
+      await waitFor(() => expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' }))
+      expect(scrolled.mock.contexts).toEqual([screen.getByTestId('portability-export-too-large')])
+    } finally {
+      Element.prototype.scrollIntoView = before
+    }
+  })
+
+  it('names chats and agent templates as left out when the over-limit download holds chats', async () => {
+    await exportOfSize(2500, '2000', true)
+    expect(screen.getByTestId('portability-export-too-large').textContent).toBe(
+      "Import Configuration takes files up to 2kB and can't restore this 2.5kB backup. Use kirocrew snapshot and kirocrew restore in a terminal instead; they leave out chats and agent templates.",
+    )
+  })
+
+  it.each([
+    ['the download is exactly the limit', 2000, '2000'],
+    ['the download is under the limit', 1999, '2000'],
+    ['the export names no limit', 2500, null],
+    ['the limit is empty', 2500, ''],
+    ['the limit is zero', 2500, '0'],
+    ['the limit is negative', 2500, '-2000'],
+    ['the limit has a fraction', 2500, '2000.5'],
+    ['the limit is in exponent form', 2500, '2e3'],
+    ['the limit is not a bare count', 2500, '2 GB'],
+  ])('shows no size line when %s', async (_why, bytes, limit) => {
+    await exportOfSize(bytes, limit)
+    expect(screen.queryByTestId('portability-export-too-large')).toBeNull()
+  })
+
   it('does not revoke the export blob URL synchronously after the click (issue #13047)', async () => {
     // Electron turns the <a download> click into an async DownloadItem in the
     // main process; revoking the blob URL synchronously after click() tears the
@@ -230,14 +287,16 @@ describe('PortabilityTab template warnings', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(new Blob(['PK']), { status: 200 })))
     const revoke = vi.fn()
     vi.stubGlobal('URL', class extends URL {
-      static createObjectURL = () => 'blob:x'
+      static createObjectURL = () => 'blob:this-export'
       static revokeObjectURL = revoke
     })
     render(<PortabilityTab />)
     fireEvent.click(screen.getByRole('button', { name: /download export/i }))
     await screen.findByText('Download started.')
-    // The revoke is deferred, not run inline after click(): this is the fix.
-    expect(revoke).not.toHaveBeenCalled()
+    // The revoke is deferred, not run inline after click(): this is the fix. The
+    // exports earlier in this file leave their own deferred revokes running, and
+    // one can land here, so only this export's URL counts.
+    expect(revoke).not.toHaveBeenCalledWith('blob:this-export')
   })
 
   it('names each imported crew whose template is missing, beside the success line', async () => {

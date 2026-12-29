@@ -70,6 +70,23 @@ describe('PortabilityTab memory-only export', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('states only the limit when the memory export is larger than Import accepts', async () => {
+    stubDownload(vi.fn(async () => new Response(new Blob(['x'.repeat(2500)]), {
+      status: 200,
+      headers: { 'X-Kirocrew-Import-Max-Bytes': '2000' },
+    })))
+    render(<PortabilityTab />)
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /export memory only/i }))
+    fireEvent.click(screen.getByRole('button', { name: /download memory export/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Export memory' }))
+    await screen.findByText('Download started.')
+
+    expect(screen.getByTestId('portability-export-too-large').textContent).toBe(
+      "Import Configuration takes files up to 2kB and can't restore this 2.5kB memory export.",
+    )
+  })
+
   it('keeps the whole-install export unasked, and turns the chat box off while memory only is on', async () => {
     const fetchMock = vi.fn(async () => zipResponse())
     stubDownload(fetchMock)
