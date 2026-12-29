@@ -109,6 +109,10 @@ def test_every_desktop_build_ships_the_image_after_its_tree_is_final() -> None:
         script.index("\nbuild_backend() {") : script.index("\nbuild_backend_windows() {")
     ]
     windows = script[script.index("\nbuild_backend_windows() {") :]
+    # The steps on an installed Windows tree are one function, which build.yml runs too.
+    steps = (ROOT / "packaging" / "desktop-bytecode.sh").read_text(encoding="utf-8")
+    finish = steps[steps.index("\nfinish_windows_backend() {") :]
+    windows = windows.replace('  finish_windows_backend "$out"\n', finish)
     for body, before in ((posix, "bytecode_coverage_gate"), (windows, "precompile_windows.py")):
         calls = [m.start() for m in re.finditer(r"^\s+build_boot_image ", body, re.M)]
         assert calls and min(calls) > body.index("Pruning")
@@ -118,10 +122,6 @@ def test_every_desktop_build_ships_the_image_after_its_tree_is_final() -> None:
     assert 'build_boot_image "$out/bin/python3.12"\n' in posix
     # The path budget measures the image too.
     assert windows.index("build_boot_image ") < windows.index("check_windows_path_budget.py")
-    mirror = (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8")
-    assert mirror.index("packaging/build_boot_image.py") < mirror.index(
-        "packaging/check_windows_path_budget.py --root $out"
-    )
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])

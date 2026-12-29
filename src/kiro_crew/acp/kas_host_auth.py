@@ -3,13 +3,13 @@
 The relay described in :mod:`kiro_crew.acp.kas_transport` has two auth owners.
 This module is the runtime's seam to the one where Crew owns the credential:
 
-- :func:`vault_holds_identity_off_loop` decides, at spawn time, whether the
-  relay is started without ``--auth-method cli`` -- true only when Crew's own
-  vault (:mod:`kiro_crew.auth.store`) holds a usable identity. It is
-  :func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread: a plain
-  read of the vault, no refresh and no network, that never raises -- a vault that
-  cannot be read is reported as "no identity", which keeps the spawn on the
-  cli-owned path a signed-out operator already has.
+- :func:`vault_holds_identity_off_loop` is
+  :func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread: whether
+  Crew's own vault (:mod:`kiro_crew.auth.store`) stores an entry, usable or not. A
+  plain read of the vault, no refresh and no network, that never raises -- a vault
+  that cannot be read is reported as holding one (fail closed). It does not pick
+  the auth owner: a bundle spawn is Crew-owned whatever the vault holds
+  (:meth:`kiro_crew.acp.harness.kas.KasHarness.resolve_spawn`).
 - :func:`api_key_sign_in_applies_off_loop` is the bundle route's one exception to
   Crew owning the credential: with ``agent.kas_api_key_sign_in`` on, an empty vault
   and ``KIRO_API_KEY`` set, that spawn is planned cli-owned and the engine signs in
@@ -115,9 +115,9 @@ def token_digest(access_token: str) -> str:
 async def vault_holds_identity_off_loop() -> bool:
     """:func:`kiro_crew.auth.bridge.vault_holds_identity` on a worker thread.
 
-    The probe is blocking file IO with a never-raises contract (a broken vault
-    reads as "no identity", so the spawn degrades to cli-owned); this is the
-    shape the async spawn path calls it in.
+    The probe is blocking file IO with a never-raises contract (a vault that
+    cannot be read reads as holding an entry, fail closed); this is the shape an
+    async caller asks it in.
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew.auth.bridge import vault_holds_identity
@@ -139,6 +139,14 @@ async def api_key_waits_on_sign_out_off_loop(environ: Mapping[str, str]) -> bool
     from kiro_crew.auth.bridge import api_key_waits_on_sign_out
 
     return await asyncio.to_thread(api_key_waits_on_sign_out, environ)
+
+
+async def api_key_off_for_unread_config_off_loop(environ: Mapping[str, str]) -> bool:
+    """:func:`kiro_crew.auth.bridge.api_key_off_for_unread_config` on a worker thread."""
+    # Deferred: see the module docstring (boot-path and cryptography gates).
+    from kiro_crew.auth.bridge import api_key_off_for_unread_config
+
+    return await asyncio.to_thread(api_key_off_for_unread_config, environ)
 
 
 class HostNotSignedIn(HostAuthCallbackError):

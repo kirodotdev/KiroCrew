@@ -1231,10 +1231,14 @@ async def handle_message_transport(
         # approves, e.g. reads), or "" (passthrough). The closure reads the
         # event's raw_tool_params so the arg-derived scopes (filesystem.write,
         # network.egress) are evaluated, matching native.
+        def _wake_ask(event: Any) -> bool:
+            return provider_wake_request(client, getattr(event, "request_id", None), session_key)
+
         def _tool_gate(event: Any) -> str:
-            if provider_wake_request(client, getattr(event, "request_id", None), session_key):
-                # An ask of a job-end turn this prompt's drain took over: no message
-                # opened it, so it is refused before any rung, as a wake turn's is.
+            # An ask of a job-end turn this prompt's drain took over: answered as that
+            # turn's own reader would (``wake_turns.follows_thread_settings``), and never
+            # with a card (``nobody_to_ask`` below).
+            if _wake_ask(event) and not wake_turns.follows_thread_settings(client, session_key):
                 _tool_gate.last_deny_rule = "wake_turn_unattended"  # type: ignore[attr-defined]
                 _tool_gate.last_deny_reason = wake_turns.UNOPENED_REASON  # type: ignore[attr-defined]
                 return "deny"
@@ -1300,6 +1304,7 @@ async def handle_message_transport(
             or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
             # On a shared user's turn a first AWS account and role stays with a person.
             owners_turn=not is_shared_listed(user_id),
+            nobody_to_ask=_wake_ask,
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (

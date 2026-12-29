@@ -582,7 +582,8 @@ async def test_a_sub_agents_moved_call_ends_in_its_one_report(run_provider):
         await asyncio.wait_for(manager._tasks[info.id], 30)
     assert events.count("subagent_done") == 1
     assert provider.stream.call_count == 1 and provider.stream_unsolicited.call_count == 1
-    assert "started the build." in info.result and "the build passed." in info.result
+    # The answers of the two turns stand apart.
+    assert info.result == "started the build.\n\nthe build passed."
     assert info.turns == 1 and not info.error
 
 

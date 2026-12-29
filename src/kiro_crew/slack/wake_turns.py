@@ -21,9 +21,13 @@ message that takes the session first reads the turn as its own, and the runner t
 starts nothing. In a review-mode channel the runner starts nothing either: the next
 message reads the turn, so its reply is a draft like any other there.
 
-No person's message opened a wake turn, so every ask it raises is denied, before any
-rung of the approval ladder (no hook auto-approve, auto mode, Trust or YOLO), and the
-reply says so (:func:`deny_unopened_approval`). Admission is checked once, under the
+A wake turn runs its tools as the owner's own message in the thread does: the hook
+verdict, the thread's Trust and a live YOLO answer its asks
+(:func:`follows_thread_settings`; the rule table is in
+``docs/system-specs/modules/security.md``, "What Trust and YOLO ask").
+No person's message opened it, so it never shows a card: an ask none of these answers is
+denied, and so is every ask while a job may be left from a turn someone else opened (a
+shared user, a trusted bot). The reply says so (:func:`deny_unopened_approval`). Admission is checked once, under the
 permit, as a typed turn checks at dispatch: the channel policy and activation, the
 thread's owner and a gateway shutdown.
 Wake turns count on the dashboard's wake caps (``dashboard.background_tasks``): the
@@ -449,13 +453,44 @@ def _count_wake(key: str) -> None:
         dash_bt.count_thread_wake(state, key)
 
 
+def follows_thread_settings(client: Any, session_key: str) -> bool:
+    """Whether a wake turn on *session_key* takes the thread's Trust, YOLO and hook verdicts.
+
+    Only while every job that may still run there comes from the owner's own messages
+    (``BackgroundTaskStore.note_opener``), no shared user's text may still be in the
+    session, and no dashboard tab on it withholds its grants from a wake
+    (``background_tasks.wake_withholds_grants``). Unreadable reads as no.
+    """
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard.background_tasks import wake_withholds_grants
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.slack import handler as h
+    from kiro_crew.slack.turn_requester import shared_session_marked
+
+    try:
+        if not bt.STORE.owner_opened(bt.provider_session(client)[0]):
+            return False
+        if shared_session_marked(session_key):
+            return False
+        tabs = getattr(h.get_dashboard_state(), "_slots", None) or {}
+        return not any(
+            effective_session_key(tab) == session_key and wake_withholds_grants(tab)
+            for tab in list(tabs.values())
+        )
+    except Exception:  # noqa: BLE001 -- fail closed
+        logger.warning("wake turn's opener unreadable; refusing its asks", exc_info=True)
+        return False
+
+
 async def deny_unopened_approval(turn: Any, client: Any, event: Any) -> bool:
     """Deny the call a wake turn would ask a person about, and say so in the reply.
 
     No message opened the turn, so nobody it answers to is there to approve. The
-    refusal is audited first, as every other refusal is. Returns False: the turn
-    goes on with the call refused, so the model can say what it could not do.
+    refusal is audited first, as every other refusal is, and the model is told it was
+    not the person's. Returns False: the turn goes on with the call refused, so the
+    model can say what it could not do.
     """
+    from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER, host_reject_kwargs
     from kiro_crew.slack import handler as h
 
     h.sel().log_tool_invocation(
@@ -467,12 +502,21 @@ async def deny_unopened_approval(turn: Any, client: Any, event: Any) -> bool:
         request_id=event.request_id,
         error="wake_turn_unattended",
     )
-    await client.reject_tool(event.request_id)
+    reject_kwargs = host_reject_kwargs(event, UNOPENED_REASON, cause=DENY_CAUSE_BOT_WAKE_NO_ASKER)
+    await h._steer_host_deny(
+        client,
+        event,
+        UNOPENED_REASON,
+        cause=DENY_CAUSE_BOT_WAKE_NO_ASKER,
+        audited=True,
+        reason_sent=bool(reject_kwargs),
+    )
+    await client.reject_tool(event.request_id, **reject_kwargs)
     h.Stats().inc_tool_denial()
     # event.title is model-authored: redacted before it reaches Slack.
     title, _ = h.redact_exfiltration_urls(event.title)
     title, _ = h.redact_credentials(title)
-    turn.answer.accumulated += _DENIED_NOTICE.format(title=title)
+    await turn.answer.on_notice(_DENIED_NOTICE.format(title=title))
     return False
 
 
@@ -589,11 +633,11 @@ async def read_before_prompt(client: Any, session_key: str) -> bool:
     """Read a job-end turn still pending on *client* before a typed prompt opens.
 
     The typed turn holds the session's permit, so the runner cannot. Read here, the
-    wake keeps its own rules (every ask refused) and the typed prompt's drain finds
+    wake keeps its own rules (no card) and the typed prompt's drain finds
     nothing to take over. A wake admission holds (review, a disconnect) stays for that
     prompt, whose reply carries it, unless a Stop since cancels it unposted. A
     job-end frame that lands after this read is still taken over by the prompt, and
-    both Slack ladders refuse that turn's asks (``provider_wake_request``).
+    both Slack ladders give that turn's asks its own rules (``provider_wake_request``).
     Called before the typed message's opener is noted, so the wake never runs as it.
 
     True when the wake ended unfinished (a timeout, a failed compaction, a cancel the
@@ -697,7 +741,7 @@ async def _run_one(
                 # Stopped since KAS handed it off, and the typed prompt opening next
                 # would take it over: cancel it now, its asks refused, nothing posted.
                 # Not stopped, it stays for that prompt, whose reply carries its result
-                # (a draft in review); its asks are refused there one by one
+                # (a draft in review); its asks keep its own rules there one by one
                 # (``background_tasks.provider_wake_request``).
                 held = _wake_turn(thread, provider, slack, f"wake-{time.time():.6f}")
                 held._wake_inline = True
@@ -990,6 +1034,9 @@ class _SilentAnswer:
     accumulated = ""
 
     async def on_tool_call(self, _event: Any) -> None:
+        return None
+
+    async def on_notice(self, _text: str) -> None:
         return None
 
 
@@ -1351,6 +1398,7 @@ async def _settle_failure(turn: Any, *, may_reset: bool = True) -> None:
 
 __all__ = [
     "deny_unopened_approval",
+    "follows_thread_settings",
     "save_wake_reply",
     "thread_kwargs",
     "watch",
