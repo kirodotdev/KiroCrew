@@ -24,6 +24,7 @@ from kiro_crew import session_map, session_map_store
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_mirror import api_chat_slot_mirror_link
+from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers.sessions import api_session_delete, api_sessions_clear
 from kiro_crew.dashboard.handlers.sessions_parts import delete_claim, slot_teardown
 from kiro_crew.history import transcript_stem
@@ -601,6 +602,37 @@ def _refuse_writes(monkeypatch) -> None:
         raise OSError("no space left on device")
 
     monkeypatch.setattr(session_map.SessionMap, "_write_payload", disk_full)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saves", [True, False], ids=["saved", "unsaved"])
+async def test_an_unbound_channel_tab_reports_its_own_sessions_unsaved_release(
+    env, saves, monkeypatch
+) -> None:
+    """Reopened unbound, the tab runs under ``dashboard:telegram_…``, not its transcript's name."""
+    name = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    session_key, slot = legacy_dashboard_mirror_key(CHANNEL_KEY), env.state._slots[name]
+    env.sessions._session_map._data.pop(CHANNEL_KEY)
+    env.sessions._sessions[session_key] = env.sessions._sessions.pop(CHANNEL_KEY)
+    slot.linked_session_key = ""
+    assert slot.channel_origin and effective_session_key(slot) == session_key
+    env.sessions._session_map.set(session_key, "sid-old")
+    env.sessions.set_mirror_link(session_key, LINK, accepts_inbound=True)
+    await env.sessions.aflush()
+    if not saves:
+        _refuse_writes(monkeypatch)
+    async with TestClient(TestServer(env.app)) as client:
+        response = await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}")
+        body = await response.json()
+
+    assert not await asyncio.to_thread(env.state.conversation_log.has_log, CHANNEL_KEY)
+    if saves:
+        assert (response.status, body) == (200, {"ok": True})
+        assert await asyncio.to_thread(_linked_on_disk, env) == []
+    else:
+        assert (response.status, body["code"]) == (503, "channel_link_release_unsaved")
+        assert body["deleted"] is True
+        assert await asyncio.to_thread(_linked_on_disk, env) == [session_key]
 
 
 @pytest.mark.asyncio

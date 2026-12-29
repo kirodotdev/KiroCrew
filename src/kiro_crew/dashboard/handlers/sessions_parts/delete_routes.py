@@ -54,6 +54,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.history_reads import (
 from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import _remove_slot_for_history_key
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import transcript_stems
+from kiro_crew.messaging.link import canonical_key
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -250,7 +251,7 @@ async def _delete_claimed_session(
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
         await _forget_saved_copies(state, (key,))
     # Also for a row that is already gone: that is the retry of a delete whose save failed.
-    saved = await _session_map_saved(state, key)
+    saved = await _session_map_saved(state, (key, delete_claim))
     if ok:
         # Also unsaved: it reports the removed slot, which the session map does not hold.
         state.push_slots_update()
@@ -278,14 +279,18 @@ _LINK_RELEASE_UNSAVED = (
 )
 
 
-async def _session_map_saved(state: DashboardState, *keys: str) -> bool:
-    """Land the session map's deferred save; False when a removal of *keys* is still owed.
+async def _session_map_saved(
+    state: DashboardState, *deletes: tuple[str, _HistoryDeleteClaim]
+) -> bool:
+    """Land the session map's deferred save; False when a removal of *deletes* is still owed.
 
     A delete drops the chat's row or its channel link in memory, and the write is
     debounced. Reported before it lands, a restart would bring the link back and refuse
     the conversation to every other chat. A failed write stays owed (``SessionMap.aflush``),
     so the next delete, or any other change to the map, retries it. A removal another
-    delete left owed is retried too, but only that delete's own transcript reports it.
+    delete left owed is retried too, but only that delete reports it: a removed row is its
+    own by the transcript's name, or as the session its claim closed. An unbound channel
+    tab runs under ``dashboard:telegram_…``, which is not its transcript's name.
     """
     if state.sessions is None or not state.sessions.pending_history_deletes():
         return True
@@ -293,9 +298,10 @@ async def _session_map_saved(state: DashboardState, *keys: str) -> bool:
         await state.sessions.aflush()
     except Exception:
         logger.warning("History delete: the session map was not saved", exc_info=True)
-        stems = {stem for key in keys for stem in transcript_stems(key)}
+        stems = {stem for key, _claim in deletes for stem in transcript_stems(key)}
+        closed = {canonical_key(claim.session_key) for _key, claim in deletes if claim.session_key}
         return all(
-            stems.isdisjoint(transcript_stems(row))
+            row not in closed and stems.isdisjoint(transcript_stems(row))
             for row in state.sessions.pending_history_deletes()
         )
     return True
@@ -465,7 +471,7 @@ async def _clear_history_rows(
             for candidate in _history_delete_candidate_keys(cleanup_key)
         )
         await _forget_saved_copies(state, [cleanup_key for cleanup_key, _claim in cleanup_claims])
-    saved = await _session_map_saved(state, *(key for key, _claim in cleanup_claims))
+    saved = await _session_map_saved(state, *cleanup_claims)
     if count:
         # Also unsaved, as in the single delete.
         state.push_slots_update()

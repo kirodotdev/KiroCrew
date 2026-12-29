@@ -5913,7 +5913,9 @@ The delete routes wait for pending removals before answering. An unrelated dirty
 map alone does not require a save. A failed save returns 503
 `channel_link_release_unsaved` and keeps the removal and its notice pending for
 the next write. Only a delete that names the removal's own transcript answers 503 for
-it, also when repeated after that transcript is gone; any other delete retries the
+it, also when repeated after that transcript is gone, or the delete that closed the
+removed row's session: an unbound channel tab runs under `dashboard:<channel stem>`, and
+a repeat of its delete cannot name that row. Any other delete retries the
 write and reports its own outcome. Whenever a transcript was removed, the dashboard
 refreshes history even if the save failed. The 503 response reports that removal
 separately in `deleted` for one transcript or `cleared` for a bulk clear; the dashboard
