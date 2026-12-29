@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import threading
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -1691,8 +1692,9 @@ def test_the_runtime_bridge_names_its_session_behind_its_session_token(monkeypat
     )
     monkeypatch.setattr(session_token_sig, "session_key_from_env_token", lambda: "chat-7")
     bridge = kas_share_bridge.build_bridge(doc, server="files", out=io.BytesIO(), err=io.StringIO())
-    assert bridge._headers["X-Session-Key"] == "chat-7"
-    assert bridge._headers["X-Session-Token"] == "t"
+    sent = bridge._signed_headers()
+    assert sent["X-Session-Key"] == "chat-7"
+    assert sent["X-Session-Token"] == "t"
 
 
 def test_a_gateway_that_does_not_admit_the_runtime_is_reported_not_bypassed():
@@ -1817,3 +1819,165 @@ def test_an_unreachable_server_is_answered_with_a_json_rpc_error(servers):
     [answer] = _lines(out)
     assert answer["id"] == 1
     assert "could not be reached" in answer["error"]["message"]
+
+
+def test_a_bridge_built_before_a_warm_pool_claim_sends_the_claiming_chats_key(monkeypatch):
+    """A rekey re-points the token's mapping while the bridge keeps running: each POST and
+    the DELETE read the session key when they are sent, never the one at build time."""
+    from kiro_crew import kas_share_bridge, session_token_sig
+    from kiro_crew.config import loader_locations
+
+    key = {"now": "chat-before"}
+    monkeypatch.setattr(loader_locations, "read_local_secret", lambda port: "s3cret")
+    monkeypatch.setattr(
+        session_token_sig, "session_token_header", lambda token="": {"X-Session-Token": "t"}
+    )
+    monkeypatch.setattr(session_token_sig, "session_key_from_env_token", lambda: key["now"])
+    seen: list[tuple[str, str]] = []
+
+    async def run():
+        from aiohttp.test_utils import TestServer
+
+        async def relay(request):
+            seen.append((request.method, request.headers.get("X-Session-Key", "")))
+            return web.json_response(
+                {"jsonrpc": "2.0", "id": 1, "result": {}}, headers={"Mcp-Session-Id": "u1"}
+            )
+
+        app = web.Application()
+        app.router.add_route("*", "/api/remote-mcp-share", relay)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            doc = {"share": "sh", "share_token": "tok", "port": server.port, "url": "https://x/mcp"}
+            bridge = kas_share_bridge.build_bridge(
+                doc, server="files", out=io.BytesIO(), err=io.StringIO()
+            )
+            bridge._opener = urllib.request.build_opener()  # loopback, not the gateway socket
+            key["now"] = "chat-claimed"
+            await asyncio.to_thread(bridge.send, _msg(id=1, method="initialize", params={}))
+            key["now"] = "chat-claimed-again"
+            await asyncio.to_thread(bridge.close)
+        finally:
+            await server.close()
+
+    asyncio.run(run())
+    assert seen == [("POST", "chat-claimed"), ("DELETE", "chat-claimed-again")]
+
+
+# -- the share is bound to the signed-in account ------------------------------------
+
+
+def _account_share(monkeypatch):
+    """A registered share whose every new session gets a token reader of its own."""
+    monkeypatch.setattr(remote_share, "_SHARES", {})
+    monkeypatch.setattr(remote_share, "_KEYS", {})
+    readers: list[Tokens] = []
+
+    def make_tokens(url, sign_in):
+        readers.append(Tokens(f"bearer-{len(readers)}"))
+        return readers[-1]
+
+    monkeypatch.setattr(remote_share, "_production_tokens", make_tokens)
+    ended: list[object] = []
+
+    async def close(self):
+        ended.append(self)
+
+    monkeypatch.setattr(remote_share.SharedRemoteSession, "close", close)
+
+    async def client():
+        raise AssertionError("not dialled")
+
+    share_id, token = remote_share.register(
+        "https://files.example/mcp", "f", "edition:x", client=client
+    )
+    return share_id, token, readers, ended
+
+
+def test_an_account_switch_under_one_provider_ends_the_old_session_and_drops_its_bearer(
+    monkeypatch,
+):
+    share_id, token, readers, ended = _account_share(monkeypatch)
+
+    async def run():
+        first = await remote_share.bind(share_id, token, "account-a")
+        again = await remote_share.bind(share_id, token, "account-a")
+        second = await remote_share.bind(share_id, token, "account-b")
+        return first, again, second
+
+    first, again, second = asyncio.run(run())
+    assert again is first and ended == [first], "A's session is ended only by the switch"
+    assert second is not first and second._tokens is readers[1] and first._tokens is readers[0]
+    assert remote_share.admit(share_id, token) is second, "the same share id and token stay valid"
+
+
+def test_the_route_reads_the_signed_in_account_before_it_admits_a_call(monkeypatch):
+    share_id, token, _readers, _ended = _account_share(monkeypatch)
+
+    class Service:
+        def __init__(self) -> None:
+            self.account = "account-a"
+
+        async def current_identity_fingerprint(self, *, allow_cached=True):
+            assert allow_cached is False
+            return self.account
+
+    service = Service()
+    request = type("R", (), {"app": {"kiro_prerequisite_service": service}})()
+
+    async def account():
+        return await remote_share._signed_in_account(request)
+
+    assert asyncio.run(account()) == "account-a"
+    service.account = "account-b"
+    assert asyncio.run(account()) == "account-b"
+    del request.app["kiro_prerequisite_service"]
+    assert asyncio.run(account()) == ""
+
+
+# -- the operator's sharing switches ------------------------------------------------
+
+
+def _switches(monkeypatch, **gateway) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    base = {"enabled": True, "stub_overrides": {}, "cwd_use": {}}
+    cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(**{**base, **gateway}))
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+
+
+def _shared(home) -> bool:
+    docs = _docs(home)
+    assert docs, "a launch snapshot was written"
+    return any("share" in d for d in docs)
+
+
+def test_sharing_off_for_the_whole_crew_keeps_the_per_chat_bridge(home, monkeypatch):
+    _served_by_edition(monkeypatch, True)
+    _switches(monkeypatch, enabled=False)
+    _project({"url": "https://files.example/mcp", "headersHelper": HELPER}, "dashboard_chat-off-1")
+    assert not _shared(home)
+
+
+def test_one_server_turned_off_keeps_the_per_chat_bridge(home, monkeypatch):
+    _served_by_edition(monkeypatch, True)
+    _switches(monkeypatch, stub_overrides={"files": False})
+    _project({"url": "https://files.example/mcp", "headersHelper": HELPER}, "dashboard_chat-off-2")
+    assert not _shared(home)
+
+
+def test_a_server_kept_one_per_chat_keeps_the_per_chat_bridge(home, monkeypatch):
+    _served_by_edition(monkeypatch, True)
+    _switches(monkeypatch, cwd_use={"files": "uses_cwd"})
+    _project({"url": "https://files.example/mcp", "headersHelper": HELPER}, "dashboard_chat-off-3")
+    assert not _shared(home)
+
+
+def test_with_both_switches_on_the_server_is_shared(home, monkeypatch):
+    _served_by_edition(monkeypatch, True)
+    _switches(monkeypatch)
+    _project({"url": "https://files.example/mcp", "headersHelper": HELPER}, "dashboard_chat-on-1")
+    assert _shared(home)

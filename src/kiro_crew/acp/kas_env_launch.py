@@ -669,6 +669,8 @@ def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | 
     port = gateway_bound_port()
     if not port or not _gateway_reachable(int(port)):
         return None
+    if not _server_sharing_on(server):
+        return None
     if not _runs_the_editions_helper(server, snapshot):
         return None
     sign_in = remote_share.sign_in_for(snapshot["url"])
@@ -681,6 +683,27 @@ def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | 
         "port": int(port),
         "url": snapshot["url"],
     }
+
+
+def _server_sharing_on(server: str) -> bool:
+    """Whether the operator's sharing switches leave *server* shared: sharing is on for
+    the whole Kiro Crew (``mcp_gateway.enabled``) and this server is not turned off
+    (``stub_overrides``), kept one per chat (``cwd_use``) or never pooled. The same
+    reads the stdio pooling path makes; an unreadable config shares nothing."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway.rewriter import UNPOOLABLE_SERVERS
+
+    try:
+        gateway = KiroCrewConfig.load().mcp_gateway
+        return (
+            bool(gateway.enabled)
+            and server not in UNPOOLABLE_SERVERS
+            and (gateway.stub_overrides or {}).get(server) is not False
+            and (gateway.cwd_use or {}).get(server) != "uses_cwd"
+        )
+    except Exception:  # noqa: BLE001 - an unreadable config keeps the per-chat bridge
+        logger.debug("could not read the MCP sharing switches", exc_info=True)
+        return False
 
 
 def _gateway_reachable(port: int) -> bool:

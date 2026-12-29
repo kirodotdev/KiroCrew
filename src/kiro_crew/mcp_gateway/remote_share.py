@@ -675,6 +675,10 @@ def _cancel_rewritten(msg: dict[str, Any], caller: _Caller) -> Optional[dict[str
 class _Share:
     session: SharedRemoteSession
     token_digest: bytes
+    #: The signed-in account the session runs as (``None`` until its first call).
+    account: Optional[str] = None
+    #: Makes the next session, with its own bearer reader, when the account changes.
+    make: Optional[Callable[[], SharedRemoteSession]] = None
 
 
 #: Shares by id; one per (endpoint, sign-in) in this process.
@@ -724,13 +728,16 @@ def register(
         if held is not None and held[0] in _SHARES:
             return held
         share_id, token = secrets.token_urlsafe(16), secrets.token_urlsafe(32)
-        session = SharedRemoteSession(
-            url,
-            server,
-            tokens or _production_tokens(url, sign_in),
-            client or _client_factory(url),
-        )
-        _SHARES[share_id] = _Share(session, _digest(token))
+
+        def make() -> SharedRemoteSession:
+            return SharedRemoteSession(
+                url,
+                server,
+                tokens or _production_tokens(url, sign_in),
+                client or _client_factory(url),
+            )
+
+        _SHARES[share_id] = _Share(make(), _digest(token), make=make)
         _KEYS[key] = (share_id, token)
         return share_id, token
 
@@ -740,6 +747,31 @@ def admit(share_id: str, token: str) -> Optional[SharedRemoteSession]:
     share = _SHARES.get(share_id)
     if share is None or not hmac.compare_digest(share.token_digest, _digest(token)):
         return None
+    return share.session
+
+
+async def bind(share_id: str, token: str, account: str) -> Optional[SharedRemoteSession]:
+    """:func:`admit`, with the share bound to the signed-in *account*.
+
+    The share's bearer is the person's, and a provider keeps a bearer until it
+    expires, so after an account switch under one provider the old session would
+    keep calling as the previous account. When *account* differs from the one the
+    share ran as, its upstream session is ended and its bearer dropped, and the
+    same share id gets a new session (a new bearer reader) before this call is
+    admitted; every runtime's bridge keeps its snapshot.
+    """
+    session = admit(share_id, token)
+    share = _SHARES.get(share_id)
+    if session is None or share is None:
+        return None
+    if share.account is None:
+        share.account = account
+    elif share.account != account and share.make is not None:
+        retired, share.session, share.account = share.session, share.make(), account
+        try:
+            await asyncio.wait_for(retired.close(), _CLOSE_TIMEOUT_SECS)
+        except Exception:  # noqa: BLE001 - the server ends an idle session itself
+            logger.info("remote share: ending the previous account's session failed")
     return share.session
 
 
@@ -830,12 +862,33 @@ async def handle(request: Any) -> Any:
         return _refuse(403, "internal unix-socket caller required", "unix_socket_required")
     if not await _peer_is_owner(request):
         return _refuse(403, "caller is not the gateway owner", "not_gateway_owner")
-    share = admit(
-        request.headers.get(SHARE_HEADER, ""), request.headers.get(SHARE_TOKEN_HEADER, "")
+    share_id, token = request.headers.get(SHARE_HEADER, ""), request.headers.get(
+        SHARE_TOKEN_HEADER, ""
     )
+    if admit(share_id, token) is None:
+        return _refuse(403, "this share bridge is not registered", "share_not_registered")
+    account = await _signed_in_account(request)
+    if account is None:
+        return _refuse(503, "the signed-in account cannot be read", "account_unreadable")
+    share = await bind(share_id, token, account)
     if share is None:
         return _refuse(403, "this share bridge is not registered", "share_not_registered")
     return await serve(share, request)
+
+
+async def _signed_in_account(request: Any) -> Optional[str]:
+    """The fingerprint of the account the gateway is signed in as, ``None`` when unreadable.
+
+    shortcut: read fresh on every call (a store read), not cached; cache it with the
+    store's change marker if call rates make that visible."""
+    service = request.app.get("kiro_prerequisite_service")
+    if service is None:
+        return ""
+    try:
+        return str(await service.current_identity_fingerprint(allow_cached=False))
+    except Exception:  # noqa: BLE001 - an unreadable account is refused, never guessed
+        logger.info("remote share: account read failed", exc_info=True)
+        return None
 
 
 async def _peer_is_owner(request: Any) -> bool:

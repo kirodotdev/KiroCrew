@@ -45,6 +45,21 @@ class ShareBridge(Bridge):
     #: The gateway speaks Streamable HTTP only, so its answer is the one to relay.
     falls_back_to_sse = False
 
+    def _signed_headers(self) -> dict[str, str]:
+        # Name this runtime's session, behind its own session token, as a Connection
+        # bridge does: a gateway that refuses sessionless internal calls admits it then.
+        # Read on every request, never kept: a warm-pool claim re-points the token's
+        # mapping to the claiming chat while this process keeps running.
+        from kiro_crew.session_token_sig import session_key_from_env_token, session_token_header
+
+        headers = super()._signed_headers()
+        token = session_token_header()
+        session = session_key_from_env_token()
+        if token and session:
+            headers.update(token)
+            headers["X-Session-Key"] = session
+        return headers
+
     def _http_error_reason(self, exc: urllib.error.HTTPError, sent: bytes | None = None) -> str:
         # Only an answer the gateway marked as its own is Kiro Crew's; any other
         # status is the remote server's, reported as the direct bridge reports it.
@@ -87,20 +102,12 @@ def build_bridge(doc: dict[str, Any], *, server: str, out: Any, err: Any) -> Bri
     if not secret:
         return UnreachableShare(str(doc.get("url") or ""), {}, server=server, out=out, err=err)
     from kiro_crew.kas_connection_bridge import _GatewayOpener
-    from kiro_crew.session_token_sig import session_key_from_env_token, session_token_header
 
     headers = {
         "X-Internal-Secret": secret,
         SHARE_HEADER: str(doc["share"]),
         SHARE_TOKEN_HEADER: str(doc["share_token"]),
     }
-    # Name this runtime's session, behind its own session token, as a Connection
-    # bridge does: a gateway that refuses sessionless internal calls admits it then.
-    token = session_token_header()
-    session = session_key_from_env_token()
-    if token and session:
-        headers.update(token)
-        headers["X-Session-Key"] = session
     return ShareBridge(
         f"http://127.0.0.1:{port}{SHARE_PATH}",
         headers,
