@@ -91,6 +91,7 @@ class TestToggleServer:
             "name": "srv",
             "enabled": False,
             "applied": True,
+            "agent_spec_rewritten": True,
         }
         assert _read_global(sandbox)["srv"]["disabled"] is True
         assert sandbox.synced == [("srv", False, False)]
@@ -101,7 +102,7 @@ class TestToggleServer:
         resp = await mcp_mod.api_mcp_toggle(_request({"name": "srv", "enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
-        assert sandbox.synced == []  # a switch on writes no spec: the rebuild does
+        assert sandbox.synced == [("srv", True, False)]
 
     @pytest.mark.asyncio
     async def test_toggle_mutes_the_raw_slash_named_entry_the_row_stands_for(
@@ -184,7 +185,7 @@ class TestToggleServer:
         stored = json.loads(store.read_text(encoding="utf-8"))["mcpServers"]["custom"]
         assert stored == {"command": "run-me"}
         assert sandbox.global_json.exists() is global_exists
-        assert sandbox.synced == [("custom", False, False)]  # the switch on runs the rebuild
+        assert sandbox.synced == [("custom", False, False), ("custom", True, False)]
 
     @pytest.mark.asyncio
     async def test_store_only_toggle_lands_on_the_raw_alias_key(
@@ -320,7 +321,7 @@ class TestToggleServer:
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["srv"]
         assert store.read_bytes() == store_before
-        assert sandbox.synced == []  # a switch on writes no spec: the rebuild does
+        assert sandbox.synced == [("srv", True, False)]
 
     @pytest.mark.asyncio
     async def test_failed_global_write_leaves_the_store_mute_in_place(
@@ -597,7 +598,7 @@ class TestToggleAll:
         )
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": False}))
         assert resp.status == 200
-        assert _payload(resp) == {"ok": True, "enabled": False, "count": 3}
+        assert _payload(resp) == {"ok": True, "enabled": False, "count": 3, "agent_spec_rewritten": True}
         servers = _read_global(sandbox)
         assert servers["a"]["disabled"] is True
         assert servers["b"]["disabled"] is True
@@ -611,7 +612,7 @@ class TestToggleAll:
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": True}))
         assert resp.status == 200
         assert "disabled" not in _read_global(sandbox)["a"]
-        assert sandbox.batched == []  # a switch on writes no spec: the rebuild does
+        assert sandbox.batched == [(["a"], True)]
 
     @pytest.mark.asyncio
     async def test_missing_global_file_reports_zero_servers(
@@ -621,7 +622,7 @@ class TestToggleAll:
         sandbox.global_json.unlink(missing_ok=True)
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": False}))
         assert resp.status == 200
-        assert _payload(resp) == {"ok": True, "enabled": False, "count": 0}
+        assert _payload(resp) == {"ok": True, "enabled": False, "count": 0, "agent_spec_rewritten": True}
 
     @pytest.mark.asyncio
     async def test_write_failure_is_500(

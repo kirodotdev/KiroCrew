@@ -376,30 +376,33 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
         return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
-async def _rebuild_after_switch_on(names: Iterable[str]) -> None:
+async def _rebuild_after_switch_on(names: Iterable[str]) -> bool:
     """Rebuild the agent specs after *names* switched on: only the rebuild mounts and grants.
 
     The switch writes the on flag; the rebuild then mounts the server, lifts its mute and
     decides its grants (``mcp_sources.sync_shared_server_refs``), exactly as at the next
     session start. Run it with no config lock held. A failed or declined one is logged,
-    and the server stays as it was until the next rebuild.
+    and the server stays as it was until the next rebuild. Returns whether the rebuild
+    confirmed a rewrite (True when nothing switched on).
     """
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 
     names = list(names)
-    if names and not await asyncio.to_thread(rebuild_agent_spec, "MCP server switched on"):
-        logger.warning(
-            "MCP servers %s switched on; the agent spec takes them at the next rebuild", names
-        )
+    if not names or await asyncio.to_thread(rebuild_agent_spec, "MCP server switched on"):
+        return True
+    logger.warning(
+        "MCP servers %s switched on; the agent spec takes them at the next rebuild", names
+    )
+    return False
 
 
 def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
     """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools).
 
-    Returns whether a remove dropped an entry from the spec.
+    Returns whether a remove dropped an entry from the spec. A switch on only lifts
+    the mute its own switch off wrote: the rebuild mounts and grants
+    (:func:`_rebuild_after_switch_on`).
     """
-    if enabled and not remove:  # the rebuild mounts and grants (_rebuild_after_switch_on)
-        return False
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
@@ -413,22 +416,25 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         return False
 
     alias = mcp_server_alias(name)
+    if enabled and not remove:
+        if _lift_page_mutes(cfg, (alias, name)):
+            _atomic_json_write(path, cfg)
+        return False
     # On disable/remove, clean up any @server-name refs the user may have added
-    if not enabled or remove:
-        stale_servers = (alias, name)
-        tool_ref = f"@{alias}"
-        cfg["tools"] = without_mcp_refs(cfg.get("tools", []), stale_servers, per_tool=False)
-        # Per-tool grants go too: ``@server/tool`` in allowedTools auto-approves
-        # that tool just as the bare ref does for the whole server.
-        cfg["allowedTools"] = without_mcp_refs(cfg.get("allowedTools", []), stale_servers)
-        sel().log_api_access(
-            caller="system",
-            operation="mcp_tools_removed",
-            outcome="ok",
-            source="dashboard",
-            resources=f"{tool_ref} removed from tools/allowedTools",
-        )
-    if not enabled and not remove:
+    stale_servers = (alias, name)
+    tool_ref = f"@{alias}"
+    cfg["tools"] = without_mcp_refs(cfg.get("tools", []), stale_servers, per_tool=False)
+    # Per-tool grants go too: ``@server/tool`` in allowedTools auto-approves
+    # that tool just as the bare ref does for the whole server.
+    cfg["allowedTools"] = without_mcp_refs(cfg.get("allowedTools", []), stale_servers)
+    sel().log_api_access(
+        caller="system",
+        operation="mcp_tools_removed",
+        outcome="ok",
+        source="dashboard",
+        resources=f"{tool_ref} removed from tools/allowedTools",
+    )
+    if not remove:
         # Dropping the ref unmounts the tools only for a session that has not
         # started yet. kiro-cli is what reads this file, and its live reconcile
         # (see :mod:`kiro_crew.mcp_hot_reload`) leaves a still-running server's
@@ -458,6 +464,28 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         logger.warning("Cannot write agent config %s: %s", path, exc)
         raise
     return dropped
+
+
+def _lift_page_mutes(cfg: dict, keys: tuple[str, ...]) -> bool:
+    """Drop the ``disabled: true`` the page's switch off wrote on each entry in ``keys``.
+
+    Only that mute: a rebuild's own (withheld, missing program, policy) stays for the
+    rebuild to decide, and nothing is granted or copied. The rebuild keeps an app's
+    entry as it is on disk, so a mute left here would keep the app's server off.
+    Returns True when anything changed.
+    """
+    from kiro_crew.mcp_provenance import is_rebuild_mute
+
+    servers = cfg.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    changed = False
+    for key in dict.fromkeys(keys):
+        entry = servers.get(key)
+        if isinstance(entry, dict) and entry.get("disabled") is True and not is_rebuild_mute(entry):
+            del entry["disabled"]
+            changed = True
+    return changed
 
 
 def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
@@ -502,8 +530,6 @@ def _sync_mcp_to_agent_batch(names: list[str], enabled: bool) -> None:
 
 def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
     """Batch sync multiple MCP servers to kirocrew.json in a single read-modify-write."""
-    if enabled:  # the rebuild mounts and grants (_rebuild_after_switch_on)
-        return
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
@@ -514,6 +540,11 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         cfg = loads_mcp_config(read_bytes_with_retry(path).decode("utf-8"))
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("Cannot read agent config %s, skipping batch sync: %s", path, exc)
+        return
+    if enabled:  # only the page's own mute; the rebuild mounts and grants
+        keys = tuple(names) + tuple(mcp_server_alias(name) for name in names)
+        if _lift_page_mutes(cfg, keys):
+            _atomic_json_write(path, cfg)
         return
 
     # Remove both the alias ref and any legacy slash ref the user may have.

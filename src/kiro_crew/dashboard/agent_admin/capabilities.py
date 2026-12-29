@@ -116,13 +116,15 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
             _rebuild_after_switch_on,
         )
 
-        await _rebuild_after_switch_on([server_id])
+        rewritten = await _rebuild_after_switch_on([server_id])
         _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
         from kiro_crew.dashboard import agent_folders
 
         await agent_folders.announce_written(state)
-        return web.json_response({"ok": True, "server_id": server_id})
+        return web.json_response(
+            {"ok": True, "server_id": server_id, "agent_spec_rewritten": rewritten}
+        )
     except Exception as exc:
         return _err500(exc)
 

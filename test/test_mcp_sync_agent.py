@@ -710,6 +710,32 @@ class TestSyncMcpToAgentBatch:
             _sync_mcp_to_agent(name, enabled=True)
         assert agent_cfg.read_bytes() == before
 
+    @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+    def test_enable_lifts_only_the_page_mute(self, mcp_env, batch):
+        """An app entry the page switched off comes back on; a rebuild mute and grants stay."""
+        agent_cfg, _ = mcp_env
+        from kiro_crew.dashboard.handlers.mcp import (
+            _sync_mcp_to_agent,
+            _sync_mcp_to_agent_batch,
+        )
+        from kiro_crew.mcp_provenance import WITHHELD_BY_POLICY, WITHHELD_KEY
+
+        cfg = _load(agent_cfg)
+        cfg["mcpServers"]["notes:srv"] = {"url": "http://127.0.0.1:1/mcp", "disabled": True}
+        policy_mute = {"command": "x", "disabled": True, WITHHELD_KEY: WITHHELD_BY_POLICY}
+        cfg["mcpServers"]["held"] = policy_mute
+        agent_cfg.write_text(json.dumps(cfg), encoding="utf-8")
+        grants = (cfg.get("tools"), cfg.get("allowedTools"))
+        for name in ("notes:srv", "held"):
+            if batch:
+                _sync_mcp_to_agent_batch([name], enabled=True)
+            else:
+                _sync_mcp_to_agent(name, enabled=True)
+        after = _load(agent_cfg)
+        assert "disabled" not in after["mcpServers"]["notes:srv"]
+        assert after["mcpServers"]["held"] == policy_mute
+        assert (after.get("tools"), after.get("allowedTools")) == grants
+
 
 class TestAimMcpInstallSync:
 
@@ -738,7 +764,9 @@ class TestAimMcpInstallSync:
                 return_value=self._mgr(ok=True),
             ),
             patch(
-                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on", new_callable=AsyncMock
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on",
+                new_callable=AsyncMock,
+                return_value=True,
             ) as mock_rebuild,
         ):
             resp = await api_capability_mcp_install(req)
@@ -830,7 +858,9 @@ class TestApiMcpSyncToolsUpdate:
             patch("kiro_crew.dashboard.handlers.mcp._get_mcp_lock") as mock_lock,
             patch("kiro_crew.dashboard.handlers.mcp._write_mcp_json"),
             patch(
-                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on", new_callable=AsyncMock
+                "kiro_crew.dashboard.handlers.mcp._rebuild_after_switch_on",
+                new_callable=AsyncMock,
+                return_value=True,
             ) as mock_rebuild,
             patch(
                 "kiro_crew.dashboard.handlers.sessions._reset_all_sessions",

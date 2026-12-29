@@ -916,7 +916,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         message = _redact_external(res.message or "install failed")[:500]
         return web.json_response({"error": message}, status=500)
 
-    await _rebuild_after_switch_on([server_id])
+    rewritten = await _rebuild_after_switch_on([server_id])
     _mark_live_sessions(request)
     state = request.app["state"]
     await agent_folders.announce_written(state)
@@ -933,6 +933,7 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
             "ok": True,
             "name": server_id,
             "required_env": [],
+            "agent_spec_rewritten": rewritten,
             "method": "capability",
             # The manager knows no other way: a caller that wants it off switches it off next.
             "enabled": True,

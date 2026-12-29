@@ -525,7 +525,9 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
                     gservers[s.name] = stamp(entry) if s.name in _managed else entry
             await _offload_named_write(_write_mcp_json, gdata)
 
-        await _rebuild_after_switch_on(s.name for s in to_sync)
+        rewritten = await _rebuild_after_switch_on(s.name for s in to_sync)
+    else:
+        rewritten = True
 
     # The reset exists only to make kiro-cli re-read a file it may already
     # watch. Runs even with no new servers: an enable/disable toggle also wrote
@@ -542,6 +544,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     return web.json_response(
         {
             "ok": True,
+            "agent_spec_rewritten": rewritten,
             "synced": synced,
             "servers": [s.name for s in to_sync],
             "sessions_reset": sessions_reset,
@@ -709,11 +712,10 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
-        # A switch on writes no spec: the rebuild below mounts and grants.
+        # A switch on lifts only the page's own mute: the rebuild below mounts and grants.
         async with _get_config_lock():
             try:
-                if not enabled:
-                    await asyncio.to_thread(_sync_mcp_to_agent, name, False)
+                await asyncio.to_thread(_sync_mcp_to_agent, name, enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the flag above
                 # landed in a registry whose spec will not follow it.
@@ -723,10 +725,17 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle", "kirocrew.json")
 
-    if enabled:
-        await _rebuild_after_switch_on([name])
+    rewritten = await _rebuild_after_switch_on([name]) if enabled else True
     _mark_live_sessions(request)
-    return web.json_response({"ok": True, "name": name, "enabled": enabled, "applied": True})
+    return web.json_response(
+        {
+            "ok": True,
+            "name": name,
+            "enabled": enabled,
+            "applied": rewritten,
+            "agent_spec_rewritten": rewritten,
+        }
+    )
 
 
 async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
@@ -896,8 +905,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                if not enabled:  # a switch on writes no spec: the rebuild below does
-                    await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), False)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
@@ -907,10 +915,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             except OSError:
                 return _mcp_write_failed("mcp toggle-all", "kirocrew.json")
 
-    if enabled:
-        await _rebuild_after_switch_on(was_enabled)
+    rewritten = await _rebuild_after_switch_on(was_enabled) if enabled else True
     _mark_live_sessions(request)
-    return web.json_response({"ok": True, "enabled": enabled, "count": len(servers)})
+    return web.json_response(
+        {"ok": True, "enabled": enabled, "count": len(servers), "agent_spec_rewritten": rewritten}
+    )
 
 
 async def api_mcp_remove(request: web.Request) -> web.Response:
@@ -1239,7 +1248,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         data.setdefault("mcpServers", {})[name] = entry
         await _offload_named_write(_write_mcp_json, data)
 
-    await _rebuild_after_switch_on([name])
+    rewritten = await _rebuild_after_switch_on([name])
     _mark_live_sessions(request)
     logger.info("MCP register via REST: %s command=%r", name, command)
     if warnings:
@@ -1251,7 +1260,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         outcome="completed",
         resources=name,
     )
-    reply: dict[str, Any] = {"ok": True, "name": name}
+    reply: dict[str, Any] = {"ok": True, "name": name, "agent_spec_rewritten": rewritten}
     if warnings:
         reply["warnings"] = warnings
     return web.json_response(reply, status=200)

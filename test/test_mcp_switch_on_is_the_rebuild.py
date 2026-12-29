@@ -75,12 +75,13 @@ def _read(spec: Path) -> dict:
     return {k: cfg.get(k) for k in _KEYS}
 
 
-async def _switch(name: str, enabled: bool, *, every: bool) -> None:
+async def _switch(name: str, enabled: bool, *, every: bool) -> dict:
     if every:
         resp = await mcp_mod.api_mcp_toggle_all(_request({"enabled": enabled}))
     else:
         resp = await mcp_mod.api_mcp_toggle(_request({"name": name, "enabled": enabled}))
     assert resp.status == 200, resp.text
+    return json.loads(resp.text)
 
 
 def _assert_settled(spec: Path) -> dict:
@@ -200,7 +201,12 @@ async def test_a_failed_rebuild_leaves_no_grant(tmp_path, monkeypatch, caplog, e
         before = _read(spec)
         monkeypatch.setattr(agent_mod, "rebuild_agent_config_reporting", _fail)
         with caplog.at_level(logging.WARNING):
-            await _switch("srv", True, every=every)
+            reply = await _switch("srv", True, every=every)
+        assert reply["agent_spec_rewritten"] is False
+        if not every:
+            assert reply["applied"] is False
+        # Only the page's own mute is lifted; no grant is written.
+        before["mcpServers"]["srv"].pop("disabled")
         assert _read(spec) == before
         assert "@srv" not in before["allowedTools"]
         assert "switched on" in caplog.text
@@ -276,6 +282,7 @@ async def test_an_add_leaves_the_spec_the_next_rebuild_writes(tmp_path, monkeypa
                 _request(body, state=_install_state())
             )
         assert resp.status == 200, resp.text
+        assert json.loads(resp.text)["agent_spec_rewritten"] is True
         cfg = _assert_settled(spec)
     assert "srv" in cfg["mcpServers"]
     assert "@srv" in cfg["tools"]

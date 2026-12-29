@@ -1157,6 +1157,7 @@ class TestDiscoverInstall:
                 "ok": True,
                 "name": "SomeBundleMCP",
                 "required_env": [],
+                "agent_spec_rewritten": True,
                 "method": "capability",
                 "enabled": True,
             }
