@@ -83,6 +83,39 @@ def test_a_write_after_a_failed_read_raises_and_leaves_the_file(map_dir, unreada
     _assert_bindings_intact(map_dir)
 
 
+def test_a_file_the_probe_cannot_see_is_not_taken_for_an_absent_one(
+    map_dir, unreadable_once, monkeypatch
+) -> None:
+    """``Path.exists`` answers False for any ``OSError`` on Python 3.14, so a data folder
+    that cannot be entered looks empty; only the read's own error says the file is absent."""
+    before = _raw(map_dir)
+    real = pathlib.Path.exists
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            pathlib.Path,
+            "exists",
+            lambda self, **kw: self.name != "session_map.json" and real(self, **kw),
+        )
+        sm = SessionMap()
+
+    assert sm.writes_refused()
+    with pytest.raises(OSError, match="not readable at load"):
+        sm.set_agent_override("dashboard:carol", "reviewer")
+    assert _raw(map_dir) == before
+    _assert_bindings_intact(map_dir)
+
+
+def test_an_absent_file_starts_an_empty_map_that_writes(map_dir) -> None:
+    (map_dir / "session_map.json").unlink()
+    sm = SessionMap()
+    assert sm._data == {}
+    assert not sm.writes_refused()
+
+    sm.set_agent_override("dashboard:carol", "reviewer")
+    sm.flush()
+    assert SessionMap().get_agent_override("dashboard:carol") == "reviewer"
+
+
 @pytest.mark.asyncio
 async def test_aflush_after_a_failed_read_fails_and_reowes_the_state(
     map_dir, unreadable_once

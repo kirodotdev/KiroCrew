@@ -717,6 +717,31 @@ class TestHandleInteractionAuthReChecks:
         assert not h._trusted_sessions
 
     @pytest.mark.asyncio
+    async def test_late_trust_refused_when_the_map_file_cannot_be_read(self, monkeypatch, owner):
+        """A failed read loads as an empty map, which must not read as "not linked"."""
+        from kiro_crew.config.paths import config_dir
+
+        path = config_dir() / "session_map.json"
+        path.write_text(
+            json.dumps({"dash:slot-1": {"sid": "s1", "slack_thread_ts": "t1"}}), encoding="utf-8"
+        )
+        real = Path.read_bytes
+
+        def refused(self):
+            if self.name == path.name:
+                raise OSError(5, "Input/output error", str(self))
+            return real(self)
+
+        monkeypatch.setattr(Path, "read_bytes", refused)
+        slack = MockSlackClient()
+        slack._fetch_thread_replies_result = [{"user": owner}]
+        out = await handle_interaction(
+            "C1", "m1", h._ACTION_TRUST, owner, thread_ts="t1", slack=slack
+        )
+        assert out is None
+        assert not h._trusted_sessions
+
+    @pytest.mark.asyncio
     async def test_late_trust_refused_when_ownership_fetch_raises(self, owner):
         class _Boom(MockSlackClient):
             async def fetch_thread_replies(self, channel, thread_ts, limit=200, **kw):
@@ -735,6 +760,9 @@ class TestHandleInteractionAuthReChecks:
         import kiro_crew.session as session_mod
 
         class _Map:
+            def writes_refused(self):
+                return False
+
             def get_session_for_thread(self, thread_ts):
                 return "dash:slot-1"
 
