@@ -22,10 +22,9 @@ import pytest
 
 from conftest import requires_git
 from kiro_crew import context as context_mod
-from kiro_crew import git_coord, task_executor
+from kiro_crew import git_coord, task_executor, task_review_verdict
 from kiro_crew.task_executor import build_task_prompt
 from kiro_crew.task_reporter import format_completion_summary
-from kiro_crew.task_review_verdict import step_review_prompt
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
 
 Turn = Callable[[Step], Awaitable[None]]
@@ -249,7 +248,9 @@ async def test_a_file_only_forced_into_the_index_counts_as_the_re_runs_work(
 def test_the_reviewer_is_told_what_the_list_leaves_out(
     ignored: list[str] | None, shown: str | None
 ) -> None:
-    prompt = step_review_prompt(Step(index=1, title="t", description="d"), "+x", ignored)
+    prompt = task_review_verdict.step_review_prompt(
+        Step(index=1, title="t", description="d"), "+x", ignored
+    )
     assert (shown in prompt) if shown else ("Git ignores these paths" not in prompt)
 
 
