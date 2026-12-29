@@ -631,9 +631,9 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "fresh_custom_agent": (
-        "a172ff506c6ba0910c61b65dbacee432d7371056b463443f43edef69cb2cac8a",
+        "668bb29d6378e21b98e992708e3c52bbe601cbe17846add182ab434aa3c08ddb",
         [
-            ("agent_instructions", 343),
+            ("agent_instructions", 289),
             ("session_wrapper", 288),
             ("agent_identity", 32),
             ("surface", 197),
