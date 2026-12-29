@@ -337,12 +337,12 @@ MAINS_STATIC_FILE_SHAS = {
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "ac8d7fb6285999cc6ea96a4b424aa11c66602e86e8e2f94bf6c169bebd5ff55b",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "8c789965c8fb76c3fce3bb191da5a9f8038568bbf4546f38ff77ddbe92d2d061",
-    "docs/configuration.md": "3fab3885547bb5b589e789ff05bdc334392a2516c5a463a3ce07abbe14681c33",
+    "docs/configuration.md": "f2bbb5c9ef86e8c51ba45cc5df1c916ddbe3d850457a4bcc5013493538c28892",
     "docs/dynamic-subagent-sizing.md": "9b0e976936f814e1cc33f3d3b4ee67a504bb42bbfb1c7e6b46fda259a27c2106",
     "docs/memory-and-learning.md": "378d3ac1dbb983f02e3fbb31f54fac51fa9f421e25b327e588584469115b5413",
-    "docs/session-control.md": "4d2c004d63a3a6edd1fd62c04a6a9f223c00ddd44613a45677159e958d48190f",
+    "docs/session-control.md": "6575a51fc689ca17e980d6ae5d89e152487ee31d53a2b300fa57d56aa8889072",
     "docs/subagents.md": "2ee700e52a0a012b3aa61d65098e3742629e5041be0b0eeca06212ba2312dbc5",
-    "docs/work-ledger.md": "f633c096c45be4ef8c5fb3916cdd2a92dc0fba9138c70a92b990ec042b51a60d",
+    "docs/work-ledger.md": "0b43f5284b8e27424874dff6691a17bf3cd2286f6dd9be0edd5ec1ce602f7812",
 }
 
 
