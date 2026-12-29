@@ -16651,6 +16651,8 @@
         "default_session_folder_deleted": "已删除的文件夹",
         "default_session_folder_save_failed": "无法保存默认文件夹。请重试。",
         "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。",
+        "session_card_message_preview": "会话卡片消息预览",
+        "session_card_message_preview_desc": "在每个会话标题下显示最后一条消息。未读标记和活动状态仍会显示。",
         "session_favorites": "收藏的会话",
         "session_favorites_hint": "保存的聊天启动方式，列在会话创建菜单的“使用收藏新建聊天”下。每个收藏都会以其自己的智能体或 Bot、模型、推理强度和记忆模式启动。",
         "session_favorites_empty": "还没有收藏。可在此添加，或在会话菜单中使用“保存为收藏”。",

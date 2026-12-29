@@ -305,7 +305,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   const {
     connected, gatewayConnecting, mode, isMobile, compactSessionCards, colorMode, defaultAgent, installedAgents, memoryRows, tagById, paletteColors, boost, boostFor,
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
-    guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
+    guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff, showMessagePreview,
   } = view.shell
   // A chat is read over HTTP, so a row opens while the page's first socket is still
   // pending. What writes to the gateway stays refused until that socket is open.
@@ -726,7 +726,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           ? slotStatusText(statusDetail, compacting, simplifiedToolNames, uiLang, queuedForAdmission)
           : snapshotOnlyLiveWork
             ? snapshotLiveWorkLabel
-            : (s.last_message || '')
+            : (showMessagePreview ? s.last_message || '' : '')
     // The row's ONE status marker and the words beside it, resolved together: the
     // glyph is built INSIDE the branch's `subtitle`, immediately in front of the
     // label that names it, so a branch cannot ship a glyph without its phrase or a
@@ -772,7 +772,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         build: () => (
           <div className={ROW_STATUS_LINE_CLS}>
             {attentionGlyph('approval', ROW_ICON_PX)}
-            <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
+            <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{i18nT('pages.chatSidebar.needs_approval')}</span>{showMessagePreview && s.last_message ? <span className="text-muted"> · {s.last_message}</span> : null}</span>
           </div>
         ),
       },
@@ -1147,8 +1147,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // The mark and why it keeps a name: `unreadMark` (./unreadMark).
     const unreadDot = rowState || showUnreadDot === false ? null : unreadMark(isUnread ? 'unread' : heldUnread ? 'held' : null)
     // The row's tail line when no state claims it: the last message, led by the
-    // unread dot. A crew card shows it too until its workers summary has an answer.
-    const lastMessageLine = (s.last_message || unreadDot) ? (
+    // unread dot (hidden with previews off). A crew card shows it until its workers summary answers.
+    const lastMessageLine = showMessagePreview && (s.last_message || unreadDot) ? (
       <div className={cardLines.preview > 1 ? `${ROW_STATUS_LINE_MUTED_CLS} !items-start` : ROW_STATUS_LINE_MUTED_CLS}>
         {unreadDot}
         {/* `min-w-0` or the ellipsis never renders: this is a flex child, and
@@ -1807,7 +1807,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                *  both read as a stutter. Folder membership is carried by the tree
                *  itself in folder view; in flat view the row's own context menu
                *  still names it, and a search names it beside the time. */}
-              {slotActivityTs(s) || isPinned || s.muted || s.process === 'released' || conductorMeta ? (
+              {slotActivityTs(s) || isPinned || s.muted || s.process === 'released' || conductorMeta || (!showMessagePreview && unreadDot) ? (
                 <RowTrailingMeta slot={s}>
                   {/* FIRST in the group, so it sits immediately left of the timestamp
                    *  and the timestamp keeps the position it has in every other lane.
@@ -1822,6 +1822,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                    *  from a quiet one. Beside the pin, the other state marker. */}
                   {s.muted && <span className="shrink-0" data-testid="session-row-muted" role="img" aria-label={i18nT('pages.chatSidebar.muted')} title={i18nT('pages.chatSidebar.muted')}><VolumeX size={10} className="text-muted" /></span>}
                   {s.process === 'released' && <span className="shrink-0" data-testid="session-row-released" role="img" aria-label={i18nT('pages.chatSidebar.process_released')} title={i18nT('pages.chatSidebar.process_released')}><Moon size={10} className="text-muted" /></span>}
+                  {!showMessagePreview && unreadDot}
                   {isPinned && <span className="shrink-0" role="img" aria-label={i18nT('pages.chatSidebar.pinned')} title={i18nT('pages.chatSidebar.pinned')}><Pin size={10} className="text-accent" /></span>}
                 </RowTrailingMeta>
               ) : null}
@@ -1920,18 +1921,18 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             {/* Secondary line: one ordered resolver decides both the words and the
                 marker leading them (#3830), so the two can no longer disagree.
                 The tail is `last_message`, which is also where the `unread` dot
-                lands — the one marker with no state branch of its own. A row that
-                is unread with nothing said yet still renders the line, because the
-                dot IS the content then. A crew card's workers summary takes the
-                tail's place (ONE line); a search's snippet stands in for the tail. */}
+                lands while previews are on (off, it joins the trailing meta). A row
+                unread with nothing said yet still renders the line: the dot IS the
+                content. A crew card's workers summary takes the tail's place (ONE
+                line); a search's snippet stands in for the tail. */}
             {!compactSessionCards && <SessionStatusLinksLine
               status={crewRoot
                 // A conductor mode row shows only what needs attention (counts in the tooltip), else the usual tail.
-                ? <CrewRootSummaryLine root={s.key} lineCls={ROW_STATUS_LINE_CLS} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={unreadDot}
+                ? <CrewRootSummaryLine root={s.key} lineCls={ROW_STATUS_LINE_CLS} fallback={<SearchHitTail slot={s} preview={lastMessageLine} dot={showMessagePreview ? unreadDot : null} tail={rowState ?? lastMessageLine} />} own={crewOwnState} work={s.crew_work} dot={showMessagePreview ? unreadDot : null}
                     // What the main chat itself holds for the person: an approval, a question, a
                     // spawn approval, or an armed loop asking (a ledger item on the person is counted from `crew_work`).
                     rootOwes={s.pending_approval || s.needs_input || subagentAwaiting > 0 || (loopWaiting && !(crewWork?.person ?? 0)) ? 1 : 0} />
-                : <SearchHitTail slot={s} preview={lastMessageLine} dot={unreadDot} tail={rowState ?? lastMessageLine} />}
+                : <SearchHitTail slot={s} preview={lastMessageLine} dot={showMessagePreview ? unreadDot : null} tail={rowState ?? lastMessageLine} />}
               // A session whose chips are turned off shows no linked-items count and no chips.
               slotKey={s.key} links={s.source_links_off ? undefined : s.source_links} total={s.source_links_total} defaultOpen={expandLinkedItems} connected={connected} isActive={isActive} onOpenSource={onOpenSource}
               onActivateSlot={() => { dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true })); onSelectSlot?.(s.key) }} />}
