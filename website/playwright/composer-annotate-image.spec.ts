@@ -8,7 +8,9 @@ import type { Page, Request } from '@playwright/test'
  * rectangle on the picture and attaches the result. The annotated PNG goes
  * through the composer's own upload, and once it has landed the original tile
  * is gone: the staged list holds the annotated copy in its place. Sent, the
- * turn carries the annotated picture, not the original.
+ * turn carries the annotated picture, not the original. Enter attaches the
+ * same way as the button, also from a just-drawn shape the canvas still has
+ * selected (where its own Enter would start a text label in it).
  *
  * The unit tests mock Excalidraw; this is the run that shows the image really
  * is on the canvas, really exports, and really replaces the original.
@@ -45,8 +47,9 @@ function isUpload(request: Request): boolean {
   return request.method() === 'POST' && new URL(request.url()).pathname === UPLOAD_PATH
 }
 
-/** Stage `shot.png`, open the annotator on it, draw one rectangle and attach. */
-async function annotateStagedShot(page: Page, { keepOriginal = false } = {}): Promise<void> {
+/** Stage `shot.png`, open the annotator on it, draw one rectangle and attach,
+ *  with the button or with Enter. */
+async function annotateStagedShot(page: Page, { keepOriginal = false, viaEnter = false } = {}): Promise<void> {
   await page.locator('input[type="file"][multiple]').first().setInputFiles({
     name: 'shot.png', mimeType: 'image/png', buffer: await screenshotPng(page),
   })
@@ -82,7 +85,8 @@ async function annotateStagedShot(page: Page, { keepOriginal = false } = {}): Pr
   // Chromium does not hand a multipart body that carries a Blob to
   // `postDataBuffer()`, so read what the server stored: one path per file.
   const upload = page.waitForResponse(res => isUpload(res.request()))
-  await attach.click()
+  if (viaEnter) await page.keyboard.press('Enter')
+  else await attach.click()
   const { paths } = (await (await upload).json()) as { paths: string[] }
   // One PNG, and no .excalidraw sidecar beside it.
   expect(paths).toHaveLength(1)
@@ -94,6 +98,14 @@ test.describe('Composer: annotate a staged image', () => {
   test('the annotated PNG replaces the original once it has landed', async ({ page }) => {
     await openSeededSession(page)
     await annotateStagedShot(page)
+
+    await expect(page.getByRole('group', { name: /^annotated-.+\.png$/ })).toBeVisible({ timeout: 15000 })
+    await expect(page.getByRole('group', { name: 'shot.png' })).toHaveCount(0)
+  })
+
+  test('Enter attaches the annotation as the button does, from the rectangle just drawn', async ({ page }) => {
+    await openSeededSession(page)
+    await annotateStagedShot(page, { viaEnter: true })
 
     await expect(page.getByRole('group', { name: /^annotated-.+\.png$/ })).toBeVisible({ timeout: 15000 })
     await expect(page.getByRole('group', { name: 'shot.png' })).toHaveCount(0)

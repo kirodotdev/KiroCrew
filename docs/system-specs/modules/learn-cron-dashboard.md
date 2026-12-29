@@ -10221,7 +10221,13 @@ default it replaces the original, but only once the annotated copy is in the
 staged list, so a failed or cancelled upload leaves the original in place; the
 copy is recognised by the upload result's resize record or its stem, since a
 PNG over the byte cap lands re-encoded as `.jpg`. "Attach original too" keeps
-both. Focus goes back to the pencil on Cancel. An annotation is never written to
+both. Enter does what Attach does, checkbox included, and does nothing while
+Attach is held. It is taken in the capture phase, so a shape the canvas still
+has selected attaches instead of starting a text label in it. A text label being
+typed, a line being edited, a modified Enter (Cmd/Ctrl+Enter is Excalidraw's line
+editor), an IME composition and a focused button or text field keep their own
+Enter. The free sketch pad keeps Excalidraw's Enter. Focus goes back to the
+pencil on Cancel. An annotation is never written to
 the free sketch's `mc-sketch-scene` storage and offers no "New sketch". An image
 that cannot be read, or has no size of its own (an SVG without one), opens the
 pad on an `ErrorNotice` instead. Paste, drop and the file picker are unchanged.

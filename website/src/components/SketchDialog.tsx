@@ -545,6 +545,27 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             || Object.keys(s.selectedElementIds ?? {}).length > 0
           if (busy) e.preventDefault()
         }}
+        // An annotation attaches on Enter, as the Attach button does. Capture
+        // phase, so it runs before the canvas's own Enter (start a text label in
+        // a selected shape), which then never sees the key. Left alone: a text
+        // label being typed (Enter is its newline), a line being edited, any
+        // modified Enter (Cmd/Ctrl+Enter is the canvas's line editor), an IME
+        // composition, and a focused button or text field (its own Enter). A
+        // held Attach makes Enter a no-op through handleInsert's own guards
+        // and the check below. The free sketch pad keeps the canvas's Enter.
+        onKeyDownCapture={background ? e => {
+          if (e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return
+          const t = e.target as HTMLElement
+          if (t.closest('button, textarea, select, [contenteditable="true"]')
+            || (t instanceof HTMLInputElement && t.type !== 'checkbox')) return
+          const api = apiRef.current
+          if (!api || !hasElements || exporting || !paneOnline) return
+          const s: ExcalidrawAppState = api.getAppState()
+          if (s.editingTextElement || s.editingLinearElement || s.newElement) return
+          e.preventDefault()
+          e.stopPropagation()
+          void handleInsert()
+        } : undefined}
         // Radix records `body` as the restore target because the Sketch menu
         // row unmounts in the same commit that mounts this dialog — so without
         // this, Escape/close strands keyboard focus at the top of the document

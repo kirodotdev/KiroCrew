@@ -14,6 +14,9 @@
  *   original next to the annotated copy instead of replacing it.
  * - An annotation never touches the free sketch the + menu pad keeps in
  *   localStorage, and offers no "New sketch" (it would wipe the image).
+ * - Enter attaches, the same as the Attach button (honouring "Attach
+ *   original too"), except while Attach is held or a text label is being
+ *   typed, where Enter stays a newline. The free sketch pad keeps Enter.
  */
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import SketchDialog from './SketchDialog'
@@ -28,6 +31,8 @@ const pad = vi.hoisted(() => ({
   scene: [] as Array<Record<string, unknown>>,
   /** The UIOptions the dialog hands the canvas. */
   ui: null as { canvasActions?: Record<string, unknown> } | null,
+  /** Live appState fields a test sets (a text being edited, a selection). */
+  appState: {} as Record<string, unknown>,
   scrollToContent: vi.fn(),
   /** Tells the dialog the canvas changed, as Excalidraw's onChange does. */
   fireChange: (() => {}) as () => void,
@@ -50,7 +55,7 @@ vi.mock('@excalidraw/excalidraw', async () => {
     React.useEffect(() => {
       props.excalidrawAPI?.({
         getSceneElements: () => pad.scene,
-        getAppState: () => ({ viewBackgroundColor: '#ffffff' }),
+        getAppState: () => ({ viewBackgroundColor: '#ffffff', ...pad.appState }),
         getFiles: () => pad.seeded?.files ?? {},
         resetScene: () => {},
         scrollToContent: pad.scrollToContent,
@@ -286,5 +291,122 @@ describe('SketchDialog without an image', () => {
     expect(screen.getByRole('heading', { name: 'Sketch pad' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New sketch' })).toBeInTheDocument()
     expect(screen.queryByRole('checkbox', { name: 'Attach original too' })).toBeNull()
+  })
+})
+
+/**
+ * Enter attaches the annotation: a person who has drawn their arrow can send
+ * it on without reaching for the mouse. It does exactly what the Attach button
+ * does, so it does nothing while Attach is held (nothing drawn yet, or the
+ * image deleted), and a text label being typed keeps Enter as its newline.
+ * Excalidraw's own plain Enter on a selected shape (start a text label in it)
+ * gives way in annotation mode; Cmd/Ctrl+Enter (its line editor) is left alone.
+ * The free sketch pad keeps Excalidraw's Enter as it was.
+ */
+describe('SketchDialog attaching the annotation with Enter', () => {
+  beforeEach(() => {
+    pad.seeded = null
+    pad.ui = null
+    pad.scene = WITH_A_CIRCLE
+    pad.appState = {}
+    pad.exportToBlob.mockClear()
+    pad.serializeAsJSON.mockClear()
+  })
+  afterEach(() => { pad.appState = {} })
+
+  async function ready(onInsert = vi.fn()) {
+    const view = open(onInsert)
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach to message' })).not.toBeDisabled())
+    return view
+  }
+  const enter = (init: Record<string, unknown> = {}) =>
+    fireEvent.keyDown(screen.getByTestId('annotate-pad'), { key: 'Enter', ...init })
+
+  it('attaches on Enter exactly as the Attach button does, replacing the original by default', async () => {
+    const { onInsert, onOpenChange } = await ready()
+    enter()
+    await waitFor(() => expect(onInsert).toHaveBeenCalledTimes(1))
+    const [files, opts] = onInsert.mock.calls[0] as [File[], { keepOriginal: boolean }]
+    expect(files).toHaveLength(1)
+    expect(files[0].name).toMatch(/^annotated-.+\.png$/)
+    expect(opts).toEqual({ keepOriginal: false })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps the original too on Enter when "Attach original too" is ticked, also with the checkbox focused', async () => {
+    const { onInsert } = await ready()
+    const box = screen.getByRole('checkbox', { name: 'Attach original too' })
+    fireEvent.click(box)
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(onInsert).toHaveBeenCalledTimes(1))
+    expect(onInsert.mock.calls[0][1]).toEqual({ keepOriginal: true })
+  })
+
+  it('takes Enter from a selected shape, so the canvas does not also start a text label in it', async () => {
+    pad.appState = { selectedElementIds: { 'arrow-1': true } }
+    pad.scene = [BACKGROUND, { id: 'arrow-1', type: 'arrow' }]
+    const { onInsert } = await ready()
+    expect(enter()).toBe(false)
+    await waitFor(() => expect(onInsert).toHaveBeenCalledTimes(1))
+  })
+
+  it('does nothing on Enter before anything is drawn', async () => {
+    pad.scene = BACKGROUND_ONLY
+    const onInsert = vi.fn()
+    open(onInsert)
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    expect(enter()).toBe(true)
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('does nothing on Enter once the image is gone from the canvas', async () => {
+    const { onInsert } = await ready()
+    pad.scene = [{ id: 'circle-1', type: 'ellipse' }]
+    act(() => { pad.fireChange() })
+    expect(enter()).toBe(true)
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('leaves Enter to a text label being typed, where it is a newline', async () => {
+    const { onInsert } = await ready()
+    pad.appState = { editingTextElement: { id: 'text-1', type: 'text' } }
+    expect(enter()).toBe(true)
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('leaves a modified Enter (Cmd/Ctrl, Shift, Alt) and an IME composition to the canvas', async () => {
+    const { onInsert } = await ready()
+    for (const init of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { isComposing: true }]) {
+      expect(enter(init)).toBe(true)
+    }
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('leaves Enter on a focused button to that button, so Attach is never pressed twice', async () => {
+    const { onInsert } = await ready()
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Attach to message' }), { key: 'Enter' })
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
+  })
+
+  it('keeps Enter as it was on the free sketch pad', async () => {
+    pad.scene = [{ id: 'rect-1' }]
+    const onInsert = vi.fn()
+    render(<SketchDialog open onOpenChange={() => {}} onInsert={onInsert} />)
+    await screen.findByTestId('annotate-pad', {}, PAD_MOUNT)
+    expect(enter()).toBe(true)
+    await act(async () => {})
+    expect(pad.exportToBlob).not.toHaveBeenCalled()
+    expect(onInsert).not.toHaveBeenCalled()
   })
 })
