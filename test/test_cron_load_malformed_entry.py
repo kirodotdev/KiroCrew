@@ -720,6 +720,10 @@ _NUMERIC_FIELD_DEFAULTS = {
     "consecutive_failures": 0,
     "limit_hold_until": 0.0,
     "usage_hold_until": 0.0,
+    # Coerced: a poisoned value reads as "none delivered", so the next delivery is decided.
+    "last_delivered_occurrence": 0.0,
+    # Coerced: a poisoned value reads as "none fired", so nothing is decided from it.
+    "last_fired_occurrence": 0.0,
     "last_retry_count": 0,
     "timeout_secs": 1800,  # _JOB_TIMEOUT_SECS
     "auto_pause_after_failures": 5,  # _AUTO_PAUSE_THRESHOLD

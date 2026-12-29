@@ -143,7 +143,7 @@ async def test_a_held_record_is_saved_before_the_stop_waits_for_a_child(
     )
     svc = CronService(base_dir=tmp_path)
     svc._pending_removals.add("done")
-    monkeypatch.setattr(svc, "_flush_held_run_records", saved.set)
+    monkeypatch.setattr(svc, "_flush_held_run_records", lambda *_settling: saved.set())
 
     await svc.stop()
 

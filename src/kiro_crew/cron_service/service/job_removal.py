@@ -21,11 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import cron_script
 from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX, CronJob
+from kiro_crew.cron_service.schedule import schedule_identity
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
@@ -235,7 +236,43 @@ def defer_removal(self: CronService, job_id: str, fired: CronSchedule | None = N
     self._pending_removals.add(job_id)
 
 
-def _drain_pending_removals_locked(self: CronService) -> list[str]:
+def _run_unsettled(job: CronJob, settling: Collection[str] = ()) -> bool:
+    """Whether *job* holds the claim of a delivered run that dispatched and has not settled.
+
+    That claim is the run's only record until its row is filed (the run settles it,
+    or the next start files it as cut), so the job is not removed with it.
+    """
+    # A claim marked ``merged`` whose run has finished (*settling*: its row is filed, and
+    # it waits only for that merge) holds nothing: the merge owes the removal,
+    # and the drain's own write lands both. One whose run is still before its row (the
+    # held run record marks the claim in memory first) keeps holding it.
+    return any(
+        "note" not in c
+        and not c.get("queued")
+        and not c.get("held")
+        and not (c.get("merged") and c.get("run") in settling)
+        for c in job.delivery_claims
+    )
+
+
+def _save_drain_state(service: CronService) -> None:
+    """Save a drain that removed nothing but changed a hold. Under the store lock.
+
+    A store that cannot be written leaves the change in memory only, so the next
+    ``_sync`` reloads the file rather than a later save landing it half-made.
+    """
+    try:
+        service._save()
+    except BaseException as exc:
+        service._reset_fingerprint()
+        if not isinstance(exc, CronStoreUnreadable):
+            raise
+        logger.warning("Deferred cron removal hold not persisted: %s", exc)
+
+
+def _drain_pending_removals_locked(
+    self: CronService, settling: Collection[str] = frozenset()
+) -> list[str]:
     """Delete jobs queued via :meth:`defer_removal`. MUST hold the store lock.
 
     Returns the ids actually removed (sorted, empty when nothing drained)
@@ -264,9 +301,9 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
     list, and the in-memory disable performed by ``defer_removal`` keeps
     even an id deferred to the next tick from re-firing meanwhile.
     """
-    if not self._pending_removals:
-        return []
     if self._load_failed:
+        if not self._pending_removals:
+            return []
         # Return WITHOUT claiming. The claim below is a reset, and `present`
         # is built from `self._jobs`, which a failed load has emptied -- so
         # the intersection would be empty and the early return below would
@@ -275,6 +312,27 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # "already removed", and dropping the intent lets the repaired store
         # re-run a completed one-shot and notify a second time.
         logger.warning("Deferred cron removals held: store unreadable, retrying next tick")
+        return []
+    # A one-shot consume held until its rows file (``removal_held``, below) is in the
+    # store, so the drain after a restart finishes it too. A job moved to another
+    # schedule since is the owner's again: the hold goes, and the pause it set with it.
+    lifted = False
+    for job in self._jobs:
+        if not job.removal_held:
+            continue
+        if job.removal_held != schedule_identity(job):
+            # Only the hold's own pause goes: one the owner asked for, before the hold
+            # or since (an edit saved paused), is ``user_pause_requested``. After a
+            # restart this also drops a held Done(): the job is the owner's again.
+            job.removal_held, job.user_paused = "", job.user_pause_requested
+            job.enabled = not (job.user_paused or job.auto_paused)
+            lifted = True
+        elif job.id not in self._pending_removals:
+            self._fired_schedules.setdefault(job.id, job.schedule)
+            self._pending_removals.add(job.id)
+    if not self._pending_removals:
+        if lifted:
+            _save_drain_state(self)
         return []
     # Atomic claim-and-reset (see docstring) — do NOT split into a read
     # (``& present``) followed by ``.clear()``; an id added between those
@@ -299,17 +357,49 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
     to_remove = pending & present
     for jid in pending - to_remove:
         self._fired_schedules.pop(jid, None)
+    # A delivered schedule's claim can owe a history row (an append that failed while
+    # the merge that would have deleted the job was busy, or a delivery decided during
+    # its run), and the claim is that row's only durable copy. A job whose rows do not
+    # all file stays, paused and its consume recorded on it (``removal_held``), so
+    # neither a later tick nor a restart runs it again; a later drain files the rows
+    # and removes it.
+    owed = {j.id: len(j.delivery_claims) for j in self._jobs if j.id in to_remove}
+    owing = {j.id for j in self._jobs if j.id in to_remove and self._file_owed_rows_locked(j)}
+    # A run whose claim has not settled (its merge or row still to come) holds the
+    # removal too, but in memory only: its claim, on disk, already keeps the job safe
+    # through an exit (the next start's settle holds a cut one-shot's consume), and its
+    # merge or settle follows within a tick, so nothing is written or told for it.
+    # *settling*: the runs whose settle owes no row (``_settling_runs``), read on the
+    # loop that writes them. One whose row is still owed in memory holds the removal
+    # until its settle turns the claim into that row, which the drain files first.
+    held = owing | {j.id for j in self._jobs if j.id in to_remove and _run_unsettled(j, settling)}
+    # Written and told once per hold, not on every tick it lasts.
+    newly_held = {j.id for j in self._jobs if j.id in owing and not j.removal_held}
+    for job in (j for j in self._jobs if j.id in newly_held):
+        job.enabled, job.user_paused = False, True
+        job.removal_held = schedule_identity(job)
+    if newly_held:
+        logger.warning(
+            "Deferred cron removals held until their history rows file: %s", sorted(newly_held)
+        )
+    to_remove -= held
+    self._pending_removals |= held
     if not to_remove:
+        filed = any(len(j.delivery_claims) != owed[j.id] for j in self._jobs if j.id in held)
+        if newly_held or lifted or filed:
+            _save_drain_state(self)
         return []
     # BACKGROUND tick: a failed epoch bump must not crash the scan, but
     # it must also not let the delete proceed (the saved grant record
     # would be replayable once the epoch state heals). Requeue exactly
     # like the store-unreadable case and retry next tick.
     try:
-        self._bump_grant_epochs_for(to_remove)
+        if to_remove:
+            self._bump_grant_epochs_for(to_remove)
     except (OSError, ValueError):
         logger.warning("Deferred cron removals held: grant-epoch bump failed", exc_info=True)
         self._pending_removals |= pending
+        self._reset_fingerprint()  # the held rows' pause and filed entries are not saved
         return []
     # A Done()/delete_after_run job that self-removes retires its principal
     # just as a CLI remove does, so its children are released in the SAME

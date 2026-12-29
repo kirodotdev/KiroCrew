@@ -206,6 +206,10 @@ def attribute_dump(dump_path: Path, cron_base_dir: Path) -> StallAttribution:
         alive = marker.owner_alive()
         if alive is True:
             continue  # a run in progress on a live gateway explains no crash
+        if marker.outcome is not None:
+            # A run that ENDED and waits only for its row: it held no loop when the
+            # process died, and the breaker files it as it came out.
+            continue
         # The join is the writing PROCESS, not the PID number: a replacement
         # container is PID 1 like the gateway that died in it, and a recycled
         # PID on one host is live while its owner is gone. The dump header and
