@@ -259,6 +259,49 @@ def test_install_ps1_installs_the_pinned_python_when_none_qualifies():
     body = INSTALL_PS1.read_text(encoding="utf-8")
     assert "Python.Python.3.12" in body
     assert "choco install -y python312" in body
+    # With no source named, a failing Store source makes winget install nothing.
+    (winget,) = (line for line in _lines(INSTALL_PS1) if line.lstrip().startswith("winget install"))
+    assert "--source winget" in winget
+
+
+_POWERSHELL = Path(
+    os.environ.get("SystemRoot", ""), "System32/WindowsPowerShell/v1.0/powershell.exe"
+)
+
+
+#: The package manager's exit code, and what install.ps1 then tells the person to do.
+_PY_INSTALL_CASES = {
+    0: "restart the shell",
+    0x8A15002B: "restart the shell",  # winget: already installed and current
+    0x8A15005E: "winget could not install Python 3.12 (exit 0x8A15005E)",
+    1: "winget could not install Python 3.12 (exit 0x00000001)",
+}
+
+
+@pytest.mark.skipif(not _POWERSHELL.is_file(), reason="needs Windows PowerShell")
+@pytest.mark.xdist_group(name="install_ps1_powershell")
+@pytest.mark.parametrize(("code", "told"), _PY_INSTALL_CASES.items())
+def test_install_ps1_asks_for_a_new_shell_only_when_python_was_installed(tmp_path, code, told):
+    """A failed install was reported as a stale PATH, so the person restarted for ever."""
+    body = INSTALL_PS1.read_text(encoding="utf-8")
+    (succeeded,) = (
+        line for line in _lines(INSTALL_PS1) if line.startswith("function Test-InstallerSucceeded(")
+    )
+    branch = body.split("    $pyInstall = $LASTEXITCODE\n", 1)[1].split("    Write-Ok ", 1)[0]
+    script = tmp_path / "branch.ps1"
+    script.write_text(
+        "function Resolve-Python312 { return $null }\n"
+        "function Write-Warn($msg) { Write-Output $msg }\n"
+        f'{succeeded}\n$pm = "winget"\n$pyInstall = [int]0x{code:08X}\n{branch}',
+        encoding="utf-8",
+    )
+    ran = run_bounded(
+        [str(_POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        os.environ.copy(),
+        cwd=str(tmp_path),
+    )
+    assert told in ran.stdout, ran.stderr
+    assert ran.returncode == 1
 
 
 def test_install_ps1_runs_pip_through_the_resolved_interpreter():
@@ -390,11 +433,6 @@ def test_install_ps1_hints_name_the_resolved_python():
     assert hints, "install.ps1 prints no cloud launch hint"
     offenders = [line for line in hints if "$PyExe -m kiro_crew cloud launch" not in line]
     assert not offenders, "these hints name a launcher PATH may not hold:\n" + "\n".join(offenders)
-
-
-_POWERSHELL = Path(
-    os.environ.get("SystemRoot", ""), "System32/WindowsPowerShell/v1.0/powershell.exe"
-)
 
 
 #: What ``python`` and ``py`` exit with (None: not on PATH), and the name to be found.

@@ -8,6 +8,7 @@ From that key, ``dashboard.background_tasks.crew_stop`` gets here the provider t
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -28,16 +29,14 @@ def bound_provider(state: Any, session_id: str) -> Any:
         return None
 
 
-async def post_notice(state: Any, key: str, text: str) -> None:
-    """Post *text* in the Slack thread of session *key*. Never raises.
+def thread_ready(state: Any, key: str) -> Callable[[str], Awaitable[bool]]:
+    """The last check before a notice goes to the Slack thread of session *key*
+    (``deliver_channel_text(ready=)``).
 
     A thread that gets no job-end turn gets nothing: one the dashboard disconnected, or
     one whose channel holds a wake reply (``wake_turns.hold_now``). Both are checked as
-    the post goes out, after the Slack reconnect wait and the egress check (``ready``).
+    the post goes out, after the Slack reconnect wait and the egress check.
     """
-    from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
-    from kiro_crew.slack.format import escape_mrkdwn
-    from kiro_crew.slack.thread_jobs import slack_display
     from kiro_crew.slack.wake_turns import disconnected, hold_now
 
     async def ready(channel: str) -> bool:
@@ -45,12 +44,26 @@ async def post_notice(state: Any, key: str, text: str) -> None:
         # the post.
         return not await hold_now(channel) and not disconnected(state.sessions, key)
 
+    return ready
+
+
+async def post_notice(state: Any, key: str, text: str) -> None:
+    """Post *text* in the Slack thread of session *key*, if it is :func:`thread_ready`.
+    Never raises."""
+    from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
+    from kiro_crew.slack.format import escape_mrkdwn
+    from kiro_crew.slack.thread_jobs import slack_display
+
     try:
         # The job's description is the agent's text: a credential its markup splits is
         # redacted as Slack shows it, and a mention in it notifies nobody.
         shown = escape_mrkdwn(slack_display(text))
         await deliver_channel_text(
-            state, key, shown, tool_name="chat.background_job_notice", ready=ready
+            state,
+            key,
+            shown,
+            tool_name="chat.background_job_notice",
+            ready=thread_ready(state, key),
         )
     except Exception:  # noqa: BLE001 -- the job's record still says why it stopped
         logger.warning("background job notice not posted to %s", key, exc_info=True)

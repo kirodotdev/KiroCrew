@@ -225,7 +225,7 @@ def _load_mcp_json_by_source(
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
             # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
-            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True), blank_ok=True)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -357,6 +357,28 @@ def _declared_type(spec: dict) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _runs_headers_helper(spec: dict, source: str = "agent") -> bool:
+    """Whether the KAS bridge runs this url entry's ``headersHelper`` (never its command).
+
+    An agent-spec entry whenever the bridge dials its url (``agent_specs.remote_bridgeable``,
+    the projection's own check). A settings-file entry (*source* ``mcp.json``) also
+    needs what its shadow needs (``kas_settings_mcp_env._needs_shadow``): no ``${``
+    reference and a url KAS accepts; otherwise the engine opens it, helper unused.
+    """
+    from kiro_crew.agent_sdk.agent_specs import kas_accepts_remote_url, remote_bridgeable
+    from kiro_crew.mcp_cleanup import mcp_entry_is_remote
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    url = spec.get("url")
+    if not (isinstance(url, str) and url and helper_argv(spec.get("headersHelper"))):
+        return False
+    if not mcp_entry_is_remote(spec):  # a stdio command runs; its url and helper do not
+        return False
+    if not remote_bridgeable({k: v for k, v in spec.items() if k != "command"}):
+        return False
+    return source != "mcp.json" or ("${" not in url and kas_accepts_remote_url(url))
+
+
 def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
     return McpServerInfo(
         name=name,
@@ -365,6 +387,7 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
         env=spec.get("env", {}),
         url=_display_transport(spec.get("url", "")),
         declared_type=_declared_type(spec),
+        runs_headers_helper=_runs_headers_helper(spec, source),
         headers=spec.get("headers", {}),
         scopes=_spec_scopes(spec),
         client_id=_spec_client_id(spec),
@@ -708,7 +731,9 @@ def list_servers() -> list[McpServerInfo]:
                 s.auth_grant_present = cached.auth_grant_present
             elif key := crew_oauth.routed_slug(
                 s.name,
-                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                crew_oauth.discovered_entry(
+                    s.url, s.headers, s.declared_type, runs_helper=s.runs_headers_helper
+                ),
                 provider_for_server,
             ):
                 s.auth_crew_held = True

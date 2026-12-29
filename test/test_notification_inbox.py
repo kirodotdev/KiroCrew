@@ -22,7 +22,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_FLAGS, DashboardConfig
 from kiro_crew.dashboard import state as dashboard_state
 from kiro_crew.dashboard.chat_utils import effective_session_key
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.notification_coordinator import unread_count
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.notifications import inbox

@@ -12,6 +12,7 @@ import logging
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,6 +29,7 @@ from apps_backend_coverage_helpers import (
 
 import kiro_crew.apps.backend as bmod
 from conftest import requires_symlinks
+from kiro_crew import platform_compat
 from kiro_crew.testing.wait import wait_until
 
 # Node / npm binary resolution
@@ -637,7 +639,26 @@ class TestNodeDispatch:
             with pytest.raises(_StopSpawn):
                 bmod._start_app_backend_body("nodeapp5", _manifest("server.js"))
         assert seen["argv"][0] == "/usr/bin/node"
-        assert any("npm exited 1" in r.getMessage() for r in caplog.records)
+        failed = [r.getMessage() for r in caplog.records if "npm exited 1" in r.getMessage()]
+        # Native Windows keeps the user's ~/.npmrc, so its line must not say otherwise.
+        assert failed and ("~/.npmrc" in failed[0]) is not platform_compat.IS_WINDOWS
+
+    def test_a_failed_npm_install_that_read_the_users_config_does_not_deny_it(
+        self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (spawn_root / "server.js").write_text("// noop\n")
+        (spawn_root / "package.json").write_text(json.dumps({"name": "x"}))
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        monkeypatch.setattr(bmod, "_find_npm_binary", lambda: "/usr/bin/npm")
+        # What it yields on native Windows.
+        monkeypatch.setattr(bmod, "isolated_user_config", lambda _root: nullcontext({}))
+        _record_runs(monkeypatch, result=SimpleNamespace(returncode=1, stdout=""))
+        _capture_popen(monkeypatch)
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(_StopSpawn):
+                bmod._start_app_backend_body("nodeapp5", _manifest("server.js"))
+        failed = [r.getMessage() for r in caplog.records if "npm exited 1" in r.getMessage()]
+        assert failed and "npmrc" not in failed[0]
 
     def test_an_explicit_node_type_wins_over_the_filename_heuristic(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch

@@ -95,8 +95,15 @@ def test_a_wake_up_of_this_chat_goes_to_the_schedule_tool_only_while_it_is_liste
     text = next(t for t in _list_tools() if t["name"] == "cron_add")["description"]
     listed = "schedule" in {tool["name"] for tool in automation.advertised()}
     assert listed is (switch == "")
-    assert ("use the `schedule` tool of kirocrew-core" in text) is listed
-    assert ("'remind me here'" in text) is listed
+    assert ("goes to the `schedule` tool of kirocrew-core" in text) is listed
+    # Asking to look at something again here, once or on a rhythm, is a wake-up too.
+    for request in (
+        "'remind me here'",
+        "'check this again here tomorrow at 9 am'",
+        "'look here again every morning'",
+        "in any language",
+    ):
+        assert (request in text) is listed
     assert "'schedule'. " in text and "Requires name + message" in text
 
 
