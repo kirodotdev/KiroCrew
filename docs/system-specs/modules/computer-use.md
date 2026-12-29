@@ -11689,8 +11689,9 @@ from the last one's own tail by the level alone, so the server says it: an endpo
 speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
 "The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
 `useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
-a marked endpoint takes no question window and leaves it to the next one (the
-name-only window, opened by the name's own endpoint, still takes it), and no roll
+a marked endpoint takes no reply's window and leaves it to the next one (the
+name-only window, opened by the name's own endpoint, still takes it, and so does the
+window after the person's start, which nothing on that capture predates), and no roll
 ends the capture before that utterance's own end; a capture's start forgets the
 mark. Sound of the reply's own at
 `SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
@@ -11756,7 +11757,37 @@ end, because nothing counts until the turn is over and nothing is still queued,
 playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
 opens only while a session is open, takes one utterance, the first that began in it
 (one that began before it opened leaves it to the next), and closes with the
-session. These are all the core rules take without consent.
+session.
+
+*The turn window: no name with no decision model.* Two moments open one window of
+`FOLLOW_UP_MS` (`turn`), and the newer one replaces the older. One is the session's
+first capture, from the moment it records: only the person opens a session (the
+shortcut, the microphone button or **Retry**), and a capture that the session starts by
+itself (`roll`, a stream that ended) opens nothing. The other is the end of a whole
+reply, by the ledger above, whatever it ended with; a reply that was stopped, talked
+over or not heard opens none, and neither does one whose turn ended
+late, after another sentence began. After a reply that ended on a question the window takes
+the utterance as a follow-up, before the check and with no regard to the echo tail, as
+above. In every other case the utterance goes through all the rules above first, the
+echo rule with its tail among them, and then to the check. The window takes it only
+when the check answers `unjudged`: no decision model answered. An `act`, a `reply` or a
+`none` of a model decides alone.
+The window also asks when the words came (`SpeechStart.came`): the sound that dates them
+began in its 8 s, and they came at the latest `SOUND_WITHOUT_WORDS_MS` after those, so a
+noise that never stops does not hold it open. A speech model still loading
+(`voice.download`) gets the first sound only once it is ready: that sound is kept until
+its words came or the window's time from there is over (`keep`), or another sound
+begins. Words of no sound the meter showed began at some moment up to
+`SOUND_WITHOUT_WORDS_MS` before they came: the window takes them when all of that lies
+in it, and they use it up when any of it does, unless they repeat what the voice said.
+Echo uses up no window, and any other utterance that began in one does, also one said
+with the name. The spans of the agent's voice are kept over the opening of a session, so
+the tail of a reply that this press cut off is still echo. The cost, which the owner
+accepted: words said to somebody else in those 8 s can go to the agent. A sound the
+recognizer writes as a word can go there too. A sentence that holds what the decision
+gate refuses to send (`scrub_reason`: a credential, an address that looks like it
+collects data) is `none` instead of `unjudged`, and so is one longer than the clip: only
+a press or the name sends it.
 Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
 last written one) and whether it spoke within 8 s. `voice.addressed` is a
 `DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
@@ -11772,8 +11803,10 @@ state carries the utterance, the last line and the front app's name, each clippe
 `ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
 section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
 (0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
-(all three in `addressed.py`); no consent, a slow provider, a missed wait, no answer, a
-low score, a failure, a request past the panel's deadline and every client error read as `none`.
+(all three in `addressed.py`); no
+consent, a slow provider, a missed wait, no answer and a failure at the provider read as
+`unjudged`, which holds the utterance as a `none` does unless the turn window takes it; a
+low score, a request past the panel's deadline and every client error read as `none`.
 
 **What each answer does.** `act` and `reply` are the person's send, as a typed send
 (there is no planner yet, so a reply is a send too), unless a later utterance's words

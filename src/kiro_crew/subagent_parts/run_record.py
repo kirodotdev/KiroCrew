@@ -780,6 +780,9 @@ class SubagentInfo:
     # Renders as a neutral "stopped" terminal state (not an error) and
     # preserves whatever partial output was streamed.
     user_stopped: bool = False
+    # The stop above is a person's no on this run's start card, so it never ran
+    # (``subagent_ending.mark_start_rejected``).
+    start_rejected: bool = False
     # One-shot budget for auto-continue after an UNEXPECTED (non-user, non-
     # shutdown) asyncio cancellation — mirrors the main path's cancel recovery.
     _cancel_retry_used: bool = False

@@ -1460,6 +1460,10 @@ async def _serve_ws(
                                                 "cost_usd": a.cost_usd,
                                                 "error": _r(a.error) if a.error else None,
                                                 "stopped": a.user_stopped,
+                                                "start_rejected": getattr(
+                                                    a, "start_rejected", False
+                                                )
+                                                is True,
                                                 "outcome": a.outcome,
                                                 "task": _r(a.task),
                                                 "agent": _r(getattr(a, "run_agent", a.agent)),

@@ -312,6 +312,8 @@ def _spawn_done_status(row: dict[str, object]) -> tuple[str, str]:
     if outcome == "completed" or (outcome is None and not error):
         return "✅", ""
     if outcome == "stopped":
+        if row.get("start_rejected") is True:
+            return "⏹", "  (start rejected)"
         return "⏹", "  (stopped)"
     reason = safe_terminal_line(str(error or outcome or "failed"))[:80]
     return "❌", f"  (failed: {reason})"
@@ -572,7 +574,10 @@ def _spawn_run(args: argparse.Namespace, base: str) -> None:
                 return
             if outcome == "stopped":
                 print(status.get("result", ""))
-                print("Stopped before completion.", file=sys.stderr)
+                if status.get("start_rejected") is True:
+                    print("The start was rejected. Nothing ran.", file=sys.stderr)
+                else:
+                    print("Stopped before completion.", file=sys.stderr)
                 sys.exit(1)
             if error:
                 print(f"Error: {error}", file=sys.stderr)
