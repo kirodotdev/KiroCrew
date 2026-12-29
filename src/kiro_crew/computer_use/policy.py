@@ -135,7 +135,7 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # the driver cannot name is not matched. shortcut: GNOME draws its polkit prompt
         # inside gnome-shell, which no identity can name without refusing the shell, so
         # only the secure-field refusal covers it; name it once a driver can tell them apart.
-        reason="it asks the operator to grant a permission or sign in as an administrator",
+        reason="it matches the built-in list of system sign-in and permission prompt programs",
         program_prefixes=(
             # macOS bundle ids
             "com.apple.SecurityAgent",
