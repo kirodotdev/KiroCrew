@@ -217,7 +217,10 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     if action == "read":
         if not matches:
             refused = _refused_read(key, refusal, offset)
-            if worker_scope and (refusal or {}).get("reason") == "outside_scope":
+            outside = (refusal or {}).get("reason") == "outside_scope"
+            if outside and not (refusal or {}).get("incomplete"):
+                refused += _full_key_hint(key, session)
+            if worker_scope and outside:
                 refused += _WORKER_SCOPE_NOTE
             return refused
         return _render_read(str(matches[0].get("key") or key), matches[0], offset)
@@ -375,6 +378,63 @@ def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:
         )
     # A gateway that predates the reasons answers with an empty match list only.
     return f"Error: the exact read of `{key}` returned nothing and no reason was reported."
+
+
+def _leaf(key: str) -> str:
+    """The last name of a skill key or of a path to its SKILL.md."""
+    text = key.replace("\\", "/").rstrip("/")
+    if text.lower().endswith("/skill.md"):
+        text = text[: -len("/skill.md")]
+    return text.rsplit("/", 1)[-1]
+
+
+def _full_key_hint(key: str, session: str) -> str:
+    """For a read refused as outside the scope, the full key(s) in this scope whose
+    last name is *key*'s, so a leaf name or a SKILL.md path is not taken as missing.
+
+    One search by that name, in the same scope the read used. Best effort: a failed
+    search adds nothing to the refusal it follows.
+    """
+    leaf = _leaf(key)
+    # Only for the two shapes agents send by mistake: a bare leaf name, or a path
+    # to a SKILL.md. A wrong full key is just wrong, and costs no second search.
+    path = key.replace("\\", "/").lower().endswith("/skill.md")
+    if not leaf or ("/" in key.replace("\\", "/") and not path):
+        return ""
+    try:
+        if session:
+            params = {
+                "scope": "installed",
+                "q": leaf,
+                "limit": 50,
+                "action": "search",
+                "key": "",
+                "offset": 0,
+            }
+            found = mcp_core._get(
+                "/api/skills/-/discover?" + urlencode(params), session_key=session
+            ).get("matches", [])
+        else:
+            loader = mcp_core.SkillsLoader(install_builtins=False)
+            try:
+                found = loader.search_skills_report(leaf, limit=50, offset=0).matches
+            finally:
+                loader.close()
+    except Exception:
+        return ""
+    keys = sorted(
+        {
+            str(m.get("key"))
+            for m in found
+            if isinstance(m, dict) and m.get("key") and _leaf(str(m["key"])) == leaf
+        }
+        - {key}
+    )
+    if len(keys) == 1:
+        return f" Use the full key: `{keys[0]}`."
+    if keys:
+        return " Several full keys end in that name: " + ", ".join(f"`{k}`" for k in keys[:5]) + "."
+    return ""
 
 
 def _render_read(key: str, match: dict[str, Any], offset: int) -> str:

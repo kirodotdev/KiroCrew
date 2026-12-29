@@ -279,6 +279,50 @@ class TestRefusalMessages:
         assert "outside this agent's scope" in out
         assert "capacity" not in out and "could not be read" not in out
 
+    @pytest.mark.parametrize("sent", ["procedure", "/elsewhere/procedure/SKILL.md"])
+    def test_a_leaf_name_or_skill_path_names_the_full_key(self, skills_root: Path, sent: str):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read(sent)
+        assert out.startswith("Error:")
+        assert "outside this agent's scope" in out
+        assert out.endswith(" Use the full key: `team/procedure`.")
+
+    def test_a_leaf_two_skills_share_names_both_keys(self, skills_root: Path):
+        _skill(skills_root, "a/procedure", "body\n")
+        _skill(skills_root, "b/procedure", "body\n")
+        out = _read("procedure")
+        assert "Several full keys end in that name: `a/procedure`, `b/procedure`." in out
+
+    def test_a_wrong_full_key_gets_no_hint(self, skills_root: Path):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read("other/procedure")
+        assert "full key" not in out.split("a leaf name is not a key.", 1)[1]
+
+    def test_a_signed_leaf_read_names_the_key_its_scope_search_finds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {
+                "matches": [],
+                "refusal": {"reason": "outside_scope", "capacity": _CAPACITY},
+            },
+        )
+        searched: list[str] = []
+
+        def get(path, session_key=None):
+            searched.append(path)
+            return {"matches": [{"key": "team/k"}, {"key": "team/kk"}]}
+
+        monkeypatch.setattr(mcp_core, "_get", get)
+        out = _read("k")
+        assert out.endswith(" Use the full key: `team/k`.")
+        assert len(searched) == 1 and "q=k&" in searched[0] and "action=search" in searched[0]
+
     def test_a_file_the_fenced_reader_refuses_is_reported_as_unreadable(
         self, skills_root: Path, tmp_path: Path
     ):
