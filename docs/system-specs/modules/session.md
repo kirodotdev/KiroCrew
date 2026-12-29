@@ -2375,6 +2375,10 @@ the account the newest caller read.
   newest turn reads it that way (the sign-in and other error cards, the repeated
   session start count, the unsent-message resend, the usage-limit wait), so Resume
   never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
@@ -6374,7 +6378,10 @@ so absence clears it.
   the dequeue, because a close can begin during the drain's own reads. The turn a
   close cuts off therefore writes no row for the next message and starts no turn for
   it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
-  waiting under the same rule as a gateway restart. That save keeps no cron result,
+  waiting under the same rule as a gateway restart. The queue's own save for a message
+  queued right before the close can commit while the archive runs, and the archive is
+  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when that is why it was refused. That save keeps no cron result,
   webhook message or app message, and no typed or Bot's message past its size and count
   bounds. Each message still queued that the saved queue does not hold rings the bell
   once, with its whole text, cut into several notes when it is longer than one note
@@ -6395,6 +6402,10 @@ so absence clears it.
     order. A message that needs more than its share is cut at its end, and its first note
     starts by saying how many characters are missing. When more messages wait than there
     are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
   - The check for a permanent delete is the last wait before the notes are pushed, so a
     chat deleted by then rings nothing. A slot that went back into the table rings
     nothing either.
@@ -7726,6 +7737,13 @@ session, a kernel thread's session 0 included, counts as ended), the parent edge
 process table, the ages (`_pid_age_seconds`, `_linux_pid_age`) and the RSS reads
 the recycle ceilings judge by.
 
+On the real `/proc`, `_pid_age_seconds` dates a pid's `starttime` against
+`platform_compat.boottime_now()` (`CLOCK_BOOTTIME`), never `/proc/uptime`: a
+procfs mounted with `subset=pid` has no `uptime` file, and an age that cannot be
+read counts as too young, so the sweeps would reap nothing. Only a fixture
+`proc_root` is dated against its own `uptime`. When an age still cannot be read,
+one WARNING per process names it.
+
 The two PID tracking files hold ASCII only, so a byte in one that is not UTF-8
 is damage. Every read of them, `runtime_reconcile`'s row capture and retraction
 included, goes through `_read_pid_file_text`, which decodes with
@@ -8910,7 +8928,8 @@ term is the only memory bound at the start gates, and a widened width is the one
 gateway that booted with the memory free already keeps for its whole life, never a
 wider one. The memory checks that stand apart from the gates are not touched: while
 host memory is critical `resource_status.admission_check` defers background work (an
-`every` or `at` cron firing, a task-runner step, a background helper turn), and
+`every` or `at` cron firing, except a reminder (`notify_only`), which starts no agent; a
+task-runner step; a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
 would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,

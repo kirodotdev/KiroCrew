@@ -217,6 +217,28 @@ def refresh_agent_specs() -> bool:
     return wrote
 
 
+def refresh_worker_mirror(reason: str) -> bool:
+    """Re-derive ``kirocrew-worker.json`` when ``kirocrew.json`` moved past it. BLOCKING.
+
+    The worker spec copies the MCP servers of ``kirocrew.json``. A writer of that file
+    that does not re-derive the copy (an app's server registration) leaves the old launch
+    in it until the first worker spawn. The check is that spawn's
+    (``_derived_spec_matches_default``), so a current copy is not written, and a default
+    it cannot read is the spawn's to refuse. Returns whether it re-derived; never raises.
+    """
+    # Deferred: ``agent`` imports the gateway package.
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+
+    try:
+        if agent_mod._derived_spec_matches_default(WORKER_AGENT_FILENAME.removesuffix(".json")):
+            return False
+    except Exception:  # noqa: BLE001 -- neither a boot nor a poll may end on this check
+        logger.debug("the worker spec could not be checked", exc_info=True)
+        return False
+    return agent_mod.rederive_worker_agent(reason)
+
+
 def declared_launches() -> frozenset[str] | None:
     """Digests of every stdio launch the watch follows, or ``None`` when a source was unreadable.
 
