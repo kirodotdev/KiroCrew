@@ -754,7 +754,8 @@ The import's cron sanitizer (`portability._sanitize_imported_crons`) resolves th
 store is opened `O_NOFOLLOW|O_NONBLOCK` (through `platform_compat.open_file_no_reparse`
 where there is no pinning) and read through that descriptor, and anything that is not
 one regular file — a link, a FIFO, a hardlink alias — is reported as an unreadable store
-and replaced with an empty one. Every rewrite is an `atomic_write` into the pinned
+and replaced with an empty one. A Replace takes that one out of the staged archive, so it
+leaves this install's jobs as they are. Every rewrite is an `atomic_write` into the pinned
 directory, so a link or hardlink alias swapped in after the read is replaced, never
 written through. A missing store, or a directory at that name, is left alone as before.
 The staged `notification_settings.json` in the same directory is rewritten by
