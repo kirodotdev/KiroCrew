@@ -112,6 +112,8 @@ cross-home flake three tests later.
      -- nonce and permission state for the previous gateway's tokens.
    * ``dashboard.revocation_gen._gen`` -- memoised revocation generation,
      loaded from the home's counter file.
+   * ``dashboard.cautious_boot._battery_started`` -- whether the boot's MCP
+     servers have all been launched; a boot sets it once, seconds after ready.
    * ``crash_guard._CRASH_LOG`` -- crash-record path pinned to the home by
      ``install_loop_handler``.
    * ``safety_override`` singleton and the pushed yolo-policy verdict -- an
@@ -385,6 +387,7 @@ from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
     app_token_denials,
+    cautious_boot,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -891,6 +894,7 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    cautious_boot._battery_started = False
     # The first boot's shutdown closed the refusal table, and a new process starts
     # with it open and empty, so the next boot's first refusal is a row again.
     app_token_denials._reset()

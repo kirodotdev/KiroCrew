@@ -586,7 +586,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew import _process_group_supervisor, update_next_start  # noqa: F401
     from kiro_crew._bootstrap import _source_checkout_root  # noqa: F401
     from kiro_crew.cli_server_peer import (  # noqa: F401
-        _CLI_LOOPBACK,
         _PEER_RESOLVE_RETRY_INTERVAL,
         _PEER_RESOLVE_RETRY_SECONDS,
         _REPUBLISH_IDENTITY_HINT,
@@ -739,4 +738,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS  # noqa: F401
     from kiro_crew.git_tmp_packs import UPDATE_FETCH_TIMEOUT_S, reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.loopback_http import stale_socket_refused  # noqa: F401
+    from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host  # noqa: F401
     from kiro_crew.platform import release_apply  # noqa: F401

@@ -120,7 +120,7 @@ _BASE_NAMES = frozenset("""
         _EAGER_SPAWN_MAX_CONCURRENT _EMPTY_AUTO_CONTINUE_MSG
         _FirstVisibleClock _JEV_ROUTE_AUTO_MODELS
         _JEV_ROUTE_BASELINE_ATTR _KIRO_ONLY_BLOCKED_SLASH_COMMANDS _LOCAL_TURN_OPENER_ROLES
-        _LOCAL_TURN_PROMPT_META_KEYS _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
+        _LOCAL_TURN_PROMPT_META_KEYS _AUTO_RESUME_MSG _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
         _MAX_NATIVE_CARD_ERROR _MAX_RECONSTRUCT_BYTES _MAX_SLOT_MESSAGES _MAX_SNAPSHOT
         _MAX_SNAPSHOT_PATH_CHARS _MAX_TCID_LEN _MAX_TCID_SOURCES _MAX_TOOL_PURPOSE
         _MAX_TURN_SNAPSHOT_CHARS _MAX_TURN_SNAPSHOT_ENTRIES _MONITOR_DIRECTIVE_TOOLS
@@ -516,6 +516,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_channel_replies",
         "_approval_opener",
         "_outside_text",
+        "_listed_sender",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
@@ -1341,6 +1342,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/account_identity.py",
         "dashboard/chat_turn/approval_defer.py",
         "dashboard/chat_turn/background_compaction.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
         "dashboard/chat_turn/prompt_assembly.py",
@@ -1363,6 +1365,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"\.(?:turn_)?running\b": (
         "dashboard/chat_turn/agent_started.py",
+        "dashboard/chat_turn/context_cap.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",

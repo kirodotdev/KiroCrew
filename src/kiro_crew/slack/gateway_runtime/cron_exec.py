@@ -538,7 +538,9 @@ async def _deliver_script_result(
     permits the service under ``channels`` and, for a job an app created, while
     that app may send messages. ``None`` posts nothing there. With *to_session*
     False the dashboard leg is the bell even when the job has an origin session,
-    so no agent turn starts.
+    so no agent turn starts. With *remove* as well, the text is the gateway's own
+    and its note names the job's session, so the job's cron profile, as well as the
+    host's, decides whether a chat app gets a copy.
     """
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
@@ -621,7 +623,12 @@ async def _deliver_script_result(
         elif message and not job.silent and self.dashboard_state:
             label = redact(job.name)
             self.dashboard_state.notify(
-                "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+                "cron",
+                f"{label}",
+                message,
+                meta=note_meta,
+                waits_on_person=last_word,
+                publisher_session=f"cron:{job.id}" if remove and not to_session else None,
             )
         delivered = True
     except Exception as notify_exc:
@@ -642,7 +649,11 @@ async def _deliver_script_result(
             logger.warning("Cron '%s' pinned delivery failed: %s", job.name, pin_exc)
     launched_pinned = pin is not None and all(pin)
     if channel and channel[0] and not launched_pinned and message and not job.silent and self.slack:
-        await self._post_to_launch_channel(job, message, *channel)
+        # A refused post rings with the result's own marks, but it is not that result.
+        failure_meta = {k: v for k, v in note_meta.items() if k != "result_ts"}
+        await self._post_to_launch_channel(
+            job, message, *channel, failure_meta=failure_meta, waits_on_person=last_word
+        )
     if remove and delivered and self.cron_svc:
         try:
             await self.cron_svc.remove_job_async(
@@ -668,7 +679,14 @@ async def _deliver_script_result(
 
 
 async def _post_to_launch_channel(
-    self: GatewayOrchestrator, job: CronJob, message: str, launch_channel: str, launch_thread: str
+    self: GatewayOrchestrator,
+    job: CronJob,
+    message: str,
+    launch_channel: str,
+    launch_thread: str,
+    *,
+    failure_meta: dict[str, str | float | bool],
+    waits_on_person: bool,
 ) -> None:
     """Post *message* to the job's ``--channel`` under its own governance; never raises.
 
@@ -677,7 +695,10 @@ async def _post_to_launch_channel(
     sent. No ``app=`` on that ask: an app bind would replace the cron surface's
     profile rather than intersect with it. No owner-DM fallback and no thread
     claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
+    A failed post rings the bell with *failure_meta* and *waits_on_person*.
     """
+    from kiro_crew.slack.retry import post_after_rate_limit
+
     actor = f"cron:{job.id}"
     slack = self.slack
     if slack is None:
@@ -705,13 +726,30 @@ async def _post_to_launch_channel(
             if not getattr(decision, "permitted", False):
                 logger.info("Cron '%s': channel post denied by the governance profile", job.name)
                 return
+
             # Last, after the mrkdwn conversion that could rebuild one: a broadcast
             # mention in the output or the job name is shown, never sent as one.
-            posted_ts = await slack.post_message(launch_channel, display_safe(part), thread_ts)
+            async def _send(text: str = display_safe(part), thread: str | None = thread_ts) -> str:
+                return await slack.post_message(launch_channel, text, thread)
+
+            posted_ts = await post_after_rate_limit(_send)
             # Overflow parts continue in the launch thread, else under the first post.
             thread_ts = thread_ts or posted_ts or None
-    except Exception:
+    except Exception as post_exc:
         logger.warning("Cron '%s': channel post stopped", job.name, exc_info=True)
+        if self.dashboard_state:
+            # The bell says it, as for an agent job (``_deliver_cron_response``). The run
+            # keeps its status: the command itself succeeded.
+            try:
+                self.dashboard_state.notify(
+                    "cron",
+                    redact(job.name),
+                    f"Warning: Job completed but Slack delivery failed: {redact(str(post_exc))}",
+                    meta=failure_meta,
+                    waits_on_person=waits_on_person,
+                )
+            except Exception:
+                logger.warning("Cron '%s': could not ring for it", job.name, exc_info=True)
 
 
 async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | None:
@@ -820,6 +858,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # Imported here: this module's functions run under the gateway's globals.
         import functools
 
+        from kiro_crew.cron_service.execution import runs_once
         from kiro_crew.cron_turn_agents import cron_turn_agent
         from kiro_crew.dashboard import page_refresh
 
@@ -937,10 +976,18 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             return None
         elif status == "done":
             msg = result.get("message")
-            # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
+            # Any JSON type may arrive: redact() takes text.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
             script_msg = redact(msg, escaped_quotes=True) if msg else ""
+            # A repeating job that ends without a word would vanish unexplained. This says
+            # what the script did, not that the job is gone: the removal follows the notice
+            # and can be queued or fail, and an app can add its job again. Only the bell and
+            # the run's row carry it: in the job's channel, pin or chat it would be a new
+            # message, sent without asking the owning app's permission.
+            wordless = not script_msg and not runs_once(job)
+            if wordless:
+                script_msg = "The script finished with Done(), which ends this job."
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -952,7 +999,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # permanently tripped and the exemption silently stops applying.
             runtime_death.clear_shared_deaths(f"cron:{job.id}")
             await self._deliver_script_result(
-                job, script_msg, remove=True, pin=run_dest, channel=run_channel
+                job,
+                script_msg,
+                remove=True,
+                pin=("", "") if wordless else run_dest,
+                channel=("", "") if wordless else run_channel,
+                to_session=not wordless,
             )
             try:
                 sel().log_tool_invocation(

@@ -46,9 +46,10 @@ _ALERT_AFTER_DESCRIPTION = (
 #: Sends "come back to this chat" to the tool that does it. Only for a dashboard chat:
 #: a channel conversation's job already posts there.
 _WAKE_THIS_CHAT_HINT = (
-    "In a dashboard chat, to wake yourself, or remind or message the user here later ('wake "
-    "yourself', 'remind me here', 'check back in this chat in 10 minutes'), use the `schedule` "
-    "tool of kirocrew-core if you have it, not this one: it starts your next turn in this chat. "
+    "In a dashboard chat, anything to do later in this chat, once or repeating, asked in any "
+    "language (wake yourself, 'remind me here', 'check this again here tomorrow at 9 am', "
+    "'look here again every morning'), goes to the `schedule` tool of kirocrew-core if you have "
+    "it, not this one: it starts your next turn in this chat. "
     "An agent job's results go to the bell or its own tab, not to this chat. "
 )
 
@@ -92,8 +93,7 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                 "List scheduled cron jobs. By default returns a compact "
                 "summary per job (id, name, status, schedule, next-run, "
                 "kind, agent, channel, last-status, last-error/result "
-                "preview, message preview) — sized to stay well under "
-                "context budget even for large registries (50+ jobs). Set "
+                "preview, message preview). Set "
                 "verbose=true for the full output (full message body and "
                 'full last_error/last_result). Pass ids=["<job_id>", ...] '
                 "to fetch full bodies for only those jobs (drill-in "
@@ -127,8 +127,7 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                         "folder ({id, name}, or null when ungrouped), and folded "
                         "run-history counts (runs, failures, distinct results, "
                         "runs that found nothing to do). Takes precedence over "
-                        "verbose and over ids' implied verbose, because it "
-                        "serves a program rather than a reader. Run history is "
+                        "verbose and over ids' implied verbose. Run history is "
                         "read through the gateway, which is the only reader "
                         "that can see it; when that read cannot happen, "
                         "history_available is false and each UNFETCHED job's "

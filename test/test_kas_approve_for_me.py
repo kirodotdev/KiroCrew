@@ -1073,8 +1073,10 @@ def test_the_verdict_approves_only_after_the_owner_and_confirm_checks(
     monkeypatch.setattr("kiro_crew.platform.governance.confirm_tools_unknown_now", lambda: False)
     afm._ENGINE_SUPPORT[0] = engine
     monkeypatch.setattr(dafm, "owner_allows", lambda _s, _k: owner)
-    got = tool_approval._approve_for_me_allows(
-        _rung_state(confirm), "dashboard:1", _rung_event(server)
+    got = asyncio.run(
+        tool_approval._approve_for_me_allows(
+            _rung_state(confirm), "dashboard:1", _rung_event(server)
+        )
     )
     assert got is want
 
@@ -1144,6 +1146,21 @@ def test_the_verdict_asks_when_the_owner_check_fails(monkeypatch):
     """Without the owner check the verdict counts for nothing: the normal card shows."""
     record = _afm_turn(monkeypatch, owner_ok=False)
     assert len(record.approval_cards) == 1
+
+
+def test_trust_turned_on_during_the_owner_check_shows_no_card(monkeypatch):
+    from kiro_crew.dashboard import chat_runner  # noqa: F401 - composes tool_approval's names
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    async def _trust_meanwhile(state: Any, _key: str, _event: Any) -> bool:
+        for slot in state._slots.values():
+            slot._trust = True
+        return False
+
+    names = tool_approval._decide_permission_request.__globals__
+    monkeypatch.setitem(names, "_approve_for_me_allows", _trust_meanwhile)
+    record = _afm_turn(monkeypatch, owner_ok=True)
+    assert record.approval_cards == []
 
 
 def test_a_kas_shell_call_is_named_by_its_kiro_cli_alias(monkeypatch):

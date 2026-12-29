@@ -41,6 +41,9 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+const held = vi.hoisted(() => ({ actions: new Set<string>() }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: (action: string) => held.actions.has(action) }))
+
 import WebhooksPage from '../pages/WebhooksPage'
 
 const NOW = Math.floor(Date.now() / 1000)
@@ -139,6 +142,7 @@ async function openActivity() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  held.actions.clear()
   localStorage.clear()
   mockIsMobile = false
   agentsInstalled.mockResolvedValue(AGENTS)
@@ -239,6 +243,15 @@ describe('selected source detail', () => {
     fireEvent.click(screen.getByLabelText('Switch agent'))
     fireEvent.click(await screen.findByRole('option', { name: /oncall/ }))
     await waitFor(() => expect(updateWebhookToken).toHaveBeenCalledWith('wht_review', { agent: 'oncall' }))
+  })
+
+  it('lets a teammate read a source and change nothing on it', async () => {
+    held.actions.add('webhooks.connections')
+    mount(POPULATED)
+    await openSource()
+    expect(screen.getByTestId('webhook-source-toggle-wht_review')).toBeDisabled()
+    expect(screen.getByLabelText('Switch agent')).toBeDisabled()
+    expect(within(screen.getByTestId('webhook-source-actions')).getByRole('button', { name: /Revoke/ })).toBeDisabled()
   })
 
   it('pauses one source without touching the global switch', async () => {

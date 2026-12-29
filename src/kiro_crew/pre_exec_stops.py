@@ -23,12 +23,14 @@ ledger's debounced hits and the app token refusal counts: its owner registers th
 write, and the restart drains the SEL queue after the stops.
 
 Registration and the run happen on the gateway's event loop; nothing here is
-thread-safe, and nothing needs to be.
+thread-safe, and nothing needs to be. The second signal's force exit, on a thread
+of its own, hands the run to that loop (:func:`run_force_exit_stops`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -87,13 +89,53 @@ def register_force_exit_stop(name: str, stop: Callable[[], object]) -> Callable[
     return _unregister
 
 
-def run_force_exit_stops() -> None:
-    """Run every force-exit stop in turn; never raises."""
+def run_force_exit_stops(loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Run every force-exit stop in turn, and the pre-exec stops on *loop*; never raises.
+
+    The force exit's ``os._exit`` skips the pre-exec stops too, and most of them
+    await children tied to the gateway's loop, so they are handed to *loop*, which
+    keeps running while the graceful exit waits, and run there while the blocking
+    stops run here. The wait for them is bounded by their own
+    :data:`PRE_EXEC_STOP_TIMEOUT_SECS`, so a stuck loop delays the exit and never
+    holds it, and the blocking stops' own time counts against that bound. Skipped
+    when nothing is registered, when *loop* is not running, and on
+    *loop*'s own thread, where waiting would block the very loop that runs them.
+    """
+    on_loop = _start_pre_exec_stops_on(loop)
+    # From the hand-off, so the blocking stops' time comes out of this wait.
+    wait_until = time.monotonic() + PRE_EXEC_STOP_TIMEOUT_SECS + 1.0
     for name, stop in list(_force_exit_stops.items()):
         try:
             stop()
         except Exception:  # noqa: BLE001 - the exit must still run
             logger.debug("%s stop before the force exit failed", name, exc_info=True)
+    if on_loop is None:
+        return
+    try:
+        # A margin past the stops' own bound, so their timeout logs land first.
+        on_loop.result(timeout=max(0.0, wait_until - time.monotonic()))
+    except Exception:  # noqa: BLE001 - the exit must still run
+        on_loop.cancel()
+        logger.warning("pre-exec stops before the force exit did not finish", exc_info=True)
+
+
+def _start_pre_exec_stops_on(
+    loop: asyncio.AbstractEventLoop | None,
+) -> concurrent.futures.Future[None] | None:
+    if loop is None or not _stops or not loop.is_running():
+        return None
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass  # not on any loop's thread: the one case that may wait on *loop*
+    else:
+        return None
+    stops = run_pre_exec_stops(occasion="exit")
+    try:
+        return asyncio.run_coroutine_threadsafe(stops, loop)
+    except RuntimeError:  # the loop closed in between
+        stops.close()
+        return None
 
 
 #: What a run's log lines call the step it comes before, and what then goes on

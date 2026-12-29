@@ -12,6 +12,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
+        _AUTO_RESUME_MSG,
         _MANUAL_CONTINUE_MSG,
         _MANUAL_RESUME_MSG,
         _SESSION_START_REPEAT_REFUSAL_AT,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
         deny_app_slot_access,
         effective_session_key,
         holds_conversation,
+        is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
         is_turn_interrupted,
@@ -239,6 +241,7 @@ async def continue_slot_turn(
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
     extra_meta: dict[str, Any] | None = None,
     replaced: Callable[[], bool] | None = None,
+    person_asked: bool | None = None,
 ) -> str:
     """Queue the Resume/Continue body at the head of *slot* and dispatch it.
 
@@ -277,7 +280,9 @@ async def continue_slot_turn(
     so a drain-time drop is reported back to it). ``replaced`` is checked after
     each await (the lock, the sub-agent probe) and refuses with a 404
     ``slot_not_found`` when it returns True: the Continue endpoint passes
-    ``_slot_replaced_while_queued`` for its slot name.
+    ``_slot_replaced_while_queued`` for its slot name. ``person_asked`` says whether a
+    person pressed Resume, for the words of the body only; left out, it is
+    ``directive_user_origin``.
     """
     async with slot._lock:
         # Same-name registration can change while the lock or child probe waits.
@@ -448,7 +453,10 @@ async def continue_slot_turn(
                 "the last turn did not fail; there is nothing to retry",
                 "turn_not_failed",
             )
-        resume = _MANUAL_RESUME_MSG if interrupted else _MANUAL_CONTINUE_MSG
+        resume = _MANUAL_CONTINUE_MSG
+        if interrupted:
+            asked = directive_user_origin if person_asked is None else person_asked
+            resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
         unsent = unsent_resend(slot.messages, slot._unsent_resends) if interrupted else None
@@ -617,6 +625,8 @@ def session_start_failure_streak(messages: list[dict]) -> int:
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
             break
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("user", "assistant") and m.get("content") and not is_system_notice(role, meta):
             break
     return streak
@@ -643,9 +653,16 @@ def unsent_resend(
         return None
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
-    # skill load, a wire-only marker) is passed over on the way back.
+    # skill load, a wire-only marker, a sub-agent card) is passed over on the way back.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-    anchor = next((m for m in reversed(messages) if m.get("role") in anchor_roles), None)
+    anchor = next(
+        (
+            m
+            for m in reversed(messages)
+            if m.get("role") in anchor_roles and not is_gateway_subagent_card(m)
+        ),
+        None,
+    )
     if anchor is not error_row:
         return None
     return text, dict(meta)

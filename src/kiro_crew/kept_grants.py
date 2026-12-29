@@ -19,7 +19,8 @@ ends them. This module is the store both kinds share:
   jobs that turn names (``dashboard.interrupted_job_turns``). A user stop leaves it,
   since the next start of another build wakes them as after any other stop. A user stop
   leaves :data:`CLOSED_CARDS_RECORD` too, which grants nothing either: it holds what agents
-  are to hear about the approval cards a stop closed (``dashboard.approval_news``).
+  are to hear about the approval cards a stop closed (``dashboard.approval_news``), as
+  :data:`OPEN_CARDS_RECORD` does for the cards open now, which a crash would close.
 
 Everything lives in :data:`KEPT_GRANTS_LEAF` under the data home, a directory the
 agent sandbox masks in every mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the
@@ -82,6 +83,8 @@ INTERRUPTED_WAKES_RECORD = "interrupted_wakes.json"
 #: What agents are still to hear about the approval cards a stop closed
 #: (``dashboard.approval_news``).
 CLOSED_CARDS_RECORD = "closed_cards.json"
+#: The same for the cards open now, for a start after a crash (``dashboard.approval_news``).
+OPEN_CARDS_RECORD = "open_cards.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
