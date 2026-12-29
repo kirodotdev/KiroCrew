@@ -656,17 +656,18 @@ async def test_the_boot_app_pass_decides_whether_a_heal_may_claim(world, monkeyp
 
 async def test_a_cancelled_heal_keeps_the_claim_until_the_swap_ends(world, monkeypatch):
     await _lost(world)
-    swapping, release = threading.Event(), threading.Event()
+    swapping, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
     real = manager.readopt_record
 
     def held_swap(*args, **kwargs):
-        swapping.set()
-        release.wait(30)
+        loop.call_soon_threadsafe(swapping.set)
+        assert release.wait(30)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(manager, "readopt_record", held_swap)
     heal = asyncio.create_task(_stage())
-    assert await asyncio.to_thread(swapping.wait, 30)
+    await asyncio.wait_for(swapping.wait(), 30)
     _blanket(world.home, True)
     for _ in range(2):
         heal.cancel()
@@ -678,3 +679,23 @@ async def test_a_cancelled_heal_keeps_the_claim_until_the_swap_ends(world, monke
     with pytest.raises(asyncio.CancelledError):
         await heal
     assert execution.app_execution_denied(NAME, action="activate") is None
+
+
+@pytest.mark.parametrize(("listed", "entry"), [(True, False), (False, True), (False, False)])
+async def test_the_entry_check_reads_a_commented_file_and_every_held_app(
+    world, monkeypatch, tmp_path, listed, entry
+):
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+    boot_latch.reset()
+    await adoption.apply_builtin_adoptions()
+    shared = tmp_path / "mcp.json"
+    monkeypatch.setattr(bridges, "_mcp_json_path", lambda: tmp_path / "kirocrew.json")
+    monkeypatch.setattr(bridges_mcp, "_LEGACY_SHARED_MCP_PATH", shared)
+    name = f"{NAME}:tool" if entry else "mine"
+    shared.write_text('{// mine\n"mcpServers": {"%s": {},},}' % name, encoding="utf-8")
+    rows = [{"name": NAME, "enabled": True}] if listed else []
+
+    startup._mark_entries_left(rows, {NAME: None} if listed else {}, set())
+
+    assert await _stage() == {NAME: "skipped" if entry else "healed"}

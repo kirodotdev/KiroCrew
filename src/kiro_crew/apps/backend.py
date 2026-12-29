@@ -1880,8 +1880,6 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
         AppRefusal,
-        boot_latch,
-        loads_mcp_config,
         _boot_spawn_refused,
         _mark_entries_left,
         _preclaim_fixed_ports,
@@ -1892,8 +1890,10 @@ if _typing.TYPE_CHECKING:
         _start_backends,
         _take_down,
         _take_down_apps_turned_off_since,
+        boot_latch,
         concurrent,
         list_apps,
+        loads_mcp_config,
         start_enabled_app_backends,
         vet_enabled_apps,
     )
