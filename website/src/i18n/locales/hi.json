@@ -1657,7 +1657,7 @@
       "resolve_failed_title": "तुम्हारा इम्पोर्ट सहेजा गया है, लेकिन टकराव पर तुम्हारा चुनाव पूरा नहीं हुआ। नीचे फिर से कोशिश करो।",
       "your_existing_kirocrew_setup_will_not_be_affecte": "तुम्हारे मौजूदा {{productName}} सेटअप पर कोई असर नहीं पड़ेगा।",
       "came_over": "लाया गया",
-      "not_new": "नया नहीं",
+      "not_new": "{{productName}} को पहले से ज्ञात",
       "not_brought_over": "नहीं लाया गया",
       "skills_came_over_one": "{{n}} स्किल लाई गई।",
       "skills_came_over_other": "{{n}} स्किल लाई गईं।",

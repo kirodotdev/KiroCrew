@@ -1624,7 +1624,7 @@
       "resolve_failed_title": "导入已保存，但两者都保留或替换我的未能完成。请在下方重试。",
       "your_existing_kirocrew_setup_will_not_be_affecte": "你已有的 {{productName}} 设置不会受到影响。",
       "came_over": "已迁移",
-      "not_new": "非新内容",
+      "not_new": "{{productName}} 已知的内容",
       "not_brought_over": "未迁移",
       "skills_came_over_other": "已迁移 {{n}} 个技能。",
       "instructions_came_over": "已迁移来自 {{tools}} 的指令。",

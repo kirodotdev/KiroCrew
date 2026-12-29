@@ -1300,7 +1300,7 @@
       "we_could_not_scan_agent_setup": "Ajan kurulumu taranamadı",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Mevcut {{productName}} kurulumunuz etkilenmeyecek.",
       "came_over": "Aktarıldı",
-      "not_new": "Yeni değil",
+      "not_new": "{{productName}} zaten biliyor",
       "not_brought_over": "Aktarılmadı",
       "skills_came_over_one": "{{n}} beceri aktarıldı.",
       "skills_came_over_other": "{{n}} beceri aktarıldı.",

@@ -55,7 +55,11 @@ walks every dashboard symbol and pins each direct or shared-helper reader by
 non-null `slot.task` publisher so a new unguarded admission site fails the test.
 
 Continue's guard (`_has_conversation`, whose rows rule is
-`state_parts/transcript_rows.holds_conversation`) also counts a window that holds
+`state_parts/transcript_rows.holds_conversation`) takes as the conversation's floor a
+user or assistant row, or an `inject` row that opened a turn of its own
+(`TURN_OPENING_INJECT_KINDS`: a webhook's message, a cron delivery, a heartbeat), so a
+chat a webhook opened goes on after a restart cut its first turn. A `recovery` or
+`user_replay` row alone is no floor. The guard also counts a window that holds
 tool rows but no floor when rows older than the window exist (`_disk_older_count`
 or `_disk_older_durable_count`, read after the window so a lazy window has loaded
 them). A turn of 499 or more tool rows pushes its own request out of the 500-row
@@ -75,7 +79,14 @@ mark on any prompt or steer in it counts. The newest row that says whether its r
 the chat's mode answers for the second, so a crew row (a loop's, a cron delivery's) that
 says it did is not overridden by an older one; without any, the prompt's author does.
 A tab with no archive is read a page at a time by the same rule
-(`archived_prefix._live_marks_before`). For a tab with an archive the order is each
+(`archived_prefix._live_marks_before`). In a chat where nobody has spoken yet, a webhook's
+message (a cron delivery's, any such opener but a heartbeat's) is the request, and the
+continuation has that turn's rights and no more
+(`transcript_rows.unspoken_request_rows`): only the rows from that opener on are read, so
+the message before it says nothing for it, a row that does not say its mode is taken as a
+card's, and the entry carries no origin mark of the person who pressed Resume. The text is
+the sender's, so under Shared Crew the press must not make it the owner's turn. For a tab
+with an archive the order is each
 file's live rows, then its archive, then the file before it. On a window with no
 floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken
 as a card's, so the continuation never gets a person's authority the request may not
@@ -2420,8 +2431,13 @@ the account the newest caller read.
   written; the notice row does. It also never says that the person knows, because a
   Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
   so. It is no other sender's words: a scheduled job's
-  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
-  request of that kind that lands, or any project change, drops a line still waiting. A
+  report turn keeps the job's mode, and a Slack member keeps their own cards. Each refused
+  request gets its own line, so two refused loops are two lines and a third that lands
+  arms neither. A project change is the exception: only the newest counts, so a later
+  refusal replaces its waiting line, and one that lands, or the person's own, drops it. A
+  channel turn's settle takes the lines it read off the queue by their text, so one
+  dropped meanwhile leaves the rest settled
+  (`queue_drain.read_tab_notices`). A
   turn with no slot (a messaging channel) gets neither, and cannot switch projects.
   `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
   user-origin gate show on their tool row alone. A stop that did
