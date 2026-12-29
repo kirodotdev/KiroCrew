@@ -604,6 +604,13 @@ test("a frame read that throws or rejects is a read with no answer", async () =>
 
 // ── the window ──
 
+test("the guide never takes the keyboard, and its first click still reaches the page", () => {
+  const h = harness();
+  h.guide.show("screen_recording");
+  const { focusable, acceptFirstMouse } = h.current().options;
+  assert.deepEqual([focusable, acceptFirstMouse], [false, true]);
+});
+
 test("the guide is a floating panel shown without activating the app", async () => {
   const h = harness();
   h.route.frame = SETTINGS;

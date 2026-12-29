@@ -270,6 +270,7 @@ _MAIN_ROW_KEYS = {
     "unpatrolled",
     "pending_overdue",
     "report_undelivered",
+    "ended_by_person",
     "events",
 }
 

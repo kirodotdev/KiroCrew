@@ -12,7 +12,8 @@ The table is a decision entry under ``docs/decisions/``:
 Each kind of session is opened with the arguments its production caller passes to
 ``_run_chat``, and the turn is the real one with a scripted provider. The gate is the
 shipped deny rules alone, every one turned on, so a rule's key, family and scope stop are
-the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``.
+the real ones. Sub-agents and cron runs are in ``test_trust_yolo_rule_table_children.py``,
+and a native Slack thread's job-end turn in ``test_slack_kas_wake_trust.py``.
 """
 
 from __future__ import annotations
@@ -1131,8 +1132,9 @@ def _an_apps_chat(chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
 
 
 def _a_listed_sender(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A channel server's proven-live sender: the chat's tool grants, and nothing more."""
-    return {**_PEER, "_outside_text": True}
+    """A channel server's proven-live sender, or a wake-up its turn set: the chat's tool
+    grants, and nothing more."""
+    return {**_PEER, "_outside_text": True, "_listed_sender": True}
 
 
 def _a_teammate(_chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:

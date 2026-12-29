@@ -56,7 +56,7 @@ import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './Subage
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
-import { isGatewaySubagentCard, isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
+import { isGatewaySubagentCard, isSubagentCompletionMessage, isUntaggedSubagentCard, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
@@ -517,6 +517,12 @@ function followsUpError(messages: readonly ChatMessage[], idx: number, j: number
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
+  // The chat a completion card's file peek reads for: the one its click opens
+  // the file for. A host that opens this gateway's files from these rows (the
+  // chat page, a pane) passes that chat as `slot`; the crew window opens none,
+  // and its `slot` names no local chat. Peek only: `slotKey` would also key the
+  // card's folds, widgets and Blocked link Allow.
+  const peekSlot = o.onFileOpen ? o.slot : undefined
   const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
     return ctx.row(
@@ -635,6 +641,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
           onOpenPanel={o.onOpenSubagentPanel}
         />,
@@ -835,6 +842,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
         />,
         true,
@@ -1053,8 +1061,9 @@ export function createTranscriptRenderers(
             // The newest row only, where the gateway's wait lives (it ends once the
             // chat no longer ends on that row). The card offers a new wait only
             // where Resume itself could run, so never on a relay archive
-            // (`continuable` is false there), and keeps Cancel while one is held.
-            limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
+            // (`continuable` is false there), and keeps Cancel while one is held. An answer
+            // only worded like a sub-agent card ends the wait, so nothing is offered past it.
+            limitContinueSlot={isUsageLimit(m) && newest && !ctx.messages.slice(lastError + 1).some(isUntaggedSubagentCard) ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenFile={openShadowFile}

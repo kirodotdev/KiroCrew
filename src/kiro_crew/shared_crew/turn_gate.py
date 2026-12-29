@@ -329,6 +329,19 @@ def _note_not_started(slot: Any, reason: ReasonCode | None) -> str:
     return note
 
 
+def note_turn_opener(slot: Any, turn_kwargs: Mapping[str, Any]) -> None:
+    """Mark whose request *slot*'s dispatched turn answers, from its dispatch on.
+
+    ``turn_entry._turn_open`` sets the same mark, but only after the admission wait. A
+    dispatcher whose message has just left the queue or the composer sets it itself, so
+    no moment is left in which the message is in neither place.
+    """
+    slot._turn_person_asked = bool(
+        turn_kwargs.get("_directive_user_origin")
+        and not turn_kwargs.get("_directive_channel_origin")
+    )
+
+
 def note_admission_ended(slot: Any, admission: _gate.Admission) -> None:
     """A dispatched chat turn whose admission ended before it ran (expiry, refusal).
 
@@ -414,6 +427,8 @@ async def gate_turn(
     _QUEUED_ENTRY_IDS.set(())
     _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
+    if not nested:  # Before the first await: a close can run during any of them.
+        note_turn_opener(slot, kwargs)
     if admitted or nested:
         start_total = getattr(slot, "total_messages", 0)
         await run()
@@ -721,6 +736,7 @@ __all__ = [
     "initiated_by",
     "mark_admitted",
     "note_admission_ended",
+    "note_turn_opener",
     "queued_initiator",
     "queued_work",
     "TurnRefused",

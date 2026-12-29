@@ -41,6 +41,9 @@ def ensure_engine_at_startup() -> None:
 
     try:
         if kas_bundle.installed_bundle() is not None:
+            # No install runs, so nothing else removes what a download that was
+            # ended from outside left behind.
+            kas_bundle.sweep_stale_staging(kas_bundle.kas_engines_root())
             return
         if kas_bundle.pinned_version() != kas_bundle.host_pin_version():
             return

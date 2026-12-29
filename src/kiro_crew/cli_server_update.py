@@ -28,9 +28,10 @@ from kiro_crew import dep_sync, platform_compat
 from kiro_crew._bootstrap import _source_checkout_root
 from kiro_crew.beacon import distribution
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.env import node_augmented_path, node_bin_dirs
@@ -1063,13 +1064,13 @@ def _revalidate_gateway_update_check() -> None:
         # checked on one connection and sent on another, which would leave the
         # gateway free to die and a foreign listener free to bind the port in
         # between.
-        secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+        secret = read_local_secret(port, dial_host=loopback_dial_host(port))
         if not secret:
             # No gateway running (or no secret to reach one) -- the next boot
             # re-checks anyway, so there is nothing to reconcile.
             return
         req = urllib.request.Request(
-            f"http://{_CLI_LOOPBACK}:{port}/api/update/revalidate",
+            f"http://{loopback_url_host(port)}:{port}/api/update/revalidate",
             method="POST",
             headers={"X-Local-Secret": secret, "Content-Type": "application/json"},
             data=b"{}",

@@ -161,6 +161,12 @@ def _probe_url_allowed(url: str) -> bool:
     return cloudfront_host(url) is not None
 
 
+async def _remote_unrecorded(url: str) -> bool:
+    """Whether *url* is refused only because its host is not in the deployed-hosts record."""
+    host = cloudfront_host(url) if url and _REMOTE_FRAME_SUPPORTED else None
+    return host is not None and not await asyncio.to_thread(is_deployed_host, host)
+
+
 async def _remote_framable(url: str) -> bool:
     if not _REMOTE_FRAME_SUPPORTED:
         return False
@@ -246,6 +252,10 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
             # The card frames only this vetted URL, so a public_url rewritten
             # after this answer was cached is never framed on its strength.
             body["remote_url"] = public_url
+        elif masked == public_url and await _remote_unrecorded(public_url):
+            # Listing the owner's deployments records each host it finds (a site from
+            # before the record existed), so the card lists them once and asks again.
+            body["remote_unrecorded"] = True
         return web.json_response(body)
     _audit("webapp_preview.mint", "allowed", slug)
     token = _signer.mint(slug, str(webroot), request.remote or "")

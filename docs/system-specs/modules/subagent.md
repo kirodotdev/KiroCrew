@@ -1580,8 +1580,10 @@ Admission order (`subagent_manager/admission/gate.py::spawn_impl`):
    (a finished continuation's lingering record is not counted). A depth carried in through `_depth` (the queued row's
    params, a retry of a failed run, a continuation's live or `state.json`
    depth) can only raise it, so a run whose parent's record is gone keeps its
-   place. A child past `_MAX_SPAWN_DEPTH` (4) is refused with SEL outcome
-   `rejected_depth_cap`.
+   place. A child past `agent.subagent_max_depth` (default 4, range 1-10, read
+   live at the gate through `run_limits._max_spawn_depth`; `_MAX_SPAWN_DEPTH` is
+   only its fallback when no config watcher runs) is refused with SEL outcome
+   `rejected_depth_cap`, and the refusal text names the key.
 2. For persistent work, **persist** the row in the task store (write-before-ack; see § Durable task
    queue). A store write failure is a refusal with
    `error_code="task_store_unavailable"`; the id is never handed out as accepted.
@@ -2779,9 +2781,21 @@ continuation in an open chat on Trust is denied it too where the open chat that 
 the conversation asks, and its prompts are asked under that chat, as there. A Bot's
 session that has had no turn since the restart takes its Profile's mode first. This only
 withholds: under Trust or YOLO, and for every other parent with no live session (a
-scheduled job, a channel conversation, another sub-agent, a closed or deleted chat), the
-global mode answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided in
-[2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+scheduled job, a channel conversation, a closed or deleted chat), the global mode
+answers. Pinned by `test/test_subagent_open_chat_mode.py`; decided
+in [2026-12-28](../../decisions/2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md).
+
+**A sub-agent of a sub-agent.** A sub-agent on its parent's shared runtime has no session
+of its own. For its own sub-agents step 4 reads the open chat the chain started from
+(`SubagentInfo.root_session_key`, `turn_session._chain_chat_asks`). Where that is a
+person's chat (`deny_override.slot_takes_chat_mode`) whose own mode asks, the run is denied
+the global mode and its prompts are asked under the chat, as its direct sub-agent's are:
+the card shows there, and a Trust that expires answers only the calls made while it lasts.
+Under the chat's Trust or YOLO, and for a chain that leads to no such chat, nothing
+changes. That holds for a continued conversation too: the check of the chat that started it,
+above, is for a direct sub-agent only, and a nested run under Trust shows no card for it, as
+before. Decided in
+[2026-12-28](../../decisions/2026-12-28-a-sub-agent-of-a-sub-agent-asks-by-the-mode-of-the-open-chat-it-started-from.md).
 
 **Revoked parent trust.** A person revoking the parent's trust (the dashboard
 toggle, the yolo override's expiry clearing an inherited `"auto"`, a channel's
@@ -6084,7 +6098,10 @@ because continuing them would run work twice: one whose parent chat the same
 record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
 never returned), and one with a live child of its own (the child is not kept across
 the restart, and the run's conversation cannot find it). A stop that finds no run
-leaves an earlier record alone. `close_all()` cuts a run on its own process;
+leaves an earlier record alone. A run that still waits for its start approval is in no
+record and no folder: the stop ends it (`subagent_manager/start_cards.py`) and tells its
+chat (learn-cron-dashboard, "A stop of the gateway closes the open cards").
+`close_all()` cuts a run on its own process;
 a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 `cancel_all()`. The shutdown runs the two together, and an in-process restart runs
 `cancel_all()` once its sessions are closed (see
