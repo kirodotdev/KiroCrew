@@ -404,14 +404,15 @@ def _auto_language_rule(code: object) -> str:
     """The rule for a chat under Auto, from its stored language (``reply_language``).
 
     ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
-    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
-    asks to follow the user's latest request.
+    adds nothing. A named code spells out ``reply_language.NAMES``, and
+    ``OWN_REQUEST`` names English with the same way out; every other value asks to
+    follow the user's latest request.
     """
     from kiro_crew import reply_language
 
     if not isinstance(code, str) or not code:
         return ""
-    name = reply_language.NAMES.get(code)
+    name = "English" if code == reply_language.OWN_REQUEST else reply_language.NAMES.get(code)
     if not name:
         return (
             "## Reply language\n\nReply in the language of the user's latest request, "
