@@ -781,7 +781,10 @@ async def api_webhook_test(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         port = 0
     port = port or request.url.port or 6776
-    url = f"http://127.0.0.1:{port}/api/hooks/agent"
+    # In-function: a top-level import would bind the name on the hooks facade.
+    from kiro_crew.loopback_http import loopback_url_host
+
+    url = f"http://{loopback_url_host(port)}:{port}/api/hooks/agent"
     payload = {
         "message": message,
         "sessionKey": session_key,

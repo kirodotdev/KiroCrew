@@ -838,6 +838,7 @@ SITES = {
         "<module> -> marker PROMISE_ONLY_RECOVERY_PREFIX",
     ],
     "dashboard/chat_utils_turn_recovery.py": [
+        "<module> -> marker AUTO_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker REFUSAL_FALLBACK_RECOVERY_PREFIX",

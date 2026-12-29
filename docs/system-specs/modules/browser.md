@@ -96,6 +96,9 @@ gateway), the gateway reads the file records for every distribution named by the
 lock. The launch directory and the working directory are not searched.
 A missing harness-family distribution, a different harness-family version,
 an absent RECORD or any recorded `.pth` file selects the hash-pinned pip path.
+So does a runtime whose modules are packed (the Windows app,
+[slack-gateway](slack-gateway.md#packed-modules)): `importlib.metadata` leaves packed
+files out of a distribution's file list, and the copy would lack them.
 Other lock distributions absent from the runtime are skipped. The venv is made
 `--clear --without-pip` on every runtime install, and the gateway copies the
 recorded files into its site-packages with content-only copies, each read from a
@@ -233,8 +236,19 @@ install stopped while it waits keeps the marker. A repair (`venv --upgrade`) hol
 nothing; an install that keeps the venv, and the Chromium download, hold and stop
 nothing.
 
-The daemon starts with a scrubbed environment built by one function and pinned
-by one test:
+Kiro's Chromium, the daemon and the helper workers start without the credentials
+in the gateway's own environment (`env.browser_env`): the names `sandbox.scrub_env`
+drops; every name in the shared credential class (`AGENT_ENV_CREDENTIAL_CLASS`), the
+model sign-in keys and Chromium's optional `GOOGLE_API_KEY` among them; the
+telemetry exporter's and package installers' settings (`OTEL_`, `PIP_`, `UV_`,
+`npm_config_`), whose values can hold a credential; and the variables named in
+`telemetry.traces_otlp_headers_env`, each `telemetry.otlp_endpoints[]` entry's
+`headers_env` (a disabled entry's too) and the edition's own telemetry destinations,
+compared without case on Windows. Proxy, display, locale, `HOME` and `PATH`
+variables are inherited.
+
+On top of that, the daemon starts with a scrubbed environment built by one function
+and pinned by one test:
 
 | Variable | Value | Why |
 |---|---|---|
@@ -280,8 +294,9 @@ null device, so pip loads no config file (the user's `~/.config/pip/pip.conf` or
 `PYTHONDONTWRITEBYTECODE=1`: `pip --python` restarts the gateway's pip under the
 venv's interpreter, which does not load the write ban the Mac app's interpreter
 ships, and a cache written beside that pip would break the app's code signature
-(see [desktop-app](../../build/desktop-app.md)). The one exception to the
-`PIP_*` scrub is the first pip install attempt when the user has pip index
+(see [desktop-app](../../build/desktop-app.md)). Nor does it know of the archives the
+Windows app keeps most Python modules in, so that build leaves pip as files. The one
+exception to the `PIP_*` scrub is the first pip install attempt when the user has pip index
 settings: its `PIP_CONFIG_FILE` stays the null device, and it carries whichever
 of the five index keys (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
 `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`) are set, as
@@ -1858,6 +1873,13 @@ does not parse, or a host that will not encode, matches nothing. Per-URL match
 modes and linked sites (`apple.com` with `icloud.com`) need a vault schema change
 and are not offered.
 
+Of the matching logins for one account (the same non-empty full username under the
+same stored URLs, a site root counting as its origin, with a password the card can
+fill), only the newest
+store entry is offered, so a new password typed and saved for an account the
+vault already holds is the one its button fills; an edit does not reorder, and
+the older items stay in Secrets.
+
 The card shows one button per match, labelled by the login's username (the
 person is already on the site, so the entry name adds nothing); a login with no
 username shows its entry name, and two offered logins sharing a username also show
@@ -2031,7 +2053,8 @@ args, *, state, caller)`, which answers `(body, http_status)`. The route only
 authenticates and validates the body, then calls it; an app's `PagePort`
 (`apps/browser_page_port.py`, handed out by `ctx.browser.page(slot)`) calls the same function with the slot's own
 runtime key (`dashboard:<slot>`), so the Bot and an app share every gate from one
-copy (all but the gateway's own origins, which only the route's request carries),
+copy (all but the gateway's own origins, which only the route's request carries;
+an app's ops carry the trusted front's origins alone),
 in this order: the `capabilities.browse` check for that key, then for each agent
 the key runs as that has a `task` profile, under that profile alone (it can refuse,
 never permit; [governance.md](governance.md) "Profile resolution + binding"); the navigate gate
@@ -2749,12 +2772,22 @@ Chrome, so such a tab would act as the owner. Only the gateway knows that set (a
 tunnel or tailnet name joins at runtime), so the gateway judges the URL
 `navigate`, `tabs new` or `http_get` asks for (`url_blocked`) before it is
 requested, as well as every landing. An operator-listed loopback origin keeps its
-own rule above. The set comes from the route's request, so it is the Bot's: an
+own rule above. The trusted front's origins
+([dashboard-token-auth.md](dashboard-token-auth.md), `KIROCREW_TRUSTED_FRONT_ORIGINS`)
+are not in that set and are refused beside it; no listed loopback origin stands for
+one of them: when its host is loopback or the unspecified address, in any spelling
+the gate reads as one of the two, its port is refused under every listed loopback
+spelling
+(`url_gate.NeverLocal`). The set comes from the route's request, so it is the Bot's: an
 app's own `PagePort` ops (one door, above) do not carry it, since an app's
-in-gateway code runs trusted and this gate is no boundary against it. **Accepted
+in-gateway code runs trusted and this gate is no boundary against it. They do carry
+the trusted front's origins, read off the gateway's Application an app's browser SDK
+is built with (`gateway_app`), so the navigate gate refuses a front origin for an
+app's page port as it does for a route request. That is no boundary against an app
+either. With no front origin configured an app's ops carry nothing. **Accepted
 residual:** an address that reaches the gateway but is not one of those origins
-(another scheme or port on a trusted host, say) passes the gate, on the request
-and on every landing.
+(another scheme or port on a trusted host, say, or a listed host name on a trusted
+front's port) passes the gate, on the request and on every landing.
 
 Passwords never pass the model: `type` and `paste` refuse a password field, the
 frame masks one, and logins happen during takeover.

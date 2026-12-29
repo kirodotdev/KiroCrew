@@ -2354,7 +2354,7 @@ skips publication and never fails the turn. Pinned by
 
 Subagents inherit the global `approval_mode=auto` config as a fallback (after the spawn's own `approval_mode` and yolo, and only while a session Trust is permitted) when:
 1. No parent session key exists (spawned independently), OR
-2. Parent session key exists, but the session is no longer in the store (garbage-collected) and the parent is no open dashboard chat whose own mode asks
+2. Parent session key exists, but the session is no longer in the store (garbage-collected) and neither the parent nor the chat its chain of sub-agents started from is an open dashboard chat whose own mode asks
 
 If the parent session is alive but returned no policy, deny-by-default applies — the session is intentionally non-auto. An open dashboard chat whose session is not live (after a gateway restart, before its first turn) is not gone: where its own mode asks, its sub-agents ask. The whole chain is in [subagent](subagent.md), `parent_policy`.
 

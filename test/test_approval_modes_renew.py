@@ -205,6 +205,7 @@ class TestRenewDoesNotArmAGrantWhilePolicyDenies:
             caller="telegram:1",
             caller_is_owner=True,
             phrasing=commands.YOLO_PHRASING_PLAIN,
+            settings_refusal=lambda _caller, _source: "",
         )
 
         assert reply == "🔴 YOLO is not active — use /yolo on first."

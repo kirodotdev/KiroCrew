@@ -123,6 +123,33 @@ def test_a_preserved_key_no_code_reads_is_still_unknown(tmp_path: Path, capsys) 
     assert _saved(config_dir)["decisions"] == {"enabled": True}
 
 
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "absent"])
+@pytest.mark.parametrize("key", ["kiro_hooks", "kiro_hooks_autoimport", "kiro_hooks_dir"])
+def test_a_key_read_from_the_file_is_not_called_unread(
+    tmp_path: Path, capsys, key: str, stored: bool
+) -> None:
+    """The hooks settings are read from ``config.json`` itself: the refusal says to edit it."""
+    before = {"agent": {key: "x"} if stored else {}}
+    config_dir = _config(tmp_path, before)
+
+    with pytest.raises(SystemExit) as exc:
+        _run(config_dir, f"agent.{key}", '"y"')
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert f"config set cannot change agent.{key}. Change it with kirocrew config edit." in err
+    assert "Unknown key" not in err and "does not read it" not in err
+    assert _saved(config_dir)["agent"].get(key) == before["agent"].get(key)
+
+
+def test_a_key_below_a_key_read_from_the_file_is_unknown(tmp_path: Path, capsys) -> None:
+    config_dir = _config(tmp_path, {})
+    with pytest.raises(SystemExit) as exc:
+        _run(config_dir, "agent.kiro_hooks_dir.path", '"y"')
+    assert exc.value.code == 1
+    assert "Unknown key: agent.kiro_hooks_dir.path" in capsys.readouterr().err
+
+
 def test_a_section_the_core_does_not_model_can_still_be_set(tmp_path: Path) -> None:
     """A whole section an edition or companion owns is not a preserved stray key."""
     config_dir = _config(tmp_path, {"companion_x": {"mode": "a"}})

@@ -179,7 +179,8 @@ def external_arm_refusal(mode: str) -> str:
     )
 
 
-#: Why a dashboard slot in a non-persistent memory mode cannot host a loop. The
+#: Why a dashboard slot in a non-persistent memory mode, or a Slack thread in
+#: Temporary or Incognito (:func:`slack_thread_hosting_refusal`), cannot host a loop. The
 #: authorizer denies with this text, and the arming MCP tools quote it back in
 #: band (through :func:`loop_hosting_refusal` on the session-monitor reading), so
 #: the agent sees the same reason in its arming turn that the turn boundary uses.
@@ -223,6 +224,23 @@ def admission_refusal_status(exc: NudgeAdmissionRefused) -> int:
     if exc.reason is NudgeAdmissionReason.SESSION_CHANGED:
         return 409
     raise exc
+
+
+async def slack_thread_hosting_refusal(sessions: Any, slot_key: str) -> str:
+    """Return why the Slack thread ``slot_key`` cannot host a loop, or ``""`` if it can.
+
+    The channel twin of :func:`loop_hosting_refusal`: a Temporary or Incognito
+    thread hosts no loop, as a dashboard slot in those modes hosts none. Both
+    durable records of the mode are restored first, because after a restart the
+    trackers start empty and an arm can land before any message restores them.
+    Scoped to ``slack:`` keys: every other key answers ``""``.
+    """
+    if not slot_key.startswith("slack:"):
+        return ""
+    from kiro_crew.messaging import privacy_mode
+
+    await privacy_mode.hydrate_inbound(sessions, slot_key)
+    return LOOP_HOSTING_REFUSED_ERROR if privacy_mode.is_restricted(slot_key) else ""
 
 
 async def authorize_and_update_monitor(
@@ -305,6 +323,19 @@ async def authorize_and_update_monitor(
         if hosting_refusal:
             await _audit("denied", hosting_refusal)
             return None, hosting_refusal, 403
+    else:
+        hosting_refusal = await slack_thread_hosting_refusal(
+            getattr(state, "sessions", None), session_key
+        )
+        if hosting_refusal:
+            await _audit("denied", hosting_refusal)
+            return None, hosting_refusal, 403
+    update_kwargs = dict(safe_patch)
+    if session_key.startswith("slack:"):
+        from kiro_crew.messaging.privacy_mode import is_restricted
+
+        # Asked again under the store lock, as the arm's admission check is.
+        update_kwargs["admission_check"] = lambda: not is_restricted(session_key)
     prior_loop = None
     credential_update_needs_rollback = grant_owner_provider_credentials or "target" in safe_patch
 
@@ -407,10 +438,10 @@ async def authorize_and_update_monitor(
                 loop = await svc.update_monitor(
                     loop_id,
                     _prior_snapshot_out=prior_snapshots,
-                    **safe_patch,
+                    **update_kwargs,
                 )
             else:
-                loop = await svc.update_monitor(loop_id, **safe_patch)
+                loop = await svc.update_monitor(loop_id, **update_kwargs)
             if credential_update_needs_rollback and not post_commit_scope.ran and loop is not None:
                 unacknowledged_update = deepcopy(loop)
     except NudgeAdmissionRefused as exc:
@@ -1529,6 +1560,23 @@ async def authorize_and_add_nudge(
         )
     except _ArmDenied as denied:
         return _deny(denied.reason, denied.status)
+    # Asked after the binding checks, so an unroutable session still answers 404.
+    slack_hosting_refusal = await slack_thread_hosting_refusal(
+        getattr(state, "sessions", None), slot_key
+    )
+    if slack_hosting_refusal:
+        return _deny(slack_hosting_refusal, 403)
+    if slot_key.startswith("slack:"):
+        from kiro_crew.messaging.privacy_mode import is_restricted
+
+        _slack_routable = admission_check
+
+        def _slack_admission() -> bool:
+            # The mode is read again as the arm commits: a thread switched to
+            # Temporary or Incognito after the check above arms nothing.
+            return _slack_routable() and not is_restricted(slot_key)
+
+        admission_check = _slack_admission
     if len(message) > 8000:
         return _deny("message too long (max 8000 chars)", 400)
     if monitor is None:
