@@ -3,10 +3,10 @@ title: Bedrock credentials for a masked Codex -- the gateway runs the credential
 status: draft
 author: buluoray
 created: 2026-12-18
-last-audited: 2026-12-22
-audited-at: d265d5dd5f
+last-audited: 2026-12-29
+audited-at: 309430cc1c
 doc-pr: 55445
-implementation-prs: []
+implementation-prs: [59853]
 tracking-issues: [55444]
 supersedes: []
 superseded-by: []
@@ -29,8 +29,8 @@ This RFC proposes that the gateway, which is not masked, runs the export
 command the owner named, and hands the masked Codex the resulting short-lived
 credential through Kiro Crew's existing AWS hand-out route (`aws_vend`). Codex
 is pointed at the hand-out helper instead of the original command. The mask
-does not change. The clearer failure text for a failed export (the note that
-names the mask) is part of the same change.
+does not change. #59853 built the first part of the clearer failure text: a
+note that names the mask when an export fails (5.4).
 
 ## 2. Motivation
 
@@ -39,7 +39,7 @@ new Codex chat on a Bedrock model is silent for about 60 s, then fails with
 `Codex turn failed.` and `codexErrorInfo: "other"`. The same Codex answers in
 2 s from a terminal.
 
-What the code shows (public main 14a8d20723, re-checked on d265d5dd5f):
+What the code shows (public main 14a8d20723, re-checked on 309430cc1c):
 
 - The reporter's Codex gets Bedrock credentials from a credential export
   command that needs a sign-in cookie kept under `~/.midway`.
@@ -53,9 +53,16 @@ What the code shows (public main 14a8d20723, re-checked on d265d5dd5f):
   This part is an inference (open point 1).
 - codex-acp answers a failed turn whose error has no message with the fixed
   text `Codex turn failed.` (`getTurnFailure`, codex-acp 2.15.0, the current
-  pin, as in 2.13.0). Crew's mask note (`_with_credential_mask_note` in
-  `providers/acp_runtime_start.py`) matches only `failed to load aws
-  credentials`, so the user is never told the mask is the reason.
+  pin, as in 2.13.0). We captured codex-acp 2.15.0 over codex 0.177.4 and
+  0.179.0 on Linux on 2026-12-29, with the export exiting or hanging. No
+  capture gave that bare text. codex retries five times, then writes the
+  reason as the turn's text, and Crew raises that text as the turn's error
+  (frames in `test/test_codex_terminal_error_fidelity.py`). Why the
+  reporter's Windows build shows the bare text is not known (open point 1).
+- Before #59853, Crew's mask note (`_with_credential_mask_note` in
+  `providers/acp_runtime_start.py`) matched only `failed to load aws
+  credentials` and gave `credential_process` advice that does not fit an
+  export command. #59853 added the export note (5.4).
 
 The same failure class was reported twice before on other platforms
 (`AWS credential export command exited with exit status: 1`, 2026-10-29 and
@@ -116,15 +123,16 @@ cookie-based export cannot satisfy.
 2. A Codex spawn on a served host (5.5) gets the bearer and the override.
 3. A turn needs credentials. Codex runs the helper. The helper asks the
    listener with the bearer.
-4. The listener hands out only an identity that is already confirmed, with the
-   same confirm record `aws_access` uses (`aws_vend/state.py`). The listener
-   itself asks nobody: with no confirm on record it refuses at once
-   (`not_confirmed` in `aws_vend/handout.py`), so a scheduled run with no
-   confirm gets nothing. A person's yes counts for every chat of this gateway
-   until it stops. A yes that a chat's Trust or a live YOLO gave counts for that
-   chat only, as `aws_vend/hold.py` records it for `aws_access` today. Where the
-   first yes for this kind is asked is open point 7: the helper's request is not
-   a tool call, so the hold that shows the `aws_access` card never sees it.
+4. The listener hands out only an identity that is already confirmed. It
+   keeps the confirm in `aws_vend/state.py`, as `aws_access` does, but for this
+   kind only (open point 7). The listener itself asks nobody: with no confirm
+   on record it refuses at once (`not_confirmed` in `aws_vend/handout.py`), so
+   a scheduled run with no confirm gets nothing. For `aws_access`, a person's
+   yes counts for every chat of this gateway until it stops. A yes from a
+   chat's Trust or live YOLO counts for that chat only (`aws_vend/hold.py`).
+   The helper's request is not a tool call, so that hold never sees it, and no
+   approval mode can answer for this kind. Open point 7 proposes that its
+   first yes is given on the owner card itself.
 5. The listener asks the exporter. The exporter returns its cached credential,
    or runs the command (outside the mask, with the gateway's own environment,
    never the spawn's, and its own timeout).
@@ -151,18 +159,31 @@ cookie-based export cannot satisfy.
   the existing `aws_vend` check.
 - No new network listener. The listener stays the owner-only local socket.
 
-### 5.4 Failure text (folded in from the step-0 fix "A")
+### 5.4 Failure text
 
-- Widen `_MASKED_CREDENTIAL_AUTH_RE` to also match
-  `AWS credential export command (timed out|exited)`.
-- When the prompt answer is codex-acp's bare `Codex turn failed.`, read the
-  reason codex-acp drops from its `session_info_update` `_meta.codex.error`
-  (shape pinned in `test/test_codex_terminal_error_fidelity.py`, `LATE_ERROR`)
-  and pass it to `_name_credential_mask`.
-- With the owner setting absent, the note points at the card. With it present
-  and the export failing, the note names the exporter's exit status.
-- One shared function covers the turn path (`acp/session_provider.py`) and the
-  start paths (`providers/acp_runtime_start.py`).
+Built in #59853 (merged 2026-12-29, `8a84a57701`), all in
+`providers/acp_runtime_start.py`:
+
+- `_MASKED_CREDENTIAL_EXPORT_RE` matches
+  `AWS credential export command (timed out|exited)`. It is its own pattern.
+  #59853 did not change `_MASKED_CREDENTIAL_AUTH_RE`.
+- `credential_mask_export_note` names the hidden stores. It also names the two
+  ways off Codex: a bot's own Agent harness setting, or Settings → Agent
+  Harness and then a new chat.
+- `_masked_credential_failure` picks the note. The failure's own text decides
+  first. Only when it names neither failure does the stderr tail decide, and
+  there the later match wins.
+- One shared function, `_with_credential_mask_note`, serves the turn path
+  (`acp/session_provider.py`) and the start paths.
+
+Dropped: reading `_meta.codex.error` when the answer is a bare
+`Codex turn failed.`. No capture showed the bare text, so #59853 does not
+handle it. So the reporter's case, which showed the bare text, still gets no
+mask note.
+
+Left for PR 1 (section 9): with the owner setting absent, the note points at
+the card. With it present and the export failing, the note names the
+exporter's exit status.
 
 ### 5.5 Governed hosts (decided)
 
@@ -265,17 +286,38 @@ every SSO-gated service, stays hidden.
 
 ## 7. Open points
 
+Asked of the maintainer: accept this RFC with the proposed defaults for points
+6 and 7. Point 4 is a live check on the reporter's build and does not block
+acceptance.
+
 1. **The Windows hang.** On mac and Linux the reported export exits 1 under the
    mask. On Windows it seems to hang until codex's 30 s timeout, twice. Why
    (the Low-integrity child failing to write a cache or a launcher's state?)
    is not shown. It matters for the failure text, not for the design: with
-   this RFC the command no longer runs at Low integrity.
+   this RFC the command no longer runs at Low integrity. Two more things are
+   not known. On Linux, codex-acp 2.15.0 gave the export's reason as the
+   turn's text after five retries, not the bare `Codex turn failed.` the
+   reporter saw. And five retries do not fit 60 s with a 30 s timeout per
+   attempt. Both need the reporter's build.
 2. **Windows transport.** `aws_vend/listener.py` is POSIX-only (`AF_UNIX` plus a
    peer-credential check), and `wiring.apply` skips non-POSIX hosts. Windows
    needs an owner-only named pipe with a Low mandatory label so the Low child
    can connect, and a peer check by client process id and process tree. The
    reporter is on Windows, so this is part of the first release, not a later
-   one. Needs a probe on a real Windows host.
+   one. The pipe facts come from phase 0 of `rfc-windows-agent-channel.md`,
+   in its section 11.2 as #57672 (open) adds it. Main's copy does not have
+   that section yet. Phase 0 measured on Windows Server 2022. That RFC's 5.2
+   descriptor puts a Low label with no-write-up and no-read-up on the pipe.
+   Such a pipe admits a Low client read-write and refuses Untrusted and
+   AppContainer clients. With the OWNER RIGHTS ACE, a Low client cannot open
+   it for `WRITE_DAC`. A Low client can read a Medium server's token. This
+   transport would use that descriptor through the per-address pipe factory
+   of that RFC's 5.2, which is its phase 1 and not built. On main,
+   `_install_pipe_factory` (`mcp_gateway/transport.py`) gives every pipe in
+   the process one descriptor. The hand-out pipe would be a second pipe in
+   the dashboard process, so it needs its own placement rule beside the agent
+   pipe's (that RFC's 5.3). A peer check by process tree, and the reporter's
+   own Windows build, still need a probe on a real host.
 3. **Governed hosts.** Decided on 2026-12-22, see 5.5. The number is kept so
    the other points keep theirs.
 4. **Override vs. the launcher's own rewrite.** Some Codex launchers rewrite
@@ -288,14 +330,27 @@ every SSO-gated service, stays hidden.
    limit: the masked spawn would get the approved program's folder as a
    read-only path, the way the mask already seals other paths, so the child
    could not change that program at any tier (files the program loads from
-  elsewhere stay as 6.2 states).
+   elsewhere stay as 6.2 states).
+   **Proposed default: do not seal the folder.** A launcher that updates
+   itself in place would break, and 6.2 already states the limit. The
+   maintainer may choose to seal it instead.
 7. **Where the first yes is asked.** Today a confirm is recorded only when the
    hold in `aws_vend/hold.py` sees an `aws_access` tool call. The helper's
    request for this kind is not a tool call, and the export's identity is
    known only once the command has run, so nothing asks for this kind yet.
-   Until a maintainer rules, the route stays refused for an identity nobody
-   confirmed. This RFC adds no card and no new approval: a new one needs the
-   owner's decision (`AGENTS.md`).
+   **Proposed default: the owner card gives the first yes.** After the owner
+   applies the card, the gateway runs the command once, outside the mask. The
+   card then shows the account and role of that credential, which the gateway
+   reads with STS `GetCallerIdentity`. The owner presses Allow there. That
+   records a confirm for this kind and this identity only. It is kept apart
+   from `aws_access` confirms, so a yes on one card never serves the other.
+   There is no second place to give it, and nothing an agent can press. A
+   changed command, or a run that returns another identity, asks again on the
+   card. The confirm lasts until the gateway stops, as `aws_access` confirms
+   do (`aws_vend/state.py` keeps them in memory only). After a restart the
+   card asks again, and until then the route refuses. This is a new approval,
+   so it needs the maintainer's yes (`AGENTS.md`). Until then the route stays
+   refused for an identity nobody confirmed.
 
 ## 8. Alternatives rejected
 
@@ -311,14 +366,32 @@ every SSO-gated service, stays hidden.
   child-chosen program unmasked, or one owner click would approve it.
 - **Only improve the failure text.** The user still cannot use Codex.
 
-## 9. Plan (after this RFC is agreed)
+## 9. Plan
 
-1. PR 1: exporter, owner setting and card, listener kind, Codex override,
-   failure text, tests (POSIX).
+Already built: the export note of 5.4, in #59853. The rest waits until this
+RFC is agreed.
+
+1. PR 1: exporter, owner setting and card with its Allow (open point 7),
+   listener kind, Codex override, the rest of the failure text, tests (POSIX).
 2. PR 2: Windows transport (open point 2), after a probe on a real host.
 3. Governed hosts: the new policy scope, off by default, and the check for
    this kind next to `host_is_served` (5.5), in PR 1 unless the maintainer
    asks for its own PR.
+
+PR 1 alone does not help the reporter, who is on Windows. The two PRs share
+almost everything. Shared: the owner setting, the card and its Allow, the
+exporter and its cache, and the new identity kind in `aws_vend/handout.py`.
+The Codex override and the failure text are shared too. Only the transport is
+per platform. On POSIX it is today's `AF_UNIX` listener and helper. On Windows it is a new named pipe, the
+helper's client side, a peer check, and `wiring.apply`, which today returns
+early when `os.name != "posix"`.
+
+Windows cannot come first on its own. A pipe with no exporter behind it serves
+nothing. Carrying today's `aws_access` kind over it would widen a different
+feature. So PR 1 lands first, and PR 2 follows in the same release. One PR for
+both is possible if the maintainer prefers it, but it is larger and its
+Windows half waits on the probe. Until PR 2 lands, the card says plainly that
+Windows is not served yet.
 
 Real-machine verification: the reporter's case (Windows, cookie-based export)
 reproduced on main and passing on the branch; plus one macOS run with an
