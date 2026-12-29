@@ -752,6 +752,16 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 
 Parallel groups are throttled to prevent resource exhaustion from simultaneous kiro-cli cold starts. Each kiro-cli cold start spawns MCP server child processes, so concurrent tasks multiply startup pressure.
 
+The planning prompt asks for steps numbered from 1, each with its own `step` number, and
+`depends_on` lists those numbers. A model may still count from 0, and that count read as
+one from 1 drops the first dependency and moves the others back by one step.
+`parse_tasks` therefore decides the count for the whole reply (`_first_step_number`): a
+step that depends on the number just before its own position counts from 1, since from 0
+it would wait for itself; else a dependency on 0 counts from 0; else the first step's
+`step` number decides; else 1. The stored `Task.index` and `depends_on` always count from
+1, and so do plan edits, which are not re-read this way (pinned by
+`test/test_plan_reply_step_numbers.py`).
+
 A parsed plan (LLM or YAML) goes through `task_planner.normalize_cross_group_deps`: a
 step that depends on any member of an earlier wave also gets that wave's other members
 whose index is below its own, and keeps every dependency it declared. A wave member at

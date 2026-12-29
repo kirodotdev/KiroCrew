@@ -190,18 +190,42 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     return tasks
 
 
-def dep_indices(deps: list, index: int) -> list[int]:
-    """The entries of *deps* naming an earlier step; NaN and infinity (valid JSON) are dropped."""
+def dep_indices(deps: list, index: int, first: int = 1) -> list[int]:
+    """The entries of *deps* naming a step from *first* up to the one before *index*.
+
+    NaN and infinity (valid JSON) are dropped.
+    """
     return [
         int(d)
         for d in deps
         if isinstance(d, (int, float))
         and (isinstance(d, int) or math.isfinite(d))
-        and 0 < int(d) < index
+        and first <= int(d) < index
     ]
 
 
 # ── Task Parsing ──
+
+
+def _first_step_number(data: list[Any]) -> int:
+    """The number a plan reply gives its first step: 1 as the prompt asks, or 0.
+
+    A step cannot depend on itself, so a dependency on the step just before it in a
+    count from 1 rules a count from 0 out, and a dependency on 0 rules a count from 1
+    out. With neither, the reply's own ``step`` numbers decide.
+    """
+    names_zero = False
+    for position, item in enumerate(data, 1):
+        deps = item.get("depends_on") if isinstance(item, dict) else None
+        for dep in deps if isinstance(deps, list) else []:
+            if isinstance(dep, bool) or not isinstance(dep, (int, float)):
+                continue
+            if position > 1 and dep == position - 1:
+                return 1
+            names_zero = names_zero or dep == 0
+    first = data[0].get("step") if data and isinstance(data[0], dict) else None
+    counts_from_zero = names_zero or (first == 0 and first is not False)
+    return 0 if counts_from_zero else 1
 
 
 def _plan_shaped(parsed: Any) -> bool:
@@ -284,13 +308,14 @@ def parse_tasks(text: str) -> list[Task]:
     if not isinstance(data, list):
         return []
 
+    shift = 1 - _first_step_number(data)
     tasks: list[Task] = []
     for i, item in enumerate(data, 1):
         if isinstance(item, dict) and "title" in item:
             deps = item.get("depends_on", [])
             if not isinstance(deps, list):
                 deps = []
-            valid_deps = dep_indices(deps, i)
+            valid_deps = [d + shift for d in dep_indices(deps, i - shift, first=1 - shift)]
             raw_description = item.get("description")
             if item["title"] is None:
                 # A null title is named from the first line of the description, else by
@@ -347,8 +372,9 @@ async def decompose(
         "- Include file paths when applicable\n"
         "- Keep steps small and focused\n"
         "- Order by dependency (implement before test)\n"
-        "- depends_on lists the step indices this step requires to be done first\n"
-        "- A step can ONLY depend on earlier steps (lower indices)\n"
+        "- Number the steps from 1: the first step is step 1, never step 0\n"
+        "- depends_on lists the numbers of the steps that must be done first\n"
+        "- A step can ONLY depend on earlier steps (lower numbers)\n"
         "- Default to sequential: step N depends on step N-1 "
         "unless steps are truly independent\n"
         "- Only omit depends_on (or use []) for steps that can genuinely "
@@ -358,16 +384,19 @@ async def decompose(
         "- Mark steps that MUST block (even in auto-approve mode) with force_approval: true\n\n"
         "Return a JSON object:\n"
         '  "steps": array of step objects with keys:\n'
+        '    "step": int, the number of the step, counted from 1,\n'
         '    "title": string, "description": string,\n'
-        '    "depends_on": [step_indices] (optional, default []),\n'
+        '    "depends_on": [step numbers] (optional, default []),\n'
         '    "requires_approval": bool (optional, default false),\n'
         '    "force_approval": bool (optional, default false — always blocks)\n\n'
         "Example:\n"
         '{"steps": [\n'
-        '  {"title": "Create foo.py", "description": "Create...",'
+        '  {"step": 1, "title": "Create foo.py", "description": "Create...",'
         ' "depends_on": []},\n'
-        '  {"title": "Add tests", "description": "Test...",'
-        ' "depends_on": [1]}]}\n\n'
+        '  {"step": 2, "title": "Add tests", "description": "Test...",'
+        ' "depends_on": [1]},\n'
+        '  {"step": 3, "title": "Run the tests", "description": "Run...",'
+        ' "depends_on": [2]}]}\n\n'
         "Respond with ONLY valid JSON, no markdown fences.\n\n"
         f"## Specification\n\n{spec}"
     )
@@ -627,7 +656,8 @@ def plan_to_chat_context(run: Project) -> str:
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "
         "the complete updated tasks array at the end of your response as a "
-        "```json code block. This enables the 'Apply to Tasks' button for the user."
+        "```json code block. This enables the 'Apply to Tasks' button for the user. "
+        "depends_on lists step numbers, and the first step is step 1."
     )
     parts.append(f"\n<!-- plan_task_id:{run.task_id} -->")
 
