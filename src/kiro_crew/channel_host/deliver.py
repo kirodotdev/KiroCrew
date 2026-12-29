@@ -189,7 +189,7 @@ def _role_block(
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
     A message the host did not prove (*proven* is false: read back after a restart, or
-    from a server that no longer vouches for it), a reaction and a button press read
+    from a server that does not vouch for it), a reaction and a button press read
     ``not checked``: it may be the owner's own, so no role is claimed for it.
     Every other sender is a guest with no name and the record is not read: a bot or
     an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
