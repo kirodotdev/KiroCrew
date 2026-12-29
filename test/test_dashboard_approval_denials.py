@@ -28,11 +28,16 @@ from dashboard_approval_helpers import (
     _set_stream,
 )
 
-from kiro_crew.acp.types import EVENT_STEER_CONSUMED, EVENT_TOOL_CALL
 from kiro_crew.dashboard.chat import _run_chat
+from kiro_crew.dashboard.chat_runner import EVENT_STEER_CONSUMED
 from kiro_crew.dashboard.handlers.sessions import api_approval_resolve
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot, parse_cls_meta
-from kiro_crew.providers.base import EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    LLMEvent,
+)
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
