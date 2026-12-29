@@ -536,6 +536,11 @@ sound. `knock` is not in `SOUND_PRESETS`, the list crew avatars offer and the ga
 is not a sound to pick for a category either. A theme pack's sound wins over it, as over any other
 built-in tone. `useNotificationSound.test.ts` pins the order.
 
+A page that is busy schedules a sound late, and the knock's shortest note lasts 30 ms. So each
+note's volume moves by ramps (`rampSmoothly`), never by `setValueCurveAtTime`: the browser moves a
+late curve to now and throws once it reaches into the note's next step, which also lost the notes
+after it.
+
 ### Theme pack sounds
 
 An active Level-2 theme pack whose sounds are on and audible (consented, not
