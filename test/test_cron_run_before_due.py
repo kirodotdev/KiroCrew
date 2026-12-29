@@ -1,7 +1,7 @@
 """A person's Run of a one-time job before its time leaves the job for that time.
 
 The run is an extra one (``execution.starts_before_due``): whatever its outcome, the job
-stays stored and enabled. A Run at or after the time, and the scheduler's own run, finish
+stays stored and enabled, and the run at that time is told in full. A Run at or after the time, and the scheduler's own run, finish
 the one-shot as before.
 """
 
@@ -10,14 +10,17 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from kiro_crew import cron_inflight
 from kiro_crew.cron import CronJob, CronService
 from kiro_crew.cron_service import execution
+from kiro_crew.cron_service.identity import cron_acked_items_context, cron_prior_result_context
 from kiro_crew.cron_service.model import CronSchedule
 from kiro_crew.cron_service.service import stall_breaker
+from kiro_crew.slack import gateway
 
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
@@ -65,6 +68,52 @@ async def test_a_run_after_the_time_still_finishes_the_one_shot(tmp_path) -> Non
 
     assert gone is None
     assert parked is not None and not parked.enabled
+
+
+@pytest.mark.asyncio
+async def test_the_run_at_the_time_is_delivered_when_it_says_the_same(tmp_path) -> None:
+    gw = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+    gw.dashboard_state = gw.sessions = None
+    gw._owner_id = "U1"
+    gw.slack = MagicMock()
+    gw.slack.post_blocks = AsyncMock(return_value="ts1")
+    gw._deliver_cron_to_channel = AsyncMock(return_value=False)
+    carried: list[str] = []
+
+    async def on_job(job: CronJob) -> str | None:
+        carried.append(cron_prior_result_context(job) + cron_acked_items_context(job))
+        text = "Call the dentist."
+        job.set_run_result(text)
+        client = SimpleNamespace(cwd="")
+        return await gw._deliver_cron_agent_result(
+            job, f"cron:{job.id}", client, text, gateway._result_hash(text), None, None
+        )
+
+    svc = CronService(base_dir=tmp_path, on_job=on_job)
+    job = await svc.add_job_async(
+        "dentist", "remind me", at_ts=time.time() + _DAY, delete_after_run=True, channel="C1"
+    )
+    await svc.run_job(job.id)
+    kept = svc.get_job(job.id)
+    assert kept is not None and kept.last_result == "Call the dentist."
+    kept.acked_items = ["Call the dentist."]
+    kept.schedule = CronSchedule(kind="at", at_ts=time.time() - 1)  # its time comes
+    svc._save()
+    await svc.run_job(job.id)
+
+    posts = [call.args[2] for call in gw.slack.post_blocks.await_args_list]
+    assert len(posts) == 2 and posts[0] == posts[1]
+    assert carried == ["", ""], "the run was told not to repeat the early one"
+    assert svc.get_job(job.id) is None
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_only_an_early_failure_leaves_no_anchor(early) -> None:
+    gw = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+    job = CronJob(id="j1", name="dentist", message="")
+    job.run_before_due = early
+    gw._advance_failure_dedup(job, "h", channel_delivered=True, slack_failed=False)
+    assert job.last_failure_hash == ("" if early else "h")
 
 
 @pytest.mark.parametrize(
