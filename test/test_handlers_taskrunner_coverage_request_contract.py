@@ -671,21 +671,22 @@ async def test_a_filed_stem_runs_whatever_the_state_of_the_apps_install(
 
 @pytest.mark.asyncio
 @_agent_routes
-@pytest.mark.parametrize("row", ["second-hard-link", "hand-made-markdown"])
-async def test_the_two_named_limits_stay_refused(
+@pytest.mark.parametrize("row", ["second-hard-link", "empty-copy", "markdown"])
+async def test_the_named_limits_stay_refused(
     tmp_path, installed_apps, denials, handler, match_info, body, method, row
 ):
-    """Pinned so neither flips unseen: the resolver reads no spec with two links, and both
-    rules pass a ``.json`` file only. Main starts the run in both rows."""
+    """Pinned so none flips unseen: the resolver reads no spec with two links or no JSON
+    object, and both rules pass a ``.json`` file only. Main starts the run in each row."""
     import os
 
+    names = ("mdx", "exampleapp--mdx") if row == "markdown" else ("named", "exampleapp--named")
     if row == "second-hard-link":  # the app's own filed copy, linked a second time
         os.link(installed_apps / "exampleapp--named.json", tmp_path / "second-link")
-        names = ("named", "exampleapp--named")
+    elif row == "empty-copy":  # one state in which the resolver cannot read the copy
+        (installed_apps / "exampleapp--named.json").write_text("", encoding="utf-8")
     else:  # the owner's markdown spec under the app's prefix
         text = "---\nname: mdx\n---\nbody\n"
         (installed_apps / "exampleapp--mdx.md").write_text(text, encoding="utf-8")
-        names = ("mdx", "exampleapp--mdx")
     for sent in names:
         req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": sent})
         resp = await handler(req)
