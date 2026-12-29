@@ -1147,9 +1147,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // The mark and why it keeps a name: `unreadMark` (./unreadMark).
     const unreadDot = rowState || showUnreadDot === false ? null : unreadMark(isUnread ? 'unread' : heldUnread ? 'held' : null)
     // The row's tail line when no state claims it: the last message, led by the
-    // unread dot. A crew card shows it too until its workers summary has an answer.
-    // Hidden when the user turned message previews off; the unread dot then moves
-    // to the trailing meta group instead.
+    // unread dot (hidden with previews off). A crew card shows it until its workers summary answers.
     const lastMessageLine = showMessagePreview && (s.last_message || unreadDot) ? (
       <div className={cardLines.preview > 1 ? `${ROW_STATUS_LINE_MUTED_CLS} !items-start` : ROW_STATUS_LINE_MUTED_CLS}>
         {unreadDot}
@@ -1923,12 +1921,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             {/* Secondary line: one ordered resolver decides both the words and the
                 marker leading them (#3830), so the two can no longer disagree.
                 The tail is `last_message`, which is also where the `unread` dot
-                lands when previews are enabled. A row that is unread with nothing
-                said yet still renders the line, because the dot IS the content then.
-                With previews hidden, the unread dot sits in the trailing meta group,
-                distinct from the live dot leading the title, and leaves no empty
-                preview line. A crew card's workers summary takes the
-                tail's place (ONE line); a search's snippet stands in for the tail. */}
+                lands while previews are on (off, it joins the trailing meta). A row
+                unread with nothing said yet still renders the line: the dot IS the
+                content. A crew card's workers summary takes the tail's place (ONE
+                line); a search's snippet stands in for the tail. */}
             {!compactSessionCards && <SessionStatusLinksLine
               status={crewRoot
                 // A conductor mode row shows only what needs attention (counts in the tooltip), else the usual tail.

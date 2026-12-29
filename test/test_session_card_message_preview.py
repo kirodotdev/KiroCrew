@@ -37,7 +37,7 @@ def test_existing_install_keeps_previews(cfg_file):
 
 
 def test_save_load_preserves_disabled_previews(cfg_file):
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.dashboard.session_card_message_preview = False
     cfg.save()
 

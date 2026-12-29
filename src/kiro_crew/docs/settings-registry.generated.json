@@ -1212,7 +1212,8 @@
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.session_card_message_preview",
       "hint": "Show the last message below each session title. Unread indicators and activity status stay visible.",
-      "configKey": "dashboard.session_card_message_preview"
+      "configKey": "dashboard.session_card_message_preview",
+      "guidable": true
     },
     {
       "id": "chat.minimap-location",
