@@ -25,6 +25,14 @@ import re
 #: and every script the detector does not recognise or that several languages share).
 FOLLOW_USER = "follow"
 
+#: Injected in the place of :data:`FOLLOW_USER`, never stored: this turn answers words the
+#: person typed, and :func:`detect` gives them no name. The line then starts from English
+#: and gives way to the language of the request. "The language of the user's latest
+#: request" alone let the model answer an English request in German after a tool result.
+#: No other turn has it (a wake, a worker report, words that may not be the person's): beside
+#: an English report it turned German chats to English.
+OWN_REQUEST = "own_request"
+
 #: ``language_of`` codes whose script one language owns, each with the name the
 #: rule spells out. Han reads as "Chinese" with no script named, since the detector
 #: cannot tell Simplified from Traditional. Cyrillic (Russian, Ukrainian,
