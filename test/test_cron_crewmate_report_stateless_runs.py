@@ -25,11 +25,17 @@ CAPTURED = ExecutionContext("alpha", MemoryStoreRef("member-alpha", "alpha"), "m
 THREAD = "member-alpha"
 
 
+class _Thread(SimpleNamespace):
+    """A stand-in chat that, like a real one, can be the key of a weak map."""
+
+    __hash__ = object.__hash__
+
+
 class _State:
     """One Bot thread, busy with its own turn."""
 
     def __init__(self):
-        self.thread = SimpleNamespace(
+        self.thread = _Thread(
             key=THREAD,
             agent="alpha",
             mode=members_mod.DM_SLOT_MODE,

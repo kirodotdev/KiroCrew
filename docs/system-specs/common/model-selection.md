@@ -297,7 +297,7 @@ Other harnesses have no settle re-assert.
 
 Saving a pin is judged against the same select before any session sends it:
 with no `models` list on the newest live KAS session, the agent and role-pin
-validators (`dashboard/handlers/core_config_models.py`, `_kas_select_ids`) refuse
+validators (`dashboard/core_config_models.py`, `_kas_select_ids`) refuse
 an id the recorded select does not list, since the engine fails every prompt on
 such an id
 with `InvalidModelError`. They read it through `recorded_catalog_snapshot` with the
@@ -838,7 +838,7 @@ its own once the cache refreshes with a list that carries it.
   every validated model pin (`agent.role_models.*`, `agent.fallback_model`,
   `agent.refusal_fallback_model`, the per-app `apps.<name>.model` and the
   `decisions.model_route` tiers) one
-  grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
+  grammar, `_MODEL_PIN_PATTERN` in `dashboard/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
   `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock

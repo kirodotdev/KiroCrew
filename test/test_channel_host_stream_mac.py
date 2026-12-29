@@ -216,7 +216,11 @@ async def test_held_stops_on_a_push_server_are_its_message_stop_poll(tmp_path: P
     host.cursor = "2"
     await host._answer_held_stops(Client())
     # From the held cursor, no nonce: a Stop is never believed.
-    assert asked == [("events/poll", {"name": "message.stop", "arguments": {}, "cursor": "2"})]
+    # The read of the queue for a message it was pressed for carries none either.
+    assert asked == [
+        ("events/poll", {"name": name, "arguments": {}, "cursor": "2"})
+        for name in ("message.stop", "message.received")
+    ]
     (event,) = got
     assert event["data"]["live"] == "false" and event["vouched"] is None
     assert event["data"]["workspace"] == ""

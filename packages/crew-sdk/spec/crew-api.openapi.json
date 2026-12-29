@@ -4381,7 +4381,7 @@
                   "type": "string"
                 },
                 "model": {
-                  "description": "Amendment, 2026-12-27, accepted: the model that served the turn, the last one after a continuation; never one that was only asked for. Absent when it is not known, or when the engine chose it and did not say which, did not end the turn itself, or is Claude Code and moved to another model by itself.",
+                  "description": "Amendment, 2026-12-27, accepted: the model that served the turn, the last one after a continuation; never one that was only asked for. Absent when it is not known, or when the engine chose it and did not say which or did not end the turn itself.",
                   "type": "string"
                 },
                 "result": {

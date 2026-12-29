@@ -98,6 +98,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _copy_database_consistently,
     _copytree_safe,
     _could_not_carry,
+    _count_bundle_trees,
     _data_filter,
     _dir_flags_nofollow,
     _entries_refusal,
@@ -217,6 +218,7 @@ from kiro_crew.snapshot_left_out import (  # noqa: F401 - facade re-exports
     _manifest,
     _redaction_entry,
     _report_redacted_bundle,
+    bot_files_left_out,
     brings_no_memory,
     lost_in_staging,
     never_missed,
@@ -393,6 +395,7 @@ def _warn_if_transcripts_left_behind(mc: Path, components: list[str] | None) -> 
         f"sessions/ (the dashboard's chats), so {mc / 'sessions'} is left as it is and chats "
         "from the source machine will not appear."
     )
+    print("⚠️  WARNING: " + bot_files_left_out(restoring=True))
 
 
 def _report_chats_left_out(selected: list[str]) -> None:
@@ -406,6 +409,7 @@ def _report_chats_left_out(selected: list[str]) -> None:
         "ℹ️  Chat history is not in this bundle: no component carries sessions/ (the "
         "dashboard's chats), so a restore leaves the destination's chats as they are."
     )
+    print("ℹ️  " + bot_files_left_out(restoring=False))
 
 
 def _report_unredacted_upload() -> None:

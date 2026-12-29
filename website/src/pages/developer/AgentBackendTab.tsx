@@ -30,7 +30,7 @@ import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
-import { harnessList, stable } from '../../components/agentHarness/harnessList'
+import { agentInstalledLine, harnessList, stable } from '../../components/agentHarness/harnessList'
 import { APPROVAL_UNVERIFIED, runsWithoutAsking as harnessRunsWithoutAsking, useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
@@ -1028,9 +1028,9 @@ export function AgentBackendTab() {
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-relaxed text-text">
           <span>
             {/* "Ready" would claim a sign-in nobody checked. */}
-            {row?.auth?.signs_in_separately
+            {row?.auth?.signs_in_separately && !row.required_version
               ? i18nT('pages.developer.agentBackendTab.installed_only', { name })
-              : i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
+              : agentInstalledLine(name, row)}
           </span>
           {value === DEFAULT_ACP_BACKEND ? (
             <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.recommended')}</Badge>

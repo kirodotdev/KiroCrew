@@ -260,7 +260,7 @@ const DropdownMenuSub = React.forwardRef<
 const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, onCloseAutoFocus, onFocusOutside, onInteractOutside, ...props }, ref) => {
+>(({ className, sideOffset = 4, collisionPadding = 8, onCloseAutoFocus, onFocusOutside, onInteractOutside, ...props }, ref) => {
   const held = React.useContext(ProbeHoldContext)
   const getTrigger = React.useContext(DropdownTriggerElement)
   const trustRoot = useGuideTrustRootAttrs()
@@ -280,6 +280,9 @@ const DropdownMenuContent = React.forwardRef<
     <DropdownMenuPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
+      // 8px from the screen edge, so a menu shifted by a collision never sits
+      // flush against it (a page scaled by Zoom Level is as narrow as 195px).
+      collisionPadding={collisionPadding}
       {...probeFocus}
       onCloseAutoFocus={heldGuard(held, closeAutoFocus)}
       onFocusOutside={heldGuard(held, onFocusOutside)}

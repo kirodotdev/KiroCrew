@@ -75,6 +75,7 @@ import {
   row,
   expectOffered,
   openDefaultRow,
+  openDefaultMenu,
   pickDefault,
   queryRow,
   highlight,
@@ -946,6 +947,24 @@ describe('AgentBackendTab standing caveats', () => {
       'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
     )
     expect(line.closest('details')).toBeNull()
+  })
+
+  it('says which release OpenCode must be when its own cannot be read, and still offers it', async () => {
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'opencode']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('opencode', { required_version: '1.x', ...card() })],
+    })
+    wrap()
+    await waitFor(() => expect(row('OpenCode')).toBeInTheDocument())
+    highlight('OpenCode')
+    await waitFor(() =>
+      expect(detail().textContent).toContain(
+        "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x. With another one, the first message is refused.",
+      ),
+    )
+    expect(detail().textContent).not.toContain('ready to use')
+    openDefaultMenu()
+    expect(screen.getByRole('menuitemradio', { name: /^OpenCode/ })).toBeInTheDocument()
   })
 
   it('says nothing when the harness does not sign in separately', async () => {

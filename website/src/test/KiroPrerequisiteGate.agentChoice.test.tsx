@@ -614,6 +614,20 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
+  it('names the release an agent must be when its own cannot be read, and still offers it', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    const detail = await screen.findByTestId('other-agent-detail', {}, GATE_READS_LAND)
+    expect(detail).toHaveTextContent("OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.")
+    expect(detail).not.toHaveTextContent('ready to use')
+    expect(within(detail).getByRole('button', { name: /Use OpenCode/ })).toBeEnabled()
+  })
+
   it('names no single agent as the engine in the intro', async () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
     render()

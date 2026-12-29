@@ -236,9 +236,12 @@ test("postShutdown does not reach for .local_secret when listener entries are re
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test("postShutdown sends nothing to localhost when the entries cover one family only", async () => {
+test("postShutdown sends nothing to localhost when the entries cover one family only", async (t) => {
   // v4 is published but not v6 (another process holds [::1]:<port>), so
-  // `localhost` may reach that other process.
+  // `localhost` may reach that other process. The host has IPv6, whatever runs this.
+  t.mock.method(os, "networkInterfaces", () => ({
+    lo: [{ address: "127.0.0.1", family: "IPv4" }, { address: "::1", family: "IPv6" }],
+  }));
   const home = tmpHomeWithSecret("home-wide");
   const { server, port, seen } = await startServer({ secret: "home-wide", status: 200 });
   writeListenerSecret(home, port, "127.0.0.1", "v4-only");

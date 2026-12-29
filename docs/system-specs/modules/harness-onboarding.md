@@ -511,6 +511,11 @@ When the command needs a tool a stock Linux image can lack, the launch record na
 in `linux_install_tool` (goose's installer unpacks a `.tar.bz2`, so `bzip2`). On a Linux
 host without it the probe sets `install_tool_missing`, and the card gives the `apt` and
 `dnf` commands that install the tool before the harness's own command.
+OpenCode starts on major 1 only, and the probe reads its release from the npm manifest,
+never by running it. An npm install of another major is `missing` with `found_version`.
+An install with no readable manifest (the opencode.ai/install script's) stays
+`installed` with `required_version` `1.x`: the card says that the version can't be read
+and which one works, in place of "ready to use", and the agent can still be chosen.
 
 **A harness in `ACP_BACKEND_LAUNCH` needs no probe and no row.** `_PROBES` binds
 `_probe_self_served` to every member of `ACP_BACKENDS_SELF_SERVED_ACP`, and that

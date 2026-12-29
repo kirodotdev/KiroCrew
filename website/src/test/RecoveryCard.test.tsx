@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import type { ChatMessage } from '../types'
 import { mergeRenderers, resolveRenderer, type MessageRenderContext, type MessageRenderer } from '../app-sdk/messageRenderers'
+import { createCrewWindowRenderers } from '../pages/chat/crew-window/crewWindowRenderers'
 import RecoveryCard, { INJECT_KIND_OPENS_TURN, injectOpensTurn, parseRecoveryMessage, resolveInjectCard } from '../pages/chat/RecoveryCard'
 
 // Verbatim prefixes from src/kiro_crew/dashboard/state.py. The separator is an
@@ -437,6 +438,21 @@ describe('recovery card in the shared row registry', () => {
 
   it('folds it ahead of a host entry that claims the inject role', () => {
     expect(resolveRenderer(row(HOOK), mergeRenderers([hostBubble]))?.id).toBe('recovery_inject')
+  })
+
+  it('folds a wake-up, a user row, and shows the reminder without the gateway line', () => {
+    const line = '[Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] '
+    const wake = { role: 'user', content: `${line}Water the plants.`, ts: 't1', meta: { wake: { envelope: [[0, line.length]] } } } as unknown as ChatMessage
+    const crewWindow = createCrewWindowRenderers({ instanceId: 'i', key: 'k', name: 'n', canRewind: () => false, onRewind: () => {}, regenerateRow: null, onRegenerate: () => {} })
+    for (const list of [mergeRenderers(undefined), mergeRenderers([hostBubble]), mergeRenderers(crewWindow)]) {
+      const entry = resolveRenderer(wake, list)
+      expect(entry?.id).toBe('recovery_inject')
+      const { parsed } = (entry!.render(wake, ctx) as ReactElement).props as { parsed: { kind: string; detail: string; body: string } }
+      expect(parsed).toMatchObject({ kind: 'wake', detail: 'Water the plants.', body: wake.content })
+    }
+    // Typed text that only looks like one stays the person's bubble.
+    const typed = { ...wake, meta: {} } as ChatMessage
+    expect(resolveRenderer(typed, mergeRenderers([hostBubble]))?.id).toBe('host_bubble')
   })
 
   it('draws nothing for a re-routed automation refusal on either mount', () => {

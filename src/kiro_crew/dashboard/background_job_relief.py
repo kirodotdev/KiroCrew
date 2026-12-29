@@ -28,8 +28,9 @@ import asyncio
 import logging
 import os
 import time
+from collections import Counter
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Sequence
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_job_moves
@@ -300,7 +301,11 @@ _JOB_START_SLACK_SECS = 5.0
 
 
 def match_groups(
-    starts: list[float | None], group_starts: list[float], *, leftovers: bool = True
+    starts: list[float | None],
+    group_starts: list[float],
+    *,
+    asked: Sequence[float | None] = (),
+    leftovers: bool = True,
 ) -> dict[int, int]:
     """Which job each command group belongs to: ``{group index: job index}``.
 
@@ -309,22 +314,39 @@ def match_groups(
     A group is a job's when the job's start is within :data:`_JOB_START_SLACK_SECS` of
     the group's own, or of :data:`_AUTO_MOVE_SECS` after it. Nearest first, each job gets
     one group, so jobs started together do not lose theirs to one of them; a group left
-    over (``timeout`` runs its command in a second one) goes to the job nearest to it. A
-    job moved by hand at another moment matches none: a window wide enough for it would
-    credit another command's memory to it. With *leftovers* False a group no job matched
-    one to one is no job's: a stop that signals groups passes it, as such a group may be
-    a command still running in the foreground.
+    over (``timeout`` runs its command in a second one) goes to the job nearest to it.
+    With *leftovers* False a group no job matched one to one is no job's: a stop that
+    signals groups passes it, as such a group may be a command still running in the
+    foreground.
+
+    *asked* holds, for each job a person moved, when the move was asked; such a job's
+    start is its command's own (:func:`job_start`). KAS starts a step's next foreground
+    command only after the ask, so the job's group began within the slack of its start and
+    before the ask. Such a job takes part with that group alone, and only when no other group
+    fits the job and no other moved job fits the group: a group nearer to another job is
+    still that job's.
     shortcut: jobs started in the same instant may get each other's group; match by pid
     once KAS names it.
     """
-    near = sorted(
+    moved = {i: when for i, when in enumerate(asked) if when is not None}
+    fits = [
+        (abs(when - started), g, i)
+        for i, ask in moved.items()
+        if (when := starts[i]) is not None
+        for g, started in enumerate(group_starts)
+        if started <= ask and abs(when - started) <= _JOB_START_SLACK_SECS
+    ]
+    of_group, of_job = Counter(g for _gap, g, _i in fits), Counter(i for _gap, _g, i in fits)
+    near = [(gap, g, i) for gap, g, i in fits if of_group[g] == of_job[i] == 1]
+    near += [
         (gap, g, i)
         for i, when in enumerate(starts)
-        if when is not None
+        if when is not None and i not in moved
         for g, started in enumerate(group_starts)
         if (gap := min(abs(when - started), abs(when - started - _AUTO_MOVE_SECS)))
         <= _JOB_START_SLACK_SECS
-    )
+    ]
+    near.sort()
     owner: dict[int, int] = {}
     taken: set[int] = set()
     for _gap, g, i in near:
@@ -340,16 +362,23 @@ def match_groups(
 def job_start(task: bt.BackgroundTask) -> float | None:
     """When *task*'s command started, as a match reads it; None when that is unknown.
 
-    KAS's start of the job, in epoch seconds. Unknown for a job a person moved to the
-    background while its call ran: KAS names the move as its start, and the command that
-    started nearest that moment may be another one (``agent_sdk.background_job_moves``).
-    Unknown too while KAS has not named the job's call (``_kiro/job/update`` names only
-    the job, and the call's card follows at once): until then nothing says it was not
-    moved by hand.
+    KAS's start of the job, in epoch seconds. For a job a person moved to the background
+    while its call ran, KAS names the move as its start, and the command that started
+    nearest that moment may be another one: the start is then the call's own
+    (``agent_sdk.background_job_moves``). Unknown while KAS has not named the job's call
+    (``_kiro/job/update`` names only the job, and the call's card follows at once): until
+    then nothing says it was not moved by hand.
     """
-    if task.tool_call_id is None or background_job_moves.moved_by_hand(bt.STORE, task):
+    if task.tool_call_id is None:
         return None
-    return _epoch(task.started_at)
+    move = background_job_moves.move_of(bt.STORE, task)
+    return _epoch(task.started_at) if move is None else move.began
+
+
+def move_asked(task: bt.BackgroundTask) -> float | None:
+    """When a person asked to move *task*; None for any other job (:func:`match_groups`)."""
+    move = background_job_moves.move_of(bt.STORE, task)
+    return None if move is None else move.asked
 
 
 def job_sizes(
@@ -359,8 +388,8 @@ def job_sizes(
 
     The groups are matched to the jobs by :func:`match_groups`. On macOS a command's
     groups already hold every group it started (:func:`darwin_job_groups`), so a group
-    no job matched one to one is no job's: it may be a command run in the foreground, as
-    may the command nearest the start of a job moved by hand (:func:`job_start`). On
+    no job matched one to one is no job's: it may be a command run in the foreground. A
+    job moved by hand is matched by its command's own start there (:func:`job_start`). On
     Linux and Windows every job is matched by KAS's start, so a job moved by hand soon
     after its command began keeps its size there.
     """
@@ -369,6 +398,7 @@ def job_sizes(
     owner = match_groups(
         [job_start(task) if mac else _epoch(task.started_at) for task in running],
         [started for started, _mb in groups],
+        asked=[move_asked(task) if mac else None for task in running],
         leftovers=not mac,
     )
     for g, i in owner.items():
