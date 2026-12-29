@@ -261,6 +261,23 @@ def server_listening(name: str) -> bool:
     return _listens is not None and _listens(name)
 
 
+def granted_servers_listen(bot: str) -> bool:
+    """Whether a host runs and each server granted to the Bot named *bot* listens now.
+
+    A Bot chat's facades read their server's key file and tool list once, when the
+    chat's agent starts, so a chat started sooner stays without that server's tools.
+    """
+    from kiro_crew.channel_host.bot_grant import facade_of
+
+    if _listens is None:
+        return False
+    for entry in host_grants.get(bot, {}).values():
+        served = facade_of(entry, str(entry["env"]["KIROCREW_HOME"]))
+        if served is None or not _listens(served[0]):
+            return False
+    return True
+
+
 async def apply_config(restart: Collection[str] = ()) -> list[str] | None:
     """Make the running host run ``channel_servers.servers`` as ``config.json`` holds it now.
 

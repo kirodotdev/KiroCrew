@@ -2658,7 +2658,9 @@ session_key, revision, last}` and every accepted send pushes the same body as a
 running turn too, so a frame that lands after the press never raises it. A tab reads
 the send state for every open session whatever the capabilities, and a send whose
 revision was unknown at the press joins that read (`ensureSendRevision`, up to 1.5 s), then goes without a
-base. A session the send itself creates starts at revision 0. A frame or a read
+base. Since a send can wait for it, a session's first send-state read is a front read
+(`api/readGate.ts`): a page load has about thirty reads in line, and in line order a message
+sent in the first seconds left only after them, or after the 1.5 s. A session the send itself creates starts at revision 0. A frame or a read
 only raises the tab's revision; a `send_race` conflict answer replaces it with the
 host's `current_revision`, even when lower, so a tab open across a host restart
 (the host counts from zero again) recovers on its first conflict and Send now goes
