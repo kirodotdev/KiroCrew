@@ -8285,7 +8285,7 @@
       "dismiss_failed": "Impossibile salvare che hai chiuso questo avviso, quindi potrebbe ricomparire."
     },
     "runBackgroundJobs": {
-      "stop_left_running": "Fermata. Ancora in esecuzione: {{processes}}. Termina un processo con kill <pid> se non deve continuare.",
+      "stop_left_running": "Fermata. Questi processi erano ancora in esecuzione al momento dell’arresto: {{processes}}. Controlla il pid di un processo prima di terminarlo con kill <pid>.",
       "stop_left_unchecked": "Fermata. {{productName}} non ha potuto verificare se sono rimasti processi in esecuzione.",
       "list_failed": "Impossibile leggere le attività in background di questa esecuzione",
       "scope_note": "Stop termina solo quell’attività. L’esecuzione continua.",

@@ -8285,7 +8285,7 @@
       "dismiss_failed": "Impossible d’enregistrer la fermeture de cet avis : il peut réapparaître."
     },
     "runBackgroundJobs": {
-      "stop_left_running": "Arrêté. Toujours en cours d’exécution : {{processes}}. Termine un processus avec kill <pid> s’il ne doit pas continuer.",
+      "stop_left_running": "Arrêté. Ces processus étaient encore en cours d’exécution au moment de l’arrêt : {{processes}}. Vérifie le pid d’un processus avant de le terminer avec kill <pid>.",
       "stop_left_unchecked": "Arrêté. {{productName}} n’a pas pu vérifier si un processus est resté en cours d’exécution.",
       "list_failed": "Impossible de lire les tâches en arrière-plan de cette exécution",
       "scope_note": "Stop arrête seulement cette tâche. L’exécution continue.",
