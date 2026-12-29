@@ -29,6 +29,7 @@ def fake_darwin(monkeypatch):
     """Route the walker down its macOS branch over :data:`TREE`."""
     monkeypatch.setattr(platform_compat, "IS_MACOS", True)
     monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "darwin_child_pids", lambda p: TREE.get(p, []))
     monkeypatch.setattr(
         platform_compat, "_darwin_process_phys_footprint_bytes", lambda p: FOOTPRINT.get(p)

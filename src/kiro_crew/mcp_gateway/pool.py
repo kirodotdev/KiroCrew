@@ -241,6 +241,12 @@ def backend_rss_kb(pid: Optional[int]) -> int:
     the summed KiB (descendants that vanish mid-walk are simply skipped, so the
     result degrades gracefully to parent-only when ``children`` is unreadable).
     """
+    if pid and platform_compat.IS_MACOS:
+        # The footprint walk, not the child-only subtree sample: it also counts
+        # the backend's session members, so a worker whose launcher exited stays
+        # measured.
+        mb = platform_compat.darwin_footprint_tree_mb(pid)
+        return -1 if mb is None else int(mb * 1024)
     rss_kb = platform_compat.proc_subtree_sample(pid, jiffies=False, counts=False).rss_kb
     if rss_kb >= 0 or not pid or platform_compat.IS_LINUX:
         return rss_kb
