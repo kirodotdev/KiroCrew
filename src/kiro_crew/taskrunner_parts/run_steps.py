@@ -271,7 +271,7 @@ async def _execute_single_task(
     history_key: str = "",
     session_key: str = "",
 ) -> bool:
-    if not await git_coord.mark_step_start(run, task):
+    if run.branch_name and not await git_coord.mark_step_start(run, task):
         return False
     service = self._workflow_service
     # Admission FIRST: the step holds no session and no slot until the
