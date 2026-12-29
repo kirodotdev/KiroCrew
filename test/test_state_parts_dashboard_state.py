@@ -506,6 +506,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
+    "linked_session_provider": (
+        "function",
+        False,
+        False,
+        "(self, session_key: 'str') -> 'object | None'",
+    ),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
     "load_chat_pins": ("function", False, False, "(self) -> 'None'"),
     "load_cron_folders": ("function", False, False, "(self) -> 'None'"),

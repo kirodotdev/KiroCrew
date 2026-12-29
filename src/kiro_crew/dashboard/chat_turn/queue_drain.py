@@ -740,7 +740,8 @@ async def _start_next_queued_turn(
     # Imported here: this module's functions run on the composing module's globals.
     from kiro_crew import crew_pause
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    # While that Resume still owes the stopped turn, automatic entries wait behind it.
+    if slot._queue and crew_pause.holds_queue(slot):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -918,7 +919,7 @@ async def _start_next_queued_turn(
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is. So does a close
     # that began during them.
-    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
+    if slot.is_closing or (slot._queue and crew_pause.holds_queue(slot)):
         return False
 
     try:
