@@ -54,6 +54,7 @@ _ACCOUNT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,99}")
 
 _MESSAGES = {
     "auth": "{label} refused the sign-in. Sign in with `{cli} auth login`, then resume.",
+    "setup": "Kiro Crew cannot run `{cli}` on its computer. Install `{cli}` there, then try again.",
     "not_found": "{label} has no such project, or this sign-in cannot see it.",
     "rate_limited": "{label} is rate limiting this sign-in.",
     "unavailable": "{label} did not answer.",
@@ -232,7 +233,7 @@ def _failure(kind: str, *, label: str, cli: str) -> WatchError:
     code = {
         "authentication": "auth",
         "authorization": "auth",
-        "setup": "auth",
+        "setup": "setup",
         "not_found": "not_found",
         "rate_limited": "rate_limited",
     }.get(kind, "unavailable")

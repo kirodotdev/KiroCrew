@@ -121,6 +121,7 @@ export function intervalText(seconds: number): string {
 export function failureText(code: string): string {
   switch (code) {
     case 'auth': return i18nT('pages.settings.watchesSection.paused_needs_access')
+    case 'setup': return i18nT('pages.settings.watchesSection.paused_program_missing')
     case 'target_unavailable': return i18nT('pages.settings.watchesSection.paused_target_gone')
     case 'not_found': return i18nT('pages.settings.watchesSection.failed_not_found')
     case 'invalid': return i18nT('pages.settings.watchesSection.failed_invalid')

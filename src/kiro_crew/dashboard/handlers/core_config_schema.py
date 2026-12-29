@@ -199,7 +199,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # schema; the card says so after a save. No install is implied by turning it on:
     # a true value with nothing installed refuses the next KAS spawn by name.
     "agent.kas_bundle": {"type": "bool"},
-    # Remember remote MCP sign-ins across KAS sessions (Settings → Connections).
+    # Remember remote MCP sign-ins across KAS sessions (Settings → Connections & MCP).
     # Read when a KAS process starts, so the schema marks it boot-only.
     "agent.kas_persist_mcp_sign_in": {"type": "bool"},
     # The Auto background switch (Settings → Developer → Feature previews). Read
@@ -484,6 +484,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.update_reminders": {"type": "bool"},
     "dashboard.smart_notification": {"type": "bool"},
     "dashboard.smart_notification_remote_crews": {"type": "bool"},
+    # Learning from answers on Bots' notes (notifications/bot_rules.py), read per
+    # delivery from the live config; off by default.
+    "dashboard.note_feedback": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH

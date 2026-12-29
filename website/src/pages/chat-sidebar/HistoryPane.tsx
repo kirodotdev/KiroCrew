@@ -13,6 +13,7 @@ import { fetchHistory, resumeFromHistory, switchSlot } from '../../store/chatSli
 import { SEARCH_MIN_CHARS } from '../../api/client'
 import { groupHistoryByFolder } from '../../utils/groupHistoryByFolder'
 import { slotChannelLabel, slotChannelNamespace } from '../../utils/channelOrigin'
+import { ROW_ACTIVE_CLS, ROW_IDLE_CLS } from '../../components/listShell'
 import { SearchInput } from '../../components/ui'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
@@ -22,6 +23,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel } from '../../utils/agentLabel'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { includesFolded } from '../../utils/fuzzyMatch'
+import { linkSlotKey } from '../../utils/sessionKeys'
 import { historyRowIdentity } from './rowIdentity'
 import { isMeaningRow } from './search'
 import { RelatedLabel, SemanticCoverageNote } from './searchHits'
@@ -35,7 +37,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
   const { clearClosedSessionsWithConfirm, clearSessionsHeld, collapsedHistoryGroups, connected, gatewayConnecting, defaultAgent,
     deleteHistorySessionWithConfirm, mayDeleteHistorySession, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchSemantic, historyOlder, onSelectSlot, openHistoryPane, openHitSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
+    historySearchSemantic, historyOlder, onSelectSlot, openHistoryPane, openHitSlot, openingSlot, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
   // and none is running or unread, so under Manual, "In progress, then newest" and
@@ -270,6 +272,8 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   // A local hit is open while a tab here reads its transcript, a channel chat
                   // the Sessions list hides included. A crew's row is never open here.
                   const openKey = searchActive && !remoteInstanceId ? openHitSlot(s.key) : null
+                  // The session the pane is opening is marked as an open Sessions row is.
+                  const isOpening = !remoteInstanceId && openingSlot === linkSlotKey(s.key)
                   const activateRow = () => {
                     // A remote row never resumes here, so it can never produce the
                     // unresumable notice above — the pane switch IS its outcome.
@@ -290,7 +294,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                     dispatch(resumeFromHistory({ key: s.key, title: s.title || s.key }))
                   }
                   return (
-                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : 'text-muted hover:text-text hover:bg-bg-hover cursor-pointer'}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} onKeyDown={e => {
+                    <div className={`group relative flex items-start gap-2.5 pr-4 py-2 rounded-md text-sm transition-all select-none ${remoteInstanceId ? '' : '[@media(hover:none)]:pr-10 '}${!connected ? 'text-muted opacity-50 cursor-not-allowed' : `${isOpening ? `list-selected ${ROW_ACTIVE_CLS}` : ROW_IDLE_CLS} cursor-pointer`}`} style={{ paddingLeft: '10px' }} title={sessionDisplayTitle(s)} {...offlineProps(connected, i18nT('utils.offline.resume_sessions'), undefined, gatewayConnecting)} role="button" tabIndex={0} aria-disabled={!connected} aria-current={isOpening ? 'true' : undefined} onKeyDown={e => {
                       // WCAG 2.1.1: history rows must be resumable via keyboard.
                       if (e.key !== 'Enter' && e.key !== ' ') return
                       if ((e.target as HTMLElement) !== e.currentTarget) return
@@ -359,7 +363,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                             ? <span className="ml-auto text-[11px] text-muted font-normal shrink-0" data-testid="history-search-open">{i18nT('pages.chatSidebar.search_open_marker')}</span>
                             : displayDate && <span className="ml-auto text-[11px] text-muted font-normal shrink-0">{displayDate}</span>}
                         </div>
-                        <div className="text-[13px] leading-snug line-clamp-2 break-words">{sessionDisplayTitle(s)}</div>
+                        <div className={`text-[13px] leading-snug line-clamp-2 break-words ${isOpening ? 'text-text' : ''}`}>{sessionDisplayTitle(s)}</div>
                       </div>
                       {/* Floating hover button group — matches session-row pattern.
                           Hidden for remote rows: deleteHistorySession targets the

@@ -1173,7 +1173,10 @@ def test_resource_subscribe_cannot_name_a_helper_url_or_command():
     tool = next(t for t in schemas() if t["name"] == "resource_subscribe")
     assert set(tool["inputSchema"]["properties"]) <= {"server", "uri", "instruction"}
     params = set(inspect.signature(ResourceSubscriptionService.subscribe).parameters)
-    assert params == {"self", "session_key", "server", "uri", "instruction"}
+    # ``bind_for`` is the gateway's own signer of the address and right, made by the
+    # subscribe route; no tool argument reaches it, so it names no helper either.
+    assert params == {"self", "session_key", "server", "uri", "instruction", "bind_for"}
+    assert "bind_for" not in tool["inputSchema"]["properties"]
 
 
 def test_a_headers_helper_string_runs_under_sh_and_bad_values_name_none():

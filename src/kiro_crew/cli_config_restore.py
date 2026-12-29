@@ -23,13 +23,17 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import re
+import shlex
 import sys
 from typing import NoReturn
 
 from kiro_crew import sandbox_launch_mark
-from kiro_crew.config import config_history, config_put_back
+from kiro_crew.cli_config_values import _parse_value
+from kiro_crew.config import config_history, config_put_back, migration
 from kiro_crew.config.bot_loss import holdings
 from kiro_crew.config.config_history import Copy
+from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.sel import sel
 
 _OPERATION = "config_restore"
@@ -53,15 +57,16 @@ def restore_cmd(args: argparse.Namespace) -> None:
             "unreadable",
         )
     documents = _intact(kept)
-    if len(documents) < len(kept):
+    damaged = [copy for copy in kept if copy not in documents and not config_history.gone(copy)]
+    if damaged:
         print(
-            f"⚠️  {len(kept) - len(documents)} kept version(s) in {config_history.history_dir()} "
+            f"⚠️  {len(damaged)} kept version(s) in {config_history.history_dir()} "
             "are damaged and not listed.",
             file=sys.stderr,
         )
     wanted = getattr(args, "id", None)
     if wanted is not None:
-        chosen = next((copy for copy in documents if copy.digest == wanted), None)
+        chosen = _named(documents, wanted)
         if chosen is None:
             _refuse(
                 f"No kept version has the id {wanted!r}. Run `kirocrew config restore` "
@@ -86,12 +91,34 @@ def _intact(kept: list[Copy]) -> dict[Copy, dict]:
     return {copy: held for copy in kept if (held := config_history.read(copy)) is not None}
 
 
+def _named(documents: dict[Copy, dict], wanted: str) -> Copy | None:
+    """The newest version with that id. When its settings are in effect already, one that would
+    still change something comes first: a restore of the one in effect would do nothing.
+    """
+    same = [copy for copy in documents if copy.digest == wanted]
+    current = config_put_back.in_effect() if len(same) > 1 else None
+    if current is not None and config_history.digest(current) == wanted:
+        for copy in same:
+            if not config_put_back.in_effect_as(documents[copy], current):
+                return copy
+    return same[0] if same else None
+
+
 def _ask(documents: dict[Copy, dict], *, every: bool) -> Copy | None:
     """List the versions and return the one picked, ``None`` for none."""
     listed = list(documents)[: None if every else _LISTED]
     current = config_put_back.in_effect()
     now_id = None if current is None else config_history.digest(current)
-    in_effect = next((copy for copy in listed if copy.digest == now_id), None)
+    in_effect = next(
+        (
+            copy
+            for copy in listed
+            if current is not None
+            and copy.digest == now_id
+            and config_put_back.in_effect_as(documents[copy], current)
+        ),
+        None,
+    )
     print(f"{'#':>3}  {'In effect from':<19}  {'Bots':>4}  {'Memory stores':>13}  ID")
     for number, copy in enumerate(listed, 1):
         bots, stores = map(len, holdings(documents[copy]))
@@ -141,9 +168,15 @@ def _restore(copy: Copy, document: dict) -> None:
     print(
         f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
     )
-    kept = _kept_digests()
+    kept = {kept_copy.digest for kept_copy in _kept()}
     if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:
         _offer("To undo this", result.replaced, kept)
+    elif result.replaced is not None:
+        # Only the template the next load carries differs, so the same id may not undo it.
+        brings = config_put_back.template_brought(document)
+        brought = config_put_back.template_brought(result.replaced)
+        if brings != brought:
+            _print_template_undo(brings, brought)
     print(
         "Any key or token in config.json is the old one again too. If you changed one since, "
         "set it again."
@@ -164,11 +197,40 @@ def _restore(copy: Copy, document: dict) -> None:
     )
 
 
-def _kept_digests() -> set[str]:
+def _print_template_undo(brings: str | None, brought: str | None) -> None:
+    """Say what chats without a Bot run now, and the command that gives them *brought* again:
+    the name the load stores for it, or the stock template when it carried none."""
+    from kiro_crew.config.loader_snapshots import dispatch_kiro_agent
+
+    now = (
+        "Chats without a Bot use the default Bot's template again."
+        if brings is not None
+        else "Chats without a Bot no longer use the default Bot's template."
+    )
+    name = migration.DEFAULT_KIRO_TEMPLATE if brought is None else dispatch_kiro_agent(brought)
+    # `config set` reads true, false and numbers first, then JSON: a name such as 007 arrives
+    # as text only as a JSON string. That one shows letters such as é as they are, and escapes a
+    # name with a character that does not print.
+    as_json = json.dumps(name, ensure_ascii=not name.isprintable())
+    value = name if _parse_value(name) == name else as_json
+    # On Windows cmd takes only double quotes, in which PowerShell reads a few signs itself.
+    quoted = shlex.quote(value) if IS_POSIX or shlex.quote(value) == value else f'"{value}"'
+    if not name.isprintable() or not (IS_POSIX or re.fullmatch(r"[\w .+-]+", value)):
+        # A name the terminal cannot show or take as typed is not put in a command to copy. The
+        # file takes the JSON string.
+        print(
+            f"{now} To undo this, set agent.default_agent back to {as_json} "
+            "with `kirocrew config edit`."
+        )
+        return
+    print(f"{now} To undo this: kirocrew config set agent.default_agent {quoted}")
+
+
+def _kept() -> dict[Copy, dict]:
     try:
-        return {copy.digest for copy in _intact(config_history.copies())}
+        return _intact(config_history.copies())
     except OSError:
-        return set()
+        return {}
 
 
 def _offer(what: str, document: dict, kept: set[str]) -> None:

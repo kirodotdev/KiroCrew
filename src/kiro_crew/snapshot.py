@@ -98,6 +98,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _copy_database_consistently,
     _copytree_safe,
     _could_not_carry,
+    _count_bundle_trees,
     _data_filter,
     _dir_flags_nofollow,
     _entries_refusal,
@@ -128,6 +129,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     archive_byte_bound,
 )
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
+    _DOMAIN_QUALIFIED_ACCOUNTS,
     _build_snapshot,
     _caller_name,
     _configured_named_workspace_trees,
@@ -136,6 +138,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _report_app_data_left_out,
     _report_named_workspaces_left_out,
     _staged_trees,
+    plain_account_name,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _AGENT_CONFIG_NAMES,

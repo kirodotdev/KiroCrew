@@ -526,7 +526,8 @@ async def test_an_answer_that_waits_in_the_queue_opens_its_turn_the_same_way(
     deferred_approvals.keep_late_answer(slot, "made-up/k", yes)
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: True)
     turn = MagicMock(_over=True)
-    await chat_runner._pass_on_answer(turn, state, slot, "made-up/k", yes, "run it", asked_by=asked)
+    entry = MagicMock(key="made-up/k", asked_by=asked, saves_nothing=False)
+    await chat_runner._pass_on_answer(turn, state, slot, entry, yes, "run it")
     assert [entry["content"] for entry in slot._queue] == ["run it"]
     monkeypatch.setattr("kiro_crew.crew_pause.holds_slot", lambda _slot: False)
     slot._others_wrote = others_wrote

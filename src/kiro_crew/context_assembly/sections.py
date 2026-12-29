@@ -404,14 +404,15 @@ def _auto_language_rule(code: object) -> str:
     """The rule for a chat under Auto, from its stored language (``reply_language``).
 
     ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
-    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
-    asks to follow the user's latest request.
+    adds nothing. A named code spells out ``reply_language.NAMES``, and
+    ``OWN_REQUEST`` names English with the same way out; every other value asks to
+    follow the user's latest request.
     """
     from kiro_crew import reply_language
 
     if not isinstance(code, str) or not code:
         return ""
-    name = reply_language.NAMES.get(code)
+    name = "English" if code == reply_language.OWN_REQUEST else reply_language.NAMES.get(code)
     if not name:
         return (
             "## Reply language\n\nReply in the language of the user's latest request, "
@@ -1136,8 +1137,8 @@ _JOBS_RULE_HEAD = (
 # ``dashboard.background_job_limits.MAX_RUN_SECS``.
 _JOBS_STOP_RULE = (
     "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
-    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory. '
-    "So never say a person did unless one told you. A job that failed on a kill signal nobody "
+    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory or '
+    "because a time-limited Trust ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
     "here sent was probably stopped to free memory: check free memory before you run it again."
 )
 JOBS_RUNTIME_PROCESS_RULE = (

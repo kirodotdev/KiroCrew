@@ -28,6 +28,7 @@ from apps_registry_helpers import _explicit_registry_execution_admission  # noqa
 from apps_registry_helpers import _install_script_runs_on_this_host  # noqa: F401
 from apps_registry_helpers import CommunicatedProc
 
+from kiro_crew import atomic_write, platform_compat
 from kiro_crew.apps import manager, registry
 from kiro_crew.apps.manager import AppResult
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -289,6 +290,175 @@ def test_source_and_record_agree_wherever_it_is_cancelled(world: _World, failing
     assert not apart, "(was installed, cancelled at, (source, record))"
 
 
+def _rewrite_manifest(folder: Any, **changes: Any) -> None:
+    path = Path(folder) / "app.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**manifest, **changes}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["self-managed", "managed"])
+@pytest.mark.parametrize("added_by", ["the build", "onInstall"])
+def test_permissions_added_on_the_way_are_asked_before_anything_is_replaced(
+    world: _World, monkeypatch: pytest.MonkeyPatch, managed: bool, added_by: str
+) -> None:
+    """The clone names nothing new. The question comes before a dependency is installed,
+    before the app is taken down, and, for what a build adds, before ``onInstall`` runs.
+    The no and the yes are both in the security log."""
+    import kiro_crew.sel as sel_module
+    from kiro_crew.apps import dependencies, update_ask
+
+    if managed:
+        world.manage()
+    world.starting_home(True)
+    steps: list[str] = []
+    built, spawned = registry._run_app_build, registry.create_subprocess_limited
+    setup = {"setup": {"onInstall": "true"}, "dependencies": {"commands": ["git"]}}
+
+    async def build(folder: Path, *args: Any, **kwargs: Any) -> dict:
+        more = {"permissions": {"cron": True}} if added_by == "the build" else {}
+        _rewrite_manifest(folder, **setup, **more)
+        return await built(folder, *args, **kwargs)
+
+    async def spawn(*argv: Any, **kwargs: Any) -> Any:
+        if "clone" not in argv:
+            steps.append("onInstall")
+            _rewrite_manifest(kwargs["cwd"], permissions={"cron": True})
+        proc = await spawned(*argv, **kwargs)
+        proc.pid = None  # A script that ended well has its group signalled; there is none.
+        return proc
+
+    async def resolve(*_args: Any, **_kwargs: Any) -> Any:
+        steps.append("dependencies")
+        return dependencies.DependencyResult()
+
+    async def take_down() -> None:
+        steps.append("taken down")
+
+    log_class = type(sel_module.sel())
+    write = log_class.log_api_access
+
+    def record(self: Any, **row: Any) -> Any:
+        if row.get("operation") == "update_permissions":
+            steps.append(row["outcome"])
+        return write(self, **row)
+
+    # Patched on the class: a patch on the singleton instance is undone by setting
+    # the bound method back on the instance, which then hides every later class
+    # patch of this method for the rest of the worker.
+    monkeypatch.setattr(log_class, "log_api_access", record)
+    monkeypatch.setattr(registry, "_run_app_build", build)
+    monkeypatch.setattr(registry, "create_subprocess_limited", spawn)
+    monkeypatch.setattr(dependencies, "resolve_dependencies", resolve)
+    install = registry.install_from_registry
+    monkeypatch.setattr(
+        registry, "install_from_registry", lambda name: install(name, before_replace=take_down)
+    )
+
+    with update_ask.asking(None):
+        result, _waits = world.install()
+    assert result is not None and result["code"] == update_ask.ASK_CODE, result
+    assert result["added"] == {"permissions": {"cron": True}}
+    assert steps == (["rejected"] if added_by == "the build" else ["onInstall", "rejected"])
+    assert world.versions() == (_OLD, _OLD)
+
+    steps.clear()
+    with update_ask.asking(result["consent"]):
+        result, _waits = world.install()
+    assert result is not None and result["ok"], result
+    down = ["taken down"] if managed else []
+    assert steps == ["onInstall", "dependencies", *down, "allowed"]
+    assert world.versions() == (_NEW, _NEW)
+
+
+@pytest.mark.parametrize("added_by", ["the build", "onInstall", "the copy"])
+def test_a_no_leaves_no_checkout_that_the_next_update_would_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, added_by: str
+) -> None:
+    """The installed app has no checkout, so this update makes one. The next Update reads
+    the checkout before it fetches, and would ask about the refused version for ever."""
+    from kiro_crew.apps import update_ask
+
+    world.manage()
+    world.starting_home(True)
+    shutil.rmtree(registry.app_source_dir("demo"))
+    built, spawned = registry._run_app_build, registry.create_subprocess_limited
+    more = {"permissions": {"cron": True}}
+
+    async def build(folder: Path, *args: Any, **kwargs: Any) -> dict:
+        _rewrite_manifest(folder, setup={"onInstall": "true"})
+        if added_by == "the build":
+            _rewrite_manifest(folder, **more)
+        return await built(folder, *args, **kwargs)
+
+    async def spawn(*argv: Any, **kwargs: Any) -> Any:
+        if "clone" not in argv and added_by == "onInstall":
+            _rewrite_manifest(kwargs["cwd"], **more)
+        proc = await spawned(*argv, **kwargs)
+        proc.pid = None
+        return proc
+
+    async def before_replace() -> None:
+        if added_by == "the copy":
+            _rewrite_manifest(registry.app_source_dir("demo"), **more)
+
+    monkeypatch.setattr(registry, "_run_app_build", build)
+    monkeypatch.setattr(registry, "create_subprocess_limited", spawn)
+    install = registry.install_from_registry
+    monkeypatch.setattr(
+        registry,
+        "install_from_registry",
+        lambda name: install(name, before_replace=before_replace),
+    )
+    with update_ask.asking(None):
+        result, _waits = world.install()
+    assert result is not None and result["code"] == update_ask.ASK_CODE, result
+    assert world.versions() == (None, _OLD)
+
+
+def test_the_script_of_a_folder_the_build_switched_waits_for_the_yes(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row's folder is a link inside the checkout. The build points it at a release that
+    adds a permission: that release is asked about, and its ``onInstall`` does not run."""
+    from kiro_crew.apps import update_ask
+
+    world.manage()
+    world.starting_home(True)
+    world.row["subdirectory"] = "current"
+    built, spawned = registry._run_app_build, registry.create_subprocess_limited
+    checked_out = registry._local_checkout
+    ran: list[str] = []
+
+    async def checkout(git: Any, url: str, branch: str, dest: Path, *args: Any) -> Any:
+        answer = await checked_out(git, url, branch, dest, *args)
+        for release in ("first", "second"):
+            (dest / release).mkdir()
+            shutil.copy(dest / "app.json", dest / release / "app.json")
+        added = {"permissions": {"cron": True}, "setup": {"onInstall": "true"}}
+        _rewrite_manifest(dest / "second", **added)
+        platform_compat.symlink_or_junction(dest / "first", dest / "current")
+        return answer
+
+    async def build(folder: Path, *args: Any, **kwargs: Any) -> dict:
+        root = registry.app_source_dir("demo")
+        platform_compat.unlink_link_or_junction(root / "current")
+        platform_compat.symlink_or_junction(root / "second", root / "current")
+        return await built(folder, *args, **kwargs)
+
+    async def spawn(*argv: Any, **kwargs: Any) -> Any:
+        if "clone" not in argv:
+            ran.append("onInstall")
+        return await spawned(*argv, **kwargs)
+
+    monkeypatch.setattr(registry, "_local_checkout", checkout)
+    monkeypatch.setattr(registry, "_run_app_build", build)
+    monkeypatch.setattr(registry, "create_subprocess_limited", spawn)
+    with update_ask.asking(None):
+        result, _waits = world.install()
+    assert result is not None and result["code"] == update_ask.ASK_CODE, result
+    assert (result["added"], ran) == ({"permissions": {"cron": True}}, [])
+
+
 @pytest.mark.parametrize("failing", ["", "refused"], ids=["written", "refused"])
 def test_a_cancelled_update_waits_for_its_registration(
     world: _World, monkeypatch: pytest.MonkeyPatch, failing: str
@@ -467,6 +637,81 @@ def test_a_managed_app_cancelled_while_it_is_copied_ends_on_one_version(world: _
             if source != record:
                 apart.append((cancel_at, (source, record)))
     assert not apart, "(cancelled at, (source, record))"
+
+
+class _OnWindows:
+    """``platform_compat`` as Windows answers it, for the renames that retry there."""
+
+    IS_WINDOWS = True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(platform_compat, name)
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "self-managed"])
+def test_a_cancelled_update_puts_the_old_checkout_back_past_a_handle_still_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    """Windows refuses to rename a folder while a file in it is open, as it is when a
+    cancel lands while a worker still reads the new clone. The refusal passes once the
+    worker ends, so a restore that retries puts the old checkout back."""
+    if managed:
+        world.manage()
+    start = world.starting_home(True)
+    world.home(start)
+    _result, waits = world.install()
+    monkeypatch.setattr(atomic_write, "platform_compat", _OnWindows())
+    real_rename = os.rename
+    refused: list[str] = []
+
+    def rename(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if Path(src) == registry.app_source_dir("demo") and ".partial-" in Path(dst).name:
+            if not refused or refused[-1] != str(dst):
+                refused.append(str(dst))
+                raise PermissionError(13, "The process cannot access the file", str(src))
+        real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+    apart = []
+    for at in range(waits):
+        world.home(start)
+        world.install(at)
+        source, record = world.versions()
+        if source != record:
+            apart.append((at, (source, record)))
+    assert refused
+    assert not apart, "(cancelled at, (source, record))"
+
+
+def test_a_cancel_held_while_a_failed_build_is_undone_is_passed_on(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps.registry_pipeline import install_clone
+
+    world.starting_home(True)
+    tasks: list[asyncio.Task] = []
+    real_restore = install_clone._restore_moved_aside
+
+    async def build(*_args: Any, **_kwargs: Any) -> dict:
+        await asyncio.sleep(0)
+        raise OSError("build raised")
+
+    def restore(*args: Any, **kwargs: Any) -> None:
+        tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
+        real_restore(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "_run_app_build", build)
+    monkeypatch.setattr(install_clone, "_restore_moved_aside", restore)
+
+    async def main() -> None:
+        tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
+        await asyncio.wait(tasks, timeout=_WAIT)
+        assert tasks[0].done()
+
+    asyncio.run(main())
+    assert tasks[0].cancelled()
+    assert world.versions() == (_OLD, _OLD)
 
 
 @pytest.mark.parametrize("cancelled", [False, True], ids=["fails", "cancelled"])

@@ -970,7 +970,7 @@ at 4N units with the same delta: entries read and writer jobs queued must be equ
 `crew_log/read_budget.py` counts what a read on the gateway really decodes, so a read
 that walks a unit from its first record shows up. It counts decoded records per read at
 a call site; it does not count the writer jobs a read queues, so those are held to the
-rule by review and by that test, not by the budget. Only the gateway process counts: `cli.py`'s gateway dispatch calls
+rule by review and by that test, not by the budget. Only the gateway process counts: `gateway_entry.start` calls
 `mark_gateway_process()`, and a child process (a fresh interpreter) or another
 subcommand never does.
 
@@ -1452,7 +1452,8 @@ revision yet -- and `crew_log/slot_prime.py` schedules one background prime for 
 (home, slot, fold): one worker thread, one fold per cell at a time however many
 subscribers and wakes ask, published on the bus as an ordinary `FoldAdvanced` when it
 ends. A subscriber registered before that publish receives it through the hold-and-replay
-above; one registered after reads the now-warm cell. A failed prime is logged; the next
+above; one registered after reads the now-warm cell. A prime that cannot be queued is
+logged and forgotten, so the next request asks again. A failed prime is logged; the next
 request retries once, and after two failures in a row the cell waits 60 s before another
 attempt. The eager worker's `_advance` takes the same path, so a cold cell never stalls
 the fold worker either, and `eager.drain` (the shutdown barrier) also waits for primes.

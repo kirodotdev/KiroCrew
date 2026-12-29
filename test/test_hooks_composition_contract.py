@@ -40,6 +40,7 @@ import typing
 from pathlib import Path
 
 import pytest
+import source_corpus
 import yaml
 from source_corpus import repo_root
 
@@ -1297,10 +1298,12 @@ def test_the_patch_target_reader_sees_every_spelling(source: str, expected: set[
     assert _facade_writes(source) == expected
 
 
+@source_corpus.untraced()
 def _patched_facade_names() -> set[str]:
     return {name for _, text in _test_sources() for name in _facade_writes(text)}
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_hooks_composition_contract")
 def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:
     """Non-vacuity on the real corpus, not only on synthetic sources."""
     patched = _patched_facade_names()
@@ -1384,6 +1387,7 @@ def _runtime_shadows(source: str) -> dict[str, list[int]]:
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_hooks_composition_contract")
 def test_no_owner_binds_a_name_the_tests_patch_on_the_facade() -> None:
     """The seam the whole technique rests on. A patch of ``hooks.<name>`` reaches a
     moved call site only while that site reads the name out of the facade's globals, so

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 
+from kiro_crew.config.fields import _declared_fields
 from kiro_crew.user_json import wide_encoding
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -297,8 +298,13 @@ _logged_extra_key_sets: set[bytes] = set()
 
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
-    recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
-    return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
+    dto: typing.Any = obj if isinstance(obj, type) else type(obj)
+    declared = _declared_fields(dto)
+    return {
+        k: v
+        for k, v in raw.items()
+        if k not in declared and k not in recognized_extra and not k.startswith("_")
+    }
 
 
 def capture_extra_section_keys(data: dict, cfg: object) -> dict:

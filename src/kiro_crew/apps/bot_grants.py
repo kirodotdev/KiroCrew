@@ -76,15 +76,24 @@ def app_granted_bots(app_name: str) -> tuple[str, ...]:
     if not app_name:
         return ()
     try:
-        from kiro_crew.apps.manager import _read_installed
-
-        meta = _read_installed(app_name)
-        if meta is None:
-            return ()
-        return tuple(bot_grant_store.read_granted_bots(app_name, meta.installedAt))
+        return read_app_granted_bots(app_name)
     except Exception:
         logger.warning("bot grants of %r unreadable; granting none", app_name, exc_info=True)
         return ()
+
+
+def read_app_granted_bots(app_name: str) -> tuple[str, ...]:
+    """:func:`app_granted_bots` for a caller that must not take a list it cannot read for
+    one the owner ticked nothing on: raises when the list, or the App's install record,
+    which says whether the list is this install's, is there and cannot be read."""
+    from kiro_crew.apps.manager import INSTALLED_META_FILENAME, _read_installed, app_dir
+
+    meta = _read_installed(app_name)
+    if meta is None:
+        if (app_dir(app_name) / INSTALLED_META_FILENAME).exists():
+            raise OSError("the install record cannot be read")
+        return ()
+    return tuple(bot_grant_store.read_granted_bots(app_name, meta.installedAt))
 
 
 @holds_app_record_locks
@@ -110,5 +119,6 @@ __all__ = [
     "BOT_SCOPE_WAKE",
     "app_bot_scopes",
     "app_granted_bots",
+    "read_app_granted_bots",
     "set_app_granted_bots",
 ]

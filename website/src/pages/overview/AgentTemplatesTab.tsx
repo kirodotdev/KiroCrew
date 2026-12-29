@@ -6,6 +6,7 @@ import { FileCode2, MessageSquare, UserPlus, Copy, Trash2, Lock, Plus, X, MoreHo
 import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
+import { frontUntilRead } from '../../api/readGate'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
 import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
@@ -374,7 +375,7 @@ export default function AgentTemplatesTab() {
 
   const { data, isLoading, error, refetch } = useQuery<{ templates: TemplateRow[]; unlisted?: UnlistedSpec[]; agents_folder?: string }>({
     queryKey: ['agent-templates'],
-    queryFn: () => api.agentTemplates(),
+    queryFn: ctx => frontUntilRead(ctx, () => api.agentTemplates()),
     // Templates are files another window, a package install or an editor can
     // change underneath us; nothing pushes an invalidation for those.
     staleTime: 0,
@@ -572,8 +573,10 @@ export default function AgentTemplatesTab() {
       setDefaultPickSaved(n => n + 1)
       // The write answers `{ok, default_agent}` with no `default_template`, so seed the
       // picked name before re-reading: until the refetch lands the select would
-      // otherwise show the previous pick beside "Saved".
-      queryClient.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, prev => prev && { ...prev, default_template: name })
+      // otherwise show the previous pick beside "Saved". A row is sent by the name
+      // its spec declares, so that name is also what a new agent-less chat is
+      // stamped with: seeding only one of the two would leave them disagreeing.
+      queryClient.setQueryData<DefaultAgentReadout>(defaultAgentQuery.queryKey, prev => prev && { ...prev, default_template: name, default_template_stamp: name })
       void queryClient.invalidateQueries({ queryKey: defaultAgentQuery.queryKey })
       // The roster's `used_by` carries the "Default template" marker.
       invalidate()

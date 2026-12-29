@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import chat_names
+from kiro_crew.dashboard import owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -1323,9 +1324,13 @@ class SlotRegistry:
         fewer than that many real slots. Subtract the overlap so each slot counts
         once: published slots, plus any construction reservation not yet in
         ``_slots`` (a reservation taken before registration, if one ever exists).
+
+        The chats the startup restore still brings back count too
+        (``owed_tabs.coming_count``), so a limit gives one answer from the first
+        moment of a start to the last.
         """
         under = getattr(owner, "_slots_under_construction", None) or set()
-        return len(owner._slots) + len(under - owner._slots.keys())
+        return len(owner._slots) + len(under - owner._slots.keys()) + owed_tabs.coming_count(owner)
 
     @staticmethod
     def creator_slot_count(owner: Any, creator_key: str) -> int:

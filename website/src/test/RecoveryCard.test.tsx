@@ -242,6 +242,9 @@ describe('parseRecoveryMessage', () => {
     expect(answered?.body.startsWith('[')).toBe(false)
     const refused = parseRecoveryMessage('[Approval answered]\nThe person rejected the call that was waiting for approval:\nmake deploy')
     expect(refused?.title).toBe('Rejected')
+    const closed = parseRecoveryMessage('[Approval answered]\nThe approval card for this call closed when Kiro Crew restarted:\nmake deploy')
+    expect(closed?.title).toBe('Approval card closed')
+    expect(closed?.chip).toBe('make deploy')
   })
 
   it('opens a late approval answer on the call and the note, not on the words for the agent', () => {

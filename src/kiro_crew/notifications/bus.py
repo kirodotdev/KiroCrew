@@ -231,6 +231,15 @@ _RESERVED_NOTE_KEYS = frozenset(
         # The KAS ask a workflow note names (``NotificationPayload.kas_ask``): it folds
         # the note into the chat's live wait, so only gateway producers set it.
         "kas_ask",
+        # The Bot a note can teach about, the answer on it, the learned
+        # rule and rule instance that shaped it, and the hold that rule put on it:
+        # set only by the delivery sink and the answer route, so no caller can make
+        # a note look answerable, answered, raised or held (rfc-bots-learn-when-to-ping).
+        "learn_bot",
+        "feedback",
+        "learned_rule",
+        "learned_rule_id",
+        "held",
     }
 )
 
@@ -353,6 +362,10 @@ class NotificationPayload:
     # The KAS workflow ask a note stands for (``inbox.mirrors_chat_wait``). Set only by
     # gateway producers.
     kas_ask: str = ""
+    # The producer's own record of what the note is about, under its underscore-prefixed
+    # key, which ``meta`` cannot set. Here rather than added after the push, so the first
+    # stored row already holds it. Set only by gateway producers.
+    record: dict[str, dict[str, Any]] | None = None
 
     def validate(self) -> None:
         """Raise :class:`NotificationValidationError` on any schema violation."""
@@ -796,6 +809,8 @@ class NotificationBus:
                 if key in note or key.startswith("_") or key in _RESERVED_NOTE_KEYS:
                     continue
                 note[key] = _finite_json(value)
+        if payload.record:
+            note.update(payload.record)
         _keep_system_marks_on_system_channels(note)
         self._sink(note)
         return note

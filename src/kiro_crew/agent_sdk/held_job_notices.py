@@ -8,11 +8,11 @@ that arrives during one stays unread until the sleep is over. The keepalive rout
 this record to end such a sleep (``end_wait_reason: job_end``,
 ``dashboard/handlers/sessions_parts/live_turn.py``).
 
-A turn can end before it reads one: a person pressed Stop, or the turn failed. KAS then
-clears the notice from the session's buffer (``steering_cleared``). After a turn that
-did not fail it starts a turn of its own that reads it (``notification-rewake``), and
-the frame observer takes that turn as the job's wake (:func:`note_cleared`). A failed
-turn's notice reaches no turn, so the record keeps it as owed, and the prompts built for
+A turn can end before it reads one: the job ended after its last model call, a person
+pressed Stop, or the turn failed. After a turn that did not fail KAS starts a turn of its
+own that reads it (``notification-rewake``), the job's wake (``agent_sdk.pending_wakes``).
+After a stopped or a failed one it clears the notice from the session's buffer first
+(``steering_cleared``). A failed turn's notice reaches no turn, so the record keeps it as owed, and the prompts built for
 the session carry its text (:func:`carry_owed`). KAS keeps the prompt of a turn that
 started in the session's history however the turn ends, unless Kiro Crew rewinds that
 prompt to send it again (:func:`note_rewound`), when the one sent again carries the
@@ -24,11 +24,12 @@ session handle's prompt build reads what a prompt carries. Keyed by ACP session 
 Thread-safe.
 
 It keeps as many sessions as the job store (``background_tasks.MAX_SESSIONS``), at most
-100 notices for one session (``MAX_TASKS_PER_SESSION``; running jobs may be more), only
+100 notices for one session (``NOTICES_MAX``; running jobs may be more), only
 ids the job store would keep (``background_tasks.plain_id``), at most :data:`TEXT_MAX`
-characters of one notice's text and at most :data:`TEXTS_MAX` of every notice's. A
-notice past a bound is dropped, counted and logged: the sleep it would have ended runs
-to its own end, and an owed one is not told. Past a text bound only its text is: the
+characters of one notice's text and at most :data:`TEXTS_MAX` of every notice's. A new
+notice past its session's bound is dropped, so none kept before loses its place, and
+past the session bound a session's go with it. Each is counted and logged: the sleep it
+would have ended runs to its own end, and an owed one is not told. Past a text bound only its text is: the
 notice still ends its sleep and gives its wake, unless a failed turn lost it, when its
 text is all it holds and it goes.
 """
@@ -42,14 +43,13 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from kiro_crew.agent_sdk.background_tasks import MAX_SESSIONS, MAX_TASKS_PER_SESSION, plain_id
+from kiro_crew.agent_sdk.background_tasks import MAX_SESSIONS, plain_id
+from kiro_crew.agent_sdk.pending_wakes import NOTICES_MAX
 
 logger = logging.getLogger(__name__)
 
 #: Most sessions kept; past it the one written longest ago is dropped.
 SESSIONS_MAX = MAX_SESSIONS
-#: Most notices kept for one session; past it the oldest is dropped.
-NOTICES_MAX = MAX_TASKS_PER_SESSION
 #: Most characters of one notice's text kept. KAS's notice is its header and the job's
 #: output in tags; a longer one is cut between its tags, which says so (:func:`_kept_text`).
 TEXT_MAX = 8000
@@ -73,8 +73,6 @@ _ORDER = itertools.count()
 class _Notice:
     """One job-end notice KAS holds, or a failed turn lost."""
 
-    #: The job it tells of.
-    job_id: str
     #: KAS's text of it, cut to :data:`TEXT_MAX`: what a prompt carries once it is owed.
     #: ``""`` when a text bound dropped it.
     text: str
@@ -91,6 +89,8 @@ class _Notice:
     #: The turn of a prompt that carried it started: KAS keeps it unless that prompt is
     #: rewound.
     sent: bool = False
+    #: It tells of a job's end, so it ends a sleep; Kiro Crew's note on a stop does not.
+    ends_wait: bool = True
 
 
 _LOCK = threading.Lock()
@@ -164,25 +164,34 @@ def _kept_text(text: object) -> str | None:
     return None
 
 
-def _pop(session_id: str, notices: OrderedDict[str, _Notice], notice_id: str | None) -> _Notice:
-    """Drop *notice_id* (None: the oldest) from *session_id*'s *notices*, and the session
-    once it holds nothing. Called under :data:`_LOCK`.
+def _pop(session_id: str, notices: OrderedDict[str, _Notice], notice_id: str) -> None:
+    """Drop *notice_id* from *session_id*'s *notices*, and the session once it holds
+    nothing. Called under :data:`_LOCK`.
     """
-    notice = notices.popitem(last=False)[1] if notice_id is None else notices.pop(notice_id)
+    del notices[notice_id]
     if not notices:
         _HELD.pop(session_id, None)
-    return notice
 
 
-def note_held(session_id: str, notice_id: object, job_id: str = "", text: object = "") -> None:
-    """KAS holds the notice *notice_id* of the job *job_id* for *session_id*'s running turn.
+def note_held(
+    session_id: str,
+    notice_id: object,
+    text: object = "",
+    *,
+    ends_wait: bool = True,
+    failed: bool | None = None,
+) -> None:
+    """KAS holds a job's notice *notice_id* for *session_id*'s running turn.
 
     *text* is the notice's own text, cut to :data:`TEXT_MAX` (:func:`_kept_text`). An id
     the job store would not keep (missing, not a string, too long or not printable) is
     not kept, and is counted. A text whose markup alone passes :data:`TEXT_MAX`, and the
     texts held longest once all of them pass :data:`TEXTS_MAX`, are dropped and counted,
     and each notice is kept without its text: it still ends a sleep and gives a wake.
-    One a failed turn lost goes, since its text is all it holds.
+    One a failed turn lost goes, since its text is all it holds. *ends_wait* False: the
+    notice says no job ended, so no sleep ends for it (:func:`take_for_wait`). *failed*:
+    the turn ended before the row came, and whether it failed, as :func:`note_turn_end`
+    says of a notice whose row came first; None while the turn runs.
     """
     kept = _kept_text(text)
     said: list[tuple[str, int] | None] = []
@@ -192,14 +201,15 @@ def note_held(session_id: str, notice_id: object, job_id: str = "", text: object
             said.append(_count_drop("id", 1))
         else:
             notices = _HELD.pop(session, None) or OrderedDict()
-            if notice_key not in notices:
+            if notice_key not in notices and len(notices) >= NOTICES_MAX:
+                said.append(_count_drop("notice", 1))
+            elif notice_key not in notices:
                 if kept is None:
                     said.append(_count_drop("text", 1))
-                notices[notice_key] = _Notice(job_id=job_id, text=kept or "", seq=next(_ORDER))
+                notices[notice_key] = _Notice(
+                    text=kept or "", seq=next(_ORDER), failed=failed, ends_wait=ends_wait
+                )
             _HELD[session] = notices
-            while len(notices) > NOTICES_MAX:
-                _pop(session, notices, None)
-                said.append(_count_drop("notice", 1))
             while len(_HELD) > SESSIONS_MAX:
                 said.append(_count_drop("session", len(_HELD.popitem(last=False)[1])))
             chars = sum(len(n.text) for by_id in _HELD.values() for n in by_id.values())
@@ -247,10 +257,9 @@ def note_read(session_id: str, notice_id: str) -> None:
 
 
 def note_turn_end(session_id: str, stop_reason: str) -> None:
-    """*session_id*'s turn ended with *stop_reason*: what it did not read waits for KAS.
+    """*session_id*'s turn ended with *stop_reason*: what it did not read ends no sleep.
 
-    KAS clears each notice the turn left unread, and the clear says what comes of it
-    (:func:`note_cleared`).
+    After a failed one KAS clears each notice it left unread (:func:`note_cleared`).
     """
     with _LOCK:
         for notice in (_HELD.get(session_id) or {}).values():
@@ -277,32 +286,25 @@ def note_turn_start(session_id: str, *, prompt: bool) -> None:
                 notice.sent, notice.carried = True, False
 
 
-def note_cleared(session_id: str, notice_ids: list[str]) -> str | None:
-    """KAS cleared *notice_ids* from *session_id*'s buffer: the job its next turn tells of.
+def note_cleared(session_id: str, notice_ids: list[str]) -> None:
+    """KAS cleared *notice_ids* from *session_id*'s buffer.
 
-    KAS clears a notice a turn did not read when that turn ends. After a turn that did
-    not fail it then starts a turn of its own that reads them all, with no frame of the
-    session in between: the first such notice's job is returned, for that turn's wake.
     A failed turn's notice reaches no turn, so it is owed, unless it has no text to
-    carry. One that came after the turn's end frame is let go with no wake: which turn
-    reads it is not known here.
+    carry. After any other turn KAS's own next turn tells of it
+    (``agent_sdk.pending_wakes``), so it is let go.
     """
-    woken: str | None = None
     with _LOCK:
         notices = _HELD.get(session_id)
         if notices is None:
-            return None
+            return
         for notice_id in notice_ids:
             notice = notices.get(notice_id)
             if notice is None or notice.owed:
                 continue
             if notice.failed and notice.text:
                 notice.owed = True
-                continue
-            _pop(session_id, notices, notice_id)
-            if notice.failed is False:
-                woken = woken or notice.job_id or None
-    return woken
+            else:
+                _pop(session_id, notices, notice_id)
 
 
 def carry_owed(session_id: str, *, carries: bool = True) -> list[str]:
@@ -331,6 +333,12 @@ def carry_owed(session_id: str, *, carries: bool = True) -> list[str]:
         return texts
 
 
+def has_owed(session_id: str) -> bool:
+    """Whether a failed turn lost a notice of *session_id* that no prompt sent yet."""
+    with _LOCK:
+        return any(n.owed and not n.sent for n in (_HELD.get(session_id) or {}).values())
+
+
 def note_rewound(session_id: str) -> None:
     """Kiro Crew rewound *session_id*'s last prompt, to send it again: KAS dropped it.
 
@@ -354,7 +362,9 @@ def take_for_wait(session_id: str, wait_id: str) -> bool:
         return False
     with _LOCK:
         live = [
-            n for n in (_HELD.get(session_id) or {}).values() if n.failed is None and not n.owed
+            n
+            for n in (_HELD.get(session_id) or {}).values()
+            if n.ends_wait and n.failed is None and not n.owed
         ]
         if not live:
             return False
@@ -375,6 +385,7 @@ __all__ = [
     "TEXTS_MAX",
     "TEXT_MAX",
     "carry_owed",
+    "has_owed",
     "note_cleared",
     "note_held",
     "note_read",

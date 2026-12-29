@@ -768,7 +768,12 @@ async def build_items(state: Any, request: web.Request) -> list[dict[str, Any]]:
 
 
 async def api_notification_inbox(request: web.Request) -> web.Response:
-    """GET /api/notifications/inbox — every item waiting on the person."""
+    """GET /api/notifications/inbox — every item waiting on the person.
+
+    ``?whole=1`` waits until every saved chat is back after a restart, 8 s at most, then 409
+    ``session_loading``: for another Crew's bell, which rings for each item that its last
+    list did not hold.
+    """
     refused = _refusal(request)
     if refused is not None:
         return refused
@@ -776,6 +781,12 @@ async def api_notification_inbox(request: web.Request) -> web.Response:
 
     if not enabled():
         return web.json_response({"enabled": False, "items": []})
+    if request.query.get("whole") == "1":
+        from kiro_crew.dashboard import tab_waits
+
+        loading = await tab_waits.hold_for_every_chat(request.app["state"])
+        if loading is not None:
+            return loading
     items = await build_items(request.app["state"], request)
     # A note Do Not Disturb or a mute silenced is listed, so it is never lost, and
     # counted nowhere, as the bell counts it.

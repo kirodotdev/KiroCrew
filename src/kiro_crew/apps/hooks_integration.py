@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import math
 import os
 import re
 import threading
@@ -23,8 +24,8 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import hook_load_backoff, protected_app_state
-from kiro_crew.apps.backend import spawned_backend_names, stop_app_backend
+from kiro_crew.apps import boot_start, hook_load_backoff, protected_app_state
+from kiro_crew.apps.backend import spawned_backend_names, stop_app_backend, wait_for_launches
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
     disarm_app_crons_for_execution,
@@ -38,7 +39,7 @@ from kiro_crew.apps.execution import (
     shipped_builtin_app_root,
 )
 from kiro_crew.apps.job_routes import register_job_routes
-from kiro_crew.apps.job_sdk import forget_sdk, get_sdk, reconcile_all, register_sdk
+from kiro_crew.apps.job_sdk import forget_sdk, get_sdk, register_sdk
 from kiro_crew.apps.lifecycle import LifecycleDispatcher
 from kiro_crew.apps.manager import (
     app_dir,
@@ -386,8 +387,12 @@ async def dispatch_app_event(app_name: str, hook_name: str, event: dict[str, Any
     The checks and the start run under the app's lifecycle lock, the lock disable,
     uninstall and trust withdrawal hold around their teardown, and the started hook
     is owned like a retained startup hook, so that teardown waits for it. An event
-    that cannot take the lock within ``_EVENT_ADMIT_TIMEOUT_SEC`` is dropped.
+    that cannot take the lock within ``_EVENT_ADMIT_TIMEOUT_SEC`` is dropped. An event for
+    an app that has not started since the gateway did starts it, and waits as long as that
+    takes: nobody sends it again.
     """
+    if not await boot_start.bring_up(app_name, math.inf, backend=False):
+        return False
     dispatcher = _lifecycle_dispatcher
     if dispatcher is None or app_name not in _loaded_hook_signatures:
         return False
@@ -517,6 +522,8 @@ async def on_app_enable(
     Returns dict with hook results to include in the enable response.
     """
     result: dict[str, Any] = {}
+    # What follows is the app's start, so the gateway's own start owes it none.
+    boot_start.note_handled(app_name)
     # Off-loop: a granted app's admission reads its installed row (``get_app``).
     denied = await asyncio.to_thread(
         app_execution_denied,
@@ -598,6 +605,8 @@ async def on_app_enable(
     if not hooks:
         return result
 
+    # From here its code runs, so a stop owes it its ``on_shutdown``.
+    boot_start.note_began(app_name)
     sel().log_api_access(
         caller="gateway",
         operation="app_hooks_enable",
@@ -626,17 +635,16 @@ async def on_app_enable(
         wiring_ok = wiring_ok and success
 
     # Reconcile this app's job records now that its startup hook has registered
-    # the runners. The boot-time pass runs once, after the enable LOOP, so an app
-    # enabled later in the gateway's life never got one -- and reconciliation is
-    # only decidable once the runners are known, since "no runner for this kind"
-    # is one of the two outcomes it reports. Without this a record left
+    # the runners, as a gateway start does for each app (``on_gateway_startup``):
+    # reconciliation is only decidable once the runners are known, since "no runner
+    # for this kind" is one of the two outcomes it reports. Without this a record left
     # non-terminal by a previous process stayed that way until the next restart,
     # and `list_active` kept reporting work that had already stopped, which is the
     # exact symptom this SDK exists to remove.
     #
     # Scoped to the hooks path on purpose: an app with no backend hooks returned
     # above, and it can register no runners, so there is nothing here to decide
-    # against -- the boot-time pass already owns that case.
+    # against.
     if getattr(ctx, "job", None) is not None:
         try:
             flipped = await asyncio.to_thread(ctx.job.reconcile)
@@ -888,7 +896,9 @@ async def on_app_disable(
     caller passes it when there is no reason to believe the app is running: its
     shutdown hook is third-party code, and *starting* that code as part of
     withdrawing its permission to run would turn the security operation into an
-    execution vector. Nothing that STOPS something is ever skipped by this flag.
+    execution vector. Nothing that STOPS something is ever skipped by this flag. An
+    app this gateway has not started since it came up (``boot_start.never_began``) is
+    treated so whatever the caller passes, and is not started any more.
 
     ``bounded_startup_cleanup`` distinguishes trust withdrawal from ordinary
     disable. Ordinary disable waits until an owned detached startup task exits;
@@ -898,6 +908,8 @@ async def on_app_disable(
     ownership wait after other teardown work has begun.
     """
     result: dict[str, Any] = {}
+    run_app_hooks = run_app_hooks and not boot_start.never_began(app_name)
+    boot_start.note_handled(app_name)
     manifest = app_info.get("manifest", {})
     backend = manifest.get("backend", {})
     hooks = backend.get("hooks", {})
@@ -979,183 +991,209 @@ async def on_app_disable(
     return result
 
 
-async def on_gateway_startup(
-    *, cron_service: Any = None, broadcast_fn: Any = None, spawn_impl: Any = None
+async def _start_app_hooks(
+    name: str,
+    app_info: dict[str, Any],
+    *,
+    cron_service: Any,
+    broadcast_fn: Any,
+    spawn_impl: Any,
 ) -> None:
-    """Called during gateway startup — register routes then invoke on_startup hooks.
+    """Load one enabled app at gateway start: its crons, routes and startup hook.
 
-    Order matches on_app_enable: routes first, then startup hooks.
-    Should be called after init_hooks_system() and after all apps are registered.
+    A single AppContext serves both routes and the startup hook, so a health change the
+    startup hook makes is visible to route handlers (and vice versa), matching the
+    on_app_enable approach.
+    """
+    from kiro_crew.apps.backend_runtime.restart import boot_refusal
+
+    # Off-loop: a granted app's admission reads its installed row (``get_app``).
+    denied = await asyncio.to_thread(
+        app_execution_denied,
+        name,
+        action="hook_boot_register",
+        app_root=_app_hook_root(name),
+        caller="gateway",
+    )
+    if denied:
+        logger.warning(
+            "Startup: skipping hooks and crons for denied app %s: %s",
+            name,
+            denied,
+        )
+        if cron_service is not None:
+            try:
+                await disarm_app_crons_for_execution(name, cron_service)
+            except (CronStoreUnreadable, CronStoreBusy, OSError) as exc:
+                # The gateway's boot reconcile already disarmed this app's
+                # jobs, or failed on the same store and left the scheduler
+                # unarmed.
+                logger.warning(
+                    "Startup: could not disarm crons for denied app %s (%s)",
+                    name,
+                    type(exc).__name__,
+                )
+        if _route_registry:
+            _route_registry.deregister_app_routes(name)
+        # Same anti-churn record as on_app_enable's denied path: a hook-
+        # declaring app the gateway refuses to run must be recorded so the
+        # reconciler does not re-attempt it every tick. Record the SIGNATURE
+        # ONLY (no manifest) so a later teardown runs no on_shutdown for an
+        # app that never started (shutdown-only execution vector). Hookless
+        # denied apps need no record (the reconciler ignores them).
+        if manifest_declares_hooks(app_info):
+            await record_hook_antichurn_signature(name, app_info)
+        return
+
+    # What the start of its backend asks. Nothing of the app is removed: its jobs stay and
+    # are refused when they fire (``mcp_cron_vet._vet_app_owner_enabled``), and with
+    # nothing recorded the hook reconciler asks again and loads it once it is admitted.
+    excluded = await asyncio.to_thread(boot_refusal, name)
+    if excluded:
+        logger.warning("Startup: hooks and crons of app %s not loaded: %s", name, excluded)
+        sel().log_api_access(
+            caller="gateway",
+            operation="app_hooks_boot",
+            outcome="denied",
+            resources=f"app={name}",
+            error=excluded,
+        )
+        return
+
+    # Reconcile app-declared crons into the running scheduler.
+    if cron_service is not None:
+        try:
+            # Async register: awaits the CronSDK mutation API (bounded
+            # store-lock spin offloaded to a worker thread), so the gateway
+            # loop is never parked; timer arming is owned by CronService.
+            registered = await register_app_crons_with_service(
+                name, cron_service, create_folders=False
+            )
+            if registered:
+                logger.info(
+                    "Startup: registered %d cron(s) for app %s: %s",
+                    len(registered),
+                    name,
+                    ", ".join(registered),
+                )
+            sel().log_api_access(
+                caller="gateway",
+                operation="app_crons_register",
+                outcome="completed",
+                resources=f"app={name} crons={registered}",
+            )
+        except Exception as exc:
+            logger.exception("Startup: cron registration failed for %s", name)
+            sel().log_api_access(
+                caller="gateway",
+                operation="app_crons_register",
+                outcome="failed",
+                resources=name,
+                error=str(exc),
+            )
+
+    manifest = app_info.get("manifest", {})
+    hooks = manifest.get("backend", {}).get("hooks", {})
+    if not hooks:
+        return
+
+    ctx = await _prepare_app_context_from_info(app_info, cron_service, broadcast_fn, spawn_impl)
+
+    # Register routes (if declared)
+    routes_hook = hooks.get("routes", "")
+    boot_wiring_ok = True
+    if routes_hook and _route_registry:
+        await _route_registry.register_app_routes(name, _app_hook_root(name), routes_hook, ctx)
+        boot_wiring_ok = ctx.health.status == "healthy"
+
+    # Invoke on_startup hook (if declared)
+    startup_hook = hooks.get("on_startup", "")
+    if startup_hook and _lifecycle_dispatcher:
+        success = await _lifecycle_dispatcher._invoke(name, startup_hook, ctx, phase="startup")
+        if success:
+            logger.info("Startup hook invoked for: %s", name)
+        boot_wiring_ok = boot_wiring_ok and success
+
+    # Same publication as on_app_enable: the reason a hook failed must outlive
+    # the context, or boot is the one path where it is collected and dropped.
+    # No log line here on purpose: every site that marks the context degraded
+    # already logs at ERROR itself (route_registry.py:142,151,159 and
+    # lifecycle.py:352,396, plus the cancelled site via
+    # _mark_cancelled_startup_residual at lifecycle.py:66), so an aggregate
+    # would only re-log them, and only ever for this one caller.
+    _publish_hook_health(name, ctx)
+
+    # Shared source of truth: record what boot loaded so the out-of-process
+    # reconciler starts already agreeing with the gateway and does not
+    # reimport every app on its first tick. Recorded for any hook-declaring
+    # app that got this far (a hookless one has already returned),
+    # covering routes-only apps as well as those with on_startup -- but ONLY
+    # when the wiring came up (same rule as ``on_app_enable``: an app that
+    # marks itself degraded from a successful ``on_startup`` is still wired).
+    # A boot-time import failure stays un-recorded so the reconciler
+    # re-attempts it and picks the app up once a transient failure clears,
+    # rather than freezing the degraded state as current.
+    if boot_wiring_ok:
+        # Cache the declared on_shutdown regardless of on_startup (routes-only
+        # apps included; dispatcher no-ops when none is declared), so a later
+        # CLI uninstall can stop background work this app spawned.
+        if _lifecycle_dispatcher:
+            await _lifecycle_dispatcher.cache_shutdown_for(app_info)
+        await record_loaded_hook_signature(name, app_info)
+
+
+async def on_gateway_startup(
+    app_name: str,
+    *,
+    cron_service: Any = None,
+    broadcast_fn: Any = None,
+    spawn_impl: Any = None,
+) -> None:
+    """Load *app_name* when its start comes: its crons and routes, then its on_startup.
+
+    Order matches on_app_enable. ``apps.boot_start`` calls this under the app's lifecycle
+    lock, once its backend spawn is settled and at any time after the listener accepts, so
+    the app is loaded as it is now: a CLI in another process holds no lock here. A failure
+    is the caller's to log; nothing is recorded for the app then, so the hook reconciler
+    tries it again.
     """
     if not _lifecycle_dispatcher:
         return
-    from kiro_crew.apps.backend_runtime.restart import boot_refusal
-
-    # list_apps() walks the apps dir (two file reads per app) — off the loop.
-    installed = await asyncio.to_thread(list_apps)
-    enabled = [a for a in installed if a.get("enabled")]
-    if not enabled:
+    app_info = await asyncio.to_thread(get_app, app_name)
+    if not app_info or not app_info.get("enabled"):
+        logger.info("Startup: %s is no longer enabled; not loaded", app_name)
         return
-
-    # Step 1 & 2: Share a single AppContext per app for both routes and startup hooks.
-    # This ensures health status changes made by the startup hook are visible to
-    # route handlers (and vice versa), matching the on_app_enable approach.
-    for app_info in sorted(enabled, key=lambda a: a.get("name", "")):
-        name = app_info.get("name", "")
-        # Off-loop: a granted app's admission reads its installed row (``get_app``).
-        denied = await asyncio.to_thread(
-            app_execution_denied,
-            name,
-            action="hook_boot_register",
-            app_root=_app_hook_root(name),
-            caller="gateway",
-        )
-        if denied:
-            logger.warning(
-                "Startup: skipping hooks and crons for denied app %s: %s",
-                name,
-                denied,
-            )
-            if cron_service is not None:
-                try:
-                    await disarm_app_crons_for_execution(name, cron_service)
-                except (CronStoreUnreadable, CronStoreBusy, OSError) as exc:
-                    # The gateway's boot reconcile already disarmed this app's
-                    # jobs, or failed on the same store and left the scheduler
-                    # unarmed. Raising here would abort the dashboard startup.
-                    logger.warning(
-                        "Startup: could not disarm crons for denied app %s (%s)",
-                        name,
-                        type(exc).__name__,
-                    )
-            if _route_registry:
-                _route_registry.deregister_app_routes(name)
-            # Same anti-churn record as on_app_enable's denied path: a hook-
-            # declaring app the gateway refuses to run must be recorded so the
-            # reconciler does not re-attempt it every tick. Record the SIGNATURE
-            # ONLY (no manifest) so a later teardown runs no on_shutdown for an
-            # app that never started (shutdown-only execution vector). Hookless
-            # denied apps need no record (the reconciler ignores them).
-            if manifest_declares_hooks(app_info):
-                await record_hook_antichurn_signature(name, app_info)
-            continue
-
-        # What the start of its backend asks. Nothing of the app is removed: its jobs stay
-        # and are refused when they fire (``mcp_cron_vet._vet_app_owner_enabled``), and with
-        # nothing recorded the hook reconciler asks again and loads it once it is admitted.
-        excluded = await asyncio.to_thread(boot_refusal, name)
-        if excluded:
-            logger.warning("Startup: hooks and crons of app %s not loaded: %s", name, excluded)
-            sel().log_api_access(
-                caller="gateway",
-                operation="app_hooks_boot",
-                outcome="denied",
-                resources=f"app={name}",
-                error=excluded,
-            )
-            continue
-
-        # Reconcile app-declared crons into the running scheduler.
-        if cron_service is not None:
-            try:
-                # Async register: awaits the CronSDK mutation API (bounded
-                # store-lock spin offloaded to a worker thread), so the gateway
-                # loop is never parked; timer arming is owned by CronService.
-                registered = await register_app_crons_with_service(name, cron_service)
-                if registered:
-                    logger.info(
-                        "Startup: registered %d cron(s) for app %s: %s",
-                        len(registered),
-                        name,
-                        ", ".join(registered),
-                    )
-                sel().log_api_access(
-                    caller="gateway",
-                    operation="app_crons_register",
-                    outcome="completed",
-                    resources=f"app={name} crons={registered}",
-                )
-            except Exception as exc:
-                logger.exception("Startup: cron registration failed for %s", name)
-                sel().log_api_access(
-                    caller="gateway",
-                    operation="app_crons_register",
-                    outcome="failed",
-                    resources=name,
-                    error=str(exc),
-                )
-
-        manifest = app_info.get("manifest", {})
-        hooks = manifest.get("backend", {}).get("hooks", {})
-        if not hooks:
-            continue
-
-        ctx = await _prepare_app_context_from_info(app_info, cron_service, broadcast_fn, spawn_impl)
-
-        # Register routes (if declared)
-        routes_hook = hooks.get("routes", "")
-        boot_wiring_ok = True
-        if routes_hook and _route_registry:
-            await _route_registry.register_app_routes(name, _app_hook_root(name), routes_hook, ctx)
-            boot_wiring_ok = ctx.health.status == "healthy"
-
-        # Invoke on_startup hook (if declared)
-        startup_hook = hooks.get("on_startup", "")
-        if startup_hook and _lifecycle_dispatcher:
-            success = await _lifecycle_dispatcher._invoke(name, startup_hook, ctx, phase="startup")
-            if success:
-                logger.info("Startup hook invoked for: %s", name)
-            boot_wiring_ok = boot_wiring_ok and success
-
-        # Same publication as on_app_enable: the reason a hook failed must outlive
-        # the context, or boot is the one path where it is collected and dropped.
-        # No log line here on purpose: every site that marks the context degraded
-        # already logs at ERROR itself (route_registry.py:142,151,159 and
-        # lifecycle.py:352,396, plus the cancelled site via
-        # _mark_cancelled_startup_residual at lifecycle.py:66), so an aggregate
-        # would only re-log them, and only ever for this one caller.
-        _publish_hook_health(name, ctx)
-
-        # Shared source of truth: record what boot loaded so the out-of-process
-        # reconciler starts already agreeing with the gateway and does not
-        # reimport every app on its first tick. Recorded for any hook-declaring
-        # app the loop reached (it has already `continue`d past hookless apps),
-        # covering routes-only apps as well as those with on_startup -- but ONLY
-        # when the wiring came up (same rule as ``on_app_enable``: an app that
-        # marks itself degraded from a successful ``on_startup`` is still wired).
-        # A boot-time import failure stays un-recorded so the reconciler
-        # re-attempts it and picks the app up once a transient failure clears,
-        # rather than freezing the degraded state as current.
-        if boot_wiring_ok:
-            # Cache the declared on_shutdown regardless of on_startup (routes-only
-            # apps included; dispatcher no-ops when none is declared), so a later
-            # CLI uninstall can stop background work this app spawned.
-            if _lifecycle_dispatcher:
-                await _lifecycle_dispatcher.cache_shutdown_for(app_info)
-            await record_loaded_hook_signature(name, app_info)
-
-    # AFTER the loop, deliberately: only here has every enabled app registered
-    # its runners, so a run whose kind has no runner can be told apart from an
-    # app that has simply not loaded yet. Reconciliation resolves runs that a
-    # previous gateway process left mid-flight -- a run must never be left
-    # `running` forever, and must never silently vanish.
+    await _start_app_hooks(
+        app_name,
+        app_info,
+        cron_service=cron_service,
+        broadcast_fn=broadcast_fn,
+        spawn_impl=spawn_impl,
+    )
+    # AFTER its hooks, deliberately: only now has the app registered its runners, so a run
+    # whose kind has none can be told apart from an app that has not loaded yet. It
+    # resolves runs that a previous gateway process left mid-flight: a run must never be
+    # left `running` forever, and must never silently vanish.
+    sdk = get_sdk(app_name)
+    if sdk is None:
+        return
     try:
-        interrupted = await asyncio.to_thread(reconcile_all)
+        interrupted = await asyncio.to_thread(sdk.reconcile)
         if interrupted:
-            logger.info("Startup: reconciled %d interrupted job run(s)", interrupted)
+            logger.info("Startup: %s: resolved %d interrupted job run(s)", app_name, interrupted)
             sel().log_api_access(
                 caller="gateway",
                 operation="jobs.reconcile",
                 outcome="completed",
-                resources=f"interrupted={interrupted}",
+                resources=f"app={app_name} interrupted={interrupted}",
             )
-    except Exception as exc:  # noqa: BLE001 - boot must not fail on a bad run store
-        logger.exception("Startup: job reconciliation failed")
+    except Exception as exc:  # noqa: BLE001 - the app is loaded, whatever its run store says
+        logger.exception("Startup: job reconciliation failed for %s", app_name)
         sel().log_api_access(
             caller="gateway",
             operation="jobs.reconcile",
             outcome="failed",
-            resources="startup",
+            resources=app_name,
             error=str(exc),
         )
 
@@ -1212,7 +1250,11 @@ async def on_gateway_shutdown() -> None:
         # when this walk raises, or a filesystem failure during shutdown would
         # skip stopping the backends this gateway spawned.
         installed = await asyncio.to_thread(list_apps)
-        enabled = [a for a in installed if a.get("enabled")]
+        # An app that had not started when the stop came has run no code in this process,
+        # so it has nothing to shut down and its hook must not be what starts it.
+        enabled = [
+            a for a in installed if a.get("enabled") and not boot_start.never_began(a["name"])
+        ]
 
         if _lifecycle_dispatcher and enabled:
             # An app that was never loaded because the host's policy excludes it has
@@ -1283,9 +1325,24 @@ async def _stop_spawned_backends() -> None:
     neither absence may leave them orphaned. The tracking-table read takes the
     module lock — off the loop like every other blocking step.
     """
-    names = await asyncio.to_thread(spawned_backend_names)
+    names = await asyncio.to_thread(_backends_to_stop)
     if names:
         await _stop_backends(names, subprocess_executor())
+
+
+def _backends_to_stop() -> list[str]:
+    """The tracked backends, read once no spawn has an untracked child. Blocking.
+
+    A spawn publishes its record a moment after it launches the child. Read earlier, that
+    child would be on nobody's list and outlive the gateway with no pidfile row to find
+    it by.
+    """
+    launching = wait_for_launches(boot_start.LAUNCH_SETTLE_SECS)
+    if launching:
+        logger.warning(
+            "app backends still being launched at gateway shutdown: %s", ", ".join(launching)
+        )
+    return spawned_backend_names()
 
 
 #: Every backend stop a shutdown sweep has handed to a worker and that has not
@@ -1386,7 +1443,7 @@ async def stop_spawned_backends_at_exit() -> None:
         unfinished = list(_unfinished_stops.items())
     # ``cancel`` succeeds only on a stop no worker has picked up yet.
     stops = [(name, future) for future, name in unfinished if not future.cancel()]
-    names = await asyncio.to_thread(spawned_backend_names)
+    names = await asyncio.to_thread(_backends_to_stop)
     if not names:
         if stops:
             await _await_stops(stops)

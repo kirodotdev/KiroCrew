@@ -29,6 +29,7 @@ from kiro_crew import skill_trust
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
+from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, trimmed
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
@@ -71,41 +72,17 @@ PINNED_SKILL_BODIES_CAP = 99_000
 # path's ``PINNED_SKILL_BODIES_CAP`` above is the same number; if this capacity
 # is ever revisited, the two move together.
 SKILL_READ_CAPACITY = 99_000
-# The same bound for a session on KAS. KAS saves any tool result of 30,000
-# characters or more to a file and shows the model only its first and last 500,
-# so a read sized to the ceiling above reaches a KAS model as a file path. Bytes
-# bound characters (a character is at least one UTF-8 byte), and 1,000 are left
-# under 30,000 for anything wrapped around the tool's own response.
-KAS_SKILL_READ_CAPACITY = 29_000
 
 
 def kas_read_capacity(key: str, capacity: int) -> int:
     """The body bytes a KAS session's read of *key* may carry: *capacity* or less.
 
-    *capacity* stays the ceiling, so a caller that asked for a smaller page gets
-    that page. The KAS bound comes off ``KAS_SKILL_READ_CAPACITY`` less the
-    skill_search response framing, which repeats the key: measured at 637
-    characters for a 14-character key and 1,009 for a 200-character one, so
-    1,000 plus 3 per key character covers it.
+    What ``skill_search`` leaves for the body there (``mcp_tools.skills._read_capacity``),
+    for a caller that asks without a call in flight. The framing repeats the key: measured
+    at 637 characters for a 14-character key and 1,009 for a 200-character one, so 1,000
+    plus 3 per key character covers it. Bytes bound characters.
     """
-    return max(1, min(capacity, KAS_SKILL_READ_CAPACITY - 1_000 - 3 * len(key)))
-
-
-def kas_read_budget(sessions: Any, session_key: str) -> dict[str, int]:
-    """What a read route adds to its answer for a caller whose session runs on KAS.
-
-    ``{"read_budget": KAS_SKILL_READ_CAPACITY}`` then, and ``{}`` for a session on
-    another engine, a key with no live provider, or no session manager (*sessions*
-    is ``None``). The MCP tool that carries the route's answer to a model fits its
-    reply under that bound, as it fits any read over budget.
-    """
-    from kiro_crew.agent_discovery import served_provider_label
-    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-
-    served = sessions.get_provider(session_key) if sessions is not None else None
-    if is_kas_provider_label(served_provider_label(served)):
-        return {"read_budget": KAS_SKILL_READ_CAPACITY}
-    return {}
+    return max(1, min(capacity, trimmed(KAS_ANSWER_LIMIT) - 1_000 - 3 * len(key)))
 
 
 # Why an exact-key read delivered no body. Three values because the caller acts

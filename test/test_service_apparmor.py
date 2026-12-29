@@ -1419,7 +1419,7 @@ class TestInstallWithoutSudo:
 
         command = msg[msg.index("sudo /bin/sh") : msg.index("\n\n   After that")]
         return subprocess.run(
-            ["/bin/sh", "-c", 'sudo() { "$@"; }\n' + command],
+            ["/bin/sh", "-c", 'umask 077; sudo() { "$@"; }\n' + command],
             timeout=FALLBACK_TIMEOUT_SECS,
             env={"PATH": "/nonexistent"},
             cwd=cwd,
@@ -1460,6 +1460,15 @@ class TestInstallWithoutSudo:
         assert self._paste(msg, log.parent) != 0
         assert aa.PROFILE_PATH.read_text(encoding="utf-8") == "another install\n"
         assert not log.exists()
+
+    def test_a_failed_load_leaves_no_file_in_the_way_of_the_next_paste(self, host):
+        aa, _launcher, log = host
+        msg, parser = self._message(), Path(aa.parser_path())
+        parser.chmod(0o644)  # it cannot start
+        assert self._paste(msg, log.parent) != 0
+        assert self._message() == msg
+        parser.chmod(0o755)
+        assert self._paste(msg, log.parent) == 0
 
     @pytest.mark.parametrize("check", ["validate_exec_path", "validate"])
     def test_a_failed_check_gives_its_reason_and_no_command(self, host, monkeypatch, check):

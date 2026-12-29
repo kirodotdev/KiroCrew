@@ -81,6 +81,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from kiro_crew import platform_compat
+from kiro_crew.mcp_reply_limit import REPLY_LIMIT_META_KEY
 from kiro_crew.session_token_sig import session_key_from_env_token
 
 logger = logging.getLogger(__name__)
@@ -548,22 +549,36 @@ def _identity_from_mapping(pid: int, mapping: Any) -> OwnIdentity:
 
 
 def _report_co_tenancy(pid: int, tenants: int) -> None:
-    """Report a co-tenant refusal once per pid per process."""
+    """Report a co-tenant refusal once per pid per process.
+
+    The token rung answers ``""`` both when this element carries no token and when
+    it carries one that does not resolve to a session (a missing or malformed mapping logs
+    nothing; a bad signature or a missing trust root logs its own warning). The two
+    point at different bugs, so the warning names which one this is.
+    """
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
     with _report_lock:
         first = pid not in _reported_co_tenancy
         _reported_co_tenancy.add(pid)
     if not first:
         logger.debug("pid %d still names %d sessions; identity still refused", pid, tenants)
         return
+    if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
+        why = "This element carries a per-session token, but it did not resolve to a session."
+    else:
+        why = (
+            "This element carries no per-session token, which is what distinguishes "
+            "sessions on a shared runtime."
+        )
     logger.warning(
         "refusing to resolve a session identity from the pid mapping for %d: that "
         "process hosts %d ACP sessions, so the mapping names a co-tenant rather "
-        "than this caller. This element carries no per-session token, which is "
-        "what distinguishes sessions on a shared runtime. Tools needing an "
-        "identity are refused here rather than attributed to another session. "
-        "Repeat occurrences log at debug.",
+        "than this caller. %s Tools needing an identity are refused here rather "
+        "than attributed to another session. Repeat occurrences log at debug.",
         pid,
         tenants,
+        why,
     )
 
 
@@ -624,6 +639,9 @@ class CallerContext:
     #: no progress token; a call with no correlation id is refused fail-closed
     #: rather than silently sent.
     tool_call_id: str = ""
+    #: The answer length the calling engine takes, as its stub wrote it beside the caller
+    #: block (``mcp_reply_limit``). A size, not an identity.
+    reply_limit: Any = None
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.
     person_tab: bool = False
@@ -664,6 +682,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
+            reply_limit=meta.get(REPLY_LIMIT_META_KEY),
         )
 
     @classmethod

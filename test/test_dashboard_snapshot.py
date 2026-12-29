@@ -34,6 +34,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from fake_devtools_browser import FakeBrowser
+from node_vm_child import require_node
 
 from kiro_crew import (
     dashboard_frame,
@@ -241,12 +242,9 @@ _EXPRESSION_CASES: dict[str, tuple[str, str]] = {
 @pytest.fixture(scope="module")
 def expression_answers() -> dict[str, Any]:
     """TEXT_EXPRESSION's answer for each case, from ONE node child over fake documents."""
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     cases = ",".join(
         f"{json.dumps(name)}: () => {{ const marks = {marks};"
         "globalThis.document = {querySelectorAll: () => marks,"
@@ -407,7 +405,7 @@ def test_a_failed_text_read_leaves_the_verdict_and_the_picture_alone(monkeypatch
 
 @LINUX_ONLY
 def test_a_page_stopped_only_by_a_library_still_hands_back_its_text(monkeypatch, tmp_path, fast):
-    """The commonest chart page: skipped, no picture, but its words and values are read."""
+    """The commonest chart page: failed, since the tab lacks the library too, and read."""
     url = "https://cdn.jsdelivr.net/npm/chart.js@4"
     page = f'<script src="{url}"></script>\n<script>\n  new Chart();\n</script>'
     fake = FakeBrowser(
@@ -426,7 +424,7 @@ def test_a_page_stopped_only_by_a_library_still_hands_back_its_text(monkeypatch,
 
     v = _run(monkeypatch, fake, page, capture=True, real_record=True)
 
-    assert v.status == dashboard_verify.STATUS_SKIPPED and v.image is None
+    assert v.status == dashboard_verify.STATUS_FAILED and v.image == PageImage(_png(), 4, 3)
     assert v.text == dashboard_page_image.PageText(_DRAWN["text"], 27)
 
 
@@ -503,10 +501,10 @@ def test_a_crashed_page_is_not_pictured(monkeypatch, tmp_path, fast):
 
 
 @LINUX_ONLY
-def test_a_page_stopped_by_a_library_the_run_cannot_fetch_is_not_pictured(
+def test_a_page_stopped_by_a_library_the_run_cannot_fetch_is_pictured_as_the_tab_shows_it(
     monkeypatch, tmp_path, fast
 ):
-    """Its picture would show the page without the library, which is not the page."""
+    """The tab loads no CDN script either, so the picture without the library is the page."""
     page = (
         '<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>\n'
         "<script>\n  new Chart();\n</script>"
@@ -526,15 +524,13 @@ def test_a_page_stopped_by_a_library_the_run_cannot_fetch_is_not_pictured(
 
     v = _run(monkeypatch, fake, page, capture=True)
 
-    assert v.status == dashboard_verify.STATUS_SKIPPED and v.image is None
+    assert v.status == dashboard_verify.STATUS_FAILED and v.image == PageImage(_png(), 4, 3)
 
 
 @LINUX_ONLY
-def test_a_page_that_guards_a_library_it_could_not_load_is_not_pictured(
-    monkeypatch, tmp_path, fast
-):
-    """No error names the library when the page draws inside ``if (window.Chart)``, yet
-    the picture would still lack what the tab draws."""
+def test_a_page_that_guards_a_library_it_could_not_load_is_pictured(monkeypatch, tmp_path, fast):
+    """A page that draws inside ``if (window.Chart)`` passes, and the tab draws it without
+    the library too."""
     url = "https://cdn.jsdelivr.net/npm/chart.js@4"
     page = f'<script src="{url}"></script>\n<script>\n  if (window.Chart) new Chart();\n</script>'
     fake = FakeBrowser(
@@ -545,9 +541,7 @@ def test_a_page_that_guards_a_library_it_could_not_load_is_not_pictured(
 
     v = _run(monkeypatch, fake, page, capture=True, real_record=True)
 
-    assert v.status == dashboard_verify.STATUS_PASSED
-    assert v.image is not None and v.image.png == b""
-    assert "cdn.jsdelivr.net/npm/chart.js@4" in v.image.reason
+    assert v.status == dashboard_verify.STATUS_PASSED and v.image == PageImage(_png(), 4, 3)
 
 
 def test_the_pipe_takes_the_pictures_larger_reply_only_while_it_is_read():
@@ -840,10 +834,8 @@ def test_the_snapshot_draws_in_the_stored_ui_language_and_the_save_check_in_engl
 
 
 @LINUX_ONLY
-def test_a_page_with_its_own_error_and_a_missing_library_is_not_pictured(
-    monkeypatch, tmp_path, fast
-):
-    """The page's own error keeps it failed, and the picture would still lack the library."""
+def test_a_page_with_its_own_error_and_a_missing_library_is_pictured(monkeypatch, tmp_path, fast):
+    """Both errors are the page's own, and the picture is the page the tab shows."""
     page = (
         '<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>\n'
         "<script>\n  new Chart();\n</script>\n<script>\n  boom();\n</script>"
@@ -864,9 +856,8 @@ def test_a_page_with_its_own_error_and_a_missing_library_is_not_pictured(
 
     v = _run(monkeypatch, fake, page, capture=True, real_record=True)
 
-    assert v.status == dashboard_verify.STATUS_FAILED
-    assert v.image is not None and v.image.png == b""
-    assert "'Chart is not defined'" in v.image.reason
+    assert v.status == dashboard_verify.STATUS_FAILED and v.image == PageImage(_png(), 4, 3)
+    assert [e.message for e in v.errors][0] == "ReferenceError: Chart is not defined"
 
 
 def test_a_snapshot_with_no_built_tailwind_runtime_draws_nothing_and_says_why(glue, monkeypatch):

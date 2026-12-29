@@ -150,6 +150,7 @@ def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
     assert f"may run for at most {hours}: Kiro Crew then stops it, a server too" in rule
     assert '`stopReason="user"` can mean Kiro Crew stopped the job' in rule
     assert f"job: at {hours}, or before that to free memory" in rule
+    assert "or because a time-limited Trust ended" in rule
     assert "never say a person did" in rule
     assert "kill signal nobody here sent" in rule and "check free memory" in rule
     assert hours in limits._TIME_LIMIT_NOTICE

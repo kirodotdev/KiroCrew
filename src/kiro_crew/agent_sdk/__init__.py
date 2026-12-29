@@ -375,6 +375,22 @@ def cached_mcp_tool_names(server: str) -> list[str] | None:
     return cached(server)
 
 
+def mcp_grant_pattern(entry: str) -> str | None:
+    """``<server>/<tool glob>`` that KAS runs unasked for the ``allowedTools`` *entry*, or
+    ``None`` when it grants nothing. Imported lazily, as above."""
+    from kiro_crew.acp.kas_permissions import _mcp_pattern
+
+    return _mcp_pattern(entry)
+
+
+def server_auto_approve_refs(spec: dict[str, Any]) -> list[str]:
+    """``@server/tool`` for each tool a server entry of *spec* approves itself
+    (``autoApprove``), as KAS is told. Imported lazily, as above."""
+    from kiro_crew.acp.kas_auto_approve import auto_approve_refs
+
+    return auto_approve_refs(spec, audit=False)
+
+
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
     """Call *callback* when *provider*'s agent starts a turn between prompts; ``None`` stops it.
 
@@ -419,6 +435,8 @@ __all__ = [
     "batch_guard_refusal_outcome",
     "mcp_call_arguments",
     "cached_mcp_tool_names",
+    "mcp_grant_pattern",
+    "server_auto_approve_refs",
     "harness_id_tool_name",
     "claude_fused_mcp_tool",
     "watch_agent_turns",

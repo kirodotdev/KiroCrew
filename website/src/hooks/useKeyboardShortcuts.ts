@@ -2,7 +2,7 @@ import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { readsOfflineNow } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { selectOpeningSession, switchSlot, openActivityToTab } from '../store/chatSlice'
 import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
@@ -57,7 +57,7 @@ import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
 import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
-/** Shortcuts scoped to the session on screen (see the crew-window guard). */
+/** Shortcuts scoped to the session on screen (see the two guards where one is hit). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
@@ -328,6 +328,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'list-indent': 'hooks.useKeyboardShortcuts.indent_list_line',
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
+  'split-view': 'pages.chatPage.enter_split_view',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
   'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
@@ -1038,7 +1039,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // yields to a terminal, as every chord outside the skip-shell set does, and
     // to a crew window, which covers the main chat's Stop.
     if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
-        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+        && !isTerminalTarget(e.target) && !crewWindowShown()
+        && !selectOpeningSession(appStore.getState()) && requestStopTurn(e.repeat)) {
       e.preventDefault()
       return
     }
@@ -1202,6 +1204,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (crewWindowShown() && CREW_WINDOW_SCOPED.has(hit)) {
         e.preventDefault()
         if (hit === 'close-chat') closeShownCrewWindow()
+        return
+      }
+      // The same while a closed session opens in the pane: the page names that one, and
+      // the current session is still the one being left.
+      if (CREW_WINDOW_SCOPED.has(hit) && selectOpeningSession(appStore.getState())) {
+        e.preventDefault()
         return
       }
       const action = Object.prototype.hasOwnProperty.call(actions, hit) ? actions[hit] : undefined

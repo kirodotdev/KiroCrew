@@ -149,7 +149,8 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', title: 'str' = '', agent: 'str' = '', workspace: 'str' = "
         "'default', model: 'str' = '', mode: 'str' = '', memory_mode: 'str' = "
-        "'persistent', ephemeral: 'bool' = False) -> 'None'",
+        "'persistent', ephemeral: 'bool' = False, reasoning_effort: 'str' = '') "
+        "-> 'None'",
     ),
     "_dirty": ("property", False, False, "(self) -> 'bool'"),
     "_has_reader": ("property", False, False, "(self) -> 'bool'"),
@@ -182,8 +183,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, role: 'str', content: 'str', cls: 'str' = '', ts: 'str' = '', *, "
         "broadcast: 'bool' = True, broadcast_user: 'bool' = False, meta: 'dict | None' = "
-        "None, mint_mid: 'bool' = True, note_participant: 'bool' = True, "
-        "retires_questions: 'bool' = True) -> 'dict[str, Any]'",
+        "None, mint_mid: 'bool' = True, retires_questions: 'bool' = True) -> 'dict[str, Any]'",
     ),
     "append_pending_context": (
         "function",
@@ -468,6 +468,11 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_batch_rejected_cause": ("value", "''"),
     "_background_waits": ("value", "0"),
     "_billed_usage": ("value", "None"),
+    "_max_credits": ("value", "None"),
+    "_credit_stopped": ("value", "False"),
+    "_request_credits": ("value", "0.0"),
+    "_request_error": ("value", "None"),
+    "_request_unstarted_row": ("value", "None"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),
@@ -563,6 +568,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_git_repos_incomplete": ("value", "False"),
     "_git_repos_seeded": ("value", "False"),
     "_guarded_history_writes": ("value", "set()"),
+    "_handed_over_ids": ("value", "None"),
     "_handoff_generation": ("value", "-1"),
     "_handoff_mark": ("value", "None"),
     "_has_reader_flag": ("value", "False"),
@@ -788,6 +794,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_lineage": ("type", "builtins.tuple"),
     "_turn_in_flight_generation": ("value", "0"),
     "_turn_in_flight_prompt": ("value", "None"),
+    "_turn_in_flight_anchor": ("value", "None"),
     "_restored_turn_marker": ("value", "None"),
     "_running_turn": ("value", "None"),
     "_run_started_at": ("value", "None"),

@@ -42,15 +42,15 @@ def _event(channel: str, n: int) -> dict[str, Any]:
 
 
 class TestSetting:
-    def test_its_one_preview_is_on_by_default_and_turns_it_off(self) -> None:
+    def test_its_one_preview_is_off_by_default_and_turns_it_on(self) -> None:
         from kiro_crew.config.sections import FEATURE_PREVIEW_FLAGS
 
         assert bot_messaging.PREVIEW_NAME in FEATURE_PREVIEW_FLAGS
         cfg = KiroCrewConfig()
-        assert bot_messaging.preview_on(cfg) is True  # a fresh install: on
+        assert bot_messaging.preview_on(cfg) is False  # a fresh install: off
         assert "bot_messaging" not in KiroCrewConfig().to_dict()  # no setting of its own
         cfg.dashboard.feature_previews = {"bot_messaging": False}
-        assert bot_messaging.preview_on(cfg) is False  # the owner's false turns it off
+        assert bot_messaging.preview_on(cfg) is False
         cfg.dashboard.feature_previews = {"bot_messaging": "yes"}
         assert bot_messaging.preview_on(cfg) is False  # only an exact True
         cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
