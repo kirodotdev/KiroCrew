@@ -728,7 +728,10 @@ is re-created through `mark_run_dir`, with the same provenance `start()` writes,
 so the shutdown reclaim and the sweep treat it as before. A missing one-run-shaped
 cwd anywhere else is never created; it is logged. When managed MCP readiness
 still fails with ENOENT and the session's bound cwd is gone, the error names that
-cwd (`session_handle_mcp._missing_cwd_hint`).
+cwd (`session_handle_mcp._missing_cwd_hint`). When one of Kiro Crew's own servers
+failed and the home `security_policy.json` is refused now, the error carries that
+refusal, which names the file and the fix (`_policy_refusal_hint`); the server exits on
+it before it can answer, so the host reports only a closed connection.
 `AcpProvider.shutdown` removes a marked-by-flag directory only after its client
 positively confirms the root and every tracked child exited (`process_tree_confirmed_dead`),
 and when it holds only Crew's own residue (`.kiro/settings/` with `cli.json` and

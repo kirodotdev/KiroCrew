@@ -107,6 +107,14 @@ async def api_key_waits_on_sign_out_off_loop(environ: Mapping[str, str]) -> bool
     return await asyncio.to_thread(api_key_waits_on_sign_out, environ)
 
 
+async def api_key_off_for_unread_config_off_loop(environ: Mapping[str, str]) -> bool:
+    """:func:`kiro_crew.auth.bridge.api_key_off_for_unread_config` on a worker thread."""
+    # Deferred: see the module docstring (boot-path and cryptography gates).
+    from kiro_crew.auth.bridge import api_key_off_for_unread_config
+
+    return await asyncio.to_thread(api_key_off_for_unread_config, environ)
+
+
 class HostNotSignedIn(HostAuthCallbackError):
     """The vault that was asked holds nothing: only a sign-in fixes it."""
 

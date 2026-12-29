@@ -79,7 +79,11 @@
 > bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
 > message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
 > out (`host_auth.kas_key_waits_note`): `kirocrew kas logout`, then `kirocrew restart`.
-> Not inside a pod, where those commands would act on the host's Kiro Crew. The
+> Not inside a pod, where those commands would act on the host's Kiro Crew.
+> When the key is off because the settings were not read whole, with nothing stored
+> (`auth.bridge.api_key_off_for_unread_config`), the same messages name the settings
+> file instead (`host_auth.kas_config_unread_note`), and the chat row keeps that text.
+> The
 > sentence follows the signed-out sentence, so the row stays a signed-out row; the
 > dashboard draws that row as its sign-in strip, whose title is fixed, so there the
 > sentence is read in the row's text (Slack, the CLI) and on the model-refused error. `kirocrew doctor` names the key as
