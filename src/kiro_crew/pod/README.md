@@ -1135,8 +1135,16 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   record and the port: retry while the pod still answers there, retire it when
   nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
-  keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
-  does not use their absence, expiry or polling history as proof of writer death.
+  keeps the gateway PID sidecar and handoff marker for restart visibility. While
+  it waits for a restart successor, the pid record still names the gateway that
+  exited, so `is_active`, `unit_state` and `active_names` read the pod as running
+  while a handoff marker younger than the adoption window plus 5 s exists and the
+  run's supervisor is still that process. The supervisor retracts the marker when
+  it stops waiting, before it drains its Job; a marker another program holds open
+  so that it cannot be deleted has its time set to the epoch instead. A marker
+  older than that bound, or one whose supervisor is gone, reads as stopped, and
+  `main_pid` names no process until the successor is adopted. Stop does not use
+  their absence, expiry or polling history as proof of writer death.
   Before scheduling, the CLI reserves a unique run in `<prefix>.<name>.winrun`.
   The supervisor claims it once, attaches a mandatory owner-only lifetime Job to
   its suspended child, and publishes the plane, name, generation, publisher and
@@ -1156,7 +1164,8 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   CSV headers and the `Status` values are translated on a non-English Windows, so
   a reader keyed on `Status == "Running"` would report every pod down on a German
   host — the fail-open direction, where teardown deletes a live pod's HOME.
-  Liveness, the pid and the last result come from the two files above.
+  Liveness, the pid and the last result come from the two files above, and from
+  the handoff marker during a restart.
   `schtasks` is used only where the **exit code** is the answer: `/Create`,
   `/Run`, `/End`, `/Delete`, and `/Query` as an existence probe.
 - **No cgroups, so the ceiling is a Job object — and it IS enforced when it can be attached, and LOUD when it cannot.**  `supervise_gateway` creates the gateway `CREATE_SUSPENDED`, attaches a Job

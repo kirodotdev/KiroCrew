@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -10,14 +14,25 @@ import types
 import pytest
 from test_pod_windows_run import contained
 from test_pod_windows_run import model as model
+from test_pod_windows_stop_race import _held
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.pod import _windows_run as runs
+from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, POD_HEALTH_WAIT_SECS_DEFAULT
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.ids import unallocatable_pids
 
 __all__ = ["model", "supervisor"]
+
+# The run record refuses a pid wider than 32 bits, and unallocatable_pids()
+# values stay unallocatable when truncated to 32 bits. Ascending, because the
+# supervisor fixture counts a live pid above a gateway's as that gateway's child.
+_GATEWAY_PID, _SUCCESSOR_A_PID, _SUCCESSOR_B_PID, _SUCCESSOR_C_PID = sorted(
+    pid & 0xFFFFFFFF for pid in unallocatable_pids(4)
+)
 
 
 def test_the_mutex_locks_through_the_shared_cross_platform_helper(model, monkeypatch):
@@ -101,15 +116,20 @@ def supervisor(model, monkeypatch, tmp_path):
     monkeypatch.setattr(win, "CREATE_NEW_PROCESS_GROUP", 0x200)
     runs.reserve(cfg, "demo")
     runs.claim(cfg, "demo")  # The boot claims before provisioning; the supervisor checks it.
-    alive = {4242}
-    tokens = {4242: "100", 4300: "200", 4400: "300", 4500: "400"}
+    alive = {_GATEWAY_PID}
+    tokens = {
+        _GATEWAY_PID: "100",
+        _SUCCESSOR_A_PID: "200",
+        _SUCCESSOR_B_PID: "300",
+        _SUCCESSOR_C_PID: "400",
+    }
     state.alive, state.tokens, state.recorded = alive, tokens, []
     state.sidecar, state.stale_reads = None, 0
     state.argv, state.env, state.exit_code = ["gateway"], {}, 0
     state.binary = tmp_path / "kirocrew"
 
     class Proc:
-        pid = 4242
+        pid = _GATEWAY_PID
         _handle = 8001
 
         def poll(self):
@@ -132,7 +152,7 @@ def supervisor(model, monkeypatch, tmp_path):
 
     monkeypatch.setattr(win.subprocess, "Popen", spawn)
     monkeypatch.setattr(
-        win.jobs.pc, "_windows_process_handle_identity", lambda _h: (4242, 100, None)
+        win.jobs.pc, "_windows_process_handle_identity", lambda _h: (_GATEWAY_PID, 100, None)
     )
     monkeypatch.setattr(win, "process_start_time", tokens.get)
     monkeypatch.setattr(win, "pid_exists", lambda pid: pid in alive)
@@ -178,7 +198,7 @@ def test_each_restart_is_adopted_with_advanced_anchor_and_unchanged_generation(
 ):
     cfg, state, run = supervisor
     generation = runs.read(cfg, "demo")["generation"]
-    sequence = [4300, 4400, 4500][:count]
+    sequence = [_SUCCESSOR_A_PID, _SUCCESSOR_B_PID, _SUCCESSOR_C_PID][:count]
     state.alive.add(sequence[0])
     state.sidecar = (sequence[0], state.tokens[sequence[0]])
 
@@ -196,7 +216,7 @@ def test_each_restart_is_adopted_with_advanced_anchor_and_unchanged_generation(
 
     monkeypatch.setattr(win, "_wait_for_pid", wait)
     assert run() == 0
-    assert state.recorded == [4242, *sequence]
+    assert state.recorded == [_GATEWAY_PID, *sequence]
     assert runs.read(cfg, "demo")["state"] == "drained"
     assert state.events.count("close_identity") == count
 
@@ -216,22 +236,24 @@ def test_untrackable_boot_or_successor_never_serves_outside_retained_containment
     supervisor, monkeypatch, failure
 ):
     cfg, state, run = supervisor
-    state.alive.add(4300)
-    state.sidecar = (4300, "200")
+    state.alive.add(_SUCCESSOR_A_PID)
+    state.sidecar = (_SUCCESSOR_A_PID, "200")
     if failure in {"initial_record", "partial_record", "successor_record"}:
         original = win.record_supervised_pid
 
         def write(config, name, pid):
-            if pid == (4300 if failure == "successor_record" else 4242):
+            if pid == (_SUCCESSOR_A_PID if failure == "successor_record" else _GATEWAY_PID):
                 if failure == "partial_record":
-                    win.pid_record_path(config, name).write_text("4242\n", encoding="utf-8")
+                    win.pid_record_path(config, name).write_text(
+                        f"{_GATEWAY_PID}\n", encoding="utf-8"
+                    )
                 raise OSError("pid record unavailable")
             original(config, name, pid)
 
         monkeypatch.setattr(win, "record_supervised_pid", write)
     elif failure == "successor_identity":
-        state.tokens.pop(4300)
-        monkeypatch.setattr(win, "_await_successor", lambda *_a: 4300)
+        state.tokens.pop(_SUCCESSOR_A_PID)
+        monkeypatch.setattr(win, "_await_successor", lambda *_a: _SUCCESSOR_A_PID)
     elif failure == "marker":
         monkeypatch.setattr(win, "_begin_handoff", lambda *_a: False)
     else:
@@ -250,14 +272,15 @@ def test_ordinary_child_is_not_adopted_and_adoption_timeout_still_drains_job(
     supervisor, monkeypatch, capsys
 ):
     cfg, state, run = supervisor
-    state.alive.add(4300)
+    state.alive.add(_SUCCESSOR_A_PID)
     monkeypatch.setattr(win, "SUCCESSOR_ADOPT_TIMEOUT_SECS", 0)
     assert run() == 0
-    assert state.recorded == [4242]
+    assert state.recorded == [_GATEWAY_PID]
     assert state.active == 0
     assert runs.read(cfg, "demo")["state"] == "drained"
-    assert "no restart successor claimed the pod within 0s of gateway pid 4242" in (
-        capsys.readouterr().out
+    assert (
+        f"no restart successor claimed the pod within 0s of gateway pid {_GATEWAY_PID}"
+        in capsys.readouterr().out
     )
 
 
@@ -266,14 +289,14 @@ def test_a_successor_that_claims_late_in_a_full_boot_is_still_adopted(supervisor
     of a whole boot. One that needs longer than a short fixed window but less than
     the budget a first boot gets is a restart, and draining it takes the pod down."""
     cfg, state, run = supervisor
-    state.alive.add(4300)
+    state.alive.add(_SUCCESSOR_A_PID)
     now = [0.0]
     claim_at = POD_HEALTH_WAIT_SECS_DEFAULT - 5.0
 
     def sleep(secs):
         now[0] += secs
         if now[0] >= claim_at:
-            state.sidecar = (4300, state.tokens[4300])
+            state.sidecar = (_SUCCESSOR_A_PID, state.tokens[_SUCCESSOR_A_PID])
 
     monkeypatch.setattr(
         win, "time", types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time)
@@ -284,19 +307,128 @@ def test_a_successor_that_claims_late_in_a_full_boot_is_still_adopted(supervisor
 
     monkeypatch.setattr(win, "_wait_for_pid", wait)
     assert run() == 0
-    assert state.recorded == [4242, 4300]
+    assert state.recorded == [_GATEWAY_PID, _SUCCESSOR_A_PID]
     assert runs.read(cfg, "demo")["state"] == "drained"
 
 
 def test_launcher_anchor_uses_dead_gateway_sidecar(supervisor, monkeypatch):
     _cfg, state, run = supervisor
-    state.sidecar = (4300, "200")
+    state.sidecar = (_SUCCESSOR_A_PID, "200")
     anchors = []
     monkeypatch.setattr(
         win, "_await_successor", lambda _path, pid, token: anchors.append((pid, token))
     )
     assert run() == 0
-    assert anchors == [(4300, "200")]
+    assert anchors == [(_SUCCESSOR_A_PID, "200")]
+
+
+@pytest.mark.parametrize("hold", ["none", "undeletable", "open_handle"])
+def test_a_restarting_pod_reads_as_running_until_its_supervisor_stops_waiting(
+    supervisor, monkeypatch, hold
+):
+    """Until the successor is adopted the pid record names the gateway that exited.
+
+    The pod is restarting, not stopped, for that whole wait. Once the supervisor stops
+    waiting it drains its Job, and from then on the same readers read it as stopped,
+    also while another program holds the marker so that it cannot be deleted. On
+    Windows an ordinary open shares no delete access, as a scanner's open can.
+    """
+    cfg, state, run = supervisor
+    # The supervisor is this process: the run record names it as the publisher.
+    state.alive.add(os.getpid())
+    state.tokens[os.getpid()] = runs.read(cfg, "demo")["publisher"][1]
+    marker = win.handoff_marker_path(cfg, "demo")
+    if hold == "undeletable":
+        _held(monkeypatch, marker, holds=sys.maxsize)
+    handles = []
+    seen = []
+
+    def read(phase):
+        readers = (win.is_active(cfg, "demo"), win.unit_state(cfg, "demo"), win.active_names(cfg))
+        seen.append((phase, *readers))
+
+    def awaiting(_record, _reaped_pid, _reaped_token):
+        assert win.supervised_pid(cfg, "demo") is None
+        if hold == "open_handle":
+            handles.append(marker.open("rb"))
+        read("awaiting")
+        return None
+
+    drain = win.jobs.PodJob.terminate_and_wait
+
+    def draining(job, *, timeout):
+        read("draining")
+        return drain(job, timeout=timeout)
+
+    monkeypatch.setattr(win, "_await_successor", awaiting)
+    monkeypatch.setattr(win.jobs.PodJob, "terminate_and_wait", draining)
+    try:
+        assert run() == 0
+        read("drained")
+    finally:
+        for handle in handles:
+            handle.close()
+    assert seen == [
+        ("awaiting", True, ("active", 0), {"demo"}),
+        ("draining", False, ("inactive", 0), set()),
+        ("drained", False, ("inactive", 0), set()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case", ["late_in_the_window", "mid_rewrite", "expired", "supervisor_gone"]
+)
+def test_a_handoff_counts_only_while_its_marker_is_fresh_and_its_supervisor_lives(
+    model, monkeypatch, case
+):
+    """A marker counts for the whole adopt window, a full successor boot, and also
+    while a rewrite has emptied it. One left by a supervisor that died, or one older
+    than the window, names a stopped pod."""
+    cfg, _state = model
+    contained(cfg)  # A `ready` run whose supervisor is pid 777.
+    win.record_supervised_pid(cfg, "demo", _GATEWAY_PID)  # The gateway that exited.
+    marker = win.handoff_marker_path(cfg, "demo")
+    marker.write_text("" if case == "mid_rewrite" else "777\n100\n", encoding="utf-8")
+    clock = ManualClock()
+    clock.install(monkeypatch, win)
+    bound = win.SUCCESSOR_ADOPT_TIMEOUT_SECS + win._HANDOFF_FRESHNESS_MARGIN_SECS
+    age = bound if case == "expired" else bound - 1
+    stamp = clock.time_ns() - int(age) * 1_000_000_000
+    os.utime(marker, ns=(stamp, stamp))
+    monkeypatch.setattr(win, "pid_exists", lambda pid: pid == 777 and case != "supervisor_gone")
+    running = case in ("late_in_the_window", "mid_rewrite")
+    assert win.is_active(cfg, "demo") is running
+    assert win.unit_state(cfg, "demo") == (("active", 0) if running else ("inactive", 0))
+    assert win.active_names(cfg) == ({"demo"} if running else set())
+
+
+def test_up_takes_a_restarting_pod_as_running_instead_of_refusing(
+    model, monkeypatch, tmp_path, capsys
+):
+    """Read as stopped, a pod mid-restart has a pid record naming no live gateway,
+    and `up` refused it."""
+    cfg, _state = model
+    contained(cfg)
+    win.record_supervised_pid(cfg, "demo", _GATEWAY_PID)
+    win.handoff_marker_path(cfg, "demo").write_text("777\n100\n", encoding="utf-8")
+    monkeypatch.setattr(win, "pid_exists", lambda pid: pid == 777)
+    monkeypatch.setattr(pod_cli, "_resolve_or_die", lambda *_a: tmp_path / "checkout")
+    monkeypatch.setattr(pod_cli, "_audit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(pod_cli.prov, "has_venv", lambda *_a: True)
+    monkeypatch.setattr(pod_cli.prov, "has_dist", lambda *_a: True)
+    monkeypatch.setattr(rt, "derive_port", lambda *_a: 8611)
+    monkeypatch.setattr(rt, "start_pod", lambda *_a: pytest.fail("a running pod was started"))
+    monkeypatch.setattr(pod_cli, "_wait_healthy", lambda *_a, **_kw: 200)
+    monkeypatch.setattr(rt, "mint_token", lambda *_a: "test-token")
+    args = argparse.Namespace(
+        name="demo",
+        seed=None,
+        ttl="2h",  # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+        json=True,
+        provision=False,
+    )
+    pod_cli._up(cfg, args)
+    assert json.loads(capsys.readouterr().out)["token"] == "test-token"
 
 
 @pytest.mark.parametrize("state_name", ["reserved", "preparing_live"])
@@ -349,11 +481,11 @@ def test_claim_and_publication_failures_never_spawn_an_unreserved_gateway(
 
 def test_pid_record_probes_keep_identity_separate_from_liveness(model, monkeypatch):
     cfg, _state = model
-    win.record_supervised_pid(cfg, "demo", 4242)
+    win.record_supervised_pid(cfg, "demo", _GATEWAY_PID)
     monkeypatch.setattr(win, "pid_exists", lambda _pid: False)
     assert win.supervised_pid(cfg, "demo") is None
     monkeypatch.setattr(win, "pid_exists", lambda _pid: True)
-    assert win.supervised_pid(cfg, "demo") == 4242
+    assert win.supervised_pid(cfg, "demo") == _GATEWAY_PID
     monkeypatch.setattr(win, "process_start_time", lambda _pid: "200")
     assert win.supervised_pid(cfg, "demo") is None
 
