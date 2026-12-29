@@ -439,7 +439,8 @@ def _token_from_json(read_id: str, now: datetime) -> _StoreToken | None:
     # IdC userId when the cache file carries it. Bounded; not a secret, not logged.
     uid_raw = data.get("userId") or data.get("user_id")
     user_id = uid_raw[:128] if isinstance(uid_raw, str) and uid_raw else None
-    return _StoreToken(tok, expiry, user_id, region=_json_region(data))
+    token_type = TOKEN_TYPE_EXTERNAL_IDP if data.get("authMethod") == "external_idp" else ""
+    return _StoreToken(tok, expiry, user_id, token_type, _json_region(data))
 
 
 class _StoreToken(NamedTuple):
@@ -476,13 +477,15 @@ def _json_region(blob: dict) -> str:
     return region
 
 
-def _state_value(con: sqlite3.Connection, key: str) -> str:
-    """One text value of kiro-cli's ``state`` table, or ``""``."""
+def _state_value(con: sqlite3.Connection, key: str) -> str | None:
+    """One text value of kiro-cli's ``state`` table: ``""`` for no row, None when unreadable."""
     try:
         row = con.execute("SELECT value FROM state WHERE key=?", (key,)).fetchone()
     except sqlite3.Error:
+        return None
+    if row is None:
         return ""
-    return row[0] if row and isinstance(row[0], str) else ""
+    return row[0] if isinstance(row[0], str) else None
 
 
 def _sqlite_region(con: sqlite3.Connection, key: str, blob: dict) -> str:
@@ -500,12 +503,13 @@ def _sqlite_region(con: sqlite3.Connection, key: str, blob: dict) -> str:
         return region
     if key == AUTH_EXTERNAL_IDP_TOKEN_KEY:
         try:
-            profile = json.loads(_state_value(con, AUTH_PROFILE_STATE_KEY))
+            profile = json.loads(_state_value(con, AUTH_PROFILE_STATE_KEY) or "")
         except ValueError:
             return ""
         return _arn_region(profile.get("arn")) if isinstance(profile, dict) else ""
     if ":odic:" in key:
-        return _state_value(con, "auth.idc.region") or _DEFAULT_USAGE_REGION
+        idc_region = _state_value(con, "auth.idc.region")
+        return "" if idc_region is None else idc_region or _DEFAULT_USAGE_REGION
     return _DEFAULT_USAGE_REGION
 
 
