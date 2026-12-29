@@ -6,8 +6,10 @@ reveal gate checks ownership only, so the relay's own table has to hold the rout
 local: a credential that reached a second device would outlive the relay session.
 The relayed-pane table already denies it (``instance_pane_route_class``).
 
-Only this route is added here. The other credential routes the pane table classes
-(connection mints, MCP client secret, cron secrets, ...) are an open owner decision.
+The routes that write a credential (connection mints, an MCP client secret, a cron
+job's secrets, the Kiro API key, the Tailscale credential and invites, and the
+sign-in link status) are held local the same way (TT P600189833). The agent config
+and file-download reads are not.
 """
 
 from __future__ import annotations
@@ -67,6 +69,48 @@ def test_ordinary_routes_next_to_it_stay_open(path: str) -> None:
     assert limits.remote_limit_for(path, {}, _owner(), strict_internal_paths=()) is None
 
 
+_SECRET_WRITES = [
+    "/api/auth/mobile-link/status",
+    "/api/connections/mint",
+    "/api/connections/premint",
+    "/api/mcp/client-secret",
+    "/api/mcp/client-secret/clear",
+    "/api/crons/job-1/secrets",
+    "/api/kas-login/api-key",
+    "/api/shared-crew/tailscale/credential",
+    "/api/shared-crew/tailscale/invites",
+    "/api/shared-crew/tailscale/invites/inv-1",
+    "/api/shared-crew/tailscale/invites/inv-1/resend",
+]
+
+
+@pytest.mark.parametrize("path", _SECRET_WRITES + [p + "/" for p in _SECRET_WRITES])
+def test_secret_writing_routes_are_local_credential_routes(path: str) -> None:
+    got = limits.remote_limit_for(path, {}, _owner(), strict_internal_paths=())
+    assert got == limits.LOCAL_CREDENTIAL
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Out of scope for P600189833: reads, and writes that store nothing.
+        "/api/agent/config",
+        "/api/file-download",
+        "/api/kas-login",
+        "/api/kas-login/api-key/remove",
+        "/api/crons/job-1",
+        "/api/crons/job-1/secrets/extra",
+        "/api/connections",
+        "/api/connections/mintx",
+        "/api/mcp/client-secrets",
+        "/api/shared-crew/tailscale/avatars",
+        "/api/shared-crew/tailscale/invites/inv-1/other",
+    ],
+)
+def test_routes_next_to_the_secret_writes_stay_open(path: str) -> None:
+    assert limits.remote_limit_for(path, {}, _owner(), strict_internal_paths=()) is None
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("crew", ["personal", "team"])
 async def test_a_relayed_caller_is_refused_the_reveal_with_the_typed_code(crew: str) -> None:
@@ -79,6 +123,32 @@ async def test_a_relayed_caller_is_refused_the_reveal_with_the_typed_code(crew: 
         resp = await client.get(
             "/api/security/credential-redaction", headers=_relayed(ingress, user)
         )
+        assert resp.status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/connections/premint"),
+        ("POST", "/api/mcp/client-secret"),
+        ("PUT", "/api/crons/job-1/secrets"),
+        ("POST", "/api/kas-login/api-key"),
+        ("POST", "/api/shared-crew/tailscale/credential"),
+        ("POST", "/api/auth/mobile-link/status"),
+    ],
+)
+async def test_a_relayed_owner_is_refused_a_secret_write_and_the_local_owner_is_not(
+    method: str, path: str
+) -> None:
+    ingress = _personal()
+    async with TestClient(TestServer(_app(ingress))) as client:
+        resp = await client.request(method, path, json={}, headers=_relayed(ingress, OWNER))
+        assert resp.status == 403
+        assert (await resp.json())["code"] == limits.LOCAL_CREDENTIAL.code
+
+        token = generate_token("local-app", ttl_seconds=300)  # flake-ok: token lifetime, not a wait
+        resp = await client.request(method, path, params={"token": token}, json={})
         assert resp.status == 200
 
 

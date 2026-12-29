@@ -921,8 +921,10 @@ handler asks for the owner once it reads that field. A remote crew's delete take
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
 mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
-secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
-relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+secret or its exchange, a webhook bearer, a built-in app's own credential mints, the
+routes that write a credential (connection mints, an MCP client secret, a cron job's
+secrets, the Kiro API key, the Tailscale credential and invites, the sign-in link
+status) and the relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
 outlive the teammate's access, or the gateway process, so one table holds a teammate on
 any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
 refuses a teammate on a `kiro_managed_env` job.
