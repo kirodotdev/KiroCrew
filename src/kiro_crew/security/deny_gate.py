@@ -1097,7 +1097,7 @@ def is_denied(
             # Bash runs a double-quoted ``$( )`` body as a new command line, so it
             # ends at its own ``)``; the shared walk runs it to the end of the line
             # and fuses the next command into it. Re-read with each such body closed
-            # (the text after it is still judged in the line itself); that reading
+            # (one holding a quote or backslash stays long, see _substitution_bodies); that reading
             # decides only the ungated tag, every gated tag read above is kept.
             try:
                 fresh = _argv._shell_payload_sources(lower, fresh_quoted=True)

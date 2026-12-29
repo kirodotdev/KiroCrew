@@ -391,8 +391,14 @@ def _substitution_bodies(
             quote_at = quote_at or _quote_states(text)
             # Only a ``$(`` is walked fresh: the flat quote walk does not resume after
             # a fresh body, so a ``<(`` or ``>(`` keeps the long body (fail closed).
+            # A fresh body holding a quote or backslash keeps the long body too: it
+            # inverts the flat walk, so the text after it is misread (fail closed).
             new = fresh_quoted and text[i] == "$" and quote_at[i + 2][0] == 2
-            end, proven = _matching_close_paren(text, i + 2, (0, False) if new else quote_at[i + 2])
+            if new:
+                end, proven = _matching_close_paren(text, i + 2, (0, False))
+                new = proven and not any(c in text[i + 2 : end - 1] for c in "'\"\\")
+            if not new:
+                end, proven = _matching_close_paren(text, i + 2, quote_at[i + 2])
             bodies.append(text[i + 2 : end - 1] if proven else text[i + 2 :])
             i = end
             continue

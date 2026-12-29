@@ -404,6 +404,20 @@ class TestGitPushEnforcement:
                     cmd = f"echo \"$({body})\" {opener}bash -c '{PUSH} origin {target}')"
                     for line in (cmd, f'{cmd} # "'):  # the second one's quotes balance
                         assert "rule=git-publish-" in (is_denied(line) or ""), line
+        # A lone quote inside the body flips it too; the later push keeps main's refusal.
+        lead = 'git commit -m "x $(echo "don\'t stop")" && '
+        for hidden in (
+            f"{{ {PUSH} origin main; }}",
+            f"bash -c '{PUSH} origin main'",
+            f'"git" {PUSH[4:]} origin main',
+            f"{PUSH} origin $b",
+            f"{PUSH} origin feature/x && {{ {PUSH} origin main; }}",
+        ):
+            line = f"{lead}{hidden} # it's pushed"
+            assert "rule=git-publish-" in (is_denied(line) or ""), line
+        assert "rule=git-publish-" in (
+            is_denied(f"echo \"$(date +'%H')\"; {PUSH} origin feature/x") or ""
+        ), "a quote in the body keeps main's refusal"
         for cmd in (
             f'git commit -m "x $(date)" && {PUSH} origin main',
             f'echo "$(date)"; {PUSH} origin mainline',
