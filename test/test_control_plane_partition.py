@@ -129,6 +129,7 @@ def test_the_usage_handler_still_loads_without_the_auth_package():
 
 _GOV_ARN = "arn:aws-us-gov:codewhisperer:us-gov-west-1:123456789012:profile/ABC"
 _COMMERCIAL_ARN = "arn:aws:codewhisperer:us-east-1:123456789012:profile/ABC"
+_MIXED_ARN = "arn:aws:codewhisperer:us-gov-west-1:123456789012:profile/ABC"
 _SET_CPS = "https://cps.example.test/"
 
 
@@ -163,6 +164,8 @@ async def test_a_govcloud_sign_in_never_asks_the_relay_viewers_control_plane(mon
     [
         # Only the other partition's profile: the built-in hosts are asked.
         ([_GOV_ARN], "arn:built-in", "all"),
+        # Its prefix is commercial, but the host is picked from the GovCloud Region.
+        ([_MIXED_ARN], "arn:built-in", "all"),
         # One of each: the sign-in's own is kept, and the viewer's answer is final.
         ([_GOV_ARN, _COMMERCIAL_ARN], _COMMERCIAL_ARN, "viewer"),
     ],
@@ -172,19 +175,63 @@ async def test_a_listed_profile_of_another_partition_is_dropped(
 ):
     asked: list[str] = []
 
-    async def _listing(url, *_args, **_kwargs):
+    async def _page(url, *_args):
         asked.append(url)
         arns = viewer_arns if url == _SET_CPS else ["arn:built-in"]
-        profiles = [cps.KiroProfile(arn=arn, profile_name="P") for arn in arns]
-        return cps.ProfileListing(profiles=profiles, url=url, pages=1)
+        return [cps.KiroProfile(arn=arn, profile_name="P") for arn in arns], None
 
-    monkeypatch.setattr(cps, "_list_profiles_at", _listing)
+    monkeypatch.setattr(cps, "_profiles_page", _page)
     listing = await cps.list_available_profiles(
         "at", region="us-east-1", session=object(), viewer_cps_url=_SET_CPS
     )
     assert [p.arn for p in listing.profiles] == [chosen]
     built_in = cps.control_plane_urls("us-east-1") if hosts == "all" else []
     assert asked == [_SET_CPS, *built_in]
+
+
+@pytest.mark.asyncio
+async def test_a_throttled_lookup_is_reported_when_only_another_partition_was_listed(monkeypatch):
+    """A dropped profile is not progress, so the refused next page is still the answer."""
+
+    async def _page(_url, body, *_args):
+        if "nextToken" in body:
+            raise cps.ControlPlaneThrottled("slow down", status=429)
+        return [cps.KiroProfile(arn=_GOV_ARN, profile_name="P")], "page-2"
+
+    monkeypatch.setattr(cps, "_profiles_page", _page)
+    with pytest.raises(cps.ControlPlaneThrottled):
+        await cps.list_available_profiles("at", region="us-east-1", session=object())
+
+
+@pytest.mark.parametrize("state", [None, b"us-gov-west-1"])
+def test_a_token_whose_region_row_cannot_be_read_has_no_region(tmp_path, monkeypatch, state):
+    """No table, or a value that is not text: not the same as a Builder ID's missing row."""
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store = tmp_path / "data.sqlite3"
+    blob = {"access_token": "at", "expires_at": (now + timedelta(hours=1)).isoformat()}
+    with contextlib.closing(sqlite3.connect(store)) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        db.execute("INSERT INTO auth_kv VALUES ('kirocli:odic:token', ?)", (json.dumps(blob),))
+        if state is not None:
+            db.execute("CREATE TABLE state (key TEXT, value BLOB)")
+            db.execute("INSERT INTO state VALUES ('auth.idc.region', ?)", (state,))
+    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    found = api._token_from_sqlite(store, now)
+    assert found is not None and found.region == ""
+
+
+def test_an_sso_cache_organization_token_keeps_its_token_type(monkeypatch):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    blob = {
+        "accessToken": "at",
+        "expiresAt": (now + timedelta(hours=1)).isoformat(),
+        "authMethod": "external_idp",
+        "profileArn": _GOV_ARN,
+    }
+    monkeypatch.setattr(api.hooks, "safe_read_file_internal", lambda _id: json.dumps(blob))
+    found = api._token_from_json("any", now)
+    assert found is not None
+    assert (found.region, found.token_type) == ("us-gov-west-1", api.TOKEN_TYPE_EXTERNAL_IDP)
 
 
 def test_the_relay_viewer_sends_a_govcloud_sign_in_to_its_own_host():

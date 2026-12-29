@@ -42,7 +42,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import aiohttp
 
@@ -323,11 +323,8 @@ async def _profiles_of_every_host(
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
-            listing = _in_partition(
-                await _list_profiles_at(
-                    viewer_cps_url, access_token, session, limited, token_type=token_type
-                ),
-                region,
+            listing = await _list_profiles_at(
+                viewer_cps_url, access_token, session, limited, region=region, token_type=token_type
             )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
@@ -349,16 +346,14 @@ async def _profiles_of_every_host(
         if url.rstrip("/") == viewer_cps_url.rstrip("/"):
             continue  # already asked above
         try:
-            listing = _in_partition(
-                await _list_profiles_at(
-                    url,
-                    access_token,
-                    session,
-                    limited,
-                    listed=bool(found),
-                    token_type=token_type,
-                ),
-                region,
+            listing = await _list_profiles_at(
+                url,
+                access_token,
+                session,
+                limited,
+                region=region,
+                listed=bool(found),
+                token_type=token_type,
             )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
@@ -381,17 +376,16 @@ async def _profiles_of_every_host(
     )
 
 
-def _in_partition(listing: ProfileListing, region: str) -> ProfileListing:
-    """*listing* without the profiles whose ARN is outside *region*'s AWS partition."""
-    govcloud = kiro_cps_hosts.is_govcloud(region)
-    kept = [p for p in listing.profiles if kiro_cps_hosts.is_govcloud_arn(p.arn) == govcloud]
-    if len(kept) < len(listing.profiles):
+def _in_partition(profiles: list[KiroProfile], region: str, url: str) -> list[KiroProfile]:
+    """*profiles* without those whose ARN is outside *region*'s AWS partition."""
+    kept = [p for p in profiles if kiro_cps_hosts.arn_matches_region(p.arn, region)]
+    if len(kept) < len(profiles):
         logger.warning(
             "ListAvailableProfiles at %s: dropped %d profile(s) of another AWS partition",
-            listing.url,
-            len(listing.profiles) - len(kept),
+            url,
+            len(profiles) - len(kept),
         )
-    return replace(listing, profiles=kept)
+    return kept
 
 
 def _deduped(
@@ -421,10 +415,11 @@ async def _list_profiles_at(
     session: aiohttp.ClientSession,
     limited: list[ControlPlaneThrottled],
     *,
+    region: str,
     listed: bool = False,
     token_type: str = "",
 ) -> ProfileListing:
-    """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
+    """Every profile of *region*'s partition CPS host *url* lists, to the last page.
 
     A page fails on a non-200 or malformed body, on a token the service already
     handed out (a loop), and past :data:`_MAX_PAGES` pages. Such a failure, or a
@@ -448,7 +443,7 @@ async def _list_profiles_at(
             except ControlPlaneThrottled as err:
                 limited.append(err)
                 raise
-            profiles.extend(page_profiles)
+            profiles.extend(_in_partition(page_profiles, region, url))
             if next_token is None:
                 return ProfileListing(profiles=profiles, url=url, pages=page)
             if next_token in seen_tokens:

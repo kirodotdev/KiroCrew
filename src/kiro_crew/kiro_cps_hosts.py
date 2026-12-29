@@ -51,6 +51,16 @@ def is_govcloud_arn(arn: str) -> bool:
     return arn.startswith("arn:aws-us-gov:")
 
 
+def arn_matches_region(arn: str, region: str) -> bool:
+    """Whether *arn*'s partition and its own Region are both in *region*'s partition.
+
+    Both are checked because a host is picked from the ARN's Region.
+    """
+    parts = arn.split(":")
+    arn_region = parts[3] if len(parts) > 3 else ""
+    return is_govcloud_arn(arn) == is_govcloud(arn_region) == is_govcloud(region)
+
+
 def cps_url_matches_region(url: str, region: str) -> bool:
     """Whether a validated control-plane URL is in the token Region's partition.
 
