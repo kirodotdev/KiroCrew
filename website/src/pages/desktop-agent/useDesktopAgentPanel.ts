@@ -1346,18 +1346,20 @@ export function useDesktopAgentPanel() {
   /** Why, when its provider cannot run: its own words, or ours when its check failed. */
   const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
-  /** Settings > Voice, in the main window: this window keeps its one chat. Any
+  // By the stream's code: the message is text in the language it failed in.
+  const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const liveVoiceNotReady = voice.voice.errorCode === 'duplex_not_ready'
+  const voiceNeedsSettings = voiceModelMissing || liveVoiceNotReady || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
+
+  /** Settings > Voice, or Computer Use when Live conversation lacks a step, in
+   *  the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
    *  raises that window. The panel steps aside unless a run would lose its Stop. */
   const openVoiceSettings = useCallback(() => {
     setVoiceSetupOpen(false)
-    forwardToMain({ path: settingsPath({ tab: 'voice' }) })
+    forwardToMain({ path: settingsPath({ tab: liveVoiceNotReady && !voice.setup.open ? 'computer-use' : 'voice' }) })
     if (!liveRef.current) bridge?.hidePanel()
-  }, [setVoiceSetupOpen, bridge])
-
-  // By the stream's code: the message is text in the language it failed in.
-  const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
-  const voiceNeedsSettings = voiceModelMissing || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
+  }, [setVoiceSetupOpen, bridge, liveVoiceNotReady, voice.setup.open])
 
   return {
     state,

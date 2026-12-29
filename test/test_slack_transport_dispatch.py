@@ -723,14 +723,21 @@ class TestTransportErrorText:
         else:
             raise AssertionError("_raise_acp_error did not raise")
 
-    def test_retryable_error_keeps_generic_text(self):
-        """A worded but retryable failure (throttling) keeps the generic reply, as
-        the Telegram transport does."""
-        err = _classified_acp_error("ThrottlingException: Rate exceeded")
+    @pytest.mark.parametrize(
+        ("detail", "reason"),
+        [
+            ("ThrottlingException: Rate exceeded", "throttling requests"),
+            ("InternalServerException: please try again", "transient error (HTTP 5xx)"),
+        ],
+        ids=["throttle", "backend-5xx"],
+    )
+    def test_retryable_error_shows_its_reason(self, detail, reason):
+        """A worded, retryable failure says what happened and what to do, and does not
+        read as a fault in Kiro Crew."""
+        err = _classified_acp_error(detail)
         assert err.transient is True and err.user_worded
-        assert transport_dispatch._transport_error_text(err) == (
-            transport_dispatch._TRANSPORT_ERROR_TEXT
-        )
+        assert transport_dispatch._transport_error_text(err) == f"❌ {err}"
+        assert reason in str(err)
 
     def test_non_acp_fault_keeps_generic_text(self):
         assert transport_dispatch._transport_error_text(RuntimeError("internal detail")) == (
