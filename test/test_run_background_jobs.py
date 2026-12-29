@@ -28,6 +28,7 @@ KEY = "cron:nightly"
 class _Provider:
     def __init__(self) -> None:
         self.cancels: list[dict[str, Any]] = []
+        self.notes: list[str] = []
 
 
 @pytest.fixture
@@ -35,7 +36,11 @@ def provider(monkeypatch):
     p = _Provider()
 
     async def _job_call(prov, method, params, timeout):
-        assert prov is p and method == bt.METHOD_JOB_CANCEL
+        assert prov is p
+        if method == bt.METHOD_STEER:
+            p.notes.append(params["message"])
+            return {"queued": True}
+        assert method == bt.METHOD_JOB_CANCEL
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
@@ -222,11 +227,18 @@ def test_a_stop_the_engine_refuses_is_an_error_and_one_it_misses_is_pending(
         assert _json(resp)["code"] == "stop_refused"
 
 
-def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open):
+@pytest.mark.parametrize("person", [True, False])
+def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open, person):
     match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(_cron_state(), match, "POST")))
+    request = _request(_cron_state(), match, "POST")
+    request["is_dashboard_user"] = person
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
     assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": True}
     assert held.cancels == [{"jobId": "a"}]
+    # Only a person's own press is told to the run's agent as one.
+    assert [("(a)" in note, "A person stopped" in note) for note in held.notes] == (
+        [(True, True)] if person else []
+    )
 
 
 @pytest.mark.parametrize(("task_id", "status"), [("c", 409), ("zz", 404)])
