@@ -3318,6 +3318,15 @@
       "id": "voice.model",
       "label": "Model",
       "tab": "voice",
+      "route": "/settings/voice?highlight=key%3Astt.openai_model",
+      "hint": "The speech model your server serves, for example whisper-1, for live audio and for files. Nothing is set by default: dictation stays off until you enter one.",
+      "configKey": "stt.openai_model",
+      "guidable": true
+    },
+    {
+      "id": "voice.model-2",
+      "label": "Model",
+      "tab": "voice",
       "route": "/settings/voice?highlight=key%3Astt.model",
       "hint": "Models download on demand. Select one and click Download now; the desktop app already includes every other runtime dependency.",
       "configKey": "stt.model",
