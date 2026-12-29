@@ -18,7 +18,7 @@ import os
 import shutil
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -41,7 +41,6 @@ from kiro_crew.apps.manager_records import (
     _consented_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
-    _keep_mark,
     _now_iso,
     _pending_session_approval_after_manifest_change,
     _read_installed,
@@ -60,6 +59,7 @@ from kiro_crew.apps.manager_records import (
     refresh_app_config_keys,
 )
 from kiro_crew.apps.manager_tree import (
+    _keep_mark,
     InstalledTreeRefused,
     _check_path_safety,
     _copy_app_tree,
@@ -755,12 +755,14 @@ class AdoptionProvenance:
     copy and approved set (``builtin_adoption_baseline``). ``keep_old`` is set by
     ``manager_adopt.readopt_record``: it allows a record already on *repository*, which
     that function has checked, and moves the old app files there instead of deleting them.
+    ``kept`` then receives the path they ended up at.
     """
 
     repository: str
     commit: str
     baseline: GrantBaseline | None = None
     keep_old: Path | None = None
+    kept: list[str] = field(default_factory=list)
 
 
 @holds_app_record_locks
@@ -1226,7 +1228,6 @@ def update_app(
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
     record_written = False
-    kept_at = ""
 
     def _record_landed() -> None:
         nonlocal record_written
@@ -1341,7 +1342,7 @@ def update_app(
             try:
                 _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.move(retired, _adoption.keep_old)
-                kept_at = str(_adoption.keep_old)
+                _adoption.kept.append(str(_adoption.keep_old))
             except (OSError, shutil.Error):
                 # A name the leftover sweep does not read. A failed rename leaves them
                 # where they are, under the mark that keeps them.
@@ -1350,7 +1351,7 @@ def update_app(
                     retired.rename(kept)
                 except OSError:
                     kept = retired
-                kept_at = str(kept)
+                _adoption.kept.append(str(kept))
                 logger.warning(
                     "could not move the old files of %s to %s; they are in %s",
                     name,
@@ -1358,7 +1359,7 @@ def update_app(
                     kept,
                     exc_info=True,
                 )
-            if kept_at != str(retired):
+            if _adoption.kept[-1] != str(retired):
                 with contextlib.suppress(OSError):  # a stale mark is swept
                     _keep_mark(staging.parent, name, stem).unlink(missing_ok=True)
         else:
@@ -1462,4 +1463,4 @@ def update_app(
     # Function-local, so this facade owner gains no module name.
     from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
 
-    return finish_recorded(name, manifest.version, lambda: replace(_finish(), kept_at=kept_at))
+    return finish_recorded(name, manifest.version, _finish)

@@ -119,6 +119,7 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         _prepare_tree,
         _recheck_refusal,
         _tree_checks,
+        _trust_write_code,
         audit,
         no_copy_baseline,
         plan_grant,
@@ -177,6 +178,7 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
                     return _failed("backend_still_running")
                 await _deregister_app_off_loop(name, keep_agents=True)
             backup = _backup_path(name)
+            kept: list[str] = []
             result = await asyncio.to_thread(
                 readopt_record,
                 name,
@@ -185,15 +187,22 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
                 commit=pin.commit,
                 baseline=baseline,
                 keep_old=backup,
+                kept=kept,
             )
-            if result.kept_at:
-                logger.info("The old files of %s are in %s", name, result.kept_at)
+            if kept:
+                logger.info("The old files of %s are in %s", name, kept[0])
             if not result.ok:  # no grant for a tree that is not known to be the pin's
                 return _failed(result.error_code or "update_failed")
             try:
                 await write_grant_and_marker(name, pin, plan=plan, unmarked=True)
             except TrustConflict:  # the config changed since the check above
                 return _failed("trust_conflict")
+            except Exception as exc:  # noqa: BLE001 - classified below
+                # A raise here would make the staging loop swap again every few minutes.
+                code = _trust_write_code(exc)
+                if code is None:
+                    raise
+                return _failed(code)
             await finalize_marker(name, pin)
             await asyncio.to_thread(
                 write_ledger, AdoptionLedger(name=name, commit=pin.commit, state="adopted")
@@ -203,5 +212,5 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             await asyncio.to_thread(shutil.rmtree, tmp, True)
             if stopped and not healed:
                 await _restore_app_after_failed_update(name)
-    audit(name, pin.commit, "healed", path=result.kept_at)
+    audit(name, pin.commit, "healed", path=kept[0] if kept else "")
     return "healed"

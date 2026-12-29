@@ -32,6 +32,7 @@ from kiro_crew.apps import (
 from kiro_crew.apps.builtin_adoption_state import read_adoption_markers
 from kiro_crew.apps.manager_tree import ensure_update_staging_dir
 from kiro_crew.config.loader import _invalidate_config_cache
+from kiro_crew.dashboard.handlers.security_audit import ConfigCorruptError
 
 pytestmark = [requires_git, pytest.mark.asyncio]
 
@@ -172,6 +173,19 @@ async def test_a_failed_fetch_leaves_the_app_and_is_tried_again(world, monkeypat
         assert await _stage() == {NAME: "heal_failed"}
     assert _trusted(world.home) == [] and _backups(world.home) == []
     assert await _stage() == {NAME: "healed"}
+
+
+async def test_a_grant_that_cannot_be_written_fails_the_heal(world, monkeypatch):
+    """A raise would be retried every few minutes, swapping the tree again each time."""
+    await _adopt()
+    _drop(world.home, *_TRUST_KEYS)
+
+    async def unreadable(*_a, **_k):
+        raise ConfigCorruptError("config.json is unreadable")
+
+    monkeypatch.setattr(builtin_adoption_heal, "write_grant_and_marker", unreadable)
+
+    assert await _stage() == {NAME: "heal_failed"}
 
 
 async def test_a_refused_grant_swaps_nothing(world):

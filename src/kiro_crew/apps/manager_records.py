@@ -1452,11 +1452,6 @@ def _update_tree_prefix(name: str, phase: str) -> str:
     return f".{name}-update-{phase}-"
 
 
-def _keep_mark(staging: Path, name: str, stem: str) -> Path:
-    """The file in *staging* saying the old files of *stem*'s swap of *name* are kept."""
-    return staging / f".{name}-keep-{stem}"
-
-
 def _update_retired_tree_prefix(name: str) -> str:
     """Name prefix of the tree holding *name*'s old root entries once all are out."""
     return _update_tree_prefix(name, "old")
@@ -1899,8 +1894,6 @@ class AppResult:
     warnings: tuple[str, ...] = ()
     #: The record this install, update or registration wrote is on disk, also when it failed later.
     record_written: bool = False
-    #: Where a swap that keeps the old app files (``keep_old``) left them. Not serialized.
-    kept_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "name": self.name}

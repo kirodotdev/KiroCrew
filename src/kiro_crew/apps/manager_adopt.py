@@ -34,7 +34,6 @@ from kiro_crew.apps.manager_records import (
     UPDATE_STAGING_DIRNAME,
     UPDATE_TREE_PHASES,
     AppResult,
-    _keep_mark,
     _read_installed,
     _tree_swap_state,
     _update_in_progress,
@@ -46,6 +45,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import (
+    _keep_mark,
     _owned_data_dir,
     _pin,
     _pinned_app_dir,
@@ -107,12 +107,13 @@ def readopt_record(
     commit: str,
     baseline: GrantBaseline | None = None,
     keep_old: Path,
+    kept: list[str],
 ) -> AppResult:
     """:func:`adopt_builtin_record` again, for a record already on *repository*. Blocking.
 
     For ``builtin_adoption_heal``: the record lost its trust, and the verified tree
     replaces whatever its directory holds before it is granted again. The old app files
-    are moved to *keep_old*.
+    are moved to *keep_old*; *kept* receives the path they ended up at.
     """
     from kiro_crew.apps.builtin_adoption import record_is_adopted_from
 
@@ -129,7 +130,7 @@ def readopt_record(
         expected_name=name,
         source_repository=repository,
         _adoption=AdoptionProvenance(
-            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old
+            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old, kept=kept
         ),
     )
 

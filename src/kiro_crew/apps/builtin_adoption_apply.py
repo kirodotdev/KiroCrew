@@ -753,8 +753,13 @@ async def _waits_for_boot(name: str) -> bool:
 
 async def _start_healed(name: str, *, state: Any) -> None:
     """Start the healed *name* now, unless :func:`_waits_for_boot`."""
-    if not await _waits_for_boot(name):
-        await _start_swapped(name, state=state)
+    try:
+        if await _waits_for_boot(name):
+            return
+    except Exception:  # noqa: BLE001 - the next boot starts it; the other pins go on
+        logger.exception("Could not tell whether %s starts now; it waits for a restart", name)
+        return
+    await _start_swapped(name, state=state)
 
 
 async def _bring_back(name: str, state: Any) -> None:
