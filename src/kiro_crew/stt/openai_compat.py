@@ -832,7 +832,9 @@ class _ChunkedSession:
         try:
             # The key is checked now, not on the first uploaded turn, so a wrong key is
             # reported as the setup failure it is. A server with no /models route proves
-            # nothing either way and is let through.
+            # nothing either way and is let through, and so does a 403: a proxy that
+            # exposes only /audio/transcriptions forbids the route, not the key. A
+            # refused key on that proxy is still caught on the first upload.
             async with self._http.get(
                 self._endpoint.base_url + "/models",
                 headers=_headers(self._endpoint),
@@ -843,7 +845,7 @@ class _ChunkedSession:
             logger.warning("openai_compatible STT: probe failed: %s", type(exc).__name__)
             self._failure = (CODE_FAILED, "Could not connect to the speech server.")
             return self._failure[1]
-        if status in (401, 403):
+        if status == 401:
             self._failure = (CODE_AUTH, "The speech server refused the API key.")
             return self._failure[1]
         self._worker = asyncio.create_task(self._work())

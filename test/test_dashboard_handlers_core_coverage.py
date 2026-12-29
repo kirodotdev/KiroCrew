@@ -614,6 +614,34 @@ class TestSttConfigEndpoint:
             assert (await resp.json())["error"] == "invalid JSON"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("model", ["whisper 1", "m" * 129, 7])
+    async def test_put_refuses_an_unusable_openai_model_and_keeps_the_stored_one(
+        self, seeded_config, model
+    ) -> None:
+        """A model id the loader would drop is a 400, so the field shows an error
+        instead of looking saved while the old model stays in force."""
+        before = seeded_config.read_text(encoding="utf-8")
+        async with TestClient(TestServer(_stt_app())) as client:
+            resp = await client.put("/api/config/stt", json={"openai_model": model})
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "invalid_openai_model"
+        assert seeded_config.read_text(encoding="utf-8") == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("model", "stored"), [("whisper-1", "whisper-1"), ("  ", "")])
+    async def test_put_saves_a_usable_or_blank_openai_model(
+        self, seeded_config, model, stored
+    ) -> None:
+        import json
+
+        async with TestClient(TestServer(_stt_app())) as client:
+            resp = await client.put("/api/config/stt", json={"openai_model": model})
+            assert resp.status == 200
+        assert (
+            json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["openai_model"] == stored
+        )
+
+    @pytest.mark.asyncio
     async def test_put_fails_loud_on_corrupt_config(self, seeded_config) -> None:
         """A corrupt config must NOT be silently rebuilt from {} — that would
         durably clobber every unrelated user setting."""

@@ -229,9 +229,16 @@ class FakeOpenAI:
     """Just enough of the Realtime transcription socket and the file endpoint."""
 
     def __init__(
-        self, *, reject_with=None, error_on_commit=False, error_on_update=False, no_realtime=False
+        self,
+        *,
+        reject_with=None,
+        error_on_commit=False,
+        error_on_update=False,
+        no_realtime=False,
+        models_status=None,
     ):
         self.reject_with = reject_with
+        self.models_status = models_status
         self.error_on_commit = error_on_commit
         self.error_on_update = error_on_update
         self.sockets_closed = 0
@@ -252,6 +259,8 @@ class FakeOpenAI:
         self.auth.append(request.headers.get("Authorization"))
         if self.reject_with:
             return web.Response(status=self.reject_with)
+        if self.models_status:
+            return web.Response(status=self.models_status)
         return web.json_response({"object": "list", "data": [{"id": "m"}]})
 
     async def realtime(self, request: web.Request) -> web.StreamResponse:
@@ -611,7 +620,7 @@ async def test_dictation_socket_reports_a_refused_key_by_code(fake, monkeypatch)
 
     from kiro_crew.dashboard import stt_stream
 
-    await fake(reject_with=403)
+    await fake(reject_with=401)
     audit: list[dict] = []
     monkeypatch.setattr(
         stt_stream.KiroCrewConfig,
@@ -697,6 +706,23 @@ async def test_wrong_key_on_a_server_without_realtime_is_a_setup_failure(fake):
     assert await session.start() == "The speech server refused the API key."
     assert session.failure_code == oc.CODE_AUTH
     await session.close()
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_that_forbids_the_model_list_still_transcribes(fake):
+    """A transcription-only proxy answers /models with 403: the route is closed, not
+    the key, so the turn-by-turn session starts and its uploads go through."""
+    server = await fake(no_realtime=True, models_status=403)
+    session = oc.StreamingSession(_stt())
+    assert await session.start() is None
+    collector = asyncio.create_task(_collect(session))
+    for chunk in [QUIET] + [SPEECH] * 3 + [QUIET] * 3:
+        assert await session.feed(chunk)
+    await session.finish()
+    events = await await_until(collector, what="the session's events")
+    await session.close()
+    assert events == [{"type": "final", "text": "spoken words 1"}]
+    assert len(server.uploads) == 1
 
 
 @pytest.mark.asyncio
