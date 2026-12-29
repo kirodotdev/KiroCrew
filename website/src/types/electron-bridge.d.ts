@@ -290,13 +290,19 @@ declare global {
     /** The Ask app was clicked: the field takes the keys, never a listen, a send or a
      *  stop. Absent in an app that predates it. */
     onSummon?: (cb: () => void) => () => void
+    /** The shortcut was pressed while the last report said `askFirst`: open the
+     *  run with its field. Absent in an app that predates it. */
+    onOpenField?: (cb: () => void) => () => void
     /** What the panel is doing, for the tray Stop item, the shortcut and the
      *  menu bar item's face (`tray`; without it the app shows `rest`).
      *  Resolves true once the app has applied it, false when it refused it
      *  (the panel's document went away while it waited, or the app's gate
      *  refused the sender): the panel asks for a run only after a live report
-     *  the app took, so the app can stop that run if the panel goes away. */
-    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace }) => Promise<boolean>
+     *  the app took, so the app can stop that run if the panel goes away.
+     *  `askFirst`: only sub-agents of the run work and its field is not on
+     *  screen, so the shortcut opens it (`onOpenField`) and stops at the next press.
+     *  An app that predates it stops at the first. */
+    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean }) => Promise<boolean>
     hidePanel: () => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */

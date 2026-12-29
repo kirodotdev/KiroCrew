@@ -566,6 +566,10 @@ the budget. A `paused` or `pending_confirmation` row is skipped as a folder is,
 before its file is looked at, so it is neither read nor marked 'missing'; a row
 paused after the sweep started is skipped by the re-read under the ingestion gate,
 and the `error` stamp for an oversized file leaves a row paused after that re-read.
+A row that reads `syncing` at that re-read is left for the next sweep, because an add or
+a Sync is reading its file. An ingest that replaces a source's whole item group also
+holds that source's lock (`IngestionPipeline._whole_source`), so two of them never
+overlap and store the text twice (`test_knowledge_sync_and_sweep_overlap.py`).
 It checks the remaining
 `sweep_chunk_budget` allowance per row and charges back the
 **attempted** chunk total the pipeline's `on_progress` callback reports for the

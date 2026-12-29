@@ -31,8 +31,12 @@ def _passing() -> bool:
     return isinstance(exc, (OSError, TimeoutError))
 
 
-def hold_mcp_events(orch: Any, manager: Any, stubs: frozenset[str]) -> None:
-    """Start *orch*'s MCP event source in the background, for the servers in *stubs*."""
+def hold_mcp_events(
+    orch: Any, manager: Any, stubs: frozenset[str], owned: frozenset[str] = frozenset()
+) -> None:
+    """Start *orch*'s MCP event source in the background, for the servers in *stubs* and
+    the servers the gateway owns and offers (*owned*, ``mcp_gateway.owned_targets``)."""
+    servers = frozenset(stubs) | frozenset(owned)
 
     async def run() -> None:
         from kiro_crew.config.paths import data_home
@@ -47,7 +51,11 @@ def hold_mcp_events(orch: Any, manager: Any, stubs: frozenset[str]) -> None:
             while found is None:
                 try:
                     found = await start_mcp_events(
-                        orch, lambda: manager.socket_path, lambda: stubs, home=data_home()
+                        orch,
+                        lambda: manager.socket_path,
+                        lambda: servers,
+                        home=data_home(),
+                        **({"owned": frozenset(owned)} if owned else {}),
                     )
                 except asyncio.CancelledError:
                     raise

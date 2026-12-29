@@ -522,6 +522,63 @@ def _parsed_also_wake_on(
     return extras, ""
 
 
+#: The ``monitor_watch`` arguments a watch on MCP events has no use for: it holds no loop,
+#: so no budget, each change wakes the chat once, and it reads one pull request.
+EVENTS_UNUSED_ARGS = (
+    "max_runtime_secs",
+    "max_agent_turns",
+    "max_tokens",
+    "max_provider_errors",
+    "wake_on_terminal",
+    "also_wake_on",
+)
+
+
+def _events_watch(args: dict[str, Any], target: str) -> str:
+    """The ``monitor_watch`` directive with ``deliver: "events"``: the chat subscribes to
+    the pull request on the gateway's ``kirocrew-watch`` (applied by
+    ``session_directive_apply_monitor._monitor_watch_events``) instead of arming a monitor."""
+    unused = [field for field in EVENTS_UNUSED_ARGS if field in args]
+    if unused:
+        return (
+            f'Error: monitor_watch with deliver: "events" does not use {", ".join(unused)}. '
+            "Leave it out."
+        )
+    if args["kind"] != "github_pull_request":
+        # Only gh is handed to the server the gateway owns (``owned_targets.owned_env``).
+        return f'Error: deliver: "events" watches GitHub pull requests only, not {args["kind"]}.'
+    # The applier asks the switch again; in the gateway's own replay of this call a read
+    # here would block its event loop (``_arming_preflight_refusal`` says why).
+    if (
+        not mcp_core.directive_capture_active()
+        and not KiroCrewConfig.load().mcp_gateway.event_subscriptions.enabled
+    ):
+        return (
+            'Error: monitor_watch with deliver: "events" needs MCP event subscriptions, '
+            "which are off on this Kiro Crew (mcp_gateway.event_subscriptions.enabled). "
+            "Call it without deliver to arm a monitor instead."
+        )
+    payload: dict[str, Any] = {
+        "kind": args["kind"],
+        "target": target,
+        "objective": args["objective"],
+        "deliver": "events",
+        "wake_instructions": str(args.get("wake_instructions") or "").strip(),
+    }
+    if args.get("interval_secs") is not None:
+        payload["interval_secs"] = int(args["interval_secs"])
+    return _emit_directive(
+        "monitor_watch",
+        payload,
+        "Watch on MCP events requested for this session; it is set up when this turn's "
+        "result is processed. Reply with one line saying the watch was requested, then end "
+        'your turn. The outcome is a transcript notice: "Automation loop armed: …" or '
+        '"Automation loop NOT armed: <reason> [status N]". Each change of the pull request '
+        'then wakes this chat once. list(kind: "subscriptions") shows it, and cancel with its '
+        "evs_ id ends it; monitor_stop does not.",
+    )
+
+
 def monitor_watch(name: str, args: dict[str, Any]) -> str:
     """Validate and emit a session-bound structured monitor directive."""
     args = validate_tool_args(args, MONITOR_WATCH_SCHEMA)
@@ -550,6 +607,8 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
     preflight_refusal = _arming_preflight_refusal("monitor_watch", sk)
     if preflight_refusal:
         return preflight_refusal
+    if "deliver" in args:
+        return _events_watch(args, target)
     payload = {
         "kind": args["kind"],
         "target": target,

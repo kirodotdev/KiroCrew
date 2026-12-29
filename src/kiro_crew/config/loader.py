@@ -817,6 +817,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _session_start_concurrency,
         _stored_agent_dict,
         _strands_str_or_empty,
+        _subagent_max_depth_from,
         _subagent_timeout_from,
         _title_instructions,
         _title_refresh_every_turns,
