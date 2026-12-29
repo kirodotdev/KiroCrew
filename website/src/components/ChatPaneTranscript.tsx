@@ -1,6 +1,6 @@
-import { useState, useCallback, useMemo, useRef } from 'react'
+import { useState, useCallback, useMemo } from 'react'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
-import { namesOtherRow, queuedLabelRow, type QueuedLabelAnchor } from '../pages/chat/shared-crew/queuedAdmissionRow'
+import { useQueuedLabel } from '../pages/chat/shared-crew/useQueuedLabel'
 import { slotRowByKey } from '../store/slotIndex'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
@@ -94,24 +94,18 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   )
   // A crewmate's chat draws the Shared Crew queued line and Start now on the row
   // the waiting turn runs on, chosen by the same rule as the Sessions chat.
-  const admissionQueued = useAppSelector((s) => !!crewmate && !!slotRowByKey(s.dashboard.slots, slotKey)?.admission_queued)
-  const admissionWorkId = useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_work_id ?? '')
-  const admissionQueueKey = useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_queue_ids?.join('\n'))
-  const admissionRowMid = useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_row_mid ?? '')
-  const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
-  const queuedSend = useMemo(() => {
-    if (!crewmate) return undefined
-    // The turn waits on a notification row this pane hides: no send carries the line.
-    if (admissionQueued && namesOtherRow(admissionRows ?? listMessages, admissionRowMid)) {
-      queuedAnchorRef.current = null
-      return undefined
-    }
-    const queueIds = admissionQueueKey === undefined ? undefined : admissionQueueKey ? admissionQueueKey.split('\n') : []
-    const next = queuedLabelRow(listMessages, slotKey, admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds, admissionRowMid)
-    queuedAnchorRef.current = next.anchor
-    const ts = next.row >= 0 ? listMessages[next.row].ts : ''
-    return ts ? { ts, admissionQueued, workId: next.anchor?.workId || undefined } : undefined
-  }, [crewmate, listMessages, admissionRows, slotKey, admissionQueued, admissionWorkId, admissionQueueKey, admissionRowMid])
+  const admission = {
+    queued: useAppSelector((s) => !!crewmate && !!slotRowByKey(s.dashboard.slots, slotKey)?.admission_queued),
+    workId: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_work_id ?? ''),
+    queueKey: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_queue_ids?.join('\n')),
+    rowMid: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_row_mid ?? ''),
+  }
+  const queuedLabel = useQueuedLabel(listMessages, slotKey, admission, admissionRows ?? listMessages)
+  const queuedTs = crewmate && queuedLabel.row >= 0 ? listMessages[queuedLabel.row]?.ts ?? '' : ''
+  const queuedSend = useMemo(
+    () => (queuedTs ? { ts: queuedTs, admissionQueued: admission.queued, workId: queuedLabel.workId } : undefined),
+    [queuedTs, admission.queued, queuedLabel.workId],
+  )
   const baseRenderers = useMemo(
     () => createTranscriptRenderers({
       slot: slotKey,

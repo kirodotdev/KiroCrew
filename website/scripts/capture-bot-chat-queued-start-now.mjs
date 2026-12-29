@@ -97,6 +97,8 @@ for (const theme of ['dark', 'light']) {
   check(`[${theme}] queued: one queued line`, (await page.locator('[data-testid="queued-send"]').count()) === 1)
   check(`[${theme}] queued: the line follows the waiting send (user row ${users - 1})`, (await lineRow(page)) === users - 1)
   check(`[${theme}] queued: Start now is drawn`, (await page.locator('[data-testid="queued-send"] button', { hasText: 'Start now' }).count()) === 1)
+  check(`[${theme}] queued: Cancel is named Cancel`, (await page.locator('[data-testid="queued-send"]').getByRole('button', { name: 'Cancel', exact: true }).count()) === 1)
+  check(`[${theme}] queued: the cost is one sentence on the line`, (await page.getByTestId('queued-send-start-now-cost').innerText()).startsWith('Starts this turn, with any messages grouped into it, past the Crew limit;'))
   await page.screenshot({ path: resolve(OUT, `queued-${theme}.png`) })
 
   scene.step = 'started'

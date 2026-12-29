@@ -179,7 +179,7 @@ describe('queued send on its bubble', () => {
     mount(<QueuedSendLabel slotKey="s1" />)
     expect(await screen.findByText('Queued')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('queued-send-why')).toHaveTextContent('Your limit: 2 of 2 running'))
-    expect(screen.getByRole('button', { name: 'Cancel send' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
   })
 
   it('says nothing more than Queued when the reason is not known', async () => {
@@ -204,7 +204,7 @@ describe('queued send on its bubble', () => {
     let settle: (v: Awaited<ReturnType<typeof api.sharedCrewCancelWork>>) => void = () => {}
     cancel.mockReturnValue(new Promise(r => { settle = r }))
     mount(<QueuedSendLabel slotKey="s1" />)
-    const btn = await screen.findByRole('button', { name: 'Cancel send' })
+    const btn = await screen.findByRole('button', { name: 'Cancel' })
     fireEvent.click(btn)
     fireEvent.click(btn)
     settle({ ok: true, work: work({ state: 'cancelled', revision: 2 }) })
@@ -217,7 +217,7 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ revision: 1 })] } as never)
     cancel.mockResolvedValue({ ok: false, conflict: true, current: work({ state: 'running', revision: 5 }), code: 'stale_revision' })
     const { qc } = mount(<QueuedSendLabel slotKey="s1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(await screen.findByText('Not cancelled: it already started.')).toBeInTheDocument()
     expect((qc.getQueryData(['shared-crew', 'work', 's1']) as { items: AcceptedWork[] }).items[0].revision).toBe(5)
   })
@@ -226,7 +226,7 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ revision: 1 })] } as never)
     cancel.mockResolvedValue({ ok: false, conflict: true, current: work({ state, revision: 2 }), code: 'stale_revision' })
     mount(<QueuedSendLabel slotKey="s1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(await screen.findByText('Not cancelled: it already started.')).toBeInTheDocument()
   })
 
@@ -234,7 +234,7 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ revision: 1 })] } as never)
     cancel.mockResolvedValue({ ok: false, conflict: true, current: work({ state, revision: 2 }), code: 'stale_revision' })
     mount(<QueuedSendLabel slotKey="s1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(await screen.findByText('Not cancelled: it already ended.')).toBeInTheDocument()
     expect(screen.queryByText('Not cancelled: it already started.')).toBeNull()
   })
@@ -243,7 +243,7 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ revision: 1 })] } as never)
     cancel.mockResolvedValue({ ok: false, conflict: true, current: work({ state: 'cancelled', revision: 2 }), code: 'stale_revision' })
     mount(<QueuedSendLabel slotKey="s1" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId('queued-send')).toBeNull())
     expect(screen.queryByText('Not cancelled: it already started.')).toBeNull()

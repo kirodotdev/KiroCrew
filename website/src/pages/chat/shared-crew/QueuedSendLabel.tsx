@@ -12,6 +12,7 @@ import { Clock } from 'lucide-react'
 import type { AcceptedWork } from '../../../api/sharedCrew'
 import { capabilityUsable, mergeWork, type WorkListResponse } from '../../../api/sharedCrewUi'
 import { api } from '../../../api/client'
+import { isPermissionRefusal } from '../../../api/apiError'
 import { Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
@@ -39,16 +40,23 @@ export function QueuedSendLabel({
   meta,
   admissionQueued = false,
   admissionWorkId,
+  handOff = true,
+  ownsCapabilityRead = false,
 }: {
   slotKey: string
   meta?: Record<string, unknown>
   admissionQueued?: boolean
   admissionWorkId?: string
+  /** "Ask the agent" on this line's notices. Off where leaving the page loses a staged draft. */
+  handOff?: boolean
+  /** A host with no SessionCollabStrip (a Bot's chat): this line says a failed capabilities read. */
+  ownsCapabilityRead?: boolean
 }) {
   const own = useOwnMessage(meta)
-  // SessionCollabStrip owns capability failures. This label is mounted only on
-  // the newest queued-send bubble and owns the work and capacity read failures.
-  const { capabilities } = useSharedCrewCapabilities()
+  // SessionCollabStrip owns capability failures unless `ownsCapabilityRead`. This label
+  // is mounted only on the newest queued-send bubble and owns the work and capacity reads.
+  const caps = useSharedCrewCapabilities()
+  const { capabilities } = caps
   const queueOn = capabilityUsable(capabilities.queueing)
   const work = useSessionWork(slotKey, queueOn)
   const capacity = useSharedCrewCapacity(queueOn)
@@ -66,10 +74,12 @@ export function QueuedSendLabel({
       ? workItems.find(w => w.work_id === admissionWorkId && w.state === 'queued' && w.operation === 'chat_turn') ?? null
       : queuedChatTurn(workItems)
     : null
+  const capsFailed = ownsCapabilityRead && caps.isError && !isPermissionRefusal(caps.error)
   const readErrors = (
     <>
-      {queueOn && work.isError && <ErrorNotice message={work.error instanceof Error ? work.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent testId="queued-send-read-error" />}
-      {queueOn && capacity.isError && <ErrorNotice message={capacity.error instanceof Error ? capacity.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent testId="queued-send-capacity-error" />}
+      {capsFailed && <ErrorNotice message={caps.error instanceof Error ? caps.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capabilities-error" />}
+      {queueOn && work.isError && <ErrorNotice message={work.error instanceof Error ? work.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-read-error" />}
+      {queueOn && capacity.isError && <ErrorNotice message={capacity.error instanceof Error ? capacity.error.message : i18nT('sharedCrew.session_state_failed')} variant="inline" askAgent={handOff} testId="queued-send-capacity-error" />}
     </>
   )
   if (!item) {
@@ -114,15 +124,15 @@ export function QueuedSendLabel({
         >
           {i18nT('sharedCrew.cancel_work')}
         </Btn>
-        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown />}
+        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown handOff={handOff} />}
       </div>
       <div ref={setStartNowSlot} className="empty:hidden min-w-0" />
       {/* What the send waits behind, with the live running count: it waits as long as the chat stays open. */}
       {why && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-why">{why}</p>}
-      {startNowShown && <p className="text-[12px] leading-4 text-muted text-right text-balance break-words" data-testid="queued-send-start-now-cost">{i18nT('sharedCrew.start_now_line')}</p>}
+      {startNowShown && <p className="text-[12px] leading-4 text-muted text-right text-balance break-words" data-testid="queued-send-start-now-cost">{i18nT('sharedCrew.start_now_cost')}</p>}
       {startedAhead && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}
       {readErrors}
-      {failed && <ErrorNotice message={i18nT('sharedCrew.cancel_failed')} report={failed.report} variant="inline" askAgent testId="queued-send-cancel-error" />}
+      {failed && <ErrorNotice message={i18nT('sharedCrew.cancel_failed')} report={failed.report} variant="inline" askAgent={handOff} testId="queued-send-cancel-error" />}
     </div>
   )
 }

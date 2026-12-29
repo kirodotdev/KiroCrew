@@ -90,7 +90,7 @@ test.describe('Shared Crew collaboration @shared-crew', () => {
     await expect(queued).toBeVisible()
     const before = await labels.count()
     const workId = await queued.getAttribute('data-work-id')
-    await queued.getByRole('button', { name: 'Cancel send' }).click()
+    await queued.getByRole('button', { name: 'Cancel' }).click()
     // The cancelled item's label goes; every other queued label stays.
     await expect(a.locator(`[data-testid="queued-send"][data-work-id="${workId}"]`)).toHaveCount(0)
     await expect(labels).toHaveCount(before - 1)

@@ -6,7 +6,7 @@ import type { ChatMessage } from '../../../types'
  *  drain built from parked sends names them (`queueIds`, each a row's `queuedEntryId`),
  *  and the drain anchors it on the last of their rows, so that row wins. Next, a parked
  *  send's row that names the waiting work (`sharedCrewWork`). Otherwise the turn was
- *  queued at send time: the newest row that was not parked behind another turn. A
+ *  queued at send time: the newest echoed row not parked behind another turn. A
  *  gateway that sends no `queueIds` cannot tell a merged drain from that case, so it
  *  gets no row. A `rowMid` that names a loaded row of another role (a drained
  *  notification) gets no row either: the turn waits on that row, not on a send. */
@@ -44,7 +44,7 @@ export function queuedAdmissionRow(
     })
   }
   if (named < 0 && workId) named = messages.findLastIndex(m => m.role === 'user' && m.meta?.sharedCrewWork === workId)
-  const found = named >= 0 || !queueIds ? named : messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId)
+  const found = named >= 0 || !queueIds ? named : messages.findLastIndex(m => m.role === 'user' && !m.meta?.queuedEntryId && !m.meta?.optimistic)
   cache.set(messages, { key, found })
   return found
 }

@@ -133,7 +133,7 @@ describe('chat sidebar, Start now on a queued row', () => {
   it('says what Start now costs beside the row button', () => {
     const { getByTestId } = renderSidebar([queuedRow])
     const button = getByTestId('start-now')
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn past the Crew limit. Other queued turns keep their place. Up to two can start early at once.')
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Starts this turn, with any messages grouped into it, past the Crew limit; up to two turns in this Crew can start early at once.')
   })
 
   it('offers a teammate nothing on the row the owner gets it on', () => {

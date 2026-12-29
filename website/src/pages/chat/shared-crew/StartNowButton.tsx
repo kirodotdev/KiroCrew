@@ -35,6 +35,7 @@ export function StartNowButton({
   feedbackOverlay = false,
   feedbackSlot,
   costShown = false,
+  handOff = true,
 }: {
   slotKey: string
   workId: string | undefined
@@ -44,6 +45,8 @@ export function StartNowButton({
   feedbackSlot?: HTMLElement | null
   /** The caller draws the short cost line as visible text, so the button drops its tooltip. */
   costShown?: boolean
+  /** "Ask the agent" on a failure notice. Off where leaving the page loses a staged draft. */
+  handOff?: boolean
 }) {
   const allowed = useStartNowAllowed()
   const queryClient = useQueryClient()
@@ -86,13 +89,13 @@ export function StartNowButton({
       setBusy(false)
     }
   }
-  const cost = i18nT(costShown ? 'sharedCrew.start_now_line' : 'sharedCrew.start_now_cost')
+  const cost = i18nT('sharedCrew.start_now_cost')
   const notice = feedback && (
     <ErrorNotice
       message={feedback}
       report={refusal ? undefined : failed?.report}
       variant="inline"
-      askAgent
+      askAgent={handOff}
       onDismiss={feedbackOverlay ? () => { clear(); refocus() } : undefined}
       testId={refusal ? 'start-now-refusal' : 'start-now-error'}
     />
@@ -103,7 +106,6 @@ export function StartNowButton({
       // A selected sidebar row is tinted, and the default edge disappears on it in dark themes.
       className={`h-6 px-2 text-[12px]${feedbackOverlay ? ' border-border-strong bg-bg-elevated' : ''}`}
       busy={busy}
-      aria-label={i18nT('sharedCrew.start_now_label')}
       aria-describedby={costId}
       data-testid="start-now"
       onKeyDown={stop}

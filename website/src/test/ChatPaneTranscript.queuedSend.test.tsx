@@ -12,8 +12,8 @@ import { resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRe
 import type { ChatMessage, ChatSlot } from '../types'
 
 vi.mock('../pages/chat/shared-crew/QueuedSendLabel', () => ({
-  QueuedSendLabel: ({ slotKey, admissionWorkId }: { slotKey: string; admissionWorkId?: string }) => (
-    <div data-testid="queued-send-stub">{`${slotKey}:${admissionWorkId ?? ''}`}</div>
+  QueuedSendLabel: ({ slotKey, admissionWorkId, handOff, ownsCapabilityRead }: { slotKey: string; admissionWorkId?: string; handOff?: boolean; ownsCapabilityRead?: boolean }) => (
+    <div data-testid="queued-send-stub" data-hand-off={String(handOff)} data-owns-capabilities={String(ownsCapabilityRead)}>{`${slotKey}:${admissionWorkId ?? ''}`}</div>
   ),
 }))
 
@@ -22,10 +22,10 @@ const messages = [
   { role: 'user', content: 'requeued steer', ts: 't2', meta: { mid: 'm-steer' } },
 ] as ChatMessage[]
 
-function ctxFor(i: number): MessageRenderContext {
+function ctxFor(i: number, rows: ChatMessage[] = messages): MessageRenderContext {
   return {
     index: i,
-    messages,
+    messages: rows,
     running: false,
     key: `k${i}`,
     hideCardOwnedOAuth: false,
@@ -35,18 +35,18 @@ function ctxFor(i: number): MessageRenderContext {
   } as MessageRenderContext
 }
 
-function Pane({ row, crewmate = true, admissionRows }: { row: number; crewmate?: boolean; admissionRows?: ChatMessage[] }) {
+function Pane({ row, crewmate = true, admissionRows, rows = messages }: { row: number; crewmate?: boolean; admissionRows?: ChatMessage[]; rows?: ChatMessage[] }) {
   const { renderers } = useChatPaneRenderers({
     slotKey: 'bot-1',
     busyMode: 'split',
     crewmate: crewmate ? { name: 'atlas' } : undefined,
     crewmateTranscript: undefined,
-    messages,
+    messages: rows,
     admissionRows,
     resume: { continuable: false, interrupted: false, continuing: false, onContinue: () => {} },
   })
-  const m = messages[row]
-  return <>{resolveRenderer(m, renderers)?.render(m, ctxFor(row))}</>
+  const m = rows[row]
+  return <>{resolveRenderer(m, renderers)?.render(m, ctxFor(row, rows))}</>
 }
 
 function storeWith(slot: Partial<ChatSlot>) {
@@ -60,6 +60,19 @@ describe('a Bot chat puts Start now on the row its waiting turn runs on', () => 
   it('draws the queued line on the requeued steer the gateway names', () => {
     renderWithProviders(<Pane row={1} />, { store: storeWith(waiting) })
     expect(screen.getByTestId('queued-send-stub')).toHaveTextContent('bot-1:w-merged')
+  })
+
+  it('keeps the line on the waiting send when a new send is not echoed yet, with no hand-off', () => {
+    const rows = [
+      { role: 'user', content: 'waiting send', ts: 't1', meta: { mid: 'm-a' } },
+      { role: 'user', content: 'just typed', ts: 't2', meta: { optimistic: true, sendId: 's-b' } },
+    ] as ChatMessage[]
+    const atSend = { admission_queued: true, admission_work_id: 'w-a', admission_queue_ids: [], admission_row_mid: '' }
+    renderWithProviders(<><Pane row={0} rows={rows} /><Pane row={1} rows={rows} /></>, { store: storeWith(atSend) })
+    const line = screen.getByTestId('queued-send-stub')
+    expect(line).toHaveTextContent('bot-1:w-a')
+    expect(line).toHaveAttribute('data-hand-off', 'false')
+    expect(line).toHaveAttribute('data-owns-capabilities', 'true')
   })
 
   it('leaves the waiting send it merged after without the line', () => {

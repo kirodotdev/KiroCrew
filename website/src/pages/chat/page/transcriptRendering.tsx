@@ -62,7 +62,7 @@ import { useTranscriptPainted } from './transcriptPainted'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
-import { queuedLabelRow, type QueuedLabelAnchor } from '../shared-crew/queuedAdmissionRow'
+import { admissionFields, useQueuedLabel } from '../shared-crew/useQueuedLabel'
 import { mayEdit } from '../../../api/editRule'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
@@ -254,18 +254,9 @@ export function useTranscriptRendering({
   const activeSlotTitle = activeSlotRow?.title
   // Decides which more private forks the message menu offers (only stricter modes).
   const activeSlotMemoryMode = activeSlotRow?.memory_mode
-  const admissionQueued = !!activeSlotRow?.admission_queued
-  const admissionWorkId = activeSlotRow?.admission_work_id ?? ''
-  // Each slot-list push sends a new admission_queue_ids array, so the memo keys on its contents.
-  const admissionQueueKey = activeSlotRow?.admission_queue_ids?.join('\n')
-  const admissionRowMid = activeSlotRow?.admission_row_mid ?? ''
-  const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
-  const queuedLabel = useMemo(() => {
-    const queueIds = admissionQueueKey === undefined ? undefined : admissionQueueKey ? admissionQueueKey.split('\n') : []
-    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds, admissionRowMid)
-    queuedAnchorRef.current = next.anchor
-    return { row: next.row, workId: next.anchor?.workId || undefined }
-  }, [messages, activeSlot, admissionQueued, admissionWorkId, admissionQueueKey, admissionRowMid])
+  const admission = admissionFields(activeSlotRow)
+  const admissionQueued = admission.queued
+  const queuedLabel = useQueuedLabel(messages, activeSlot || '', admission)
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and

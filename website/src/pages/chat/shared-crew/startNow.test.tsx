@@ -58,6 +58,8 @@ function mount(options: {
   admissionQueued?: boolean
   admissionWorkId?: string
   parentClick?: () => void
+  handOff?: boolean
+  ownsCapabilityRead?: boolean
 } = {}) {
   const admissionQueued = options.admissionQueued ?? true
   const admissionWorkId = Object.hasOwn(options, 'admissionWorkId')
@@ -71,6 +73,8 @@ function mount(options: {
           slotKey="tab-1"
           admissionQueued={admissionQueued}
           admissionWorkId={admissionWorkId}
+          handOff={options.handOff}
+          ownsCapabilityRead={options.ownsCapabilityRead}
         />
       </div>
     </QueryClientProvider>
@@ -255,21 +259,52 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow(messages, true, 'w-c', [])).toBe(2)
   })
 
-  it('says what Start now does and its limit in plain words on the line, not behind a tooltip', async () => {
+  it('says what Start now does and its limit in one sentence on the line, not behind a tooltip', async () => {
     mount()
     const button = await findQueueState('start-now')
-    const line = 'Sends this message now, without waiting for a free spot. Other queued messages keep their place. Up to two can start early at once.'
+    const line = 'Starts this turn, with any messages grouped into it, past the Crew limit; up to two turns in this Crew can start early at once.'
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(line)
     expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(line)
     expect(within(button.parentElement as HTMLElement).queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
-  it('names Cancel by the words it shows, so voice control can reach it', async () => {
+  it('names Cancel and Start now by the words they show, so voice control can reach them', async () => {
     mount()
-    await findQueueState('start-now')
-    const cancel = within(screen.getByTestId('queued-send')).getByRole('button', { name: 'Cancel send' })
-    expect(cancel).toHaveTextContent('Cancel send')
+    const start = await findQueueState('start-now')
+    const cancel = within(screen.getByTestId('queued-send')).getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveTextContent('Cancel')
     expect(cancel).not.toHaveAttribute('aria-label')
+    expect(start).not.toHaveAttribute('aria-label')
+    expect(within(screen.getByTestId('queued-send')).getByRole('button', { name: 'Start now' })).toBe(start)
+  })
+
+  it('puts the line on the confirmed send, not on a send the gateway has not echoed yet', () => {
+    const messages = [
+      { role: 'user', content: 'waiting send', meta: { mid: 'm-a' } },
+      { role: 'user', content: 'just typed', meta: { optimistic: true, sendId: 's-b' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-a', [])).toBe(0)
+  })
+
+  it('offers no hand-off on a line whose host keeps a staged draft', async () => {
+    cancelWork.mockRejectedValue(failedRequest('/api/shared-crew/work/cancel'))
+    mount({ handOff: false })
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }, QUEUE_READ_TIMEOUT))
+    const notice = await findQueueState('queued-send-cancel-error')
+    expect(within(notice).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+  })
+
+  it('says a failed capabilities read where no session strip says it', async () => {
+    vi.mocked(api.sharedCrewCapabilities).mockRejectedValue(new Error('capabilities read failed'))
+    mount({ ownsCapabilityRead: true })
+    expect(await findQueueState('queued-send-capabilities-error')).toHaveTextContent('capabilities read failed')
+  })
+
+  it('leaves a failed capabilities read to the session strip by default', async () => {
+    vi.mocked(api.sharedCrewCapabilities).mockRejectedValue(new Error('capabilities read failed'))
+    mount()
+    await waitFor(() => expect(api.sharedCrewCapabilities).toHaveBeenCalled())
+    expect(screen.queryByTestId('queued-send-capabilities-error')).toBeNull()
   })
 
   it('uses the admission work id for Start now, Cancel, and the reason', async () => {
@@ -281,14 +316,14 @@ describe('Start now on the queued line', () => {
     expect(await findQueueState('queued-send-why')).toHaveTextContent('Crew limit')
     fireEvent.click(screen.getByTestId('start-now'))
     await waitFor(() => expect(startNow).toHaveBeenCalledWith('tab-1', 'w-admission'))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(cancelWork).toHaveBeenCalledWith('w-admission', 7))
   })
 
   it('shows the translated line, not the exception text, when Cancel throws', async () => {
     cancelWork.mockRejectedValue(new Error('cancel failed at runtime'))
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }, QUEUE_READ_TIMEOUT))
     const notice = await findQueueState('queued-send-cancel-error')
     expect(notice).toHaveTextContent('Cancel failed.')
     expect(notice).not.toHaveTextContent('cancel failed at runtime')
@@ -297,7 +332,7 @@ describe('Start now on the queued line', () => {
   it('hands the failed Cancel request to the agent with its report', async () => {
     cancelWork.mockRejectedValue(failedRequest('/api/shared-crew/work/cancel'))
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }, QUEUE_READ_TIMEOUT))
     const notice = await findQueueState('queued-send-cancel-error')
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     expect(vi.mocked(sendErrorToChat).mock.calls.at(-1)?.[0]).toContain('runtime_error')
@@ -306,7 +341,7 @@ describe('Start now on the queued line', () => {
   it('translates the open Cancel failure again after a language change', async () => {
     cancelWork.mockRejectedValue(new Error('cancel failed at runtime'))
     const { rerender } = mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }, QUEUE_READ_TIMEOUT))
     await findQueueState('queued-send-cancel-error')
     await act(async () => { await i18next.changeLanguage('de') })
     rerender()
@@ -317,7 +352,7 @@ describe('Start now on the queued line', () => {
     workRead.mockResolvedValue({ items: [queued] } as never)
     mount()
     await waitFor(() => expect(workRead).toHaveBeenCalled())
-    expect(screen.queryByRole('button', { name: 'Cancel send' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
   })
 
   it('hides the action when an older gateway supplies no admission work id', async () => {
@@ -355,7 +390,7 @@ describe('Start now on the queued line', () => {
     const button = await findQueueState('start-now')
     fireEvent.click(button)
     const notice = await findQueueState('start-now-refusal')
-    const row = screen.getByRole('button', { name: 'Cancel send' }).parentElement
+    const row = screen.getByRole('button', { name: 'Cancel' }).parentElement
     expect(row?.contains(button)).toBe(true)
     expect(row?.contains(notice)).toBe(false)
     expect(screen.getByTestId('queued-send').contains(notice)).toBe(true)
