@@ -55,10 +55,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _is_own_recovery,
-        _mark_turn_end,
         _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
-        _tell_turn_end,
         idle_slot_admits_drain,
     )
     from kiro_crew.dashboard.chat_turn.regenerate_swap import settle_regenerate
@@ -69,6 +67,7 @@ if TYPE_CHECKING:
         _restore_consumed_merge_contexts,
         _stamp_and_reconcile_consumed_merge_contexts,
     )
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end, _tell_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (

@@ -9,7 +9,9 @@ the step the agent takes once the job ended would never happen.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,7 +23,7 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import chat_runner, slot_buffers
+from kiro_crew.dashboard import chat_handlers, chat_runner, slot_buffers
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_utils import (
@@ -53,6 +55,9 @@ class _JobEndsInTheWait(_KasHistory):
         #: The turn the slot says is running, its re-send counts and clock, at each start.
         self.turns: list[tuple[int, dict, object]] = []
         self.slot = None
+        self.state = None
+        #: The Run now presses, held so that one still waiting is not collected.
+        self.presses: list[asyncio.Future] = []
         self.cancelled = False
         self.in_the_wake = lambda: None
 
@@ -84,7 +89,9 @@ class _JobEndsInTheWait(_KasHistory):
         self._note_turn()
         self.order.append("job")
         self.frames.append("job")
-        self.in_the_wake()
+        pressed = self.in_the_wake()
+        if inspect.isawaitable(pressed):
+            await pressed
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="the job is done, next step taken")
         yield LLMEvent(kind=EVENT_COMPLETE)
 
@@ -114,7 +121,7 @@ async def _run(
     monkeypatch.setattr(chat_runner, "transient_retry_delay", lambda _attempt: 0.0)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
-    kas.slot = slot
+    kas.slot, kas.state = slot, state
     frames, push = kas.frames, slot.push_wire_frame
     monkeypatch.setattr(
         type(slot), "push_wire_frame", lambda _s, cls, text: (frames.append(cls), push(cls, text))
@@ -253,6 +260,90 @@ async def test_a_stop_from_the_jobs_turn_on_ends_the_failed_message_too(
     # The next message gets the whole retry budget.
     if when == "during-it":
         assert slot._transient_5xx_retries == 0
+
+
+async def _run_now(kas: _JobEndsInTheWait, sessions, queue_id: str, *, until=None) -> None:
+    """A Run now of *queue_id* in the job's turn, through the claim and the stop both doors
+    share. The session's stop is answered at once, or only when *until* is set."""
+    state, slot = kas.state, kas.slot
+    sent = asyncio.Event()
+
+    async def _stop_turn(key, *, on_soft, **_kw):
+        sessions.note_stop(key)
+        sent.set()
+        if until is not None:
+            await until.wait()
+        await on_soft()
+        return "soft"
+
+    state.sessions.stop_turn = _stop_turn
+    claim = chat_handlers._claim_run_now(slot)
+    assert slot.queue_promote_by_id(queue_id)
+    press = asyncio.ensure_future(
+        chat_handlers._interrupt_claimed_turn(state, slot, effective_session_key(slot), claim, {})
+    )
+    kas.presses.append(press)
+    await (press if until is None else sent.wait())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [True, False], ids=["stop-answered", "stop-still-awaited"])
+@pytest.mark.parametrize("card", ["its-own", "another"])
+async def test_a_run_now_in_the_jobs_turn_does_not_drop_the_failed_message(
+    tmp_path, monkeypatch, card: str, answered: bool
+):
+    """Run now ends the running turn as a Stop does and moves the same counts, but the person
+    asked for a message, not for none. The job's turn can end and drain the queue while the
+    session's stop is still awaited."""
+    kas = _JobEndsInTheWait(attempt=1, kept=True)
+    sessions = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    sessions.keep_stops_recordable("dashboard:s1")
+    until = None if answered else asyncio.Event()
+    if until is not None:
+        # Answered only once the queue has gone on past the job's turn.
+        prompt = kas._note_turn
+        monkeypatch.setattr(
+            kas, "_note_turn", lambda: (prompt(), "job" in kas.order and until.set())
+        )
+
+    async def _press():
+        chosen = kas.slot._queue[0]["id"]
+        if card == "another":
+            chosen = kas.slot.queue_append("the other message", directive_user_origin=True)
+        await _run_now(kas, sessions, chosen, until=until)
+
+    kas.in_the_wake = _press
+    slot = await asyncio.wait_for(_run(tmp_path, monkeypatch, kas, sessions=sessions), 30)
+
+    sent = [text for text in kas.history if "hello" in text or "the other message" in text]
+    first, *rest = sent[1:]
+    if card == "its-own":
+        assert "hello" in first and rest == []
+    else:
+        assert "the other message" in first
+        assert len(rest) == 1 and "hello" in rest[0]
+    assert slot._queue == []
+    assert not [m for m in slot.messages if "Auto-continue cancelled" in str(m.get("content"))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("press", [_stop, _channel_stop])
+async def test_a_stop_after_a_run_now_still_ends_the_failed_message(tmp_path, monkeypatch, press):
+    kas = _JobEndsInTheWait(attempt=1, kept=True)
+    sessions = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    sessions.keep_stops_recordable("dashboard:s1")
+
+    async def _press():
+        await _run_now(kas, sessions, kas.slot._queue[0]["id"])
+        press(kas.slot, sessions)
+
+    kas.in_the_wake = _press
+    slot = await _run(tmp_path, monkeypatch, kas, sessions=sessions)
+
+    assert kas.order.count("prompt") == 1
+    assert slot._queue == []
+    notices = [m["content"] for m in slot.messages if m.get("role") == "notice"]
+    assert notices == ["ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."]
 
 
 def _retry_waits(monkeypatch, state, slot, **marks) -> str:

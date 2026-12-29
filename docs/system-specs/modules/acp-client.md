@@ -5311,7 +5311,9 @@ with background jobs on read such a turn. Design record:
   `ENGINE_RETRY` record in the replay ledger before the job's turn is started, with the
   chat's and the session's Stop counts of that moment, so the drain and the retry's own
   start both drop it. The exception is a sub-agent's result the model has not read, which a
-  Stop sets aside. Pause all revokes the retry as a Stop does, and Resume all goes on with
+  Stop sets aside. A Run now in that turn ends it as a Stop does, but is no Stop of the
+  retry: pressed on the retry's own card it sends the message, and on another card the
+  retry runs after that one ([session](session.md), "Run now dispatches"). Pause all revokes the retry as a Stop does, and Resume all goes on with
   the message by a Continue; a Bot's job turn gets no Continue, so the pause leaves the
   retry there and Resume all sends it (`_keep_retry_past_pause`). The wait
   before the first fallback model does the same.

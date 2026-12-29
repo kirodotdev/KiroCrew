@@ -53,7 +53,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     WIRE_AUTOMATION_META_KEY,
     resource_inject_row,
 )
-from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
 from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_SELF_WAKE_META_KEY,
     REFUSAL_WAKE_LOOP_ID_META_KEY,
@@ -121,6 +121,7 @@ if TYPE_CHECKING:
         _requeued_steer_row,
         _retire_superseded_steer_row,
     )
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end, _tell_turn_end
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
 
 
@@ -487,75 +488,6 @@ async def drain_idle_parent_queue_for_stall(state: DashboardState, parent_sessio
     await _drain_parked_queues(state, [slot.key])
 
 
-def _turn_end_row(slot: _ChatSlot) -> "dict | None":
-    """The row that says a turn ended there: the newest one the transcript keeps. A
-    message that waits in the queue has a row too, which goes when it is sent."""
-    from kiro_crew.dashboard.state import _TRANSIENT_ROLES
-
-    return next((m for m in reversed(slot.messages) if m.get("role") not in _TRANSIENT_ROLES), None)
-
-
-def _mark_turn_end(slot: _ChatSlot) -> None:
-    """Mark on ``slot._pending`` that the turn that just ended is over.
-
-    Pushed at a turn's end before the queue drain or the cycle's end writes
-    anything (a held note, a drop notice, a successor's first row), never before
-    a recovery the ending turn queued for itself. The end of the whole queue
-    cycle is ``done``; this boundary is where an app's stream on a user's
-    session stops (``chat_handlers.api_chat``), and every other reader skips it,
-    so a repeated boundary is harmless.
-
-    The newest row that stays takes the same mark (``meta.turn_end``, read by the page's live cards
-    in ``endsRunTurn``). No row of the turn's own can say it: one of any kind, an error
-    too, may be written while a turn goes on, and a reply's footer is also written on a
-    turn whose own recovery then takes it up again. A turn that landed has the mark
-    already (``turn_marker.land_turn_end``). A turn whose in-flight marker is kept did
-    not end: the process is going away, and the next start says it was cut.
-    """
-    slot.push_wire_frame(TURN_END_WIRE_CLS, "")
-    if slot._turn_in_flight_generation > 0 or _stamp_turn_end(slot) is None:
-        return
-    if slot._queue:
-        _tell_turn_end(slot)
-
-
-def _stamp_turn_end(slot: _ChatSlot) -> "dict | None":
-    """Put the mark on the newest row that stays, and return that row."""
-    row = _turn_end_row(slot)
-    if row is None:
-        return None
-    meta = row.get("meta")
-    meta = meta if isinstance(meta, dict) else {}
-    if not meta.get("turn_end"):
-        row["meta"] = {**meta, "turn_end": True}
-        slot._dirty = True
-    return row
-
-
-def _tell_turn_end(slot: _ChatSlot) -> None:
-    """Patch the mark on that row of open pages, when another turn follows.
-
-    They read it in the refresh that ``chat_done`` starts, but a turn with work behind it
-    hands the slot on with no ``chat_done``. A repeated patch changes nothing.
-    """
-    row = _turn_end_row(slot)
-    if row is not None and (row.get("meta") or {}).get("turn_end"):
-        _patch_turn_end(slot, row, True)
-
-
-def _patch_turn_end(slot: _ChatSlot, row: dict, ended: bool) -> None:
-    mid = row["meta"].get("mid") or ""
-    patch = {"slot": slot.key, "ts": str(row.get("ts") or ""), "mid": mid}
-    state = getattr(getattr(slot, "_on_message", None), "__self__", None)
-    if state is None or not (patch["ts"] or patch["mid"]):
-        return
-    try:
-        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": ended}})
-    except Exception:
-        # The stored row holds it; an open page reads it with its next refresh.
-        logger.debug("a turn's end was not sent for slot %s", slot.key, exc_info=True)
-
-
 _RECOVERY_TURN_META_KEY = "recoveryTurnId"
 
 
@@ -737,11 +669,13 @@ async def _start_next_queued_turn(
     if stop_report_hold.set_aside(state, slot):
         state.push_slots_update()
 
-    # A conductor mode "Pause all" holds the queue of the root and every member it stopped until
-    # Resume all (or the member's own Continue), and automatic entries while that still owes the
-    # stopped turn. A restart giving the chat a new engine holds it the same way until it ends.
+    # A conductor mode "Pause all" holds the root and every member it stopped: the
+    # queue stays as it is until Resume all (or the member's own Continue) lets it go.
+    # Imported here: this module's functions run on the composing module's globals.
     from kiro_crew.dashboard import bot_restart_hold
 
+    # While that Resume still owes the stopped turn, automatic entries wait behind it.
+    # A restart giving the chat a new engine holds its queue the same way until it ends.
     if slot._queue and bot_restart_hold.holds_queue(slot):
         return False
 
@@ -917,8 +851,9 @@ async def _start_next_queued_turn(
     if not slot._queue:
         return False
 
-    # Asked again after the parked-work probes above: a Pause all published during them
-    # holds this drain too, with the queue left as it is. So does a close begun then.
+    # Asked again after the parked-work probes above: a Pause all published
+    # during them holds this drain too, with the queue left as it is. So does a close
+    # that began during them.
     if slot.is_closing or (slot._queue and bot_restart_hold.holds_queue(slot)):
         return False
     ended = (predecessor_actor, predecessor_turn_id)
@@ -1901,6 +1836,10 @@ async def _start_next_queued_turn(
     _claimed_replays = replays_of(slot).claim(consumed)
     if _claimed_replays:
         _run_kwargs["_replay"] = _claimed_replays
+        if slot._stopping and ReplayFamily.ENGINE_RETRY in _claimed_replays:
+            # Only a Run now's stop, still awaited, leaves that retry in the queue. Its turn
+            # would take it for a Stop of its own.
+            slot._stopping = False
     if is_recovery:
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:

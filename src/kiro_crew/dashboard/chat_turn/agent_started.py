@@ -39,9 +39,9 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _REPLAYS_COMPLETION_KEY,
         _is_own_recovery,
-        _mark_turn_end,
     )
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: The crew-log actor of a turn the agent started (``crew_log.emit_turn.ACTORS``).
@@ -313,7 +313,8 @@ def _goes_on_after_job_turn(slot: _ChatSlot, ended: tuple[str, str]) -> tuple[st
 def _let_a_stop_end(state: DashboardState, slot: _ChatSlot, retry: dict[str, Any]) -> None:
     """Have a Stop pressed from now on cancel *retry*, which waits at the head of the queue.
 
-    A first Stop keeps the queue, so the replay ledger's counts are what tells it. What the
+    A first Stop keeps the queue, so the replay ledger's counts are what tells it; a Run now
+    moves them too, and is no Stop of it (``RecoveryReplays.let_run_now_pass``). What the
     retry was charged stays on its record. A sub-agent's result the model has not read is
     never cancelled: a Stop sets it aside (``stop_report_hold``).
     """
@@ -357,9 +358,9 @@ def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple
     on (:func:`_goes_on_after_job_turn`), and a Stop that names it reaches the job's turn
     and the retry alike: the replay ledger holds the retry with the Stop counts of now,
     before the job's turn exists, so the drain and the start of the retry's turn both drop
-    it after a Stop (:func:`_let_a_stop_end`). The engine can still hold the prompt, and the agent answers it in
-    the job's turn, so the retry goes out with ``STEER_POSSIBLY_DELIVERED_NOTE`` before its
-    text.
+    it after a Stop (:func:`_let_a_stop_end`). The engine can still hold the prompt, and the
+    agent answers it in the job's turn, so the retry goes out with
+    ``STEER_POSSIBLY_DELIVERED_NOTE`` before its text.
 
     False with that retry at the head and a caller still reading the slot's output for its
     answer (an app's stream, the OpenAI and Responses APIs, a Bot's wake): the job's reply
