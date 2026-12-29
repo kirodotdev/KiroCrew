@@ -1167,12 +1167,12 @@ async def _line_read(fn: Callable[..., Any], *args: Any) -> Any:
                 result, error = fn(*args), None
             except BaseException as exc:  # noqa: BLE001 - handed to the awaiting task
                 result, error = None, exc
-            try:
-                loop.call_soon_threadsafe(_settle, result, error)
-            except RuntimeError:  # the loop closed meanwhile: nobody waits for it
-                pass
         finally:
             _line_threads.release()
+        try:
+            loop.call_soon_threadsafe(_settle, result, error)
+        except RuntimeError:  # the loop closed meanwhile: nobody waits for it
+            pass
 
     try:
         threading.Thread(target=_run, name="checkout-line", daemon=True).start()
