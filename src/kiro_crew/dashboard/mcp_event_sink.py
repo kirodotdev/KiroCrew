@@ -321,7 +321,9 @@ async def answer(
     rights."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
-        return "MCP event subscriptions are off on this Kiro Crew."
+        from kiro_crew.scheduling.default_store import events_not_running
+
+        return await asyncio.to_thread(events_not_running)
     op = body.get("op")
     # The generic calls never reach a server the gateway owns: its rows come from the
     # chat's own monitor_watch call, which its tool limits have judged. Read only by the

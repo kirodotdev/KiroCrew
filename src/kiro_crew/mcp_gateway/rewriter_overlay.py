@@ -281,7 +281,7 @@ def overlay_ready(overlay_dir: Path) -> bool:
 def default_overlay_dir() -> Path:
     """Return ``$KIROCREW_HOME/mcp-gateway/agents`` (follows ``config_dir``)."""
     home = os.environ.get("KIROCREW_HOME")
-    base = Path(home) if home else config_dir()
+    base = Path(home).expanduser() if home else config_dir()
     return base / "mcp-gateway" / "agents"
 
 
@@ -368,7 +368,7 @@ def runtime_dir() -> Path:
     files sit alongside these.
     """
     home = os.environ.get("KIROCREW_HOME")
-    base = Path(home) if home else config_dir()
+    base = Path(home).expanduser() if home else config_dir()
     return base / "mcp-gateway"
 
 

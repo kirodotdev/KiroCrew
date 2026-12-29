@@ -609,3 +609,24 @@ describe('the typing signal belongs to the consumed composer draft', { timeout: 
     }
   })
 })
+
+describe('a send the server only queued while no turn runs (a paused crew holds it)', { timeout: 20_000 }, () => {
+  it('leaves the session idle: nothing to stop until a turn starts', async () => {
+    const store = makeStore()
+    await renderPage(store)
+    sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, queued: true, queue_id: 'q-held' }) })
+    await sendText('go on')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(store.getState().chat.slotRunning).toBe(false))
+    expect(screen.queryByRole('button', { name: 'Stop generation' })).toBeNull()
+  })
+
+  it('keeps the session running for a send its turn took', async () => {
+    const store = makeStore()
+    await renderPage(store)
+    sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, dispatched: true }) })
+    await sendText('go on')
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(store.getState().chat.slotRunning).toBe(true)
+  })
+})

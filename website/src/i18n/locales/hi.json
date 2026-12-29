@@ -1250,6 +1250,13 @@
       "owned_by": "{{home}} में कुछ {{productName}} फ़ाइलें {{owner}} की हैं, इसलिए {{productName}} उन्हें पढ़ नहीं सकता।",
       "unusable": "{{home}} में कुछ {{productName}} फ़ाइलें यह खाता इस्तेमाल नहीं कर सकता, इसलिए {{productName}} उन्हें पढ़ नहीं सकता।"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "डिस्क भर गई: नए संदेश सेव नहीं हो रहे हैं",
+      "title_quota": "डिस्क कोटा पूरा हो गया: नए संदेश सेव नहीं हो रहे हैं",
+      "title_read_only": "डेटा फ़ोल्डर केवल-पढ़ने योग्य है: नए संदेश सेव नहीं हो रहे हैं",
+      "message_free_space": "उस डिस्क पर जगह खाली करो जिसमें {{productName}} का डेटा फ़ोल्डर है। यह सूचना हटने तक {{productName}} को चलने दो: रुकने पर बिना सेव किए संदेश खो जाते हैं।",
+      "message_read_only": "उस डिस्क को फिर से लिखने योग्य बनाओ जिसमें {{productName}} का डेटा फ़ोल्डर है। यह सूचना हटने तक {{productName}} को चलने दो: रुकने पर बिना सेव किए संदेश खो जाते हैं।"
+    },
     "mateWorkers": {
       "approvals_label": "इस Bot के सत्रों से टूल अनुमोदन: {{n}}",
       "trust": "इस सत्र पर भरोसा करो",
@@ -3830,6 +3837,7 @@
       "agent_restart_required_detail": "{{name}} गेटवे होस्ट पर इंस्टॉल है। इसे लेने के लिए “फिर से जाँचो” दबाओ। इसके बाद भी यह पंक्ति रहे, तो उसी होस्ट पर {{productName}} रीस्टार्ट करो।",
       "agent_unverified_detail": "{{productName}} पुष्टि नहीं कर सका कि {{name}} इंस्टॉल है। इस एजेंट को इस्तेमाल करने से पहले इंस्टॉलेशन की जाँच के लिए “फिर से जाँचो” दबाओ। तुम्हारा चुना हुआ एजेंट तैयार होने तक सेटअप खुला रहेगा। तुम यहाँ एजेंट बदल सकते हो, या बाद में सेटिंग्स > एजेंट हार्नेस में।",
       "agent_ready_to_use": "{{name}} इंस्टॉल है और इस्तेमाल के लिए तैयार है।",
+      "agent_version_unreadable_detail": "{{name}} इंस्टॉल है, लेकिन {{productName}} यहाँ इसका संस्करण नहीं पढ़ पा रहा। {{productName}} सिर्फ़ संस्करण {{version}} के साथ काम करता है। कोई और संस्करण होने पर पहला संदेश अस्वीकार हो जाता है।",
       "sandbox_blocked_agent_detail": "{{productName}} {{name}} को ऐसे सैंडबॉक्स में चलाता है जो तुम्हारी क्रेडेंशियल उसकी पहुँच से बाहर रखता है। यह होस्ट अभी वह सैंडबॉक्स नहीं दे पा रहा, इसलिए जब तक दे न पाए {{name}} अनुपलब्ध रहेगा।",
       "sandbox_windows_agent_detail": "{{productName}} {{name}} को ऐसे सैंडबॉक्स में चलाता है जो तुम्हारी क्रेडेंशियल उसकी पहुँच से बाहर रखता है। नेटिव Windows पर {{productName}} {{name}} के लिए वह सैंडबॉक्स नहीं बना सकता, इसलिए {{name}} यहाँ नहीं चलता। यहाँ ऐसा एजेंट चुनो जो Windows पर चलता हो, या {{name}} इस्तेमाल करने के लिए {{productName}} को WSL, Linux या macOS पर चलाओ।",
       "workload_pod_no_sandbox": "यह होस्ट सैंडबॉक्स नहीं बना सकता, जैसे Kubernetes Restricted पॉड में। कंटेनर को ही एकमात्र सीमा बनाने के लिए इसे सेट करो और {{productName}} दोबारा शुरू करो।",
@@ -4320,7 +4328,13 @@
         "cron_deny_refused_body": "नियम {{rule}} ने रोका: {{command}}। इस नियम को किसी जॉब के लिए अनुमति नहीं दी जा सकती।",
         "cron_deny_refused_body_about": "नियम {{rule}} ने रोका: {{command}}। इस नियम के बारे में: {{about}}। इस नियम को किसी जॉब के लिए अनुमति नहीं दी जा सकती।",
         "cron_deny_allow_once_action": "एक बार अनुमति दो और अभी फिर चलाओ",
-        "cron_deny_review_action": "जॉब में देखो"
+        "cron_deny_review_action": "जॉब में देखो",
+        "wake_waits_title": "एक बंद चैट में जगाना बाकी है",
+        "wake_waits_named_title": "“{{chat}}” में जगाना बाकी है",
+        "wake_waits_body": "“{{text}}” का समय {{due}} था। चैट खोलने पर यह आएगा।",
+        "wake_waits_event_body": "इसका समय {{due}} था। चैट खोलने पर यह आएगा।",
+        "wake_chat_deleted_title": "हटाई गई चैट का जगाना",
+        "wake_chat_deleted_body": "“{{text}}” का समय {{due}} था। इसकी चैट हटा दी गई है, इसलिए यह नहीं आ सकता।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",
@@ -5032,7 +5046,8 @@
       "run": "चलाएँ",
       "run_anyway": "फिर भी चलाएँ",
       "title": "टर्मिनल में चलाएँ",
-      "title_copy": "टर्मिनल में कॉपी करो"
+      "title_copy": "टर्मिनल में कॉपी करो",
+      "written_for_linux_or_macos": "यह ब्लॉक Linux या macOS के लिए लिखा गया है। Windows टर्मिनल इसे अलग तरह से चला सकता है।"
     },
     "scheduleTemplateGallery": {
       "subtitle": "पहले से बने शेड्यूल से शुरू करें — कुछ भी चलने से पहले समीक्षा करके सहेजें।",
@@ -5836,7 +5851,8 @@
       "update_available": "अपडेट उपलब्ध",
       "update_ready": "अपडेट तैयार है",
       "update_when_i_restart": "मेरे रीस्टार्ट करने पर अपडेट करो",
-      "installing": "अपडेट इंस्टॉल हो रहा है…"
+      "installing": "अपडेट इंस्टॉल हो रहा है…",
+      "did_not_install": "अपडेट इंस्टॉल नहीं हुआ"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "रद्द करने के लिए Esc, समाप्त करने के लिए माइक पर क्लिक करें",
@@ -8519,7 +8535,7 @@
       "close": "बंद करें",
       "confirm_uninstall": "अनइंस्टॉल की पुष्टि करें",
       "copy_command": "कमांड कॉपी करें",
-      "cron_yes": "Cron: हाँ",
+      "cron_yes": "तय समय पर चलना",
       "desktop_app_hint": "यहाँ से चालू कर सकते हैं, लेकिन ऐप की अपनी विंडो के लिए {{productName}} डेस्कटॉप ऐप चाहिए।",
       "details": "विवरण",
       "disable": "अक्षम करें",
@@ -8564,7 +8580,7 @@
       "memory_value": "मेमोरी: {{value}}",
       "memory_yes": "मेमोरी: हाँ",
       "min_product_version": "न्यूनतम {{productName}}: v{{version}}",
-      "network_yes": "नेटवर्क: हाँ",
+      "network_yes": "नेटवर्क का उपयोग करना",
       "hidden_sessions_desc": "ऐप अपनी निजी चैट के रूप में जो चैट बनाता है, वे तुम्हारे साइडबार और सत्र सूची से बाहर रहती हैं; उन्हें ऐप के पेज से खोलो। इसकी बाकी चैट ऐप के नीचे दिखती रहती हैं। छिपी चैट की स्वीकृतियाँ और प्रश्न अब भी तुम तक पहुँचते हैं।",
       "next": "अगला",
       "once_launched_the_app_will_automatically_connect": "लॉन्च होने के बाद, ऐप स्वतः इस {{productName}} इंस्टेंस से कनेक्ट हो जाएगा और ऐप्स में दिखाई देगा।",
@@ -8593,7 +8609,7 @@
       "screenshots": "स्क्रीनशॉट",
       "self_managed": "स्वयं-प्रबंधित",
       "starting_install": "इंस्टॉल शुरू हो रहा है…",
-      "storage_yes": "स्टोरेज: हाँ",
+      "storage_yes": "अपना डेटा रखना",
       "sync": "सिंक",
       "sync_app_from_its_source_directory": "ऐप को उसकी सोर्स डायरेक्टरी से सिंक करें",
       "trust_repository_and_update": "रिपॉज़िटरी पर भरोसा करो और अपडेट करो",
@@ -10007,7 +10023,8 @@
         "tool_call_blocked": "टूल कॉल अवरुद्ध",
         "tool_stopped_responding": "टूल ने प्रतिक्रिया देना बंद कर दिया",
         "turn_interrupted": "टर्न बाधित हुआ",
-        "turn_stalled": "टर्न रुक गया"
+        "turn_stalled": "टर्न रुक गया",
+        "wake_up": "तय समय पर जगाना"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "अपना रंग पैलेट प्रदर्शन सेटिंग्स में बदलें",
@@ -11382,7 +11399,7 @@
         "stopped_session_close": "चैट का सेशन बंद होने पर रोका गया",
         "stopped_shutdown": "Kiro बंद होने पर रोका गया",
         "stopped_memory": "बहुत ज़्यादा मेमोरी लेने के कारण रोका गया",
-        "stopped_trust_expired": "इसे अनुमति देने वाला ट्रस्ट ग्रांट खत्म होने के कारण रोका गया",
+        "stopped_trust_expired": "इसे अनुमति देने वाला YOLO खत्म होने के कारण रोका गया",
         "stopped_time_limit": "2 घंटे की सीमा पूरी होने के कारण रोका गया",
         "stopped_run_deadline": "रन खत्म होने या किसी सीमा तक पहुँचने के कारण रोका गया",
         "waiting_for_approval": "तुम्हारी मंज़ूरी का इंतज़ार",
@@ -20992,7 +21009,7 @@
       "fresh_start": "नई शुरुआत",
       "fresh_start_failed": "नई शुरुआत पूरी नहीं हुई। बातचीत बची हुई है।",
       "fresh_start_confirm_title": "इस Bot को नई शुरुआत दो?",
-      "fresh_start_confirm_body": "यह जो भी कर रहा है वह रुक जाएगा, और यह बातचीत भूल जाएगा। मैसेज यहीं मोड़कर रखे रहेंगे।",
+      "fresh_start_confirm_body": "इसका मौजूदा जवाब और इसके बैकग्राउंड जॉब रुक जाएँगे, और यह बातचीत भूल जाएगा। इसके शुरू किए वर्कर चलते रहेंगे। मैसेज यहीं मोड़कर रखे रहेंगे।",
       "fresh_start_confirm_action": "नई शुरुआत",
       "fresh_start_failed_queued": "मैसेज अभी कतार में हैं। उनके पूरे होने तक रुको, फिर नई शुरुआत दोबारा करो।",
       "fresh_start_failed_busy": "Bot अभी काम कर रहा है और रुका नहीं। पहले उसे रोको, फिर दोबारा कोशिश करो।",

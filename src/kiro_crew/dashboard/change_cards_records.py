@@ -128,6 +128,18 @@ def canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
+def _proposal(kind: str, params: dict[str, Any]) -> Any:
+    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce`` and
+    an ``owner.action`` card's ``request_id`` are minted afresh for every proposal, so they
+    never tell two of them apart. An owner action's arguments are an app's own values, so
+    they compare as JSON, where ``true`` is not ``1``."""
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {k: v for k, v in params.items() if k != "nonce"}
+    if kind == catalog.KIND_OWNER_ACTION:
+        return canonical({k: v for k, v in params.items() if k != "request_id"})
+    return params
+
+
 def clean_reason(reason: Any) -> str:
     if reason is None:
         return ""
