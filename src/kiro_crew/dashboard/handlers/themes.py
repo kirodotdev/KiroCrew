@@ -1084,8 +1084,7 @@ def _do_install(
                 # the renames. Then the journal is resolved as a crash's would be
                 # (the old pack still in the backup is renamed back first; after
                 # landing, the record is removed).
-                dest = _installed_theme_dir(target_slug)
-                if not landed[0] and dest.is_dir() and not is_link_or_junction(dest):
+                if not landed[0] and _dir_identity(_installed_theme_dir(target_slug))[0] == "dir":
                     theme_sources.settle_stashed_record(target_slug, restore=True)
                 _recover_stashed_record_locked(target_slug)
 
