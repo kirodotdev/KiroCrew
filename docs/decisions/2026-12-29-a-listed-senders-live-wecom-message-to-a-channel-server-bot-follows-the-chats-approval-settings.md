@@ -7,6 +7,8 @@ Date: 2026-12-29
 
 On a Bot connected to WeCom (企业微信) through a channel server, a one-to-one message that the Bot's own server received from WeCom in its current run, from a sender whose id is written in the Bot's `allow_senders`, starts a turn that follows the chat's approval settings exactly as a listed Slack sender's proven live message does.
 
+The maintainer asked for the fix: "it must be fixed". An agent wrote the rule above and offered it to the maintainer. The words of the rule are the agent's.
+
 How the pull request applies it, which the maintainer was not asked about in detail:
 
 - The turn takes the chat's Trust, a live YOLO and the saved "Always allow" patterns. On Normal it asks. A wake-up that the turn sets for its chat gets the same and no more.
@@ -24,7 +26,7 @@ How the pull request applies it, which the maintainer was not asked about in det
 
 ## Evidence
 
-- PENDING, to fill in before merge: the link to the maintainer's comment that carries this decision.
+- EVIDENCE_LINK -- the record of this decision on GitHub.
 - https://developer.work.weixin.qq.com/document/path/101463 -- WeCom's long connection: the address, the sign-in, `from.userid` and `chattype`.
 - https://developer.work.weixin.qq.com/document/path/101903 -- WeCom's AI assistant calls a bot with `chattype` `group`.
 - `docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md`, `docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md`, `docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md` and `docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md` -- the Slack entries this one follows, unchanged.
