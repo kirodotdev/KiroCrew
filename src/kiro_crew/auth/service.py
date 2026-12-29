@@ -1007,12 +1007,9 @@ class KasLoginService:
         await self._clear_transport_failures(login_id)
         if token is None:
             return {"status": "pending"}
-        # Read at approval, before the profile lookup, for a wait for a pick.
-        signin_gen = (
-            await asyncio.to_thread(self._store.signin_generation)
-            if pending.resolve_profile
-            else ""
-        )
+        # Read as the token arrives: a sign-in that finishes during the profile lookup
+        # or the wait for a pick is newer, and the save below then gives way to it.
+        signin_gen = await asyncio.to_thread(self._store.signin_generation)
         if pending.start_url:
             token.extra[START_URL_EXTRA_KEY] = pending.start_url
         pinned = (
@@ -1074,7 +1071,7 @@ class KasLoginService:
             if len(profiles) > 1:
                 return await self._wait_for_pick(login_id, pending, token, profiles, signin_gen)
             token.profile_arn = profiles[0].arn
-        return await self._persist_and_finish(login_id, token)
+        return await self._persist_and_finish(login_id, token, signin_gen=signin_gen)
 
     async def _wait_for_pick(
         self,
@@ -1595,7 +1592,7 @@ class KasLoginService:
             )
             return url, idp_state
 
-        async def _finish(callback: dict) -> KasToken:
+        async def _finish(callback: dict) -> tuple[KasToken, str]:
             session = await self._http()
             token = await external_idp.exchange_code(
                 resolved["meta"],
@@ -1604,6 +1601,8 @@ class KasLoginService:
                 redirect_uri=redirect_uri,
                 session=session,
             )
+            # Before the profile lookup: a sign-in that finishes during it is newer.
+            signin_gen = await asyncio.to_thread(self._store.signin_generation)
             token.region = region
             listing = await control_plane.list_available_profiles(
                 token.access_token,
@@ -1624,10 +1623,10 @@ class KasLoginService:
                     profiles[0].profile_name,
                 )
             token.profile_arn = profiles[0].arn
-            return token
+            return token, signin_gen
 
         # The tab's page waits for the exchange and the profile, as on the social path.
-        token = await portal.wait_for_callback(
+        return await portal.wait_for_callback(
             sock,
             port,
             state,
@@ -1635,7 +1634,6 @@ class KasLoginService:
             timeout_secs=LOOPBACK_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
         )
-        return token, await asyncio.to_thread(self._store.signin_generation)
 
     async def _run_loopback(
         self,
@@ -1657,7 +1655,7 @@ class KasLoginService:
         never leave a credential behind that the user did not see land.
         """
 
-        async def _exchange(callback: dict) -> KasToken:
+        async def _exchange(callback: dict) -> tuple[KasToken, str]:
             redirect_uri = portal.rebuild_redirect_uri(
                 port, callback["path"], callback["login_option"]
             )
@@ -1667,19 +1665,19 @@ class KasLoginService:
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:
-                return await portal.exchange_code(
+                token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
+            return token, await asyncio.to_thread(self._store.signin_generation)
 
         # The tab's page waits for the exchange, so it never says "Login complete"
         # for a sign-in the exchange then fails.
-        token = await portal.wait_for_callback(
+        return await portal.wait_for_callback(
             sock, port, state, _exchange, timeout_secs=LOOPBACK_TIMEOUT_SECS
         )
-        return token, await asyncio.to_thread(self._store.signin_generation)
 
     async def _poll_loopback(self, login_id: str, pending: _PendingLoopbackLogin) -> dict[str, Any]:
         """Report the listener task's state; terminal outcomes drop the entry.

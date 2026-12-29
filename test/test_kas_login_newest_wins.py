@@ -12,13 +12,19 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from test_kas_login_external_idp import _get, _happy_session, _portal_leg, _query
 from test_kas_login_loopback import (  # noqa: F401 - loopback_shape is a fixture
     _hit_callback,
+    _poll_until_terminal,
     _state_from,
     loopback_shape,
 )
+from test_kas_login_service import _begin_oidc
+from test_kas_login_service import _FakeResp as _OidcResp
+from test_kas_login_service import _FakeSession as _OidcSession
 
 from kiro_crew import cli_kas_login
+from kiro_crew.auth.login import control_plane
 from kiro_crew.auth.service import KasLoginService
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import resolve_signed_in
@@ -139,3 +145,63 @@ async def test_a_browser_sign_in_saved_late_never_replaces_a_newer_one(
     assert result == {"status": "error", "code": "signed_in_during_login"}
     assert store.resolve().identity == "builder_id"
     assert store.load("social") is None
+
+
+# ── Builder ID lands while a company sign-in looks up its profile ──
+
+
+def _land_builder_id_during_the_lookup(store: TokenStore, monkeypatch) -> list[str]:
+    """Make the profile lookup, which runs after the token arrived, land a newer sign-in."""
+    real = control_plane.list_available_profiles
+    landed: list[str] = []
+
+    async def _lookup(*args, **kwargs):
+        store.bump_signin_generation()
+        store.save(_builder_id())
+        landed.append("builder_id")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(control_plane, "list_available_profiles", _lookup)
+    return landed
+
+
+def _builder_id_stays(store: TokenStore, result: dict, landed: list[str]) -> None:
+    assert landed == ["builder_id"]
+    assert result == {"status": "error", "code": "signed_in_during_login"}
+    assert resolve_signed_in(store).identity == "builder_id"
+
+
+@pytest.mark.asyncio
+async def test_a_company_code_sign_in_gives_way_to_one_that_landed_in_its_lookup(
+    tmp_path, monkeypatch
+):
+    store = TokenStore(tmp_path)
+    profile = {"arn": "arn:aws:kiro:us-east-1:1:profile/p1", "profileName": "P1"}
+    answers = [
+        {"accessToken": "at-idc", "refreshToken": "rt-idc", "expiresIn": 3600},
+        {"profiles": [profile]},
+        {"profiles": []},
+    ]
+    service = KasLoginService(store, session=_OidcSession([_OidcResp(200, a) for a in answers]))
+    begun = await _begin_oidc(
+        service, monkeypatch, "idc", start_url="https://acme.awsapps.com/start"
+    )
+    landed = _land_builder_id_during_the_lookup(store, monkeypatch)
+    _builder_id_stays(store, await service.poll_device(begun["login_id"]), landed)
+    assert store.load("identity_center") is None
+
+
+@pytest.mark.asyncio
+async def test_a_work_account_sign_in_gives_way_to_one_that_landed_in_its_lookup(
+    tmp_path, loopback_shape, monkeypatch  # noqa: F811
+):
+    store = TokenStore(tmp_path)
+    service = KasLoginService(store, session=_happy_session())
+    begun = await service.begin_loopback("external_idp", region="us-east-1")
+    landed = _land_builder_id_during_the_lookup(store, monkeypatch)
+    state = _query(begun["auth_url"])["state"]
+    _, location = await _get(begun["port"], "/signin/callback", _portal_leg(state))
+    idp_state = _query(location)["state"]
+    await _get(begun["port"], "/oauth/callback", {"code": "c", "state": idp_state})
+    _builder_id_stays(store, await _poll_until_terminal(service, begun["login_id"]), landed)
+    assert store.load("external_idp") is None

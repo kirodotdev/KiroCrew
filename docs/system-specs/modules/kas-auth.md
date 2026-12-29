@@ -1177,10 +1177,10 @@ processes without refusing the send.
   `kirocrew kas login` in a shell, then a dashboard sign-in). The one approved last is
   the one in use: after the save, under the same flock, every slot that outranks it is
   deleted, a live one included. A slot below it hides nothing and stays. One that cannot
-  be deleted makes the poll answer `previous_identity_not_removed`. A browser sign-in is
-  approved when its code exchange ends, which can be long before a hidden tab polls, so
-  its task also returns the sign-in marker read then; when the marker has moved, the
-  poll stores nothing and answers `signed_in_during_login`.
+  be deleted makes the poll answer `previous_identity_not_removed`. Approval is when
+  the token arrives, which can be long before the save (a profile lookup, a profile
+  pick, a hidden tab that does not poll). The sign-in marker is read then, and when it
+  has moved by the save, nothing is stored and the poll answers `signed_in_during_login`.
   A 400 whose OAuth `error` is `slow_down` or `temporarily_unavailable` is a
   transient refresh failure, not a refusal, so it records no marker.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
