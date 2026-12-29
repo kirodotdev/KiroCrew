@@ -149,6 +149,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # ConnectionReset) retries on the interactive stream path. Distinct
     # budget from prompt-busy / pipe-death; reset on a completed turn.
     self._transient_5xx_retries = 0
+    # The turn a crash cut, as a Resume's prompt carries it, until such a prompt lands
+    # (``cut_turn``). In memory only: a restarted gateway builds it again.
+    self._owed_cut_turn = ("", "")
     # time.monotonic() at the current transient ladder's first retry, the
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
