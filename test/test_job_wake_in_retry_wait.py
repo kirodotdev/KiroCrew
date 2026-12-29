@@ -9,6 +9,7 @@ the step the agent takes once the job ended would never happen.
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,7 +20,7 @@ from test_dashboard_chat_transient_throttle import _THROTTLE_FRAME, _KasHistory
 from kiro_crew.acp.client import AcpError
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import background_tasks as dash_bt
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, slot_buffers
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_NOTE, TURN_END_WIRE_CLS
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES
@@ -40,9 +41,21 @@ class _JobEndsInTheWait(_KasHistory):
         #: The boundary frames and broadcasts of the chat, with each turn's start.
         self.frames: list[str] = []
         self.models: list[str] = []
+        #: The turn the slot says is running, its re-send counts and clock, at each start.
+        self.turns: list[tuple[int, dict, object]] = []
+        self.slot = None
+        self.cancelled = False
+
+    def _note_turn(self) -> None:
+        slot = self.slot
+        self.turns.append(
+            (slot._turn_lineage_generation(), dict(slot._turn_retries), slot._carried_ttft_clock)
+        )
 
     async def stream(self, msg):
-        assert not self.waiting, "a prompt was sent over the job's turn, which cancels it"
+        self.cancelled = self.cancelled or self.waiting
+        self.waiting = False
+        self._note_turn()
         self.order.append("prompt")
         self.frames.append("prompt")
         async for event in super().stream(msg):
@@ -58,13 +71,14 @@ class _JobEndsInTheWait(_KasHistory):
 
     async def wake(self, *_a, **_kw):
         self.waiting = False
+        self._note_turn()
         self.order.append("job")
         self.frames.append("job")
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="the job is done, next step taken")
         yield LLMEvent(kind=EVENT_COMPLETE)
 
 
-async def _run(tmp_path, monkeypatch, kas: _JobEndsInTheWait):
+async def _run(tmp_path, monkeypatch, kas: _JobEndsInTheWait, reader=contextlib.nullcontext):
     state = _TransientSuite._make_state(tmp_path, monkeypatch)
     client = _TransientSuite._client(kas.stream)
     client.discard_unanswered_prompt = AsyncMock(side_effect=kas.discard_unanswered_prompt)
@@ -84,12 +98,13 @@ async def _run(tmp_path, monkeypatch, kas: _JobEndsInTheWait):
     monkeypatch.setattr(chat_runner, "transient_retry_delay", lambda _attempt: 0.0)
     slot = state.get_or_create_slot("s1")
     slot._titled = True
+    kas.slot = slot
     frames, push = kas.frames, slot.push_wire_frame
     monkeypatch.setattr(
         type(slot), "push_wire_frame", lambda _s, cls, text: (frames.append(cls), push(cls, text))
     )
     state.broadcast_ws = MagicMock(side_effect=lambda kind, *_a: frames.append(kind))
-    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", new=AsyncMock()):
+    with patch("kiro_crew.dashboard.chat_runner._recovery_delay", new=AsyncMock()), reader(slot):
         await _run_chat(state, slot, "hello")
         await _TransientSuite._drain_bg(state)
     return slot
@@ -105,6 +120,7 @@ async def test_the_jobs_turn_runs_before_the_prompt_is_sent_again(
     slot = await _run(tmp_path, monkeypatch, kas)
 
     assert kas.order == ["prompt"] * attempt + ["job", "prompt"]
+    assert not kas.cancelled
     # The retry is the person's own text, whatever became of the first copy: a rewind that
     # timed out may have dropped it. The model is told that it may have acted on it.
     assert kas.history[-1].count("hello") == 1
@@ -119,8 +135,8 @@ async def test_the_jobs_turn_runs_before_the_prompt_is_sent_again(
 
 @pytest.mark.asyncio
 async def test_the_failed_turn_goes_on_through_the_jobs_turn(tmp_path, monkeypatch):
-    """An app's stream ends at the first turn end, so none comes before the retry's answer.
-    The open reply is closed, or the page writes the job's text into it."""
+    """No turn end is told before the retry's answer. The open reply is closed, or the page
+    writes the job's text into it."""
     kas = _JobEndsInTheWait(attempt=1, kept=True)
     await _run(tmp_path, monkeypatch, kas)
 
@@ -129,6 +145,32 @@ async def test_the_failed_turn_goes_on_through_the_jobs_turn(tmp_path, monkeypat
     assert "chat_segment" in kas.frames[kas.frames.index("prompt") : job]
     assert TURN_END_WIRE_CLS not in kas.frames[:retry]
     assert TURN_END_WIRE_CLS in kas.frames[retry:]
+    # A Stop that names the failed turn reaches both, and the retry has its counts and clock.
+    failed, wake, again = kas.turns
+    assert failed[0] == wake[0] == again[0] != kas.slot._turn_generation
+    assert (failed[1], wake[1], again[1]) == ({}, {}, {"throttle": 1})
+    assert failed[2] is again[2] is not wake[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reader",
+    [
+        lambda slot: slot_buffers.stream_reader(slot, slot._stream_epoch),
+        lambda s: s.pending_consumer(),
+    ],
+    ids=["an-apps-stream", "an-api-caller"],
+)
+async def test_the_jobs_reply_is_not_read_by_who_waits_for_the_retry(tmp_path, monkeypatch, reader):
+    """A caller that reads the slot's output for its own answer would get the job's reply
+    with it, so the retry goes out at once there."""
+    kas = _JobEndsInTheWait(attempt=1, kept=False)
+    slot = await _run(tmp_path, monkeypatch, kas, reader)
+
+    assert kas.order == ["prompt", "prompt"]
+    assert kas.cancelled
+    replies = [m["content"] for m in slot.messages if m.get("role") == "assistant"]
+    assert replies == ["ok-result"]
 
 
 @pytest.mark.asyncio
@@ -217,6 +259,25 @@ async def test_a_job_that_ends_during_the_drain_keeps_its_turn(tmp_path, monkeyp
     assert await chat_runner._start_next_queued_turn(state, slot) is True
     started.assert_called_once()
     assert [item["content"] for item in slot._queue] == ["next"]
+
+
+@pytest.mark.asyncio
+async def test_a_card_a_person_runs_now_does_not_wait_for_the_jobs_turn(tmp_path, monkeypatch):
+    state = _TransientSuite._make_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    card = slot.queue_append("this one now")
+    ran: list[str] = []
+
+    async def _turn(_state, _slot, prompt, **_kw):
+        ran.append(prompt)
+
+    wake = MagicMock(side_effect=AssertionError("the job's turn was asked for"))
+    monkeypatch.setattr(chat_runner, "_run_chat", _turn)
+    monkeypatch.setattr(chat_runner, "_start_waiting_job_wake", wake)
+
+    assert await chat_runner._start_next_queued_turn(state, slot, required_queue_id=card) is True
+    await slot.task
+    assert ran == ["this one now"]
 
 
 @pytest.mark.asyncio

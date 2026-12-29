@@ -285,7 +285,8 @@ def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> object | None:
 
 
 #: Process-local key on the retry of a turn that a job's turn ran before: that turn's
-#: actor and id. Never persisted: a kinded entry is not durable.
+#: actor and id, its re-send counts and its first-token clock, which the job's turn
+#: replaces with its own. Never persisted: a kinded entry is not durable.
 _AFTER_JOB_TURN_KEY = "_after_job_turn"
 
 
@@ -293,10 +294,14 @@ def _goes_on_after_job_turn(slot: _ChatSlot, ended: tuple[str, str]) -> tuple[st
     """Which turn's end drains *slot*'s queue: *ended*, or the one it only ran in between.
 
     After a job's turn, with the retry it ran before still at the head, that is the turn
-    the retry goes on with (:func:`_start_waiting_job_wake`).
+    the retry goes on with (:func:`_start_waiting_job_wake`), whose counts and clock are
+    put back on *slot*.
     """
     kept = slot._queue[0].get(_AFTER_JOB_TURN_KEY) if slot._queue else None
-    return kept if kept and ended[0] == AGENT_STARTED_ACTOR else ended
+    if not kept or ended[0] != AGENT_STARTED_ACTOR:
+        return ended
+    failed, slot._turn_retries, slot._carried_ttft_clock = kept
+    return failed
 
 
 def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple[str, str]) -> bool:
@@ -310,23 +315,35 @@ def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple
 
     *ended* is the actor and the id of the turn whose end drains the queue, empty with
     none. That end is marked here, unless the head is that turn's own retry: it still goes
-    on (:func:`_goes_on_after_job_turn`), so a caller's stream stays open for the retry's
-    answer. The engine can still hold the prompt, and the agent answers it in the job's turn, so
-    the retry goes out with ``STEER_POSSIBLY_DELIVERED_NOTE`` before its text.
+    on (:func:`_goes_on_after_job_turn`), and a Stop that names it reaches the job's turn
+    and the retry alike. The engine can still hold the prompt, and the agent answers it in
+    the job's turn, so the retry goes out with ``STEER_POSSIBLY_DELIVERED_NOTE`` before its
+    text.
+
+    False with that retry at the head and a caller still reading the slot's output for its
+    answer (an app's stream, the OpenAI and Responses APIs, a Bot's wake): the job's reply
+    is not that caller's to read.
     """
     if not slot._queue:
         return False
     wake = _waiting_job_wake(state, slot)
     if wake is None or wake is slot._job_wake_read:
         return False
+    own_retry = _is_own_recovery(slot._queue[:1], *ended)
+    if own_retry and slot.pending_has_consumer:
+        return False
     slot._job_wake_read = wake
     # Closes the reply on open pages: this turn's text would go on in the same bubble.
     state.broadcast_ws("chat_segment", {"slot": slot.key})
-    if _is_own_recovery(slot._queue[:1], *ended):
-        retry = slot._queue[0]
-        retry[_AFTER_JOB_TURN_KEY] = ended
-        retry["meta"] = {**retry["meta"], STEER_POSSIBLY_DELIVERED_META: True}
-    elif ended[0]:
-        _mark_turn_end(slot)
+    if not own_retry:
+        if ended[0]:
+            _mark_turn_end(slot)
+        _spawn_agent_turn(state, slot)
+        return True
+    retry = slot._queue[0]
+    retry[_AFTER_JOB_TURN_KEY] = (ended, slot._turn_retries, slot._carried_ttft_clock)
+    retry["meta"] = {**retry["meta"], STEER_POSSIBLY_DELIVERED_META: True}
+    lineage = slot._turn_lineage_generation()
     _spawn_agent_turn(state, slot)
+    slot._turn_lineage = (slot._turn_generation, lineage)
     return True

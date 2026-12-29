@@ -5301,12 +5301,16 @@ with background jobs on read such a turn. Design record:
   marks, since a missing one cannot be told from a kept one after a rewind that timed out:
   the entry carries `STEER_POSSIBLY_DELIVERED_META`, so the model input opens with the note
   that the text may already have been acted on. The failed turn goes on through the job's
-  turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, so an
-  app's stream stays open, and its retry budgets are not reset. The wait before the first
-  fallback model does the same. Not covered: a job that ends after the retry left the
-  queue and before its prompt is sent, an explicit "Run now" of a queued card, and the
-  retry loops of a `spawn_run` run and a native Slack thread, which send their prompt again
-  themselves.
+  turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, its
+  retry budgets are not reset, its re-send counts and first-token clock wait on the retry's
+  entry, and a Stop that names it (a Slack resume notice) reaches both turns. The wait
+  before the first fallback model does the same.
+  Not covered, so KAS cancels the job's turn there: a retry whose answer a caller still
+  reads from the slot's output (`pending_has_consumer`: an app's stream, the OpenAI and
+  Responses APIs, a Bot's wake), because the job's reply is not that caller's to read; a job
+  that ends after the retry left the queue and before its prompt is sent; an explicit "Run
+  now" of a queued card; and the retry loops of a `spawn_run` run and a native Slack
+  thread, which send their prompt again themselves (issue #62453).
 - **A job a chat's close stops.** A job ends with its session. The close counts the
   chat's running KAS jobs at its point of no return
   (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's
