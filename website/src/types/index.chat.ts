@@ -798,6 +798,8 @@ export interface SubagentActivity {
    *  snapshot or done frame carries it. */
   thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
+  /** A person rejected this run's start card, so it never ran: `stopped`, not a failure. */
+  startRejected?: boolean
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
   /** True when `startedAt` was ASSUMED rather than observed, which is the case
@@ -1163,6 +1165,8 @@ export interface SubagentInfo {
   started?: number
   last_tool?: string
   stopped?: boolean
+  /** Present when the stop is a person's no on the run's start card. */
+  start_rejected?: boolean
   awaiting_approval?: boolean
 }
 

@@ -114,6 +114,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # gateway's module globals.
     from kiro_crew.preview_text import clip_preview
     from kiro_crew.subagent_ending import (
+        START_REJECTED_NOTE,
         STOPPED_AS_IT_FINISHED,
         STOPPED_BEFORE_COMPLETING,
         SubagentEnding,
@@ -179,7 +180,9 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
             if result_path and info.result_truncated
             else _kept_result
         )
-    if info.user_stopped:
+    if getattr(info, "start_rejected", False) is True:
+        detail = START_REJECTED_NOTE
+    elif info.user_stopped:
         _partial = info.result or ""
         # Same origin as the status line above: a parent end or a row
         # chat Autopilot queued must not read as the user's own Stop in
