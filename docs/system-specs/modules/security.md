@@ -9443,6 +9443,16 @@ When the dashboard presents a tool approval prompt, users can now choose from th
 | `trust_base` | Session-scoped | Base command glob (e.g., `ls *` — trusts `ls` with any arguments; a write redirect is not an argument, see below) |
 | `yolo` | Global | All tools across all slots (existing behavior, now time-limited) |
 
+The card offers the first two for a shell command only when the grant can take effect
+(`name_grant.grants_never_hold`). The name check refuses some programs by their name alone:
+a dispatcher such as `cmd` or `xargs`, a cmdlet such as `Add-Content`, a relative path. One
+such program, or a text whose programs it cannot list (`$(...)`), takes away the exact choice, because the click would be saved and the same
+command would ask again. The base choice is stored for each program, so it goes only when
+every program is refused: `git status && ./build.sh` still offers it. The question reads no
+program file, since nobody has answered the card yet. A command without the exact choice
+reaches the page as `shown_command`, never as `full_command`, which a client may read as the
+offer. A channel card keeps its choices and says that the agent will ask again.
+
 Trust patterns are stored per-slot as session-scoped fnmatch globs
 (`slot._trusted_patterns`). For shell tools, both halves of the decision use the
 ACTUAL command from `tool_input`: the runner derives the pending grant scope
