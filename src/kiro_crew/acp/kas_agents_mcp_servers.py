@@ -527,9 +527,19 @@ def _project_mcp_servers(
                 session_key=launch_key,
                 agent_id=agent_id,
                 server=name,
+                headers_helper=entry.get("headersHelper"),
             )
+            # Each field is cleared only when it went into the snapshot.
             if bridged:
-                withheld = [w for w in withheld if w != "headers"]
+                # A string or a non-scalar value never reached the snapshot, so
+                # ``headers`` stays withheld unless every declared header did.
+                declared = entry.get("headers")
+                if isinstance(declared, dict) and len(
+                    kas_env_launch.relayable_headers(declared)
+                ) == len(declared):
+                    withheld = [w for w in withheld if w != "headers"]
+                if kas_env_launch._helper_argv(entry.get("headersHelper")) is not None:
+                    withheld = [w for w in withheld if w != "headersHelper"]
         # Still declared, but KAS refuses the url, so the server never runs.
         refused_url = bool(
             projected.get("url")

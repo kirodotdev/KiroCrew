@@ -119,6 +119,7 @@ FILES = {
     "trimmed": {**_stdio(A="x"), "disabledTools": ["drop", "wr*"]},
     "off": {**_stdio(), "disabled": True},
     "bridged": {"url": URL, "headers": {"A": "Bearer ${env:SHADOW_A}"}},
+    "helper": {"url": URL, "headersHelper": ["/opt/tok", "--json"]},
 }
 
 
@@ -178,8 +179,10 @@ def test_each_launch_is_the_files_own_and_each_chat_has_its_copy(settings, work)
     assert launch["command"] == sys.executable
     assert launch["env"] == {"A": "alpha-value", "B": "beta-value", "C": "c"}
     assert "alpha-value" not in json.dumps(entry)
+    assert _snapshot(entry, "helper")["headers_helper"] == ["/opt/tok", "--json"]
+    assert "/opt/tok" not in json.dumps(entry)
     chats = [scope_stdio_servers([entry], [], f"dashboard:chat-{n}-1")[0][0] for n in (1, 2)]
-    for server in ("plain", "envy", "trimmed", "bridged"):
+    for server in ("plain", "envy", "trimmed", "bridged", "helper"):
         scopes = [c["mcpServers"][server]["env"][SESSION_SCOPE_ENV] for c in chats]
         assert scopes[0] != scopes[1]
 
