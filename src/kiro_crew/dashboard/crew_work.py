@@ -48,9 +48,6 @@ PERSON_ASKS_FIELD: Final[str] = "person_asks"
 #: The slot fold the summary is read from.
 WORK_FOLD: Final[str] = "work"
 
-#: Boards followed at once. A conductor past it is still shown, on the old reading.
-CREW_WORK_FOLLOW_LIMIT: Final[int] = 64
-
 #: Open items one summary lists. More are still counted in ``open``.
 CREW_WORK_ITEM_LIMIT: Final[int] = 32
 
@@ -380,23 +377,15 @@ def follow(slot: str, fold_keys: Iterable[str], *, asks_only: bool = False) -> N
     only these boards' ``work`` folds are kept eager. A root with no items kept yet
     gets one background fold, which publishes on the bus and lands here; so a restart
     does not leave its row on the old reading until its ledger next moves.
-    With *asks_only* its row carries its questions and no summary. Idempotent; bounded
-    at :data:`CREW_WORK_FOLLOW_LIMIT` boards, and :func:`retain` gives a closed
-    conductor's place back. A conductor that finds no place takes one of an *asks_only*
-    board, so Bots never crowd a conductor out.
+    With *asks_only* its row carries its questions and no summary. Idempotent. Every open
+    board is followed: one left out would hide its question from the bell. The open slots
+    bound them, and :func:`retain` releases a closed one.
     """
     from kiro_crew.crew_log import bus
 
     keys = list(dict.fromkeys(k for k in fold_keys if k))
     if not keys:
         return
-    with _lock:
-        full = slot not in _followed and len(_followed) >= CREW_WORK_FOLLOW_LIMIT
-        yields = next(iter(_asks_only), None) if full and not asks_only else None
-        if full and yields is None:
-            return
-    if yields is not None:
-        _release([yields])
     with _lock:
         (_asks_only.add if asks_only else _asks_only.discard)(slot)
         if slot in _followed:
@@ -456,13 +445,6 @@ def retain(live_roots: Iterable[str]) -> None:
     keep = set(live_roots)
     with _lock:
         gone = [slot for slot in _followed if slot not in keep]
-    _release(gone)
-
-
-def _release(gone: Iterable[str]) -> None:
-    """Drop the subscriptions of the followed boards *gone*, and what they kept."""
-    gone = list(gone)
-    with _lock:
         disposers = [d for slot in gone for d in _followed.pop(slot, ())]
         for slot in gone:
             _items.pop(slot, None)

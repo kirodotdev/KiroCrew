@@ -37,6 +37,14 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # The module's original logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
+#: ``close_target``'s refusal while a message the person typed there is not finished.
+_PERSON_MESSAGE_OPEN = "person_message_open"
+_PERSON_MESSAGE_OPEN_TEXT = (
+    "the user typed a message in this session and it is not finished, so nothing was "
+    "closed. Leave the session open for that work and tell the user it stayed open. Do "
+    "not stop it. Once it is idle you can close it"
+)
+
 
 async def stop_target(
     state: "DashboardState",
@@ -726,6 +734,27 @@ async def close_target(
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
     from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
+    from kiro_crew.dashboard.person_message_open import (
+        person_message_running,
+        person_message_waiting,
+    )
+
+    def _person_message_open() -> bool:
+        # A session that closes itself runs the turn that asks for it, so only a
+        # message still waiting would be lost there.
+        return person_message_waiting(slot) or (
+            slot_key != caller_key and person_message_running(slot)
+        )
+
+    if _person_message_open():
+        _audit(
+            caller_session_key=caller_session_key,
+            operation="close",
+            slot_key=slot_key,
+            outcome="denied",
+            detail={"code": _PERSON_MESSAGE_OPEN},
+        )
+        raise SessionControlError(_PERSON_MESSAGE_OPEN_TEXT, status=409, code=_PERSON_MESSAGE_OPEN)
 
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
@@ -776,6 +805,9 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
+        if _person_message_open():
+            # Typed while close_slot awaited: read again where nothing can come between.
+            raise SlotCloseError(_PERSON_MESSAGE_OPEN_TEXT, code=_PERSON_MESSAGE_OPEN, status=409)
 
     # A background job of the target ends with its session; the reply names how many ran
     # at the point of no return, so a conductor closing a worker learns what that cost.
