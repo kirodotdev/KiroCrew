@@ -984,9 +984,9 @@ def test_a_turn_cut_by_the_gateways_exit_says_so_after_its_text(monkeypatch):
     shown = " ".join(
         p.get("text", "") for m, p in slack.transcript if m in ("append_stream", "update_message")
     )
-    assert "The first half of the" in shown and shown.strip().endswith(GATEWAY_EXIT_TURN_NOTICE), (
-        slack.transcript
-    )
+    assert "The first half of the" in shown and shown.strip().endswith(
+        GATEWAY_EXIT_TURN_NOTICE
+    ), slack.transcript
 
 
 @pytest.mark.parametrize("exiting", [True, False])

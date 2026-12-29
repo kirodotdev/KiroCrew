@@ -17,7 +17,9 @@ def test_the_host_goes_to_glab_in_its_environment(monkeypatch, own_token: bool) 
     ran: dict = {}
 
     def run(executable, argv, *, timeout, credentials):
-        ran.update(argv=argv, env=provider_cli.provider_cli_env(executable, credentials=credentials))
+        ran.update(
+            argv=argv, env=provider_cli.provider_cli_env(executable, credentials=credentials)
+        )
         return subprocess.CompletedProcess(argv, 0, '[{"iid": 1}]', "")
 
     monkeypatch.setenv("GITLAB_HOST", "elsewhere.example")

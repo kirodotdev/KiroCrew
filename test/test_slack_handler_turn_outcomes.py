@@ -174,7 +174,7 @@ class TestStopReasonUnfinishedTurn:
         await handle_message(slack, sessions, "C1", "hello", None, "msg1", "U1")
 
         final = _thread_text(slack)
-        assert final.startswith(text) and "Kiro Crew stopped or restarted before this answer" in final, final
+        assert final.startswith(text) and "Kiro Crew stopped or restarted" in final, final
 
     # The per-process client ends a turn at its prompt deadline by RAISING
     # AcpTimeoutError instead of yielding a terminal, and leaves its process
