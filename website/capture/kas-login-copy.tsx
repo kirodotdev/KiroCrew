@@ -46,7 +46,13 @@ const loopbackSession = {
   verification_uri_complete: 'https://app.kiro.dev/signin?state=capture',
   auth_url: 'https://app.kiro.dev/signin?state=capture',
   port: 3128,
+  reach_url: 'http://localhost:3128/reach-check',
+  reach_check: 'capture',
 }
+// No gateway listens here: answer the page's question for it.
+const realFetch = window.fetch.bind(window)
+window.fetch = (input, init) =>
+  String(input).endsWith('/reach-check') ? Promise.resolve(new Response('capture')) : realFetch(input, init)
 api.kasLoginStatus = () =>
   Promise.resolve({
     authenticated: false,

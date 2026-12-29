@@ -35,6 +35,7 @@ from kiro_crew.auth.login.endpoints import (
     oidc_scopes,
     social_service_url,
 )
+from kiro_crew.auth.login.reach import ReachCheck
 from kiro_crew.auth.refresh import (
     HTTP_TIMEOUT,
     IdentitySignedOut,
@@ -1503,6 +1504,7 @@ class KasLoginService:
         external_idp_domain: str = "",
         external_idp_start_url: str = "",
         region: str = "",
+        page_origin: str = "",
     ) -> dict[str, Any]:
         """Start a loopback (PKCE) login through Kiro's portal; returns the URL to open.
 
@@ -1513,6 +1515,9 @@ class KasLoginService:
         on the device flow (as in kiro-cli). The organization sign-in has no device
         flow at all, so a non-loopback install cannot run it. ``region`` (external
         IdP only) is the control-plane region the profile is resolved in.
+
+        ``reach_check`` in the answer is what the listener tells the page at
+        *page_origin*, which asks before it opens the URL (:mod:`.login.reach`).
 
         Binding one of the Cognito-allowlisted ports happens HERE, synchronously, so
         an all-ports-busy host fails the begin with a coded error the dashboard can
@@ -1534,6 +1539,7 @@ class KasLoginService:
                 domain=_clean_external_idp_domain(external_idp_domain),
                 start_url=_clean_external_idp_start_url(external_idp_start_url),
                 region=region,
+                page_origin=page_origin,
                 epoch=epoch,
                 signout_gen=signout_gen,
             )
@@ -1558,8 +1564,9 @@ class KasLoginService:
             # This sign-in is built for Google and GitHub; offer the one clicked.
             signin_methods=provider.value.lower(),
         )
+        reach = ReachCheck(page_origin)
         task = asyncio.create_task(
-            self._run_loopback(sock, port, provider, state, verifier),
+            self._run_loopback(sock, port, provider, state, verifier, reach),
             name=f"kas-loopback-{port}",
         )
 
@@ -1581,8 +1588,8 @@ class KasLoginService:
             signout_gen=signout_gen,
         )
         # The dashboard opens this URL itself: the browser is the user's, not ours.
-        result["auth_url"] = auth_url
-        result["port"] = port
+        result.update(auth_url=auth_url, port=port)
+        result.update(reach_url=reach.url(port), reach_check=reach.value)
         return result
 
     async def _begin_external_idp_loopback(
@@ -1592,6 +1599,7 @@ class KasLoginService:
         domain: str,
         start_url: str,
         region: str,
+        page_origin: str,
         epoch: int,
         signout_gen: str,
     ) -> dict[str, Any]:
@@ -1621,9 +1629,10 @@ class KasLoginService:
             ask_device_id=False,
         )
         listed = _ProfileListed()
+        reach = ReachCheck(page_origin)
         task = asyncio.create_task(
             self._run_external_idp_loopback(
-                sock, port, state, region=cleaned_region, listed=listed
+                sock, port, state, region=cleaned_region, listed=listed, reach=reach
             ),
             name=f"kas-loopback-external-idp-{port}",
         )
@@ -1644,12 +1653,19 @@ class KasLoginService:
             epoch=epoch,
             signout_gen=signout_gen,
         )
-        result["auth_url"] = auth_url
-        result["port"] = port
+        result.update(auth_url=auth_url, port=port)
+        result.update(reach_url=reach.url(port), reach_check=reach.value)
         return result
 
     async def _run_external_idp_loopback(
-        self, sock: Any, port: int, state: str, *, region: str, listed: _ProfileListed
+        self,
+        sock: Any,
+        port: int,
+        state: str,
+        *,
+        region: str,
+        listed: _ProfileListed,
+        reach: ReachCheck,
     ) -> tuple[KasToken, str]:
         """Serve both legs of the organization sign-in and return its token.
 
@@ -1748,6 +1764,7 @@ class KasLoginService:
             _finish,
             timeout_secs=LOOPBACK_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
+            reach=reach,
             # Several profiles: the dashboard still asks which one.
             signed_in_page=lambda done: (
                 ""
@@ -1763,6 +1780,7 @@ class KasLoginService:
         provider: SocialProvider,
         state: str,
         verifier: str,
+        reach: ReachCheck,
     ) -> tuple[KasToken, str]:
         """Serve the callback and exchange the code.
 
@@ -1799,7 +1817,7 @@ class KasLoginService:
         # The tab's page waits for the exchange, so it never says "Login complete"
         # for a sign-in the exchange then fails.
         return await portal.wait_for_callback(
-            sock, port, state, _exchange, timeout_secs=LOOPBACK_TIMEOUT_SECS
+            sock, port, state, _exchange, timeout_secs=LOOPBACK_TIMEOUT_SECS, reach=reach
         )
 
     async def _poll_loopback(self, login_id: str, pending: _PendingLoopbackLogin) -> dict[str, Any]:
