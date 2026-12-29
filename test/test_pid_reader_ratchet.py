@@ -169,6 +169,7 @@ _BASELINE: dict[str, tuple[int, int]] = {
     "acp/client_lifecycle.py": (8, 0),
     "acp/client_mcp_array.py": (0, 1),
     "acp/client_start.py": (14, 0),
+    "acp/client_tool_commands.py": (0, 1),
     "acp/client_turn.py": (1, 0),
     "acp/runtime_class.py": (3, 0),
     "acp/runtime_host_requests.py": (3, 0),

@@ -1,22 +1,29 @@
 """The shell commands an agent engine runs for a tool call, and their end when it dies.
 
 An engine runs each shell command in a session of its own (KAS spawns it
-``detached``), so it can stop the command's whole group when a turn is
-cancelled. That same choice hides the command from the runtime's teardown:
+``detached``, and so does opencode behind ``AcpClient``), so it can stop the
+command's whole group when a turn is cancelled. That same choice hides the command from the runtime's teardown:
 a signal to the root's group misses it, and the walk from the root stops
 finding it the moment the engine dies and the command is reparented. With a
 dead engine nothing is left to stop it, so the command keeps running while
 Stop reports the turn stopped, and a recovered turn can start the same work
 beside it.
 
-So the runtime records each such command while the engine is alive, and ends
-the ones still running once it sees the engine die. A command is a
+So the client (``AcpRuntime``, or ``AcpClient`` through
+``client_tool_commands``) records each such command while the engine is alive,
+and ends the ones still running once it sees the engine die. A command is a
 descendant of the root that leads its own session and whose parent writes
 to the root's own stdout, which is the engine's ACP pipe. That parent test
 is what keeps everything else out: an MCP server's stdout is its own pipe,
 so a workflow runner a server detaches is never recorded
 (``runtime-ownership.md``, rule 7), and a job a command itself detached has
 the command's shell as its parent.
+
+shortcut: an adapter that runs its engine as a child on a pipe of its own
+(pi behind ``pi-acp``, Claude Code behind ``claude-agent-acp``) gives the
+command a parent that writes to that pipe, not the ACP one, so its commands
+are not recorded. Telling that engine from an MCP server needs the adapter
+to name its engine's pid; upgrade when one does.
 
 The end signals the command's process group, each member vouched by this
 spawn's ``KIROCREW_SPAWN_INSTANCE`` and pinned by its start id
@@ -34,7 +41,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, Union
 
 from kiro_crew import platform_compat
 from kiro_crew.acp.runtime_process_tree import _get_child_pids
@@ -42,7 +49,11 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.session_pid import group_vouching_available, signal_orphaned_spawn_group
 
 if TYPE_CHECKING:
+    from kiro_crew.acp.client import AcpClient
     from kiro_crew.acp.runtime import AcpRuntime
+
+    #: Either client owns one engine root and carries the record on itself.
+    ToolCommandHost = Union[AcpRuntime, AcpClient]
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
@@ -204,7 +215,7 @@ def _read_commands(root: int, record: Mapping[int, str]) -> tuple[dict[int, str]
     return _still_running(record), find_tool_commands(root)
 
 
-async def _woken(runtime: AcpRuntime, delay: float) -> bool:
+async def _woken(runtime: ToolCommandHost, delay: float) -> bool:
     """Wait *delay*; True as soon as a new tool frame arrives instead."""
     wake = _wake_event(runtime)
     try:
@@ -215,14 +226,14 @@ async def _woken(runtime: AcpRuntime, delay: float) -> bool:
     return True
 
 
-def _wake_event(runtime: AcpRuntime) -> asyncio.Event:
+def _wake_event(runtime: ToolCommandHost) -> asyncio.Event:
     wake = getattr(runtime, "_tool_command_wake", None)
     if wake is None:
         wake = runtime._tool_command_wake = asyncio.Event()
     return wake
 
 
-async def _capture(runtime: AcpRuntime) -> None:
+async def _capture(runtime: ToolCommandHost) -> None:
     """Add the commands the engine runs now to the record, under the root's identity."""
     pid = runtime._pid  # pid-owner-ok: the runtime reads its own root
     if pid is None or not runtime._root_identity_holds():
@@ -237,7 +248,7 @@ async def _capture(runtime: AcpRuntime) -> None:
         runtime._tool_commands = {**kept, **found}
 
 
-async def _scan(runtime: AcpRuntime) -> None:
+async def _scan(runtime: ToolCommandHost) -> None:
     """Read the tree at a tool frame and at each follow-up, while frames keep coming."""
     try:
         restart = True
@@ -256,10 +267,10 @@ async def _scan(runtime: AcpRuntime) -> None:
     except asyncio.CancelledError:
         raise
     except Exception:
-        logger.debug("AcpRuntime: tool command scan failed", exc_info=True)
+        logger.debug("%s: tool command scan failed", type(runtime).__name__, exc_info=True)
 
 
-def note_tool_call(runtime: AcpRuntime) -> None:
+def note_tool_call(runtime: ToolCommandHost) -> None:
     """Record the commands a tool call starts. Never waits; one scan at a time."""
     if not platform_compat.IS_LINUX:
         return
@@ -270,20 +281,20 @@ def note_tool_call(runtime: AcpRuntime) -> None:
     runtime._tool_command_scan = asyncio.ensure_future(_scan(runtime))
 
 
-async def _stop_scan(runtime: AcpRuntime) -> None:
+async def _stop_scan(runtime: ToolCommandHost) -> None:
     task = getattr(runtime, "_tool_command_scan", None)
     if task is not None and not task.done():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def drop_tool_commands(runtime: AcpRuntime) -> None:
+async def drop_tool_commands(runtime: ToolCommandHost) -> None:
     """Stop recording and forget the record: the process it describes is gone."""
     await _stop_scan(runtime)
     runtime._tool_commands = {}
 
 
-async def _end(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
+async def _end(runtime: ToolCommandHost, root: int, instance: str) -> list[int]:
     await _stop_scan(runtime)
     commands = dict(getattr(runtime, "_tool_commands", {}))
     if not commands:
@@ -296,7 +307,8 @@ async def _end(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
         )
     except Exception:
         logger.warning(
-            "AcpRuntime: could not end the shell commands of root PID %d",
+            "%s: could not end the shell commands of root PID %d",
+            type(runtime).__name__,
             root,
             exc_info=True,
         )
@@ -304,16 +316,17 @@ async def _end(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
     runtime._tool_commands = left
     if ended:
         logger.warning(
-            "AcpRuntime: the engine of root PID %d is gone; ended %d shell command(s) "
+            "%s: the engine of root PID %d is gone; ended %d shell command(s) "
             "it left running: %s",
+            type(runtime).__name__,
             root,
             len(ended),
             ended,
         )
     if left:
         logger.warning(
-            "AcpRuntime: %d shell command(s) of the gone engine of root PID %d are "
-            "still running: %s",
+            "%s: %d shell command(s) of the gone engine of root PID %d are still running: %s",
+            type(runtime).__name__,
             len(left),
             root,
             sorted(left),
@@ -321,7 +334,7 @@ async def _end(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
     return sorted(left)
 
 
-async def end_tool_commands(runtime: AcpRuntime, root: int, instance: str) -> list[int]:
+async def end_tool_commands(runtime: ToolCommandHost, root: int, instance: str) -> list[int]:
     """End the recorded commands still running once the engine under *root* is gone.
 
     Returns the pids of the recorded commands still running afterwards. The
