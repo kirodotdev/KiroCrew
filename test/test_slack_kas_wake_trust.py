@@ -8,12 +8,15 @@ opened keeps its refusals (``slack.wake_turns.follows_thread_settings``).
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import test_kas_job_wake_takes_chat_mode as tab_turn
 import test_slack_midturn_steer as steer
+import test_slack_shared_turn_owner_data as linked
 from slack_events_coverage_helpers import _isolated_home_fixture  # noqa: F401
 from slack_events_coverage_helpers import _mock_sel_fixture  # noqa: F401
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
@@ -34,6 +37,7 @@ from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE, Turn
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import channel_yolo, handler, turn_requester, wake_turns
 from kiro_crew.slack.handler_runtime import permission_ladder
+from kiro_crew.slack.sender_label import SENDER_META_KEY, sender_label
 
 _OWNER, _SHARED, _BOT = "UOWNER", "USHARED", "UBOTFRIEND"
 
@@ -189,130 +193,214 @@ async def test_a_message_someone_else_steers_in_leaves_the_turns_jobs_nobodys(mo
     assert store.owner_opened(_SID) is owner
 
 
-def _moved_tab(monkeypatch: pytest.MonkeyPatch, thread: Any) -> _ChatSlot:
+#: Ids of the length Slack gives out: a sender is read back from a stored line.
+_TAB_OWNER, _TAB_SHARED, _TAB_BOT = "UOWNER0001", "UFRIEND001", "UBOT000001"
+
+
+@pytest.fixture
+def tab(thread, monkeypatch) -> _ChatSlot:
     """A tab made from this thread, connected to another thread since."""
-    tab = _ChatSlot("chat-1")
-    tab.linked_session_key = _KEY
-    tab._slack_thread_ts = "1700000000.000200"
-    state = SimpleNamespace(
-        _slots={tab.key: tab},
-        linked_session_busy=lambda key: False,
-        slack_client=thread.slack,
+    slot = _ChatSlot("chat-1")
+    slot.linked_session_key = _KEY
+    slot._slack_thread_ts = "1700000000.000200"
+    monkeypatch.setattr(handler, "is_owner", lambda user: user == _TAB_OWNER)
+    monkeypatch.setattr(handler, "is_shared_listed", lambda user: user == _TAB_SHARED)
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0.0)
+    return slot
+
+
+def _slack_text(sender: str) -> dict[str, Any]:
+    """A linked tab's queue entry for *sender*'s Slack text, as the linked route stamps it."""
+    label = sender_label(sender, "", owner=sender == _TAB_OWNER)
+    return {
+        "content": "go on",
+        "meta": {SENDER_META_KEY: label},
+        "_directive_user_origin": True,
+        "_directive_channel_origin": True,
+    }
+
+
+#: The same for a message the owner typed in the dashboard.
+_TYPED = {
+    "content": "go on",
+    "_directive_user_origin": True,
+    "_directive_owner_origin": True,
+}
+
+
+def _tab_turn(tab: _ChatSlot, *texts: dict[str, Any], queued: bool = False, **over: Any) -> None:
+    """The tab's turn that runs *texts* sends its prompt."""
+    row = texts[0] if len(texts) == 1 and not queued else {}
+    marks = {
+        mark: row.get(mark, False)
+        for mark in (
+            "_directive_user_origin",
+            "_directive_channel_origin",
+            "_directive_owner_origin",
+        )
+    }
+    flags = {
+        "_message_is_typed": True,
+        "_text_injected": False,
+        "_commands_off": False,
+        "_card_origin": False,
+        "_synthetic_recovery_turn": False,
+        "_turn_provenance_restored": False,
+        "_kas_observe": False,
+    }
+    tab._turn_row = {k: v for k, v in row.items() if k in ("content", "meta")} or None
+    turn = SimpleNamespace(
+        _queued_entries=() if row else texts, _kas_wake=False, **{**flags, **marks, **over}
     )
-    monkeypatch.setattr(handler, "get_dashboard_state", lambda: state)
-    return tab
+    dash_bt.note_typed_turn(turn, tab, SimpleNamespace(agent_turn_pending=lambda: False))
 
 
-@pytest.mark.parametrize("opens_turn", [True, False])
-@pytest.mark.parametrize("sender", [_SHARED, _BOT])
+@pytest.mark.parametrize("queued", [True, False])
+@pytest.mark.parametrize("sender", [_TAB_SHARED, _TAB_BOT])
 @pytest.mark.asyncio
-async def test_a_moved_tab_notes_who_opened_its_sessions_jobs(
-    thread, monkeypatch, sender, opens_turn
-):
+async def test_a_moved_tabs_turn_notes_who_wrote_its_text(thread, tab, sender, queued):
     provider = _start(thread)
-    turn_requester.note_slack_turn(_KEY, _OWNER)
-    tab = _moved_tab(monkeypatch, thread)
-    turn_requester.note_slack_text_for_slot(tab, sender, opens_turn=opens_turn)
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)
+    _tab_turn(tab, _slack_text(sender), queued=queued)
     _job("running")
-    turn_requester.note_slack_turn(_KEY, _OWNER)  # the other person's job still runs
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)  # the other person's job still runs
     assert not wake_turns.follows_thread_settings(provider, _KEY)
     _job("completed")
-    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0.0)
     # No job is left: the owner's message through the tab makes the next ones the owner's.
-    turn_requester.note_slack_text_for_slot(tab, _OWNER, opens_turn=True)
+    _tab_turn(tab, _slack_text(_TAB_OWNER), queued=queued)
     assert wake_turns.follows_thread_settings(provider, _KEY)
 
 
 @pytest.mark.asyncio
-async def test_the_owners_messages_in_both_threads_stay_the_owners(thread, monkeypatch):
-    provider = _start(thread, _ask())
-    turn_requester.note_slack_turn(_KEY, _OWNER)
-    tab = _moved_tab(monkeypatch, thread)
-    for job in ("job-1", "job-2"):
-        turn_requester.note_slack_text_for_slot(tab, _OWNER, opens_turn=True)
-        assert wake_turns.follows_thread_settings(provider, _KEY)
-        _job("running", job)
-        turn_requester.note_slack_text_for_slot(tab, _OWNER, opens_turn=False)
-        turn_requester.note_slack_turn(_KEY, _OWNER)
-        assert wake_turns.follows_thread_settings(provider, _KEY)
-    thread.modes["trust"] = True
-    await thread.fire()
-    assert provider.approved == ["req-1"] and provider.rejected == []
-    assert _cards(thread.slack) == []
-
-
-#: What ``_run_chat`` gets for a message the owner typed in the dashboard.
-_OWNER_TYPED = {"_directive_user_origin": True, "_directive_owner_origin": True}
-
-
-@pytest.mark.parametrize("sender", [_SHARED, _BOT])
-@pytest.mark.asyncio
-async def test_the_owners_dashboard_message_makes_the_next_jobs_the_owners(
-    thread, monkeypatch, sender
-):
-    provider = _start(thread, _ask())
-    turn_requester.note_slack_turn(_KEY, _OWNER)
-    tab = _moved_tab(monkeypatch, thread)
-    state = handler.get_dashboard_state()
-    turn_requester.note_slack_text_for_slot(tab, sender, opens_turn=True)
-    _job("running")
-    turn_requester.note_dashboard_turn(state, tab, _OWNER_TYPED)  # that job still runs
-    assert not bt.STORE.owner_opened(_SID)
+async def test_queued_text_is_noted_when_its_turn_runs_not_when_it_arrives(thread, tab):
+    """The real linked route queues the text; its entry names the sender to the drain."""
+    _start(thread)
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)
+    _job("running")  # the owner's own
+    busy = linked._slot(running=True)
+    busy.linked_session_key = _KEY
+    await linked._route(busy, _TAB_SHARED)
+    assert bt.STORE.owner_opened(_SID)  # the text has reached no turn yet
     _job("completed")
-    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0.0)
-    turn_requester.note_dashboard_turn(state, tab, _OWNER_TYPED)
-    _job("running", "job-2")  # the owner's own
-    state._slots.clear()  # the tab closes
-    _job("completed", "job-2")
-    thread.modes["trust"] = True
-    await thread.fire()
-    assert provider.approved == ["req-1"] and provider.rejected == []
-    assert _cards(thread.slack) == []
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)  # the owner's message runs before it
+    queued = busy.queue_append.call_args.kwargs
+    entry = {
+        "meta": queued["meta"],
+        "_directive_user_origin": queued["directive_user_origin"],
+        "_directive_channel_origin": queued["directive_channel_origin"],
+    }
+    _tab_turn(tab, entry, queued=True)
+    assert not bt.STORE.owner_opened(_SID)
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("texts", "over", "owner"),
     [
-        {},  # a loop's, a cron's or another wake turn names no person
-        {"_agent_started": True},
-        {"_directive_user_origin": True, "_directive_owner_origin": False},
-        {**_OWNER_TYPED, "_directive_channel_origin": True},
-        {**_OWNER_TYPED, "_card_origin": True},
-        {**_OWNER_TYPED, "_text_injected": True},
-        {**_OWNER_TYPED, "_message_is_typed": False},
-        {**_OWNER_TYPED, "_synthetic_recovery_turn": True},
+        ([_slack_text(_TAB_OWNER), _slack_text(_TAB_OWNER)], {}, True),
+        ([_slack_text(_TAB_OWNER), _TYPED], {}, True),
+        ([_TYPED, _slack_text(_TAB_BOT)], {}, False),
+        ([{**_slack_text(_TAB_OWNER), "meta": {}}], {}, False),  # no sender to read
+        ([_slack_text(_TAB_OWNER)], {"_turn_provenance_restored": True}, False),
     ],
 )
+@pytest.mark.parametrize("before", [True, False])
 @pytest.mark.asyncio
-async def test_a_dashboard_turn_without_the_owners_own_words_notes_no_owner(
-    thread, monkeypatch, kwargs
+async def test_a_batch_is_the_owners_only_when_all_of_it_is(
+    thread, tab, texts, over, owner, before
 ):
     _start(thread)
-    tab = _moved_tab(monkeypatch, thread)
-    turn_requester.note_dashboard_turn(handler.get_dashboard_state(), tab, kwargs)
-    assert not bt.STORE.owner_opened(_SID)
+    bt.STORE.note_opener(_KEY, owner=before)
+    _tab_turn(tab, *texts, queued=True, **over)
+    assert bt.STORE.owner_opened(_SID) is owner
 
 
-@pytest.mark.parametrize("typed_in", ["slack", "dashboard"])
+@pytest.mark.parametrize(
+    ("text", "over"),
+    [
+        ({"content": "wake"}, {}),  # a loop's or a cron's turn names no person
+        ({**_TYPED, "_directive_owner_origin": False}, {}),
+        (_TYPED, {"_card_origin": True}),
+        (_TYPED, {"_text_injected": True}),
+        (_TYPED, {"_message_is_typed": False}),
+        (_TYPED, {"_synthetic_recovery_turn": True}),
+        (_TYPED, {"_kas_observe": True}),
+        (_slack_text(_TAB_OWNER), {"_commands_off": True}),  # a press on a button
+    ],
+)
+@pytest.mark.parametrize("before", [True, False])
 @pytest.mark.asyncio
-async def test_the_owners_text_in_a_tab_that_withholds_its_grants_changes_nothing(
-    thread, monkeypatch, typed_in
-):
-    provider = _start(thread)
-    tab = _moved_tab(monkeypatch, thread)
+async def test_a_tabs_turn_that_no_person_typed_leaves_the_note(thread, tab, text, over, before):
+    _start(thread)
+    bt.STORE.note_opener(_KEY, owner=before)
+    _tab_turn(tab, text, **over)
+    assert bt.STORE.owner_opened(_SID) is before
 
-    def _owner_types() -> None:
-        if typed_in == "slack":
-            turn_requester.note_slack_text_for_slot(tab, _OWNER, opens_turn=True)
-        else:
-            turn_requester.note_dashboard_turn(handler.get_dashboard_state(), tab, _OWNER_TYPED)
 
+@pytest.mark.asyncio
+async def test_a_tab_that_withholds_its_grants_does_not_make_the_jobs_the_owners(thread, tab):
+    _start(thread)
     tab._wake_card_wrote = True
-    _owner_types()
+    _tab_turn(tab, _TYPED)
     assert not bt.STORE.owner_opened(_SID)
     tab._wake_card_wrote = False
-    _owner_types()
-    assert wake_turns.follows_thread_settings(provider, _KEY)
+    _tab_turn(tab, _TYPED)
+    assert bt.STORE.owner_opened(_SID)
+
+
+@pytest.mark.parametrize("text", [_TYPED, _slack_text(_TAB_OWNER)], ids=["dashboard", "slack"])
+@pytest.mark.parametrize("other_before", [True, False])
+@pytest.mark.asyncio
+async def test_the_owners_messages_in_both_threads_stay_the_owners(thread, tab, text, other_before):
+    provider = _start(thread, _ask())
+    turn_requester.note_slack_turn(_KEY, _TAB_OWNER)
+    if other_before:
+        _tab_turn(tab, _slack_text(_TAB_BOT))
+        _job("running")
+        _job("completed")
+    for job in ("job-2", "job-3"):
+        _tab_turn(tab, text)
+        _job("running", job)
+        turn_requester.note_slack_turn(_KEY, _TAB_OWNER)
+        assert wake_turns.follows_thread_settings(provider, _KEY)
+    _job("completed", "job-2")
+    _job("completed", "job-3")
+    thread.modes["trust"] = True
+    await thread.fire()  # the tab is closed: the thread reads the jobs' end
+    assert provider.approved == ["req-1"] and provider.rejected == []
+    assert _cards(thread.slack) == []
+
+
+@pytest.mark.parametrize("card_before", [True, False])
+@pytest.mark.parametrize("text", [_TYPED, _slack_text(_TAB_OWNER)], ids=["dashboard", "slack"])
+@pytest.mark.asyncio
+async def test_the_first_turn_on_a_new_session_notes_its_opener(
+    tmp_path, thread, tab, monkeypatch, text, card_before
+):
+    """The real turn: its session's record is made, and a card turn's mark ends, as it starts."""
+    state, client, _slot = tab_turn._setup(
+        tmp_path, monkeypatch, lambda _m: tab, yolo=False, trust=False
+    )
+    client.agent_turn_pending = MagicMock(return_value=False)
+    at_prompt: list[bool] = []
+
+    def _prompt(*_a: Any, **_kw: Any) -> Any:
+        at_prompt.append(bt.STORE.owner_opened(_SID))
+        reply = LLMEvent(kind="text_chunk", text="Started.")
+        return tab_turn._gen([reply, tab_turn._complete_event()])
+
+    client.stream = MagicMock(side_effect=_prompt)
+    state.sessions.get_provider = MagicMock(return_value=client)
+    tab._wake_card_wrote = card_before
+    assert not bt.STORE.owner_opened(_SID)
+    marks = {k: v for k, v in text.items() if k.startswith("_directive")}
+    with tab_turn._patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(
+            tab_turn._run_chat(state, tab, text["content"], _current_message=text, **marks),
+            timeout=60,
+        )
+        if tab.task:
+            await tab.task
+    assert at_prompt[0] is True  # before the first prompt went out
 
 
 @pytest.mark.parametrize("trusted", [True, False])

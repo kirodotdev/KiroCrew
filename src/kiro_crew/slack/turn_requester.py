@@ -648,19 +648,49 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
         clear_shared_session(session_key)
 
 
-def _owner_opens_turn(slot: Any, key: str) -> None:
-    """The owner's own words open a turn in *slot*, and nothing else waits or runs on *key*.
+def note_dashboard_opener(turn: Any, slot: Any) -> None:
+    """Whose jobs *turn*'s are, noted as its prompt goes out on *slot*'s bound session.
 
-    Clears the session's shared mark, and the jobs from here on are the owner's, which the
-    store takes only once no earlier job is left. Not in a tab that withholds its grants
-    from a wake.
+    :func:`note_slack_turn`'s note for a dashboard tab's turn, read from the text the turn
+    runs: its queue entries, else its own row. Slack text of anyone but the owner, or with
+    no sender to read, marks the jobs. Only text that is all the owner's, typed in Slack or
+    in the dashboard, ends the mark. Any other turn (a wake, a loop, a cron, a recovery, a
+    button's answer) leaves it. A card's or an app's turn has its own note
+    (``background_tasks.note_jobs_outside``). Never raises.
     """
     from kiro_crew.agent_sdk.background_tasks import STORE
     from kiro_crew.dashboard.background_tasks import wake_withholds_grants
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.slack import handler
+    from kiro_crew.slack.sender_label import label_of
 
-    clear_shared_session(key)
-    if not wake_withholds_grants(slot):
-        STORE.note_opener(key, owner=True)
+    marks = ("_directive_user_origin", "_directive_channel_origin", "_directive_owner_origin")
+    try:
+        entries = turn._queued_entries or (
+            {**(slot._turn_row or {}), **{mark: getattr(turn, mark) for mark in marks}},
+        )
+        slack = [e for e in entries if e.get("_directive_channel_origin") is True or label_of(e)]
+        # A sender line read back from disk is nobody's word.
+        if slack and (
+            turn._turn_provenance_restored
+            or not all(handler.is_owner(row_sender_id(e)) for e in slack)
+        ):
+            STORE.note_opener(effective_session_key(slot), owner=False)
+        elif (
+            turn._message_is_typed
+            and not (turn._text_injected or turn._synthetic_recovery_turn or turn._card_origin)
+            and not turn._kas_observe
+            and not (slack and turn._commands_off)
+            and all(
+                e in slack
+                or (e.get("_directive_owner_origin") is True and e.get("_directive_user_origin"))
+                for e in entries
+            )
+            and not wake_withholds_grants(slot)
+        ):
+            STORE.note_opener(effective_session_key(slot), owner=True)
+    except Exception:  # noqa: BLE001 -- the turn runs on; the jobs keep the note they had
+        logger.warning("could not note who opened a turn's jobs", exc_info=True)
 
 
 def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> None:
@@ -673,18 +703,11 @@ def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> No
     be someone else's, no other tab's turn under way, and nothing holding the
     session's turn lease, such as a cron run or a Slack turn
     (:func:`_session_held_elsewhere`).
-
-    The session's jobs note who wrote too, as :func:`note_slack_turn` does. The tab may be
-    connected to another thread than the one its session belongs to: that thread reads
-    the note when a job ends (``slack.wake_turns.follows_thread_settings``).
     """
-    from kiro_crew.agent_sdk.background_tasks import STORE
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.slack import handler
 
     key = effective_session_key(slot)
-    if not handler.is_owner(user_id):
-        STORE.note_opener(key, owner=False)
     if handler.is_shared_listed(user_id):
         mark_shared_session(key, user_id)
     elif (
@@ -693,7 +716,7 @@ def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> No
         and handler.is_owner(user_id)
         and not _session_held_elsewhere(handler.get_dashboard_state(), key, slot)
     ):
-        _owner_opens_turn(slot, key)
+        clear_shared_session(key)
 
 
 def note_dashboard_turn(state: Any, slot: Any, turn_kwargs: dict[str, Any]) -> None:
@@ -709,9 +732,6 @@ def note_dashboard_turn(state: Any, slot: Any, turn_kwargs: dict[str, Any]) -> N
     way, or anything holds the session's turn lease
     (:func:`_session_held_elsewhere`: a Slack turn on the session, a cron run, a wake
     turn a shared turn armed); the owner's next send clears it.
-
-    A turn that clears it also makes the session's next jobs the owner's
-    (:func:`_owner_opens_turn`).
     """
     if (
         turn_kwargs.get("_directive_owner_origin") is True
@@ -727,4 +747,4 @@ def note_dashboard_turn(state: Any, slot: Any, turn_kwargs: dict[str, Any]) -> N
 
         key = effective_session_key(slot)
         if not _session_held_elsewhere(state, key, slot):
-            _owner_opens_turn(slot, key)
+            clear_shared_session(key)
