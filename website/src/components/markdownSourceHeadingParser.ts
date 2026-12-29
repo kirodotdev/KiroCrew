@@ -126,10 +126,10 @@ function elementText(el: Parse5Node): string {
  * as Preview's raw-HTML step reads them, so a tag inside a comment, an attribute
  * value or a raw-text element is not one. `offset` is within `source`.
  */
-function htmlHeadings(source: string): Array<{ level: number; text: string; offset: number; line: number }> {
+function htmlHeadings(source: string): Array<{ level: number; text: string; offset: number }> {
   if (!/<h[1-6]/i.test(source)) return []
   const root = parseFragment(source, { sourceCodeLocationInfo: true }) as unknown as Parse5Node
-  const out: Array<{ level: number; text: string; offset: number; line: number }> = []
+  const out: Array<{ level: number; text: string; offset: number }> = []
   const stack = [...(root.childNodes ?? [])].reverse()
   while (stack.length > 0) {
     const node = stack.pop() as Parse5Node
@@ -141,7 +141,6 @@ function htmlHeadings(source: string): Array<{ level: number; text: string; offs
         level: Number(heading[1]),
         text: elementText(node),
         offset: node.sourceCodeLocation.startOffset,
-        line: node.sourceCodeLocation.startLine,
       })
       continue
     }

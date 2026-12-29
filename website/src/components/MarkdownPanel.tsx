@@ -20,7 +20,7 @@ import { useDiffSplit } from '../hooks/useDiffSplit'
 import { countLines } from './FileChangeChips'
 import { findBestOccurrence, findLooseSpan, indexPage, rangesForSpan, unselectableSpans, type PageIndex, type TextSpan } from '../hooks/useMarkdownCommentHighlights'
 import { detectFileType, BinaryFileCard, BYTE_BACKED_FILE_TYPES } from './FileRenderers'
-import { ContentRenderer, MD_EXTS, extOf, langFor, wrapCode } from './ContentRenderer'
+import { ContentRenderer, MD_EXTS, extOf, isPlainText, langFor, wrapCode } from './ContentRenderer'
 import { downloadFileName } from '../utils/fileReadUrl'
 import { commentsSaveFailed, dropDeliveredComments, forgetCommentsSaveFailure, loadCommentDrafts, persistFileComments } from '../utils/commentDrafts'
 import { copyToClipboard } from '../utils/clipboard'
@@ -1630,7 +1630,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          {viewBuilt && <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} barSlot={sideBarSlot} />}
+          {viewBuilt && <MarkdownPanelOutline isMarkdown={isMarkdown && !isPlainText(filePath)} editing={editing} diffMode={diffMode} containerRef={sidePanelScrollRef} content={content} editor={revealEditor} barSlot={sideBarSlot} />}
         </div>}
         {/* The rail is a flex SIBLING only while the panel is wide enough to
             seat both. Below `RAIL_SPLIT_MIN_W` a 240-300px rail would leave the
@@ -1731,7 +1731,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               diffBase={diffMode && editing && !liveDiffTooLargeText ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
-          <MarkdownPanelOutline isMarkdown={isMarkdown} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} barSlot={fullscreenBarSlot} />
+          <MarkdownPanelOutline isMarkdown={isMarkdown && !isPlainText(filePath)} editing={editing} diffMode={diffMode} containerRef={fullscreenBodyRef} content={content} editor={revealEditor} barSlot={fullscreenBarSlot} />
         </div>
         {!editing && <SelectionToolbar key={filePath} containerRef={fullscreenBodyRef} actions={selectionActions} composer={selectionComposer} suspended={!active} codeSelection={!diffViewShown} />}
         {/* Inside the dialog, so its focus trap and stacking context cover it. */}

@@ -32,7 +32,7 @@ export const MD_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', ''])
  *  starts with `#` or `-` is text, not a heading or a list item. So its preview
  *  shows the text as written instead of parsing it, each line stamped with its
  *  `data-sourcepos` so comments and Edit land on the line the reader was on. */
-function isPlainText(filePath: string | undefined): boolean {
+export function isPlainText(filePath: string | undefined): boolean {
   return !!filePath && extOf(filePath) === '.txt'
 }
 
