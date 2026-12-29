@@ -1860,15 +1860,17 @@ started in a new process, runs on whatever account the vault holds then.
   the sign-in above. Until the hold has decided (status or agent unknown on a
   browser that never finished setup, or the read in flight) the app stays hidden
   once an early read, under its own query key, says the engine is on, for at
-  most 4 s, so the settings import screen never paints and vanishes under the
-  step; off, unreadable or not answered yet, the app paints as on main. Nor is it
+  most 4 s; off, unreadable or not answered yet, the app paints as on main. Nor is it
   hidden for that wait once the session list names a chat that holds a message
   (`useHomeInUse` in `KiroPrerequisiteHomeInUse.ts`): the gateway counts such a home
-  as set up when it starts, and its chat is on screen by then. There only first run's
-  chapters wait (`SetupUndecidedContext`, read by `shell/boot/firstRun.tsx`), so none
-  opens and vanishes under a setup screen the gateway still asks for, which replaces
-  the app as before (the chat was written on a host whose setup never finished, and
-  the gateway has not started again since).
+  as set up when it starts, and its chat is on screen by then. A setup screen the
+  gateway still asks for replaces the app as before (the chat was written on a host
+  whose setup never finished, and the gateway has not started again since).
+  In every home first run's own chapters wait from the page's first render until the
+  hold has decided, for at most the same 4 s (`SetupUndecidedContext`, read by
+  `shell/boot/firstRun.tsx`). Their flags come with `/api/theme/boot`, which the page
+  asks for before its code loads, so they are there before any of the hold's reads: the
+  settings import opened on them would paint and then vanish under the step.
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

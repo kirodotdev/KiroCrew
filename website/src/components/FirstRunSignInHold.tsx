@@ -89,14 +89,14 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
  * Until the hold has decided (`undecided`: the status or agent not known yet on
  * a browser that never finished setup, or the first-run read in flight) the app
  * is hidden too, once an early read of the same field says the built-in engine
- * is on, for at most `PAINT_WAIT_MS`. Otherwise the screen the app opens on
- * (settings import) paints for that wait and then vanishes under the setup
- * step. The early read only decides that paint, under its own key, never the
- * hold; with the engine off, or before it answers, the app paints as on main.
+ * is on, for at most `PAINT_WAIT_MS`. The early read only decides that paint,
+ * under its own key, never the hold; with the engine off, or before it answers,
+ * the app paints as on main. For the whole wait, from the page's first render,
+ * no chapter of first run opens (`SetupUndecidedContext`): the settings import
+ * would paint before that answer and then vanish under the setup step.
  * A home with a chat in it (`useHomeInUse`) is not hidden for that wait: its
  * chat is on screen by then and would vanish and come back, for a setup such a
- * home has behind it. Only first run's own chapters wait there. Should the
- * gateway still ask for a step, it shows then.
+ * home has behind it. Should the gateway still ask for a step, it shows then.
  */
 export default function FirstRunSignInHold({ hold, status, resolved, undecided = false, children }: {
   hold: SignInHold
@@ -172,7 +172,7 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   return (
     <>
       <HeldContext.Provider value={!shown}>
-        <SetupUndecidedContext.Provider value={homeInUse && waiting && !waitedOut}>
+        <SetupUndecidedContext.Provider value={waiting && !waitedOut}>
           <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
         </SetupUndecidedContext.Provider>
       </HeldContext.Provider>
