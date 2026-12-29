@@ -3188,6 +3188,7 @@ real arguments** the ACP event carries:
 - `tool_kind == "edit"` + `raw_params["path"]` → `filesystem.write`.
 - `tool_kind == "fetch"` + `raw_params["url"]` → `network.egress` (the host is
   extracted from the URL so the `host` matcher applies).
+- The generic path walk (`platform.tool_paths.target_paths`) reads a tool's arguments only under `path`, `file_path`, `filePath` and `targetFile` (`TARGET_PATH_KEYS`), at any depth. The `filesystem.*` ceilings (`classify_tool_args` through `tool_calls._tool_arg_paths`) and the sensitive-path floor (`gate_tiers._tier_param_paths`) read paths through it. Two other readers add targets: an edit's `edit_target_candidates` also takes the file a `patchText` header or the ACP diff block names (`classify_tool_args`, `gate_tiers._tier_write_protected`), and a batch read's Image entries are read as above. Any other argument key is not read, so a tool that names its file only there is not judged by that path.
 
 Because the item under test is that extracted host, a `host`-matcher pattern
 that carries a character or shape no host can hold never matches. The checks run
@@ -3520,6 +3521,7 @@ denials leave the same forensic trail.
   PTY, which is an ungoverned plane by design (see below). A deployment that
   needs an actual bound on where the host can reach should treat the example
   as a starting point for defense-in-depth, not as sufficient on its own.
+  An ordinary `commands` deny pattern is a case-sensitive `fnmatchcase` over the command text (`matching._match_command`; only a pin-only built-in rule's pattern is judged on the argv instead, `matching._match_denied_command` through `argv_rule_hit`, and a pattern that is not a built-in rule's own pattern pins nothing in the security gate, `denied_rules._resolved_pin_ids`), so it also misses other spellings of a command it names: added quotes (`c''url`, `"curl"`), a wrapper (`env curl`, `cmd /c curl`), a path (`/usr/bin/curl`), a Windows alias (`iwr`, `Invoke-WebRequest`) and a cmd caret (`c^url`). An allow-mode `commands` list refuses command text it does not match, each of those spellings included. It matches the whole command line, so a chain whose text matches an allowed glob passes, unless `command_chains` is `each`, which also asks about each command of the chain (`evaluator.command_chain_refusal`). Neither setting bounds where an allowed command connects: `network.egress` governs the fetch tool only (above).
   One gateway-side egress is governed by host besides the fetch tool: the
   remote session git proxy (`remote_session/git_gateway.py`) asks
   `vet_and_audit("network.egress", <host>, agent=<calling agent>, fail_closed=True)` (`github.com`,
@@ -4711,7 +4713,7 @@ its own — `resolve_selected_backend` degrades a now-denied persisted value to 
 floor with a logged reason on the next load, and the `PATCH
 /api/config/kirocrew` allowlist, `GET /api/config/schema`, `GET /api/acp-backends`
 and the provider factory all read the one derivation
-(`handlers/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
+(`dashboard/core_config_schema.py::_selectable_acp_backends`). `bootstrap_context` additionally
 re-runs that SAME gate over the config instance it is holding — that instance was
 normalised before the narrowing — rather than adding a second gate anywhere.
 

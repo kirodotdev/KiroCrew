@@ -1064,6 +1064,7 @@ def _register_agents(
     left_out: list[str] | None = None,
     *,
     screened_root: str | Containment | None = None,
+    declined: list[str] | None = None,
 ) -> list[str]:
     """Materialize app agent JSONs into ~/.kiro/agents/ with namespaced names.
 
@@ -1082,8 +1083,8 @@ def _register_agents(
     out because of the entry itself: a path it refuses, a missing file, or a file that
     is not a usable agent spec (the entry as the manifest spells it and the reason),
     so enable and update can show the person what to fix. A failure a retry can clear
-    goes to ``io_failures`` only, and a spec this instance declines to write because
-    it does not own the shared agents directory adds no line.
+    goes to ``io_failures`` only. ``declined`` receives each agent this instance does not
+    write because another data home owns the shared agents directory.
 
     ``screened_root`` is ``screen_app_path``'s answer for ``app_root``, from a caller that
     has just asked it.
@@ -1326,9 +1327,7 @@ def _register_agents(
                 # instance on a data home that does not own the shared agents
                 # directory leaves the owner's copy in place rather than stamping its
                 # own launcher and data home into a spec the owner's sessions load. A
-                # refusal is permanent until ownership changes, so it is not an I/O
-                # failure a retry could clear. Imported here, like every other read of
-                # the agent facade in this module.
+                # retry clears no refusal. Imported here, like every other facade read.
                 from kiro_crew import agent as _agent
                 from kiro_crew.host_import_ledger import crew_write_on_record, crew_written
 
@@ -1347,6 +1346,8 @@ def _register_agents(
                 if not unchanged or os.path.lexists(agent_copies.copy_path(link_path)):
                     with _agent.agents_spec_lock(agents_dir):
                         if _agent._declined_foreign_spec_write(link_path):
+                            if declined is not None:
+                                declined.append(agent_name)
                             continue
                         if not unchanged:
                             with crew_written(link_path, hooks, payload=payload, copied=True):

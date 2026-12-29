@@ -858,6 +858,16 @@ FunctionEnd
     ; Custom installers from earlier releases could create this opt-in value.
     ; Preserve it during auto-update; only a real uninstall revokes the opt-in.
     DeleteRegValue SHELL_CONTEXT "${KIRO_RUN_KEY}" "${PRODUCT_NAME}"
+    ; The app registers kirocrew:// for the person who runs it (deep-link-handler.js),
+    ; always in HKCU. Another channel can hold it, so only a handler that starts THIS
+    ; executable goes: the command is `"<exe>" ...`.
+    ReadRegStr $R0 HKCU "Software\Classes\kirocrew\shell\open\command" ""
+    StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    StrLen $R2 $R1
+    StrCpy $R0 $R0 $R2
+    ${If} $R0 == $R1
+      DeleteRegKey HKCU "Software\Classes\kirocrew"
+    ${EndIf}
     ${If} $installMode != "all"
       ; An update that is being unpacked would go on writing into $INSTDIR.
       Push "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"

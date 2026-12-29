@@ -83,7 +83,7 @@ def test_a_server_the_user_switched_off_is_not_offered(monkeypatch):
     """It cannot be added, so the conductor is not told to ask for it."""
     rows = [
         SimpleNamespace(name="issuetracker", status="enabled", tools=[]),
-        SimpleNamespace(name="jira", status="disabled", tools=[]),
+        SimpleNamespace(name="jira", status="ok", disabled=True, tools=[]),
     ]
     monkeypatch.setattr("kiro_crew.mcp_discovery.list_servers", lambda: rows)
     text = catalog_mod.dispatch_summary({"mcpServers": {}}, {})

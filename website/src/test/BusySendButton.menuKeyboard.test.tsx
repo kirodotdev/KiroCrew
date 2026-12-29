@@ -80,6 +80,26 @@ describe('BusySendButton menu keyboard contract', () => {
     }
   })
 
+  // 195px is Zoom Level 200% on a 390px phone; the trigger sits at the right edge.
+  it.each([195, 400])('keeps the open menu on a %ipx screen', async screenWidth => {
+    const width = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: screenWidth })
+    try {
+      renderButton()
+      const trigger = screen.getByTestId('busy-send-caret')
+      const split = trigger.parentElement?.parentElement as HTMLElement
+      vi.spyOn(split, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ x: screenWidth - 56, y: 600, width: 56, height: 32 }))
+      fireEvent.click(trigger)
+      const menu = await screen.findByRole('menu')
+      // The menu is at most 250px and the screen less 16px wide, 8px from each edge.
+      const left = parseFloat(menu.style.left)
+      expect(left).toBeGreaterThanOrEqual(8)
+      expect(left + Math.min(250, screenWidth - 16)).toBeLessThanOrEqual(screenWidth - 8)
+    } finally {
+      if (width) Object.defineProperty(window, 'innerWidth', width)
+    }
+  })
+
   it('closes on Escape and restores focus to the trigger', async () => {
     const { rows, trigger } = await openMenu()
 

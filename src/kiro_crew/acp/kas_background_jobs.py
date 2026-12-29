@@ -34,6 +34,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.agent_sdk.backends import advertises_prompt
@@ -366,6 +367,7 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             return False
         kind = update.get("sessionUpdate")
         if kind == "tool_call_update":
+            background_job_moves.note_call(bt.STORE, update)
             return _card_update(session_id, update, runtime_tag)
         if kind == "user_message_chunk":
             return _notification_row(session_id, update)

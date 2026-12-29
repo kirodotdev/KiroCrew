@@ -3,7 +3,8 @@
  * Only API reads and the streaming install result are stubbed. AppDetailPage
  * passes the result's error to its own ErrorNotice and shows Install failed.
  * ?scene=server-down is the page of an installed app whose own server does not run,
- * and ?scene=server-down-library that app's tile in the Library.
+ * and ?scene=server-down-library that app's tile in the Library; ?scene=server-starting and
+ * ?scene=server-starting-library show both while the gateway still starts that server.
  * ?theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -41,7 +42,7 @@ api.installFromRegistryStream = async () => ({ ok: false, name: 'team-app', code
 const scene = new URLSearchParams(location.search).get('scene') ?? ''
 if (scene) {
   const demo = {
-    name: 'path-demo', displayName: 'Path Demo', version: '1.0.0', enabled: true, lifecycle: 'gateway', backend_status: { running: false },
+    name: 'path-demo', displayName: 'Path Demo', version: '1.0.0', enabled: true, lifecycle: 'gateway', backend_status: { running: false, starting: scene.startsWith('server-starting') },
     manifest: { name: 'path-demo', version: '1.0.0', displayName: 'Path Demo', description: 'An app with its own server.', author: 'tester' },
   }
   api.getApp = async () => demo as never
@@ -59,7 +60,7 @@ createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={qc}>
       <ThemeProvider>
-        <MemoryRouter initialEntries={[scene === 'server-down-library' ? '/apps/library' : scene ? '/apps/detail/path-demo' : '/apps/detail/team-app']}>
+        <MemoryRouter initialEntries={[scene.endsWith('-library') ? '/apps/library' : scene ? '/apps/detail/path-demo' : '/apps/detail/team-app']}>
           <div data-capture-root style={{ padding: 16, width: '100%', boxSizing: 'border-box' }}>
             <Routes><Route path="/apps/detail/:name" element={<AppDetailPage />} /><Route path="/apps/library" element={<LibraryPage />} /></Routes>
           </div>

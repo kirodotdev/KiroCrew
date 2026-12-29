@@ -561,6 +561,7 @@ PRIVATE_SYMBOL_FILES: dict[str, str] = {
     "SLSCopySpacesForWindows": _SKYLIGHT_FILE,
     "SLSGetActiveSpace": _SKYLIGHT_FILE,
     "SLSMainConnectionID": _SKYLIGHT_FILE,
+    "_AXUIElementCreateWithRemoteToken": _BIND_FILE,
     "_AXUIElementGetWindow": _BIND_FILE,
     "responsibility_get_pid_responsible_for_pid": _BIND_FILE,
 }

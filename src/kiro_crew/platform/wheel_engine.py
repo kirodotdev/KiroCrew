@@ -639,11 +639,11 @@ def _discard_if_unheld(tree: Path, *, remove: bool = True) -> bool:
             os.close(fd)
 
 
-def _require_free_space(parent: Path) -> None:
+def _require_free_space(parent: Path, *, staged: int = 0) -> None:
     free = shutil.disk_usage(parent).free
-    if free < _SHADOW_MIN_FREE_BYTES:
+    if free + staged < _SHADOW_MIN_FREE_BYTES:
         raise WheelUpdateError(
-            f"not enough free disk space for a shadow install "
+            f"not enough free disk space for the update in {parent} "
             f"({free // (1024 * 1024)} MiB free, "
             f"{_SHADOW_MIN_FREE_BYTES // (1024 * 1024)} MiB required)"
         )
@@ -726,7 +726,8 @@ def build_shadow_venv(
                 "refusing to remove it. Stop that process and re-run."
             )
 
-    _require_free_space(shadow_dir.parent)
+    staged = wheel_path.stat().st_size if wheel_path.is_file() else 0
+    _require_free_space(shadow_dir.parent, staged=staged)
     _raise_if_cancelled(ctx.cancel)
 
     # Claim ownership BEFORE any build step: the marker and the sentinel are

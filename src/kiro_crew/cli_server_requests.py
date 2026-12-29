@@ -23,9 +23,10 @@ import urllib.error
 import urllib.request
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import read_local_secret
@@ -54,7 +55,7 @@ def _probe_dashboard_health(port: int) -> None:
     dashboard. Network errors are silently ignored.
     """
     try:
-        req = urllib.request.Request(f"http://{_CLI_LOOPBACK}:{port}/", method="GET")
+        req = urllib.request.Request(f"http://{loopback_url_host(port)}:{port}/", method="GET")
         with loopback_urlopen(req, timeout=2) as resp:  # nosemgrep
             body = resp.read(8192).decode("utf-8", errors="replace")
             if DASHBOARD_HTML_NOT_FOUND_MARKER.lower() in body.lower():
@@ -79,7 +80,9 @@ def _print_gateway_id_line(port: int) -> None:
     gateway), prints nothing.
     """
     try:
-        req = urllib.request.Request(f"http://{_CLI_LOOPBACK}:{port}/api/health", method="GET")
+        req = urllib.request.Request(
+            f"http://{loopback_url_host(port)}:{port}/api/health", method="GET"
+        )
         with loopback_urlopen(req, timeout=2) as resp:  # nosemgrep
             gateway_id = json.loads(resp.read(65536)).get("gateway_id")
     except Exception:
@@ -207,7 +210,7 @@ def _token(args: argparse.Namespace) -> None:
     # pre-flight port snapshot precedes it -- that check was both weaker (a port
     # snapshot a foreign listener can defeat on restart) and a second, redundant
     # way for a legitimate sign-in to fail.
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         print("❌ Gateway not running — start it with: kirocrew gateway", file=sys.stderr)
         sys.exit(1)
@@ -225,7 +228,9 @@ def _token(args: argparse.Namespace) -> None:
     # unprovable peer is refused (fail closed) rather than sent to. So no pre-
     # send gate is needed here; the live connected-peer verdict is the single
     # authority.
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/token/local?ttl={args.ttl}" + _embed_query(args)
+    url = f"http://{loopback_url_host(port)}:{port}/api/token/local?ttl={args.ttl}" + _embed_query(
+        args
+    )
     bearer = bool(getattr(args, "bearer", False))
     if bearer:
         url += "&kind=session"
@@ -441,14 +446,16 @@ def _logout(port: int, link: str | None = None) -> None:
     # positive MATCH and audits allowed/denied itself. No pre-flight port
     # snapshot precedes it -- that check was weaker and a second redundant way
     # for a legitimate sign-in to fail.
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         print("❌ Gateway not running — start it with: kirocrew gateway", file=sys.stderr)
         sys.exit(1)
 
     # One link has its own route: a gateway that predates it refuses the path and
     # changes nothing, where /api/logout would revoke every session.
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/logout" + ("/link" if link is not None else "")
+    url = f"http://{loopback_url_host(port)}:{port}/api/logout" + (
+        "/link" if link is not None else ""
+    )
     req = urllib.request.Request(
         url,
         method="POST",
@@ -555,7 +562,7 @@ def _update_approve() -> None:
     print(f"  📦 v{pending.version} ({pending.channel} channel), expires in {pending.expires_in}s")
 
     port = resolve_client_port(None)
-    url = f"http://127.0.0.1:{port}/api/update/approve"
+    url = f"http://{loopback_url_host(port)}:{port}/api/update/approve"
     payload = json.dumps({"nonce": pending.nonce}).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     # The local secret authenticates this CLI to a token-auth-enabled gateway.
@@ -564,7 +571,7 @@ def _update_approve() -> None:
     # by /api/token/local). Reading the secret is itself host-local evidence,
     # the same class as the nonce file. An absent secret still works on a
     # default loopback install where no token auth runs.
-    secret = read_local_secret(port, dial_host="127.0.0.1")
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if secret:
         headers["X-Internal-Secret"] = secret
     req = urllib.request.Request(url, data=payload, headers=headers, method="POST")

@@ -781,7 +781,7 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # block. Private (leading underscore): used only to prove this identity
         # belongs to the same account the credit numbers came from, and stripped
         # before anything is cached or served.
-        m = re.search(r"arn:aws:codewhisperer:[^\s\"']+", raw)
+        m = re.search(r"arn:aws(?:-us-gov)?:codewhisperer:[^\s\"']+", raw)
         if m:
             out_map["_profile_arn"] = m.group(0)[:200]
         return out_map
