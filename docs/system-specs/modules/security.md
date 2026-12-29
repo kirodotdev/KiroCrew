@@ -4541,18 +4541,70 @@ any other folder keeps its check.
   leaf, so a label one of them left would stop every later Strands session. A
   host where an earlier version already labelled it needs the label taken off
   once by hand.
-- On Windows a Strands launch that needs provider keys (from Kiro Crew's vault
-  or a preset's flags) is refused. The one-time key file sits in the session's
-  scratch window, which another masked session of the same user can read at Low
-  integrity. Keyless and local providers run, and only a credential counts: a
-  server address, a region and the placeholder key of a keyless local server do
-  not, unless the address is not on this machine or has a user, password, query
-  or fragment. The refusal comes before the masked gate read-back, so a refused launch
-  labels nothing. For the same reason a Windows Strands launch file leaves out
-  every remote (URL) MCP server, whose path may hold a token, and every one whose
-  headers or env carry a value; every session MCP report of that launch names
-  each one it left out. A worker-only handoff for both is tracked in
-  #56055.
+- On Windows a Strands launch hands its provider keys (from Kiro Crew's vault)
+  and its preset's flags to the worker as Linux and macOS do, in the one-time
+  key file in the session's scratch window. That window carries a Low label, so
+  another masked session of the same user, and any program that user runs at
+  Medium integrity or above, can read the file from the moment it is written,
+  before the child starts, until the worker's gate module has loaded and removed
+  it. Every spawn of a keyed session writes a new file, so that span repeats at
+  each one. A file the gate never removed (the spawn ended first: the worker
+  died, or the start was cancelled or failed) stays as long as the scratch
+  directory it sits in stays, and nothing in Kiro Crew puts an end to that. For
+  that long any program of the user can read it, and so can another masked
+  session and the agent shells of the same session's later spawns wherever the
+  directory carries the Low label. A later spawn of the session sweeps only its
+  own new window and its shared window, so it removes the file only when the
+  file sits in that shared window. Which window a spawn holds as shared is
+  decided in the code (`acp/launch.py`,
+  `session_allocation_parts/get_or_create.py` and
+  `session_allocation_parts/scratch_ownership.py`, among others) and is not
+  stated here; nothing in it promises that a left file sits in that window. By
+  read of `acp/launch.py`, of the adapter call in `acp/client_start.py` and of
+  `prepare_spawn_env` in `acp/harness/strands.py`: a spawn whose process object
+  already holds a shared window when the spawn begins does not sweep the window
+  that object's previous spawn made as its own, so a key file left there is not
+  removed by that spawn; a sub-agent's own process is in that case at each spawn
+  that begins with its parent's tree held as shared. One case was shown by a
+  test run on Linux, on a temp scratch root, in which no child process started
+  and the launch code in `acp/launch.py` did not run. Real in the run: the
+  session manager's `get_or_create`, the scratch allocation, and
+  `prepare_spawn_env` of a Strands adapter object the test built (its key sweep
+  and key write), called with the Windows platform flag set around that call
+  only. Stood in for: the provider (a mock); the process object (a bare object
+  with the two scratch fields); the launch code (three statements the test
+  re-typed from `acp/launch.py`, the third without its thread hop and error
+  handling, that move those two fields); the adapter's thread hop (a direct
+  call); the vault reader (one made-up key); the worker's load at the second
+  start (one call of the function that removes a key file); the hard kill
+  (patched out). The cancelled start was a cancellation raised inside the mock
+  provider's start, the failed one an error raised there, each after the key
+  write. In that run a chat with no saved session had its first start
+  cancelled, or failed, after the key file was written, and after the chat's
+  next start the file was still there.
+  Anywhere else the file goes when the
+  scratch sweep removes the directory. The known cases, which are not the whole
+  list: a directory whose owner record names the dead child goes at the first
+  hourly sweep an hour or more after its last write; one that also holds a git
+  repository is moved to the scratch quarantine with the file in it and deleted
+  14 days later, because the key file is itself a file the sweep cannot save;
+  one whose spawn ended before its child was recorded still names the gateway as
+  its owner and stays while that gateway process runs; one whose owner record
+  could not be written stays 7 days after its last write and then 14 days in the
+  quarantine, and under `KIROCREW_SCRATCH_ROOT` is not removed at all. After the
+  load the keys are in the worker's process, which has no way on Windows to make
+  itself non-dumpable. This is an exception to the "Crew secrets stay hidden"
+  answer of residual R4 in
+  `docs/request-for-change/rfc-windows-harness-mask.md`. `resolve_spawn` reads
+  no vault-held value, so a vault read that fails, or a key with no private
+  scratch window, is refused in `prepare_spawn_env` as on Linux and macOS: after
+  the masked gate read-back, whose child has the project folder in its write
+  set, so that folder carries its Low label when the refusal comes. A Windows
+  Strands launch file leaves out every remote (URL) MCP server, whose path may
+  hold a token, and every one whose headers or env carry a value, because
+  another masked session of the same user can read that file; every session MCP
+  report of that launch names each one it left out. A worker-only handoff for
+  both is tracked in #56055.
 - Windows Credential Manager and DPAPI are per-user, not per-level: a Low process
   of the same user reads them. Copilot CLI's own sign-in lives there.
 - The agent socket that carries a gateway capability into a masked child is

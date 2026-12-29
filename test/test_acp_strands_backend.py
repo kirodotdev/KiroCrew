@@ -804,8 +804,8 @@ def test_vault_keys_go_to_a_one_time_file_never_the_launch_env(monkeypatch, tmp_
     """No provider key in the launch environment: ``/proc/<pid>/environ`` would show it
     to every shell the agent runs. The keys go to an owner-only file in the session's
     private scratch window, and only its path is in the environment."""
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     from kiro_crew.acp.harness import strands_keys
 
@@ -835,8 +835,8 @@ def test_an_inherited_base_url_never_reaches_the_worker(monkeypatch, tmp_path) -
     """A base URL, Bearer token or Anthropic identity the gateway inherited would send
     the vault key to a host the owner never chose; every launch pops and withholds
     them, mapped or not."""
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"ANTHROPIC_API_KEY": "sk"})
     launch = strands_mod.StrandsLaunch()
@@ -887,8 +887,8 @@ def test_windows_withholds_every_spelling_of_a_provider_credential(monkeypatch, 
 def test_a_mapped_base_url_goes_to_the_key_file_with_the_preset_flags(
     monkeypatch, tmp_path
 ) -> None:
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     from kiro_crew.acp.harness import strands_keys, strands_presets
 
@@ -929,8 +929,8 @@ def test_the_chat_wire_launches_only_auto_or_off(level, chat_wire, expected) -> 
 
 
 def test_vault_keys_with_no_private_window_refuse_the_session(monkeypatch) -> None:
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
     launch = strands_mod.StrandsLaunch()
@@ -948,8 +948,8 @@ def test_vault_keys_with_no_private_window_refuse_the_session(monkeypatch) -> No
 
 
 def test_a_key_file_an_earlier_spawn_left_is_swept_before_the_next(monkeypatch, tmp_path) -> None:
-    # The key-file handoff as Linux and macOS run it; Windows refuses keys
-    # (test_acp_strands_windows_mask.py).
+    # The key-file handoff with the platform flag off; test_acp_strands_windows_mask.py
+    # runs the key file's write with the flag on.
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
     from kiro_crew.acp.harness import strands_keys
 

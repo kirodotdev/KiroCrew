@@ -1,9 +1,11 @@
 """The Strands harness on native Windows, behind the harness mask.
 
 Provider keys and MCP header, env and URL values reach the worker through files
-another masked session of the same user can read, so on Windows a launch that
-needs one is refused or leaves the server out. Each test states the other
-platforms' behaviour beside it.
+another masked session of the same user can read on Windows
+(https://github.com/kirodotdev/KiroCrew/issues/56055). A Windows launch hands the
+keys over as Linux and macOS do, in the one-time key file, and leaves out of its
+launch file a server whose address, headers or env carry a value. Each test states
+the other platforms' behaviour beside it.
 """
 
 from __future__ import annotations
@@ -21,29 +23,50 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_STRANDS
 STRANDS = ACP_BACKEND_STRANDS
 
 
-def test_windows_refuses_a_launch_that_needs_provider_keys(monkeypatch, tmp_path) -> None:
-    """Windows: the Low scratch window is readable by other masked sessions.
-
-    Linux and macOS keep writing the one-time file
-    (``test_vault_keys_go_to_a_one_time_file_never_the_launch_env``).
-    """
-    from kiro_crew.acp.client import AcpToolGateUnroutable
+def test_windows_hands_provider_keys_through_the_one_time_file(monkeypatch, tmp_path) -> None:
+    """Windows writes the one-time key file and keeps the key out of the launch
+    environment, as Linux and macOS do
+    (``test_vault_keys_go_to_a_one_time_file_never_the_launch_env``)."""
     from kiro_crew.acp.harness import strands_keys
 
     monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
     monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
     launch = strands_mod.StrandsLaunch()
     launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+    env: dict[str, str] = {"OPENAI_API_KEY": "inherited-from-the-host"}
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+    assert "OPENAI_API_KEY" not in env
+    assert "sk" not in env.values()
+    key_file = Path(env[strands_keys.KEYS_FILE_ENV])
+    assert key_file.parent.parent == tmp_path
+    assert json.loads(key_file.read_text(encoding="utf-8")) == {"OPENAI_API_KEY": "sk"}
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_key_with_no_scratch_folder_is_refused_alike_on_every_platform(
+    monkeypatch, windows
+) -> None:
+    """With nowhere private to put the key file, Windows refuses with the text Linux
+    and macOS give (``test_vault_keys_with_no_private_window_refuse_the_session``)."""
+    from kiro_crew.acp.client import AcpToolGateUnroutable
+
+    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_API_KEY": "sk"})
+    launch = strands_mod.StrandsLaunch()
+    launch._session = SimpleNamespace(_scratch_dir=None, _shared_scratch=None)
     env: dict[str, str] = {}
 
     async def to_thread(fn, *args):
         return fn(*args)
 
-    with pytest.raises(AcpToolGateUnroutable, match="issues/56055"):
+    with pytest.raises(AcpToolGateUnroutable, match="nowhere private") as refused:
         asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
-    assert strands_keys.KEYS_FILE_ENV not in env
+    assert "sk" not in str(refused.value)
     assert "sk" not in env.values()
-    assert not any(p.is_file() for p in tmp_path.rglob("*"))
 
 
 def test_windows_runs_a_keyless_local_provider(monkeypatch, tmp_path) -> None:
@@ -72,45 +95,49 @@ def test_windows_runs_a_keyless_local_provider(monkeypatch, tmp_path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("settings", "refused"),
+    "settings",
     [
-        ({"OPENAI_API_KEY": "secret://vault/STRANDS_P_X_KEY"}, True),
-        ({"KIROCREW_STRANDS_HEADER_1": "secret://vault/STRANDS_P_X_HEADER"}, True),
-        ({"SOME_FUTURE_NAME": ""}, True),
-        ({"OPENAI_API_KEY": "no-key", "OPENAI_BASE_URL": "http://127.0.0.1:1/v1"}, False),
-        ({"AWS_REGION": "us-east-1", "AWS_DEFAULT_REGION": "us-east-1"}, False),
-        ({"OPENAI_BASE_URL": "https://proxy.example/v1?token=t"}, True),
-        ({"OPENAI_BASE_URL": "https://user:pw@proxy.example/v1"}, True),
-        ({"OPENAI_BASE_URL": "https://proxy.example/v1#t"}, True),
-        ({"OPENAI_BASE_URL": "https://proxy.example/v1/t0ken"}, True),
-        ({"OPENAI_BASE_URL": "http://127.0.0.1:8000/v1"}, False),
-        ({"OLLAMA_HOST": "127.0.0.1:11434"}, False),
-        ({"OLLAMA_HOST": "localhost:11434"}, False),
-        ({"OLLAMA_HOST": "gpu.example:11434"}, True),
-        ({}, False),
+        {"OPENAI_API_KEY": "secret://vault/STRANDS_P_X_KEY"},
+        {"KIROCREW_STRANDS_HEADER_1": "secret://vault/STRANDS_P_X_HEADER"},
+        {"SOME_FUTURE_NAME": ""},
+        {"OPENAI_API_KEY": "no-key", "OPENAI_BASE_URL": "http://127.0.0.1:1/v1"},
+        {"AWS_REGION": "us-east-1", "AWS_DEFAULT_REGION": "us-east-1"},
+        {"OPENAI_BASE_URL": "https://proxy.example/v1?token=t"},
+        {"OPENAI_BASE_URL": "https://user:pw@proxy.example/v1"},
+        {"OPENAI_BASE_URL": "https://proxy.example/v1#t"},
+        {"OPENAI_BASE_URL": "https://proxy.example/v1/t0ken"},
+        {"OPENAI_BASE_URL": "http://127.0.0.1:8000/v1"},
+        {"OLLAMA_HOST": "127.0.0.1:11434"},
+        {"OLLAMA_HOST": "localhost:11434"},
+        {"OLLAMA_HOST": "gpu.example:11434"},
+        {},
     ],
 )
-def test_only_a_credential_is_refused_on_windows(monkeypatch, settings, refused) -> None:
-    """An unknown name fails closed; Linux and macOS never refuse here."""
-    from kiro_crew.acp.client import AcpToolGateUnroutable
+def test_windows_writes_the_key_file_the_other_platforms_write(
+    monkeypatch, tmp_path, settings
+) -> None:
+    """For each of these settings a Windows launch writes what a Linux or macOS
+    launch writes, and settings that are empty write no file on either."""
+    from kiro_crew.acp.harness import strands_keys
 
-    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", False)
-    strands_mod._refuse_windows_provider_keys(dict(settings))
-    monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", True)
-    if refused:
-        with pytest.raises(AcpToolGateUnroutable, match="issues/56055"):
-            strands_mod._refuse_windows_provider_keys(dict(settings))
-    else:
-        strands_mod._refuse_windows_provider_keys(dict(settings))
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: dict(settings))
 
+    async def to_thread(fn, *args):
+        return fn(*args)
 
-def test_the_windows_key_refusal_comes_before_the_masked_read_back() -> None:
-    """The read-back's mask labels the project writable, so a launch refused for its
-    keys must be refused before it starts."""
-    import inspect
-
-    source = inspect.getsource(strands_mod.StrandsLaunch.resolve_spawn)
-    assert source.index("_refuse_windows_provider_keys(") < source.index("self._prove_gate(")
+    written = {}
+    for windows in (False, True):
+        monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
+        scratch = tmp_path / ("windows" if windows else "other")
+        scratch.mkdir()
+        launch = strands_mod.StrandsLaunch()
+        launch._session = SimpleNamespace(_scratch_dir=scratch, _shared_scratch=None)
+        env: dict[str, str] = {}
+        asyncio.run(launch.prepare_spawn_env(env, to_thread=to_thread))
+        path = env.get(strands_keys.KEYS_FILE_ENV)
+        written[windows] = Path(path).read_bytes() if path else None
+    assert written[True] == written[False]
+    assert (json.loads(written[True]) if written[True] else {}) == settings
 
 
 def _mcp_element(name: str, **pairs: list) -> dict:
@@ -176,16 +203,27 @@ def test_a_server_the_launch_left_out_is_named_on_every_attempts_report(tmp_path
         assert "issues/56055" in payload["failures"]["keyed"]
 
 
+def _vault_with(url: str):
+    return lambda: {"OPENAI_API_KEY": "sk", "OPENAI_BASE_URL": url}
+
+
+def _vault_missing_a_secret() -> dict[str, str]:
+    raise ValueError("agent.strands_env entry 'OPENAI_API_KEY' names no secret in the vault")
+
+
 @pytest.mark.parametrize(
-    ("url", "refused"),
-    [("https://proxy.example/v1?token=t", True), ("http://127.0.0.1:8000/v1", False)],
+    "vault",
+    [
+        _vault_with("https://proxy.example/v1?token=t"),
+        _vault_with("http://127.0.0.1:8000/v1"),
+        _vault_missing_a_secret,
+    ],
+    ids=["address-with-a-token", "loopback-address", "secret-missing-from-the-vault"],
 )
-def test_a_vault_base_url_is_judged_by_value_before_the_read_back(
-    monkeypatch, tmp_path, url, refused
-) -> None:
-    """Windows: the built-in settings' vault URL is read before the masked read-back,
-    so a token in it refuses the launch before any masked child starts."""
-    from kiro_crew.acp.client import AcpToolGateUnroutable
+def test_resolve_spawn_reads_no_vault_value_on_windows(monkeypatch, tmp_path, vault) -> None:
+    """Windows: ``resolve_spawn`` reads no vault-held value, so a keyed launch, and
+    one whose vault read would fail, go on past it towards the read-back as on
+    Linux and macOS."""
     from kiro_crew.acp.harness.base import SpawnContext
 
     project = tmp_path / "strands"
@@ -211,8 +249,10 @@ def test_a_vault_base_url_is_judged_by_value_before_the_read_back(
     monkeypatch.setattr(strands_mod, "_seal_strands_gate", lambda: str(project / "agent.py"))
     monkeypatch.setattr(strands_mod, "strands_python_env_issue", lambda _dir: "")
     monkeypatch.setattr(strands_mod, "_strands_user_project", lambda: ("", ""))
-    monkeypatch.setattr(strands_mod, "_strands_vault_env_names", lambda: ("OPENAI_BASE_URL",))
-    monkeypatch.setattr(strands_mod, "_strands_vault_env", lambda: {"OPENAI_BASE_URL": url})
+    monkeypatch.setattr(
+        strands_mod, "_strands_vault_env_names", lambda: ("OPENAI_API_KEY", "OPENAI_BASE_URL")
+    )
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", vault)
     monkeypatch.setattr(strands_mod, "_strands_provider_sdk_issue", sdk_issue)
     session = SimpleNamespace(_model="bedrock/some-model")
     ctx = SpawnContext(
@@ -225,6 +265,26 @@ def test_a_vault_base_url_is_judged_by_value_before_the_read_back(
         session=session,
     )
 
-    expected = AcpToolGateUnroutable if refused else _PastTheCheck
-    with pytest.raises(expected):
+    with pytest.raises(_PastTheCheck):
         asyncio.run(strands_mod.StrandsLaunch().resolve_spawn(ctx))
+
+
+def test_a_vault_read_that_fails_is_refused_alike_on_every_platform(monkeypatch, tmp_path) -> None:
+    """A secret missing from the vault ends the launch in ``prepare_spawn_env`` with
+    one text, whatever the platform."""
+    from kiro_crew.acp.client import AcpToolGateUnroutable
+
+    monkeypatch.setattr(strands_mod, "_strands_vault_env", _vault_missing_a_secret)
+
+    async def to_thread(fn, *args):
+        return fn(*args)
+
+    texts = {}
+    for windows in (False, True):
+        monkeypatch.setattr(strands_mod.platform_compat, "IS_WINDOWS", windows)
+        launch = strands_mod.StrandsLaunch()
+        launch._session = SimpleNamespace(_scratch_dir=tmp_path, _shared_scratch=None)
+        with pytest.raises(AcpToolGateUnroutable, match="names no secret in the vault") as refused:
+            asyncio.run(launch.prepare_spawn_env({}, to_thread=to_thread))
+        texts[windows] = str(refused.value)
+    assert texts[True] == texts[False]
