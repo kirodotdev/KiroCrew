@@ -197,6 +197,8 @@ How it behaves:
   you started Kiro Crew with `--approval yolo`.
 - **Replies.** The Bot's text reply to the person who wrote needs no approval in any
   mode. A file, or a message to someone else, follows the approval setting.
+- **On macOS and Windows** every WeCom message still asks for each tool, the text
+  reply included, whatever the setting.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the
