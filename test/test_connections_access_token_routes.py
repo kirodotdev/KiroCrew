@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
+from types import SimpleNamespace
 
+import connections_card_helpers
 import pytest
 from connections_card_helpers import (
     NON_OWNER,
@@ -58,6 +60,27 @@ async def _send(method: str, path: str = PATH, **kwargs):
 async def _post(token: object = TOKEN, **kwargs):
     status, text = await _send("POST", json={"token": token}, **kwargs)
     return status, json.loads(text)
+
+
+def _open_chat(monkeypatch, *, takes_changes_live: bool = True) -> list[str]:
+    """One open chat, and what each request did to it: ``marked`` or ``restarted``."""
+    from kiro_crew.dashboard.handlers import sessions
+
+    done: list[str] = []
+    chat = SimpleNamespace(
+        mcp_config_hot_reload=False,
+        mcp_config_wire_reinject=takes_changes_live,
+        mark_mcp_config_changed=lambda: done.append("marked"),
+    )
+    manager = SimpleNamespace(active_providers=lambda: [chat], warm_providers=lambda: [])
+
+    async def _restart(request) -> int:
+        done.append("restarted")
+        return 1
+
+    monkeypatch.setattr(sessions, "_reset_all_sessions", _restart)
+    monkeypatch.setattr(connections_card_helpers, "OPEN_SESSIONS", manager)
+    return done
 
 
 def _stored() -> str | None:
@@ -234,16 +257,20 @@ async def test_delete_removes_token_and_entry_and_can_be_repeated(card_home: Car
     assert card_home.rebuilds == 2, "one for the save, one for the removal that did something"
 
 
-@pytest.mark.asyncio
-async def test_delete_ends_the_server_in_open_chats(card_home: CardHome, monkeypatch):
-    from kiro_crew.dashboard.handlers import mcp
+#: A chat that takes a change at its next message, then one that cannot (Claude Code).
+_CHATS = pytest.mark.parametrize(("live", "done"), [(True, ["marked"]), (False, ["restarted"])])
 
-    marked: list[object] = []
-    monkeypatch.setattr(mcp, "_mark_live_sessions", marked.append)
+
+@_CHATS
+@pytest.mark.asyncio
+async def test_delete_ends_the_server_in_open_chats(card_home: CardHome, monkeypatch, live, done):
+    chat = _open_chat(monkeypatch, takes_changes_live=live)
     assert (await _post())[0] == 200
-    marked.clear()
+    chat.clear()
     assert (await _send("DELETE"))[0] == 200
-    assert len(marked) == 1
+    assert chat == done
+    assert (await _send("DELETE"))[0] == 200
+    assert chat == done, "a repeat changes nothing, so it leaves the chats alone"
 
 
 @pytest.mark.asyncio
@@ -308,12 +335,15 @@ async def test_a_token_gone_from_the_vault_reads_as_not_connected(card_home: Car
     assert row["authKind"] == "token" and row["grantPresent"] is False
 
 
+@_CHATS
 @pytest.mark.asyncio
-async def test_disconnect_removes_the_token(card_home: CardHome):
+async def test_disconnect_removes_the_token(card_home: CardHome, monkeypatch, live, done):
+    chat = _open_chat(monkeypatch, takes_changes_live=live)
     client = await card_client()
     try:
         before = await status_row(client, "github")
         assert (await client.post(PATH, json={"token": TOKEN})).status == 200
+        chat.clear()
         resp = await client.post("/api/connections/disconnect", json={"slug": "github"})
         body = await resp.json()
         after = await status_row(client, "github")
@@ -323,13 +353,16 @@ async def test_disconnect_removes_the_token(card_home: CardHome):
     assert body["grantSurviving"] == []
     assert card_home.vault() == [] and card_home.servers() == {}
     assert after == before
+    assert chat == done, "an open chat drops the server at its next message"
 
 
 @pytest.mark.asyncio
 async def test_disconnect_says_when_the_token_could_not_be_removed(card_home, monkeypatch):
+    chat = _open_chat(monkeypatch)
     client = await card_client()
     try:
         assert (await client.post(PATH, json={"token": TOKEN})).status == 200
+        chat.clear()
 
         async def _refuse(_slug: str) -> bool:
             raise OSError("vault locked")
@@ -340,6 +373,7 @@ async def test_disconnect_says_when_the_token_could_not_be_removed(card_home, mo
     finally:
         await client.close()
     assert body["grantSurviving"] == ["access_token"]
+    assert chat == ["marked"], "the entry is gone, so open chats let go of it all the same"
 
 
 def test_the_secrets_panel_lists_the_token_and_does_not_edit_it():

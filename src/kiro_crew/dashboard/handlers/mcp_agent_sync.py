@@ -815,18 +815,17 @@ def _mcp_hot_reload_active(request: web.Request) -> bool:
     falls back to the reset that was always correct — a skipped reset is the
     one outcome a user cannot see.
 
-    A True answer is also the moment the re-injecting and relaunching providers are MARKED:
+    The re-injecting and relaunching providers are MARKED here, whatever the answer:
     nothing in their engine watches the file, so the skip is only correct if
-    each of them is told a change is due. Marking is a flag per provider, never
+    each of them is told a change is due, and the reset leaves one alone whose turn
+    or background job still runs. Marking is a flag per provider, never
     on the wire, so it runs here under the writer's own locks.
     """
     try:
         sessions = request.app["state"].sessions
         providers = list(sessions.active_providers()) + list(sessions.warm_providers())
-        if not live_sessions_apply_mcp_live(providers):
-            return False
         mark_sessions_for_mcp_change(sessions)
-        return True
+        return live_sessions_apply_mcp_live(providers)
     except Exception:
         logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
         return False

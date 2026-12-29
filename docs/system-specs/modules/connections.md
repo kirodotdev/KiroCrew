@@ -1031,7 +1031,10 @@ had already told the user this machine's connection was gone.
 It works from every state a card can be in: connected, waiting, a sign-in that failed,
 expired or was refused, or an entry no sign-in ever ran for. Nothing in it asks whether
 the connection ever worked. On a card connected with an access token it removes the
-token from the vault as well.
+token from the vault as well, and the open chats let go of it at their next message
+(`drop_from_open_chats`), as after the token's own `DELETE`: a chat that takes a server
+change live is told of it, and when one that cannot is open (Claude Code), the sessions
+restart as after an MCP page change, conversations kept and running turns finished first.
 
 ### Three local things, and one thing that is not ours
 
@@ -2231,8 +2234,8 @@ Then it asks the provider: one MCP `initialize` at the registry url, with no red
 followed, so the token goes to that address only. Nothing is stored before a 200. A save
 puts the token in the vault, writes the entry, cancels a sign-in still waiting for the
 card, and rebuilds the agent spec; a failed entry write puts the vault back as it was.
-`DELETE` removes the token, and the entry while it still refers to the token, and marks
-the open chats that take a change at their next message; repeating it is fine. Neither
+`DELETE` removes the token, and the entry while it still refers to the token, and the
+open chats let go of it at their next message; repeating it is fine. Neither
 goes while `mcp.json` cannot be read or the entry could not be removed from it, since the
 entry could still need the token. It does not ask the governance rule, so a card can always be taken down.
 

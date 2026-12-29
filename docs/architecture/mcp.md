@@ -2096,9 +2096,10 @@ while recalling the earlier turns. Measured on KAS 0.66.62 behind kiro-cli 2.34.
 the refused re-injection in the same session) and `mcp-live-remove-live.jsonl` (a
 withdrawn one). The bundle route runs the same engine over the same wire. So the
 gate is `live_sessions_apply_mcp_live` -- every live provider hot-reloads OR
-re-injects -- and when it holds, `_mcp_hot_reload_active` MARKS each re-injecting
-provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call
-that skips the reset. The provider applies the mark at its next turn boundary,
+re-injects -- and `_mcp_hot_reload_active` MARKS each re-injecting
+provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call,
+also when the answer is a reset: that one leaves a session alone while its turn or
+background job runs. The provider applies the mark at its next turn boundary,
 under the shared-turn claim and before the prompt
 (`acp/session_provider_mcp_reinject.py`): `AcpRuntime.evict_session` (the
 standard `session/close`, which keeps the stored record -- unlike KAS's own
@@ -2159,7 +2160,8 @@ change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
 fence the gate bumps in the same call and the fill loop compares across its
-start, marking that provider at its enqueue re-check.
+start, marking that provider at its enqueue re-check. One that cannot apply the
+change live (Claude Code) is discarded there instead, and the fill starts another.
 
 The MCP Servers writes that never reset a session mark the same way, through the
 same helper (`mcp_hot_reload.mark_sessions_for_mcp_change`): Apply, the server and
