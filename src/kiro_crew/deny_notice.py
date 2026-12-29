@@ -65,6 +65,10 @@ DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
 #: (``dashboard.deferred_approvals``). Kept here as the three above are.
 DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
 
+#: A call a person approved late whose agent never heard that a file was made meanwhile
+#: where the call makes one: it is told so instead of a run, once.
+DENY_CAUSE_NEW_FILE_THERE = "new_file_there"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -178,6 +182,12 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "call, and do not look for another way to do it: you are told when the person "
         "answers. When nothing else is left to do, name the step that waits for approval and "
         "end your turn.",
+    ),
+    DENY_CAUSE_NEW_FILE_THERE: (
+        "has not run yet: the person approved it, but you have to know something first",
+        "do what is said above after the name of the call. Here asking the person is right: "
+        "tell them and end your turn. Their yes is kept, so the same call runs without a new "
+        "card when they still want it.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",
