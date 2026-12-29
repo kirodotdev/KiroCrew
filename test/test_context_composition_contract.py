@@ -190,6 +190,10 @@ def _fresh_custom_agent(rig: _Rig) -> str:
         encoding="utf-8",
         newline="\n",
     )
+    # A worker's contract names how a start prints its PID, which native Windows rewords.
+    rig.monkeypatch.setattr(
+        "kiro_crew.context_assembly.sections.windows_cron_section", lambda prompt: prompt
+    )
     rig.seed_memory()
     return _turn(rig, "build it", True, session_key="dashboard:w", agent="kirocrew-worker")
 

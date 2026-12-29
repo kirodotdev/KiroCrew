@@ -1,7 +1,7 @@
 """A dispatched item's report file must be one its worker can write.
 
-Each session's sandbox makes only its own scratch folder writable, and a conductor
-cannot read a worker's. So a ``file`` bar in any scratch folder never passes: the
+With the sandbox on, a session can write only its own scratch folder, and a conductor
+cannot read a worker's. So there a ``file`` bar in any scratch folder never passes: the
 worker's write is refused, or the evaluator finds no file.
 """
 
@@ -19,7 +19,7 @@ def _folded(path: str) -> str:
 
 
 def scratch_refusal(acceptance: Any) -> str:
-    """Why *acceptance* names a report file no worker can write, or ``""``.
+    """Why *acceptance* names a report file in a scratch folder, or ``""``.
 
     The conductor's path is compared as text and never looked up: a lookup of an
     unscreened path can reach a network share. A symlink into a scratch folder is
@@ -41,8 +41,8 @@ def scratch_refusal(acceptance: Any) -> str:
     if not any(_folded(named).startswith(r + os.sep) for r in roots):
         return ""
     return (
-        f"acceptance path {path} is in a scratch folder, which belongs to one session: the "
-        "sandbox keeps every other session from writing or reading it. Name a path in the "
+        f"acceptance path {path} is in a scratch folder, which belongs to one session: with "
+        "the sandbox on, no other session can write or read it. Name a path in the "
         f"project folder, or under {workspace_root(create=False)} when no new file may go "
         "there, in the seed too, then dispatch again. Nothing was created."
     )

@@ -1226,8 +1226,9 @@ def background_jobs_section(prompt: str, *, run: bool = False) -> str:
 
 
 # What a dispatched worker and a conductor are told when their session start stated
-# background jobs on: how a job meets the work ledger. Appended to their own contract,
-# so every other chat, and these two with jobs off, keep theirs byte for byte.
+# background jobs on: how a job meets the work ledger. Appended to their own contract, so
+# every other chat keeps its own byte for byte. With jobs off these two get
+# ``STOP_OWN_PROCESS_RULE`` there instead (:func:`background_jobs_role_rule`).
 JOBS_WORKER_RULE = (
     "**A background job you started is live work on your item.** While it runs you may "
     "end your turn with a `work_report` `progress`: your item is not flagged stale "

@@ -116,6 +116,8 @@ async def test_a_report_file_in_a_scratch_folder_is_refused_before_anything_is_m
     assert (status, body["code"]) == (400, "acceptance_path_in_scratch")
     # The refusal names the path and a place that works.
     assert path in body["error"]
+    # True with the sandbox off as well: the refusal holds there too.
+    assert "with the sandbox on, no other session can write or read it" in body["error"]
     use = f"Name a path in the project folder, or under {workspace_root(create=False)} when"
     assert use in body["error"]
     assert wl.list_work_items(CONDUCTOR) == []

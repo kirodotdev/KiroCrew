@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import agent_sdk, session_head
+from kiro_crew import agent_sdk, platform_compat, session_head
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_KAS,
@@ -34,6 +34,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_parts.spec_build import _NATIVE_PROMPT_STUB
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly import sections
 from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.memory import MemoryStore
 from kiro_crew.messaging.script_hooks import with_hook_context
@@ -172,10 +173,10 @@ def test_the_block_stays_unless_the_harness_holds_its_exact_text(
 
 @pytest.mark.parametrize("held_by", [_kas_provider, _claude_provider], ids=["kas", "claude"])
 @pytest.mark.parametrize("fresh", [True, False], ids=["session-start", "after-a-compaction"])
-def test_a_conductor_handed_its_prompt_gets_only_the_widget_pointer(
+def test_a_conductor_handed_its_prompt_gets_only_the_stop_rule_and_the_widget_pointer(
     tmp_path, monkeypatch, fresh, held_by
 ):
-    # A shipped conductor's block is its spec prompt plus the widget pointer, so it
+    # A shipped conductor's block is its spec prompt plus two appended parts, so it
     # never equals the recorded wire prompt; only the part the harness lacks is sent.
     conductor = "kirocrew-conductor"
     agents_dir = tmp_path / ".kiro" / "agents"
@@ -203,13 +204,23 @@ def test_a_conductor_handed_its_prompt_gets_only_the_widget_pointer(
         )
         return msg
 
-    # Control: with nothing recorded, the block carries the prompt and the pointer.
+    # The spec prompt the harness holds has no word on stopping a process, so the rule
+    # is part of what it lacks: sent once, before the pointer.
+    rule = sections.STOP_OWN_PROCESS_RULE
+    if platform_compat.IS_WINDOWS:
+        rule = sections.windows_cron_section(rule)
+    # Control: with nothing recorded, the block carries the prompt, the rule and the pointer.
     full = turn({})
-    assert f"{BLOCK}\n{PERSONA}\n\n## Inline Widgets" in full
+    assert f"{BLOCK}\n{PERSONA}\n\n{rule}\n\n## Inline Widgets" in full
+    assert full.count(rule) == 1
     msg = turn({f"template://{conductor}#prompt": PERSONA})
     assert PERSONA not in msg
-    assert f"{BLOCK}\n## Inline Widgets" in msg
-    assert msg.count(BLOCK) == 1
+    assert f"{BLOCK}\n{rule}\n\n## Inline Widgets" in msg
+    assert msg.count(BLOCK) == msg.count(rule) == 1
+    # A harness that holds the whole block, rule and all, is sent no second copy.
+    whole = full.partition(f"{BLOCK}\n")[2].partition("\n[END")[0].strip()
+    assert rule in whole
+    assert rule not in turn({f"template://{conductor}#prompt": whole})
 
 
 def test_the_turn_after_a_compaction_repeats_no_prompt_the_engine_still_holds(
