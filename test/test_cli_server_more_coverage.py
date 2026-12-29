@@ -1042,7 +1042,7 @@ class TestUpdateWheelDispatch:
         monkeypatch.setattr("kiro_crew.platform.update_capability.distribution", lambda: "wheel")
         monkeypatch.setattr("kiro_crew.cli_server.distribution", lambda: "wheel")
         seen: list[InstallLayout] = []
-        monkeypatch.setattr(cli_server, "_update_wheel", lambda layout: seen.append(layout))
+        monkeypatch.setattr(cli_server, "_update_wheel", lambda layout, **_kw: seen.append(layout))
         cli_server._update()
         assert len(seen) == 1
         assert seen[0].kind == "wheel"
@@ -1055,7 +1055,7 @@ class TestUpdateWheelDispatch:
         monkeypatch.setattr("kiro_crew.platform.update_capability.distribution", lambda: "")
         monkeypatch.setattr("kiro_crew.cli_server.distribution", lambda: "")
         seen: list[InstallLayout] = []
-        monkeypatch.setattr(cli_server, "_update_wheel", lambda layout: seen.append(layout))
+        monkeypatch.setattr(cli_server, "_update_wheel", lambda layout, **_kw: seen.append(layout))
         cli_server._update()
         assert seen[0].kind == "wheel"
 

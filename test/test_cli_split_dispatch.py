@@ -446,11 +446,19 @@ def test_crew_bundle_hands_every_argument_to_the_bundle_builder(
 @pytest.mark.parametrize(
     ("argv", "attr", "expected"),
     [
-        (("update",), "_update", ((), {"force": False, "release": None})),
-        (("update", "--force"), "_update", ((), {"force": True, "release": None})),
+        (("update",), "_update", ((), {"force": False, "release": None, "reinstall": False})),
+        (
+            ("update", "--force"),
+            "_update",
+            ((), {"force": True, "release": None, "reinstall": False}),
+        ),
         # A plain string, unvalidated by the parser: a bad value is the update's
         # exit 1, never argparse's exit 2, which the hub reads as "no --release".
-        (("update", "--release", "junk"), "_update", ((), {"force": False, "release": "junk"})),
+        (
+            ("update", "--release", "junk"),
+            "_update",
+            ((), {"force": False, "release": "junk", "reinstall": False}),
+        ),
         (("update", "approve"), "_update_approve", ((), {})),
         (("stop", "--port", "7001"), "_stop", ((7001,), {"expect_pid": None})),
         (("restart", "--port", "7002"), "_restart", ((7002,), {})),

@@ -125,7 +125,7 @@ def _running_interpreter_pip_prefix() -> str:
     return f"{shlex.quote(sys.executable)} -m pip"
 
 
-def _pinned_wheel_upgrade_command(channel: str, pip: str) -> str | None:
+def _pinned_wheel_upgrade_command(channel: str, pip: str, *, reinstall: bool = False) -> str | None:
     """``pip install "<signed wheel url>#sha256=<sha>"`` for the channel, or None.
 
     Resolves the exact wheel the channel's SIGNED manifest names and pins it by
@@ -183,10 +183,15 @@ def _pinned_wheel_upgrade_command(channel: str, pip: str) -> str | None:
     # shell metacharacters, so the fragment-pinned URL carries none. Quote it
     # anyway: a URL belongs in quotes on the command line, and the fragment is a
     # shell comment char unquoted.
-    return f'{pip} install "{wheel_url}#sha256={sha256}"'
+    # A same-version install is a no-op to pip unless forced; --no-deps keeps the
+    # repair to Kiro Crew's own files.
+    force = " --force-reinstall --no-deps" if reinstall else ""
+    return f'{pip} install{force} "{wheel_url}#sha256={sha256}"'
 
 
-def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHint:
+def non_managed_pip_upgrade_command(
+    channel: str | None = None, *, reinstall: bool = False
+) -> PipUpgradeHint:
     """The in-place upgrade step for a plain-``pip`` install, as a hint.
 
     Returns a :class:`PipUpgradeHint`. On success its ``command`` is the
@@ -219,7 +224,7 @@ def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHin
     if channel is None:
         channel = release_channel()
     pip = _running_interpreter_pip_prefix()
-    pinned = _pinned_wheel_upgrade_command(channel, pip)
+    pinned = _pinned_wheel_upgrade_command(channel, pip, reinstall=reinstall)
     if pinned is not None:
         return PipUpgradeHint(command=pinned, note="")
     _feed_base, artifact_base = cdn_bases()
@@ -234,7 +239,9 @@ def non_managed_pip_upgrade_command(channel: str | None = None) -> PipUpgradeHin
     return PipUpgradeHint(command=None, note=note)
 
 
-def non_managed_pip_update_hint(channel: str | None = None) -> tuple[PipUpgradeHint, str]:
+def non_managed_pip_update_hint(
+    channel: str | None = None, *, reinstall: bool = False
+) -> tuple[PipUpgradeHint, str]:
     """The upgrade hint and the restart command, in order.
 
     ``(upgrade, restart)``: the :class:`PipUpgradeHint` for upgrading in the
@@ -242,9 +249,11 @@ def non_managed_pip_update_hint(channel: str | None = None) -> tuple[PipUpgradeH
     running process picks the new version up. Returned as a pair rather than a
     joined string so each surface (CLI banner, gateway log line) can frame them
     in its own layout — and so each can branch on whether ``upgrade.command`` is
-    a runnable command or ``upgrade.note`` is a failure report.
+    a runnable command or ``upgrade.note`` is a failure report. *reinstall* makes
+    the command reinstall the same version (the ``--reinstall`` update option).
     """
-    return non_managed_pip_upgrade_command(channel), _NON_MANAGED_PIP_RESTART
+    upgrade = non_managed_pip_upgrade_command(channel, reinstall=reinstall)
+    return upgrade, _NON_MANAGED_PIP_RESTART
 
 
 class InstallLayout(NamedTuple):

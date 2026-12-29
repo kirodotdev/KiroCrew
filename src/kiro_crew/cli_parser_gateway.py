@@ -245,6 +245,14 @@ def register_update_parser(sub: _Commands) -> None:
             "upstream (git installs only)"
         ),
     )
+    update_parser.add_argument(
+        "--reinstall",
+        action="store_true",
+        help=(
+            "Reinstall the release feed's version even when it matches the installed "
+            "one, to repair a broken package install (package installs only)"
+        ),
+    )
     # A plain string, never validated here: argparse's exit 2 is what tells the
     # hub's "Update remote" this CLI predates the option, so a bad value must be
     # refused by the update itself (exit 1), never by the parser.

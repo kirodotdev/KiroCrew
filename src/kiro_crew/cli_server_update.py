@@ -324,7 +324,7 @@ def _untracked_collisions(proj: str, target: str, env: dict[str, str]) -> list[s
     return list(dict.fromkeys(found))
 
 
-def _update(force: bool = False, release: str | None = None) -> None:
+def _update(force: bool = False, release: str | None = None, reinstall: bool = False) -> None:
     """Update Kiro Crew — dispatches based on install layout.
 
     Three install layouts, three update paths:
@@ -344,6 +344,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
     * **wheel / cli.sh** — fetch the release feed, compare versions, and
       re-run the installer if newer. This is the path that was missing and
       caused the ``KIROCREW_PROJECT_DIR not set`` error for cli.sh installs.
+      ``reinstall=True`` (``--reinstall``) installs the feed's version even when
+      it is not newer, to repair a broken install; the git path ignores it.
     * **externally managed** (desktop app, Docker) — print guidance on how
       to update via the correct surface instead of failing with an opaque error.
     """
@@ -417,7 +419,7 @@ def _update(force: bool = False, release: str | None = None) -> None:
             is_externally_managed=False,
             guidance="",
         )
-        _update_wheel(layout)
+        _update_wheel(layout, reinstall=reinstall)
         return
 
     print(f"  📂 {proj}")
@@ -1141,12 +1143,18 @@ def _refresh_agent_config(proj: str) -> None:
 _FEED_TIMEOUT_SECS = 15.0
 
 
-def _update_wheel(layout) -> None:
+def _update_wheel(layout, reinstall: bool = False) -> None:
     """Update a wheel/cli.sh install by checking the release feed and re-running the installer.
 
     This is the path taken when ``derive_capability`` hands the update to Kiro Crew's
     own installer — the standard state for ``curl | sh`` installs where the venv at
     ``~/.kiro/crew-venv`` has no source tree.
+
+    *reinstall* goes on when the feed's version is not newer, to repair an install
+    whose files are damaged (a missing dashboard build): pipx re-runs the
+    installer, which reinstalls into the pipx venv, and a plain ``pip`` install
+    gets a ``--force-reinstall`` command to run. The managed venv refuses it: the
+    shadow engine cannot rebuild a version it has already promoted.
     """
 
     from kiro_crew import __version__ as local_version
@@ -1266,8 +1274,21 @@ def _update_wheel(layout) -> None:
     if newer is None:
         print("  ⚠️  Could not compare versions — updating anyway to be safe")
     elif not newer:
-        _report_already_latest(local_version)
-        return
+        if not reinstall:
+            _report_already_latest(local_version)
+            return
+        if _is_newer(local_version, remote_version):
+            print(f"\n  ❌ The feed serves {remote_version}, older than {local_version}.")
+            print("     --reinstall never installs an older version.")
+            sys.exit(1)
+        if running_from_managed_venv():
+            # shortcut: the shadow engine refuses to rebuild the tree it already
+            # promoted, and the installer re-run may install into pipx instead of
+            # this venv. Upgrade when the engine can rebuild the live version.
+            print("\n  ❌ --reinstall cannot rebuild the version this managed install runs.")
+            print("     It repairs on the next version update of this install.")
+            sys.exit(1)
+        print(f"  🔁 --reinstall: reinstalling {remote_version}")
 
     # The managed-venv shape takes the shadow path: the new version is built
     # into a fresh sibling tree while this install keeps working, verified,
@@ -1288,7 +1309,7 @@ def _update_wheel(layout) -> None:
     # instead, on every platform (this also replaces the uninformative Windows
     # exit-1 the installer path produced).
     if not running_from_pipx():
-        upgrade, restart = non_managed_pip_update_hint()
+        upgrade, restart = non_managed_pip_update_hint(reinstall=newer is False)
         from kiro_crew.security import redact_credentials
 
         print("\n  ⚠️  This looks like a plain `pip install` in an environment you manage.")
@@ -1300,7 +1321,8 @@ def _update_wheel(layout) -> None:
             # applies to its logged form. The command stays runnable; only the
             # displayed credential is stripped.
             printed_upgrade, _ = redact_credentials(upgrade.command)
-            print(f"  on {local_version}. Upgrade this environment in place instead:")
+            step = "Reinstall it" if newer is False else "Upgrade this environment"
+            print(f"  on {local_version}. {step} in place instead:")
             print(f"    {printed_upgrade}")
             print("  then restart the gateway to use the new version:")
             print(f"    {restart}")
@@ -1376,7 +1398,8 @@ def _update_wheel(layout) -> None:
         print(f"    {cmd}")
         sys.exit(1)
 
-    print(f"\n✅ Kiro Crew updated to {remote_version}!")
+    done = "reinstalled" if newer is False else "updated to"
+    print(f"\n✅ Kiro Crew {done} {remote_version}!")
     print("\n  Restart the gateway to use the new version:")
     print("    kirocrew restart")
 

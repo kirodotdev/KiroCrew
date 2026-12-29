@@ -307,8 +307,9 @@ async def _gateway(
         logging.getLogger(__name__).warning(
             "Dashboard dist/ not found — the dashboard will show the "
             "'not built' guidance page until the SPA is bundled. "
-            "Run `npm ci`, then `npm run build`, in the website/ directory to build "
-            "the full dashboard."
+            "In a source checkout, run `npm ci`, then `npm run build`, in the website/ "
+            "directory. A pip or pipx install is repaired with `kirocrew update "
+            "--reinstall`; the installer's managed venv repairs on its next version update."
         )
 
     # Not deferrable: a save the last run left half done refuses the default save below and

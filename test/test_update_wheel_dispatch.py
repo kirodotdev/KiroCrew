@@ -1141,7 +1141,7 @@ class TestUpdateDivergenceGuard:
             from kiro_crew.cli import main
 
             main()
-            mock_update.assert_called_once_with(force=True, release=None)
+            mock_update.assert_called_once_with(force=True, release=None, reinstall=False)
 
     def test_cli_defaults_force_off(self, monkeypatch) -> None:
         """A bare ``kirocrew update`` keeps the guard armed (force=False)."""
@@ -1155,4 +1155,4 @@ class TestUpdateDivergenceGuard:
             from kiro_crew.cli import main
 
             main()
-            mock_update.assert_called_once_with(force=False, release=None)
+            mock_update.assert_called_once_with(force=False, release=None, reinstall=False)

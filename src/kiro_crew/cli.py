@@ -685,7 +685,7 @@ def main() -> None:
             from kiro_crew import update_next_start
             from kiro_crew.cli_server_update import _update
 
-            _update(force=args.force, release=args.release)
+            _update(force=args.force, release=args.release, reinstall=args.reinstall)
             # A manual update that finished is the fix for a failed boot apply.
             try:
                 update_next_start.clear_error()

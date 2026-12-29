@@ -1169,6 +1169,18 @@ class TestGateway:
         asyncio.run(cli_server._gateway(no_dashboard=False))
         assert seen == [False]
 
+    def test_the_missing_dist_warning_names_the_fix_for_each_install(
+        self, gw, monkeypatch, caplog
+    ) -> None:
+        """A package install has no website/ to build, so the warning names its repair."""
+        monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: None)
+        with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
+            asyncio.run(cli_server._gateway(no_dashboard=False))
+        (message,) = [r.message for r in caplog.records if "dist/ not found" in r.message]
+        assert "`npm run build`" in message
+        assert "pip or pipx install is repaired with `kirocrew update --reinstall`" in message
+        assert "managed venv repairs on its next version update" in message
+
     def test_slack_only_skips_the_dist_check(self, gw, monkeypatch) -> None:
         captured, _ = gw
 
