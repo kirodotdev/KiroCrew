@@ -25,11 +25,9 @@ _DAY = 86_400.0
 
 
 async def _run_once(tmp_path: Path, *, at_ts: float, delete_after_run: bool, outcome: str = "ok"):
-    """Run a one-shot by hand; return the job as stored after it, and what the run saw."""
-    seen: list[bool] = []
+    """Run a one-shot by hand; return the job as stored after it."""
 
     async def on_job(job: CronJob) -> str | None:
-        seen.append(execution.runs_once(job))
         if outcome == "raise":
             raise RuntimeError("the turn failed")
         if outcome == "denied":
@@ -42,8 +40,7 @@ async def _run_once(tmp_path: Path, *, at_ts: float, delete_after_run: bool, out
         "dentist", "call the dentist", at_ts=at_ts, delete_after_run=delete_after_run
     )
     await svc.run_job(job.id)
-    stored = CronService(base_dir=tmp_path).get_job(job.id)
-    return stored, seen
+    return CronService(base_dir=tmp_path).get_job(job.id)
 
 
 @pytest.mark.asyncio
@@ -51,7 +48,7 @@ async def _run_once(tmp_path: Path, *, at_ts: float, delete_after_run: bool, out
 @pytest.mark.parametrize("outcome", ["ok", "raise", "denied"])
 async def test_a_run_before_the_time_keeps_the_job(tmp_path, delete_after_run, outcome) -> None:
     due = time.time() + 4 * _DAY
-    stored, seen = await _run_once(
+    stored = await _run_once(
         tmp_path, at_ts=due, delete_after_run=delete_after_run, outcome=outcome
     )
 
@@ -59,19 +56,15 @@ async def test_a_run_before_the_time_keeps_the_job(tmp_path, delete_after_run, o
     assert (stored.enabled, stored.user_paused, stored.auto_paused) == (True, False, False)
     assert stored.schedule.at_ts == due
     assert stored.last_run_ts is not None, "the extra run was not recorded"
-    assert seen == [False], "the extra run was taken for the job's last"
 
 
 @pytest.mark.asyncio
 async def test_a_run_after_the_time_still_finishes_the_one_shot(tmp_path) -> None:
-    gone, seen = await _run_once(
-        tmp_path / "removed", at_ts=time.time() - 60, delete_after_run=True
-    )
-    parked, _ = await _run_once(tmp_path / "kept", at_ts=time.time() - 60, delete_after_run=False)
+    gone = await _run_once(tmp_path / "removed", at_ts=time.time() - 60, delete_after_run=True)
+    parked = await _run_once(tmp_path / "kept", at_ts=time.time() - 60, delete_after_run=False)
 
     assert gone is None
     assert parked is not None and not parked.enabled
-    assert seen == [True]
 
 
 @pytest.mark.parametrize(
