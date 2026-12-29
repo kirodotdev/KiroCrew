@@ -309,7 +309,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
               degrades the body alone; the header and actions stay usable
               instead of the whole panel escalating to the app ErrorBoundary. */}
           <MessageErrorBoundary rawContent={typeof body === 'string' ? body : ''}>
-            <ReadingView id={n.kind === 'approval' ? n.reading_id : undefined} relayed fallback={<MarkdownRenderer content={typeof body === 'string' ? body : ''} readOnlyCode />} />
+            <ReadingView id={n.kind === 'approval' ? n.reading_id : undefined} fallback={<MarkdownRenderer content={typeof body === 'string' ? body : ''} readOnlyCode />} />
           </MessageErrorBoundary>
         </div>
 

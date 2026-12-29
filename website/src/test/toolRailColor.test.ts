@@ -27,14 +27,14 @@ describe('toolRailColor', () => {
   })
 })
 
-// Both tool rows must take the rail colour from the one helper. A copied
+// Both hosts that draw a rail must take the rail colour from the one helper. A copied
 // mapping at either call site is exactly the drift the helper exists to stop,
 // so this reddens if either file builds its own `color-mix` for the rail again.
 describe('tool row hosts share the rail mapping', () => {
   const read = (...p: string[]) => readFileSync(join(__dirname, '..', ...p), 'utf8')
   const hosts: [string, string][] = [
     ['app-sdk/messageRenderers.tsx', read('app-sdk', 'messageRenderers.tsx')],
-    ['pages/chat/ToolCallLine.tsx', read('pages', 'chat', 'ToolCallLine.tsx')],
+    ['pages/chat/SubagentToolCalls.tsx', read('pages', 'chat', 'SubagentToolCalls.tsx')],
   ]
 
   it.each(hosts)('%s calls toolRailColor and keeps no copy of the mix', (_name, src) => {

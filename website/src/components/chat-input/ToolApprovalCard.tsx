@@ -4,7 +4,7 @@ import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from './CuedScrollBox'
 import { useRequestRegionCap } from './requestRegionCap'
-import { Plug, Target, Terminal } from 'lucide-react'
+import { Plug, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
 import RejectDropdown from '../RejectDropdown'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
@@ -24,6 +24,8 @@ import { allowLabel, sessionAllowLabel } from './sessionAllow'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
 import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 import { ReadingView } from '../approval-reading/ReadingView'
+import { useReading } from '../approval-reading/useReading'
+import { whyText } from '../approval-reading/words'
 
 /* The pending tool approval as a card above the composer, and the one-line
    receipt that replaces it once a decision made here lands. `useToolApproval`
@@ -160,12 +162,13 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
     ro.observe(box)
     return () => ro.disconnect()
   }, [box, expanded, title, purpose])
-  const clamp = expanded ? '' : 'line-clamp-2'
+  // Three lines on a phone, where the heading is narrow, and two from `sm` up.
+  const clamp = expanded ? '' : 'line-clamp-3 sm:line-clamp-2'
   return (
-    // At least 9rem wide, so on a narrow pane it wraps under the status pill
-    // instead of collapsing beside it.
-    <span ref={setBox} id={id} className="flex-1 min-w-[9rem] pt-px flex flex-col items-start">
-      <span data-testid="approval-title" data-clamp="" className={`self-stretch text-[13px] leading-5 font-body font-medium text-text break-words ${clamp}`}>{showInvisible(title)}</span>
+    // Its own width first, so a heading that does not fit on one line beside the
+    // status pill takes the full line under it.
+    <span ref={setBox} id={id} className="grow basis-auto min-w-0 pt-px flex flex-col items-start">
+      <span data-testid="approval-title" data-clamp="" className={`self-stretch text-[15px] leading-5 font-body font-semibold text-text break-words ${clamp}`}>{showInvisible(title)}</span>
       {/* Simplified names off: the agent's description of the call, under the label. */}
       {purpose && <span data-testid="approval-purpose" data-clamp="" className={`self-stretch text-[12px] leading-5 font-body text-muted break-words ${clamp}`}>{showInvisible(purpose)}</span>}
       {(clamped || expanded) && (
@@ -234,7 +237,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalReadingId,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, approvalDescription, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalReadingId,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -289,6 +292,11 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     regionEl.scrollTop += commandRowEl.getBoundingClientRect().top - regionEl.getBoundingClientRect().top
   }, [commandOpen, regionEl, commandRowEl, regionCap?.cap])
 
+  // A card with a reading is headed by the agent's purpose and drawn by the
+  // reading; one without keeps the command box and the arguments.
+  const reading = useReading(approvalReadingId)
+  const readable = reading?.ok ? reading : null
+  const title = (readable && approvalDescription.trim()) || approvalTitle
   const kindLabel = approvalIsShell
     ? i18nT('components.chatInput.approval_kind_shell')
     : approvalMcpServer ? i18nT('components.chatInput.approval_kind_mcp', { server: showInvisible(approvalMcpServer) }) : ''
@@ -296,7 +304,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // A shell call is named by its command box; any other tool by its own name,
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
-  const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
+  const toolName = approvalIsShell || approvalToolName === title ? '' : approvalToolName
   // An override card states the refused command in its own warning below.
   // A browser site grant's `full_command` is the site's host, the grant's
   // scope, not what Allow once runs: the call itself is its input, below, and
@@ -306,14 +314,16 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // override warning, and so leaves out of the payload.
   const shownCommand = approvalDenyRule ? approvalDenyCommand : command
   // A readable card is taller than a command box; it still never passes the cap.
-  const regionMax = approvalReadingId ? '55svh' : '40svh'
+  // The readable card and the composer together stay near 60% of the window on
+  // desktop, so the person's message stays in view above them.
+  const regionMax = readable ? 'var(--approval-region-max)' : '40svh'
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
   const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
   // The call every Trust row and override row also approves, as shown above:
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
-  const inputBox = payload ? (
+  const inputBox = payload && !readable ? (
     <CuedScrollBox key={approvalKey} className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={i18nT('components.chatInput.approval_input_label')}>
       <FormattedPayloadCard text={payload}>
         <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><CommandText text={payload} /></pre>
@@ -330,7 +340,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     // first and the warning under the buttons scrolls.
     // shortcut: a sub-agent's task line gives way with them and is cut, not
     // scrolled; make it scroll if a cut line is ever reported.
-    <div ref={setCardEl} data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
+    <div ref={setCardEl} data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`bg-card rounded-t-2xl border-b border-[color:var(--glass-edge)] ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
       {/* Pill, heading and (on a Shared Crew) who raised it, on one row where
           they fit. On a narrow pane the heading drops under the pill rather
           than shrinking to nothing, and the attribution takes its own line. */}
@@ -339,11 +349,21 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         {/* Prose, so the body face: the command itself is below, in the one
             place it is set in mono. */}
         {/* Keyed per request, so the next one opens clamped again. */}
-        <ApprovalHeading key={approvalKey} title={approvalTitle} purpose={approvalPurposeLine} />
+        <ApprovalHeading key={approvalKey} title={title} purpose={readable ? '' : approvalPurposeLine} />
         <RaisedBy name={approvalRaisedBy} />
         <AskedBySubagent name={approvalAskedBySubagent} />
       </div>
       <ApprovalSubagentTask task={approvalSubagentTask} />
+      {/* Kind, time, and why the card appeared when a rule made it. */}
+      {readable && (
+        <p data-testid="approval-meta" className="m-0 px-3.5 pt-1 text-[12px] leading-4 text-muted break-words select-none shrink-0">
+          {[kindLabel || showInvisible(toolName), approvalTs > 0 ? fmtDateFields(approvalTs, { hour: '2-digit', minute: '2-digit' }) : '', whyText(readable.why)].filter(Boolean).join(' · ')}
+        </p>
+      )}
+      {/* Outside the scroller, so it stays while the steps move. */}
+      {readable?.unchecked && (
+        <p data-testid="approval-unchecked" className="m-0 px-3.5 pt-0.5 text-[12px] leading-4 text-warn-text shrink-0">{i18nT('components.approvalReading.risk_unchecked')}</p>
+      )}
       <div
         // Per request, so the next one opens at its top with its edges measured afresh.
         key={approvalKey}
@@ -355,10 +375,10 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
         // past 40svh, and never past that line: a region lifted under a fixed
         // overlay would hide lines no scroll reaches.
         style={{ maxHeight: regionCap === null ? regionMax : commandOpen ? `${regionCap.cap}px` : `min(${regionMax}, ${regionCap.cap}px)` }}
-        className={`px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)}`}
+        className={`[--approval-region-max:55svh] sm:[--approval-region-max:max(10rem,calc(60svh_-_12.5rem))] px-3.5 overflow-y-auto ${approvalDenyRule ? 'min-h-0 shrink-[999]' : ''} ${edgeMask(regionEdges)}`}
       >
-        <div ref={attachRegionContent} className="mt-2 mb-2.5 ml-1.5 border-l-2 pl-3 flex flex-col gap-2" style={{ borderLeftColor: 'color-mix(in srgb, var(--warn) 70%, transparent)' }}>
-          {(kindLabel || toolName || approvalIsReadOnly || approvalTs > 0 || canShowInChat) && (
+        <div ref={attachRegionContent} className="mt-2 mb-2.5 flex flex-col gap-2">
+          {!readable && (kindLabel || toolName || approvalIsReadOnly || approvalTs > 0) && (
             <div className="flex items-center gap-2 flex-wrap select-none">
               {kindLabel && (
                 // The server name is the gateway's, whole: a long one wraps
@@ -374,22 +394,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
                 </span>
               )}
               {approvalTs > 0 && <span className={`${CHIP_CLASS} font-mono text-muted`}>{fmtDateFields(approvalTs, { hour: '2-digit', minute: '2-digit' })}</span>}
-              {/* Only while the transcript's own row for this call is out of
-                  view. Here and not in the action row, which holds its three. */}
-              {canShowInChat && (
-                <Btn
-                  type="button"
-                  onClick={showInChat}
-                  title={i18nT('components.chatInput.show_pending_tool_call_in_chat')}
-                  aria-label={i18nT('components.chatInput.show_pending_tool_call_in_chat')}
-                  // A live control at the weight of the card's other buttons;
-                  // muted text read as switched off (UX review).
-                  className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-bg-elevated border border-border-strong text-text font-body font-medium text-[11px] leading-4 cursor-pointer hover:bg-bg-hover transition-colors"
-                >
-                  <Target size={11} className="shrink-0" />
-                  {i18nT('components.chatInput.show_in_chat')}
-                </Btn>
-              )}
             </div>
           )}
           {/* Keyed per request, so the next one opens at its own first line,
@@ -398,16 +402,19 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               stands in its place, and the input shows while there is none. */}
           {command || approvalReadingId ? (
             <ReadingView
-              key={approvalKey}
+              // Its own key: the arguments box beside it is keyed by the request.
+              key={`reading:${approvalKey}`}
               id={approvalReadingId}
-              relayed={approvalIsUnattended}
+              args={payload}
+              title={title}
+              hostSaysUnchecked
               fallback={command ? <ApprovalCommand command={command} label={commandKey} id={commandBoxId} open={commandOpen} onCut={markCommandCut} rowRef={setCommandRowEl} /> : payload.startsWith('{') ? null : inputBox}
             />
           ) : null}
           {(command || !approvalReadingId || payload.startsWith('{')) && inputBox}
         </div>
       </div>
-      {command && (commandCut || commandOpen) && (
+      {command && !readable && (commandCut || commandOpen) && (
         <Btn
           type="button"
           data-testid="approval-command-toggle"
@@ -488,8 +495,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
           unmounted), an override or soft-confirm card, the B2 nudge, a spawn
           held with a reason (no mode answers it), and once the user has found
           the picker (this link or a mode change). */}
-      {!showGhost && !approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && approvalMode && (
-        <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
+      {!approvalIsUnattended && !approvalDenyRule && !softConfirm && !approvalModeAdjusted && !approvalNudgeActive && !approvalSpawnReason && approvalMode && (
+        // A short window (phone keyboard open) gives this row's height to the code.
+        <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none [@media(max-height:500px)]:hidden">
           <span>{i18nT('components.chatInput.approval_hint_question')}</span>
           <Btn
             type="button"

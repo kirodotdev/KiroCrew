@@ -63,6 +63,14 @@ describe('CrewApprovalCards (owner decision B)', () => {
     expect(screen.getAllByTestId('crew-approval-card')).toHaveLength(1)
   })
 
+  it.each([false, true])('links the card to the chat that asks (compact=%s)', async compact => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const store = await renderCards([{ key: 'root', crew_mode_root: true }, waiting('w1')], compact)
+    fireEvent.click(within(screen.getByTestId('crew-approval-card')).getByRole('button', { name: /Worker w1/ }))
+    await settle()
+    expect((store.getState() as { chat: { activeSlot: string | null } }).chat.activeSlot).toBe('w1')
+  })
+
   it.each([false, true])('names what a yes covers for the rest of the session (compact=%s)', async compact => {
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
     const row = waiting('w1')

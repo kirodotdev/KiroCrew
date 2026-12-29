@@ -24,10 +24,10 @@ describe('the approval card header on a narrow pane', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     const header = screen.getByTestId('approval-header')
     expect(classes(header)).toContain('flex-wrap')
-    // The heading keeps a readable width: below it, it drops under the pill.
+    // The heading keeps its own width: when that does not fit, it drops under the pill.
     const heading = screen.getByTestId('approval-title').parentElement!
-    expect(classes(heading)).toContain('min-w-[9rem]')
-    expect(classes(heading)).not.toContain('min-w-0')
+    expect(classes(heading)).toContain('basis-auto')
+    expect(classes(heading)).not.toContain('flex-1')
   })
 
   it('wraps a long server name inside its chip and a long family name inside its Trust row', () => {

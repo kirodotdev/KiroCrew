@@ -3,8 +3,8 @@ import { ChevronDown } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { Btn } from '../ui'
 
-/** Room for the pill above the edge, clear of a host's bottom fade. */
-const LIFT = 44
+/** Height of the cue bar, which sits on the edge where the reading is cut. */
+const LIFT = 24
 
 /** Where *node*'s visible part ends, from its own top, or null when nothing of
  *  it is cut off. Every box that clips counts, and so does the screen. */
@@ -15,6 +15,31 @@ function cutAt(node: HTMLElement): number | null {
     if (getComputedStyle(box).overflowY !== 'visible') bottom = Math.min(bottom, box.getBoundingClientRect().bottom)
   }
   return own.bottom > bottom + 1 && own.top < bottom ? bottom - own.top : null
+}
+
+/** The top of the text line that *y* would cut through, or *y* when it cuts none. */
+function lineTop(root: HTMLElement, y: number): number {
+  const range = document.createRange()
+  if (typeof range.getClientRects !== 'function') return y
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let top = y
+  while (texts.nextNode()) {
+    if (texts.currentNode.parentElement?.closest('[data-testid=approval-more-below], [role=tooltip]')) continue
+    range.selectNodeContents(texts.currentNode)
+    for (const line of range.getClientRects()) {
+      if (line.top < y && line.bottom > y) top = Math.min(top, line.top)
+    }
+  }
+  return top
+}
+
+/** The first step that loses something and starts below *bottom*, if any. */
+function unseenLoss(root: HTMLElement, bottom: number): HTMLElement | null {
+  for (const step of root.querySelectorAll<HTMLElement>('[data-bad]')) {
+    // Seen once its title line is above the bar's own room.
+    if (step.getBoundingClientRect().top + LIFT > bottom) return step
+  }
+  return null
 }
 
 /** Scrolls the box that holds *node* on by most of a page, so no step is passed unseen. */
@@ -30,15 +55,26 @@ function pageOn(node: HTMLElement) {
 }
 
 /** Says so while the reading's end is out of view; a fade alone reads as the end.
+ *  While a step that loses something is still below, its red title is the cue.
  *  Placed by measurement: `sticky` holds to the nearest overflow box, which on a
  *  phone page is one that never scrolls. */
 export function MoreBelow() {
   const marker = useRef<HTMLDivElement>(null)
   const [cut, setCut] = useState<number | null>(null)
+  const [bar, setBar] = useState(0)
+  const [loss, setLoss] = useState<HTMLElement | null>(null)
   useEffect(() => {
     const root = marker.current?.parentElement
     if (!root) return
-    const measure = () => setCut(cutAt(root))
+    const measure = () => {
+      const at = cutAt(root)
+      setCut(at)
+      if (at !== null) {
+        const own = root.getBoundingClientRect().top
+        setBar(Math.max(0, lineTop(root, own + at - LIFT) - own))
+      }
+      setLoss(at === null ? null : unseenLoss(root, root.getBoundingClientRect().top + at))
+    }
     measure()
     // A disclosure or a sibling card moves the reading inside the box that clips it.
     // Watch that box alone, so changes elsewhere on the page cost nothing.
@@ -68,8 +104,8 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => marker.current && pageOn(marker.current)} style={{ top: Math.max(0, cut - LIFT) }} className="absolute left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-bg-elevated px-2.5 py-0.5 font-body text-[12px] leading-4 text-accent shadow-lg">
-          <ChevronDown size={12} className="shrink-0" />{i18nT('components.approvalReading.more_below')}
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: bar, height: cut - bar }} className={`absolute inset-x-0 z-10 flex items-center justify-center gap-1 whitespace-nowrap rounded-none border-0 border-t bg-card px-2.5 py-0 font-body text-[12px] leading-4 ${loss ? 'border-danger text-danger' : 'border-border-strong text-accent'}`}>
+          <ChevronDown size={12} className="shrink-0" /><span className="truncate">{loss ? loss.dataset.bad : i18nT('components.approvalReading.more_below')}</span>
         </Btn>
       )}
       <div ref={marker} aria-hidden className="h-px" />

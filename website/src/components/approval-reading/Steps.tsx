@@ -27,9 +27,9 @@ export function Disclosure({ label, initiallyOpen = false, children }: { label: 
 function Block({ block, children }: { block: ReadingBlock; children?: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <div className={`font-body text-[13px] font-medium leading-5 break-words ${tone(block.bad, block.warn)}`}>{say(block.title)}</div>
+      <div className={`pl-8 font-body text-[13px] font-medium leading-5 break-words ${tone(block.bad, block.warn)}`}>{say(block.title)}</div>
       {block.notes?.map((note, n) => (
-        <div key={n} className={`font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
+        <div key={n} className={`pl-8 font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
       ))}
       {children}
     </div>
@@ -53,20 +53,32 @@ function Code({ step }: { step: ReadingStep }) {
   )
 }
 
+/** What a step's script removes, each thing once. */
+function scriptLosses(step: ReadingStep): string[] {
+  const messages = step.scripts?.flatMap(s => s.blocks?.filter(b => b.bad) ?? []).flatMap(b => [b.title, ...(b.notes?.filter(n => n.tone === 'bad') ?? [])]) ?? []
+  const said = new Set([step.title, ...(step.notes ?? [])].map(say))
+  return [...new Set(messages.map(say))].filter(loss => !said.has(loss))
+}
+
+/** Every step on one code surface, a hairline between two. */
 export function Steps({ steps }: { steps: ReadingStep[] }) {
   return (
-    <ol className="m-0 flex list-none flex-col gap-2.5 p-0">
-      {steps.map((step, i) => (
-        <li key={i} data-testid="approval-step">
-          <Block block={step}>
+    <ol className="m-0 flex list-none flex-col divide-y divide-border rounded-md border border-border bg-bg-elevated p-0">
+      {steps.map((step, i) => {
+        const losses = scriptLosses(step)
+        // "Run script x" is not itself the loss; the red line under it says what is.
+        const block = losses.length && step.title.k === 's.run_script' ? { ...step, bad: false } : step
+        return (
+        <li key={i} data-testid="approval-step" data-bad={step.bad ? losses[0] ?? say(step.title) : undefined} className="px-2 py-1.5">
+          <Block block={block}>
             <Code step={step} />
-            {/* What the script removes, above its code: the headline's risk always has a step in view. */}
-            {step.scripts?.flatMap(s => s.blocks?.filter(b => b.bad) ?? []).flatMap(b => [b.title, ...(b.notes?.filter(n => n.tone === 'bad') ?? [])]).map((message, m) => (
-              <div key={m} data-testid="approval-script-loss" className="pl-2 font-body text-[13px] font-medium leading-5 break-words text-danger">{say(message)}</div>
+            {/* Above the script: the headline's risk always has a step in view. */}
+            {losses.map(loss => (
+              <div key={loss} data-testid="approval-script-loss" className="pl-8 font-body text-[13px] font-medium leading-5 break-words text-danger">{loss}</div>
             ))}
             {step.scripts?.filter(s => s.blocks).map(script => (
               <Disclosure key={script.name} initiallyOpen label={i18nT('components.approvalReading.script_full', { name: showInvisible(script.name) })}>
-                <div className="flex flex-col gap-2 border-l-2 border-border pl-2">
+                <div className="flex flex-col gap-2 pl-2">
                   {script.blocks?.map((block, b) => (
                     <Block key={b} block={block}><CodeLines lines={block.lines} /></Block>
                   ))}
@@ -75,7 +87,8 @@ export function Steps({ steps }: { steps: ReadingStep[] }) {
             ))}
           </Block>
         </li>
-      ))}
+        )
+      })}
     </ol>
   )
 }

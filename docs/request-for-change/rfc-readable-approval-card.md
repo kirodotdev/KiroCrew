@@ -79,9 +79,9 @@ The third reader may read nothing else, so the button carries the loss. It adds 
 
 ![Phone, dark](assets/approval-card-readable/phone-dark.png)
 
-**Conclusion.** The name of the background chat, then one large line for why this run, then three labelled rows: owner, risk and why asked.
+**Conclusion.** The heading is the agent's stated purpose. One muted line gives the kind and time, plus the reason only when a rule made the card. A card from another chat names that chat and links to it. There are no owner, risk or why-asked rows and no summary line: a loss shows as a red step title and in the confirm button, and only what was not read gets its own line. This replaces the headline and rows in the stills and tables below.
 
-**Two tabs.** Under the "Why asked" row a switch offers Visual and Raw. Visual is the default and is the card described here. Raw is the command text as the agent sent it, comments included. The only change is line breaks added for reading after command separators, never inside quotes or a heredoc. Raw has no buttons in the text, no headings and no popovers. The same redaction and `showInvisible` apply to it. Reject and the confirm button stay under both tabs.
+**Two tabs.** Under the muted line a switch offers Visual and Raw. Visual is the default and is the card described here. Raw is the command text as the agent sent it, comments included. The only change is line breaks added for reading after command separators, never inside quotes or a heredoc. Raw has no buttons in the text, no headings and no popovers. The same redaction and `showInvisible` apply to it. Reject and the confirm button stay under both tabs.
 
 ![Phone, the Raw tab](assets/approval-card-readable/phone-raw.png)
 

@@ -389,7 +389,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, dra
         {/* A spawn held with a reason says it below: "no reason given" would contradict it. */}
         {/* A host row (`bare`) draws the purpose as its brief's "why you" part. */}
         {!bare && (item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{showInvisible(item.approval.tool_purpose?.trim() || '') || t('commandCenter.purpose_missing')}</p>}
-        <ReadingView id={item.approval.reading_id} relayed={!item.native} fallback={
+        <ReadingView id={item.approval.reading_id} fallback={
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens.
           <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
         } />

@@ -1,7 +1,7 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, crewItemsRows, isRefusedQuietEnd, mcpAppKey, selectSlotPendingApproval } from '../../store/chatSlice'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useBackgroundTaskForToolCall } from './backgroundTasks/backgroundTasksData'
 import { MoveToBackgroundBtn, ToolJobLine, taskPillIcon } from './backgroundTasks/ToolJobState'
@@ -19,7 +19,6 @@ import { ToolDetails } from './ToolDetails'
 import { ShellElapsedLabel, SLIDE_DURATION, SLIDE_EASE, StatusRow, WaitRemainingLabel } from './ToolStatusRow'
 import { QuietToolNotice, isSilentCall } from './QuietToolNotice'
 import { extractDenyDetail, extractDenyNotice } from '../../utils/denyReason'
-import { registerToolPill } from '../../store/toolPillRegistry'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS } from './rowPill'
 import { extractToolFilePath } from '../../utils/toolFilePath'
 import { extractToolImagePaths } from '../../utils/toolImagePaths'
@@ -50,7 +49,7 @@ import { useToolCallsStartExpanded } from '../../hooks/useToolCallsStartExpanded
 import { InstantTip, useInstantTip } from '../../components/InstantTip'
 import { PILL_TIP_OPEN_CLASS, ToolCommandTip } from './ToolCommandTip'
 import { useReportRowActive } from './rowActivity'
-import { toolRailColor } from '../../utils/toolRailColor'
+import { crewRootOf } from '../../lib/crewMode'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
 import { stripToolCallLead } from '../../lib/toolRowContract'
@@ -424,6 +423,9 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // to it (`Read src/a.ts`, not the absolute path). Reads THIS row's slot —
   // a split-view pane must not borrow the active session's tree.
   const projectDir = waitSlotKey ? (slotRowByKey(s.dashboard.slots, waitSlotKey)?.project || undefined) : undefined
+  // While the composer's card shows this call, the row is one line. Any other
+  // waiting row stays open, as does a crew member's, whose card is elsewhere.
+  const cardOpen = hasPendingPerm && selectSlotPendingApproval(s, waitSlotKey)?.meta?.tool_call_id === toolCallId && !crewRootOf(waitSlotKey ? slotRowByKey(s.dashboard.slots, waitSlotKey) : undefined)
   // A pending security-rule override card (DenyOverrideDropdown): the gate already
   // refused this call, so the pill must not still read as "Running". The card's
   // redacted command is what it names; empty for every other row.
@@ -433,7 +435,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   // A waiting first-use AWS card: the row shows the card's text (the resolved
   // account and role), not the words the agent asked with.
   const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
-  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  return { ...entry, executionStartedAt, outputAt, untimedOutput, idReused, silent, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, cardOpen, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -518,7 +520,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   const noticeServer = (message.meta?.mcp_server as string | undefined) || ''
 
   // Every store fact this row draws, in ONE subscription (selectToolRowView).
-  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
+  const { effectiveId, isDone, isRejected, isAutoDenied, autoDenyReason, autoDenyNotice, waitedForApproval, cronForkOffer, purpose, input, output, inputCut, outputCut, auto, ts, startedAt, executionStartedAt, outputAt, untimedOutput, idReused, silent, hasEntry, isShell, toolKind, toolName, trustedToolName, mcpServer, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, cardOpen, stillAwaitsApproval, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir } =
     useAppSelector(s => selectToolRowView(s, slot, message, toolCallId, label, crewItemsOverlay), sameToolRowView)
 
   const isRun = runMembers.length > 1
@@ -886,15 +888,6 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // Match the panel's left rail to the pill's status — keeps the visual chain
   // (icon → bar → content) coherent across auto-denied (amber), user-rejected
   // (red), done (green), pending-approval (yellow), and running (accent) states.
-  // The mapping is shared with the SDK's ToolCallPill (utils/toolRailColor.ts). This
-  // row only counts rejected / auto-denied once the whole run is done, like the
-  // icon above, so it passes those flags gated on `isDone`.
-  const barStyle = toolRailColor({
-    isRejected: isDone && !!isRejected,
-    isAutoDenied: isDone && (!!isAutoDenied || quietEndRefused),
-    isDone: !!isDone,
-    hasPendingPerm: !!hasPendingPerm,
-  })
   // A blocked call's Output leads with the LOCALIZED sentence and follows with
   // the rule that fired. Leading with the rule would hand every non-English
   // reader untranslated English (and a bare regex is not an explanation in any
@@ -1088,7 +1081,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // Pending pills are always expanded — `expanded` state still tracks the
   // user's intent for after the approval resolves, but the rendered panel
   // ignores it while pending.
-  const effectivelyExpanded = expanded || hasPendingPerm
+  const effectivelyExpanded = !cardOpen && (expanded || hasPendingPerm)
   // The verbatim command / title rides in a styled bubble rather than the
   // native `title`: the OS tooltip wrapped a long pipeline mid-word in the UI
   // font after a ~1s delay. Folded rows only -- an opened row already shows the
@@ -1117,20 +1110,6 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // segmented-control highlight would fly between unrelated panels.
   const fallbackId = useId()
 
-  // While this pill is awaiting approval, register its DOM node with the
-  // tool pill visibility registry. The approval bar in ChatInput subscribes
-  // and grows a "ghost pill" mirror when this node scrolls out of view, so
-  // the user never loses sight of what the tool is about to do. We use
-  // useLayoutEffect so registration commits before paint — eliminates the
-  // brief flicker that would otherwise show a ghost on the same frame the
-  // pill mounts already-visible.
-  const pillButtonRef = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    if (!hasPendingPerm || !toolCallId) return
-    const el = pillButtonRef.current
-    if (!el) return
-    return registerToolPill(toolCallId, el)
-  }, [hasPendingPerm, toolCallId])
 
   // Play the `.ft-block-reveal` entrance fade only on a pill's genuine first
   // appearance, never on a remount (turn promotion, flat→segmented restructure,
@@ -1229,13 +1208,12 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           wraps on its BASE size, so the common short row ("Reading the turn
           grouping" + TurnBlock.tsx) keeps its chip beside the label and only a
           pair that genuinely cannot share the width pays a second line. */}
-      <div className={`inline-flex flex-wrap items-start gap-x-0 gap-y-1 group/toolpill ${ROW_PILL_WRAPPER_CLASS}`}>
+      <div className={`inline-flex ${cardOpen ? 'flex-nowrap' : 'flex-wrap'} items-start gap-x-0 gap-y-1 group/toolpill ${ROW_PILL_WRAPPER_CLASS}`}>
       {/* No `font-mono`: the pill's label is prose with the odd argument spliced
           in ("Searching for 'YOLO' in src"), not code, and Tailwind's
           `font-mono` pins `var(--mono)` — which the Font Family setting never
           writes. The file-path chip below keeps mono, where it is earned. */}
       <button
-        ref={pillButtonRef}
         className={`inline-flex ${ROW_PILL_BUTTON_CLASS} focus-ring-accent ${hasPendingPerm ? 'cursor-default' : 'cursor-pointer hover:brightness-110'}${pillTipOpen ? ` ${PILL_TIP_OPEN_CLASS}` : ''}`}
         data-tip-open={pillTipOpen || undefined}
         aria-expanded={effectivelyExpanded}
@@ -1269,6 +1247,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           <span data-testid="tool-pill-label" dir="auto" className={`${labelWrapClass} ${pillLabelFaceClass} min-w-0 leading-5 text-muted hover:text-text transition-colors`}>{drawnLabel}</span>
         )}
       </button>
+      {cardOpen && <span data-testid="tool-pill-waiting" className="ms-2 shrink-0 py-0.5 text-[13px] leading-5 text-warn">{i18nT('pages.chat.toolDetails.waiting_for_approval')}</span>}
       {pillTipText && (
         <InstantTip tip={pillTip} tipId={pillTipId}>
           <ToolCommandTip text={pillTipText} shell={derived.shell} />
@@ -1466,7 +1445,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
                 opens a fresh slot rather than navigating away. */}
             {isAutoDenied && <ErrorNotice variant="inline" message={autoDenyNotice} askAgent testId="gate-crash-notice" />}
             {quietEndRefused && <ErrorNotice variant="inline" message={quietEndRow.output.trim()} askAgent testId="quiet-end-refused-notice" />}
-            <ToolDetails purpose={purpose} pillLabel={toolLabel} toolName={derived.rawTitle || label} input={input} output={isAutoDenied ? denyOutput : (runOutput ?? output)} inputCut={inputCut} outputCut={isAutoDenied || isRun ? null : outputCut} auto={auto} pending={hasPendingPerm} ts={ts} hasEntry={hasEntry} fmtTime={fmtTime} barColor={barStyle} layoutId={`tool-detail-${effectiveId || toolCallId || fallbackId}`} flush />
+            <ToolDetails purpose={purpose} pillLabel={toolLabel} toolName={derived.rawTitle || label} input={input} output={isAutoDenied ? denyOutput : (runOutput ?? output)} inputCut={inputCut} outputCut={isAutoDenied || isRun ? null : outputCut} auto={auto} pending={hasPendingPerm} ts={ts} hasEntry={hasEntry} fmtTime={fmtTime} layoutId={`tool-detail-${effectiveId || toolCallId || fallbackId}`} flush />
           </motion.div>
         )}
       </AnimatePresence>

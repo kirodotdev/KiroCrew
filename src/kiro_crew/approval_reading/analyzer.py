@@ -179,6 +179,9 @@ class _Too(Exception):
     """The command is past a bound; it is shown raw."""
 
 
+_VARIABLE_PATH = re.compile(r'("?)((?:[\w./~-]|\$\w+|\$\{\w+\})+)\1')
+
+
 def _value(word: ShellWord) -> str | None:
     """The word's text after quoting, or None when it is decided at run time."""
     raw = word.raw
@@ -220,6 +223,24 @@ def _is_python(name: str) -> bool:
 
 def _part(word: ShellWord, cls: str = "", tip: str = "", **args: str) -> Part:
     return Part(word.start, word.end, cls, tip, args or None)
+
+
+def _counted(args: list[ShellWord]) -> list[str | None]:
+    """Each target of a removal, or None when it may stand for several.
+
+    A name in double quotes with plain variables in it is one name.
+    """
+    out: list[str | None] = []
+    for word in args:
+        value = _shown(word)
+        if value.startswith("-"):
+            continue
+        quoted = _VARIABLE_PATH.fullmatch(word.raw)
+        if quoted and quoted.group(1):
+            out.append("one")
+        else:
+            out.append(None if "$" in value else value)
+    return out
 
 
 def _count(targets: list[str | None]) -> int:
@@ -369,12 +390,13 @@ class _Shell:
         self.plain = self.depth == 0 and len(every) == len(top) and _plain(top)
         starts = [0] + [g[0].steps[0].start for g in groups[1:]]
         ends = starts[1:] + [len(self.source)]
-        functions = {
-            c.words[-1].raw
+        heads = [
+            c
             for c, after in zip(top, top[1:])
             if c.separator == "(" and c.words and not after.words and after.separator == ")"
-        }
-        self.reading.functions |= functions
+        ]
+        # ``name()`` defines *name*: these commands are not calls of it.
+        self.heads = {c.words[-1].start for c in heads}
         out: list[dict[str, Any]] = []
         hits_before = 0
         for start, end in zip(starts, ends):
@@ -397,6 +419,10 @@ class _Shell:
                 self.source, start, end, self.parts, self.skip, self.numbering, self.bodies
             )
             if not lines and not notes:
+                continue
+            if not notes and out and self.source[start:end].strip().rstrip(";") == "}":
+                # A closing brace ends the step above; it is no step of its own.
+                out[-1]["lines"] += lines
                 continue
             title = notes[0] if notes else _Note(_msg("s.control"), 0)
             entry: dict[str, Any] = {"title": title.msg, "lines": lines}
@@ -427,6 +453,10 @@ class _Shell:
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
+        if argv and command.separator == "(" and argv[-1].start in self.heads:
+            reading.functions.add(argv[-1].raw)
+            step.say("s.define_function", _PROGRAM, name=argv[-1].raw)
+            argv = []
         if len(argv) > 2 and argv[0].raw == "function":
             # ``function f { rm x; }`` on one line: the body is read like any other.
             reading.functions.add(argv[1].raw)
@@ -464,7 +494,14 @@ class _Shell:
             if ">" not in op:
                 continue
             if path is None:
-                step.say("s.write_unknown", _WRITE)
+                # A name made of text and plain variables is named as written. It
+                # is still not a known file, so nothing is taken to be read back.
+                named = target and _VARIABLE_PATH.fullmatch(target.raw)
+                if named:
+                    key = "s.append" if ">>" in op else "s.write_file"
+                    step.say(key, _WRITE, path=named.group(2))
+                else:
+                    step.say("s.write_unknown", _WRITE)
                 reading.dirty = True
                 continue
             if (
@@ -712,13 +749,25 @@ class _Shell:
                 step.say(key_, _DELETE, "bad", path=_names(targets))
             else:
                 step.say("s.delete_files", _DELETE, "bad")
-            reading.lose(
-                step, noun, 0 if recursive else _count([None if "$" in t else t for t in targets])
-            )
+            reading.lose(step, noun, 0 if recursive else _count(_counted(args)))
         elif base == "dd" and any(v.startswith("of=") for v in values):
             path = next(v[3:] for v in values if v.startswith("of="))
             step.say("s.overwrite", _DELETE, "bad", path=_names([path]))
             reading.lose(step, "overwrite", 1)
+        elif (
+            base == "cat"
+            and ident
+            and not doubted
+            and len(args) == 1
+            and not values[0].startswith("-")
+            and _value(args[0]) is not None
+            and not any(c in values[0] for c in "*?[{")
+            and not command.redirects
+            and command.separator not in ("|", "|&")
+        ):
+            step.say("s.show", _READ, path=values[0])
+        elif base == "set" and not doubted and values in (["-o", "noclobber"], ["-C"]):
+            step.say("p.set_noclobber", _READ)
         elif base == "find" and any(v in _FIND_ACTIONS | _FIND_OUTPUTS for v in values):
             self._find(values, step)
             reading.dirty = True
@@ -982,6 +1031,10 @@ class _Shell:
         inline: int | None = None
         module: int | None = None
         script: tuple[int, str] | None = None
+        if values == ["--version"] or (values == ["-V"] and language == "python"):
+            # Prints and ends: it reads no code.
+            step.say(f"p.{language}", _PROGRAM)
+            return
         index = 0
         while index < len(values):
             value = values[index]
@@ -1123,8 +1176,6 @@ class _Shell:
         ) = saved
         if reading.losses != losses_before:
             step.bad = True
-        if reading.unchecked:
-            step.say("u.in_script", _UNCHECKED - 30, "warn", name=path)
         reading.unchecked = reading.unchecked or unchecked_before
         # A script that ran may have changed any file.
         reading.dirty = True

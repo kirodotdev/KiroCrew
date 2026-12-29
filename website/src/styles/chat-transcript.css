@@ -158,8 +158,8 @@
    overrides.css hook, so the pack scoper drops rules that target it. */
 [data-mode="light"] .chat-drop-art{filter:drop-shadow(0 0 1px #000)}
 @property --glow-strength{syntax:'<number>';inherits:false;initial-value:0}
-@keyframes approval-glow{0%,100%{--glow-strength:0}50%{--glow-strength:1}}
-.approval-glow{--glow-strength:0;--approval-shadow:0 0 0 1.5px color-mix(in srgb, var(--warn) calc(var(--glow-strength) * 55%), transparent),0 0 14px 1px color-mix(in srgb, var(--warn) calc(var(--glow-strength) * 40%), transparent);animation:approval-glow 2.5s ease-in-out infinite;box-shadow:var(--approval-shadow)}
+@keyframes approval-glow{0%,100%{--glow-strength:.6}50%{--glow-strength:1}}
+.approval-glow{--glow-strength:.6;--approval-shadow:0 0 0 1.5px color-mix(in srgb, var(--warn) calc(var(--glow-strength) * 55%), transparent),0 0 14px 1px color-mix(in srgb, var(--warn) calc(var(--glow-strength) * 40%), transparent);animation:approval-glow 2.5s ease-in-out infinite;box-shadow:var(--approval-shadow)}
 /* Reduced motion: index.css's global rule cuts every animation to one 0.01ms
    run, which parks the pulse at its 0% keyframe and leaves --approval-shadow
    fully transparent — a pending approval then showed NO glow, and the glass

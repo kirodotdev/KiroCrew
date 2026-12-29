@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MoreBelow } from './MoreBelow'
 import { Steps } from './Steps'
-import { headline } from './words'
+import { confirmText } from './words'
 import type { ApprovalReading, ReadingStep } from './types'
 
 const step: ReadingStep = {
@@ -25,9 +25,19 @@ describe('approval reading', () => {
     expect(screen.getByText(/PATH/)).toBeTruthy()
   })
 
+  const plain: ReadingStep = { title: { k: 's.define', a: { name: 'first' } }, lines: [] }
+
+  it('marks only the deleting step, with its title for the cue, on one surface', () => {
+    render(<Steps steps={[plain, step]} />)
+    const rows = screen.getAllByTestId('approval-step')
+    expect(rows.map(li => li.getAttribute('data-bad') !== null)).toEqual([false, true])
+    expect(rows[1].parentElement).toBe(rows[0].parentElement)
+    expect(rows.some(li => li.className.includes('border-l'))).toBe(false)
+  })
+
   it('names the verb once for the whole list', () => {
     const reading = { ok: true, steps: [], losses: [{ noun: 'server', count: 1 }, { noun: 'firewall_group', count: 1 }] } as unknown as Extract<ApprovalReading, { ok: true }>
-    expect(headline(reading)).toBe('Delete 1 server and 1 firewall group')
+    expect(confirmText(reading)).toBe('Delete 1 server and 1 firewall group')
   })
 })
 

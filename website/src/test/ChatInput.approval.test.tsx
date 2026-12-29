@@ -20,7 +20,6 @@ import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
 import { sseSubagentPending, sseSubagentSpawn, sseSubagentTool } from '../store/chatSlice'
 import type { RootState } from '../store'
 import { reconcileGoneSubagent, sseChatMessage } from '../store/chatSlice'
-import { registerToolPill } from '../store/toolPillRegistry'
 import { NATIVE, spawnTarget, defaultProps, rejectVia, barControls, expectTrustHeldDisabled, openTrust, rowLabel, chooseDuration, clickTrustRow, trustAllTools, stateWithApproval } from './approvalCardFixtures'
 
 vi.mock('../api/client', () => {
@@ -92,11 +91,11 @@ describe('ChatInput approval flow', () => {
     const row = screen.getByTestId('approval-actions-row')
     expect(row).toHaveClass('flex-wrap')
     // The label is the card's heading, on its own row above the buttons, so
-    // they never squeeze it; with no floor it would shrink beside the status
-    // pill on a phone, so it wraps under the pill instead.
+    // they never squeeze it; sized by its own text, a long one wraps under the
+    // status pill instead of shrinking beside it.
     const title = screen.getByTestId('approval-title')
     expect(row.contains(title)).toBe(false)
-    expect(title.parentElement).toHaveClass('min-w-[9rem]')
+    expect(title.parentElement).toHaveClass('basis-auto')
   })
 
   // Ported from main's ApprovalActions (#51756, #51850): a cloud command that
@@ -557,9 +556,6 @@ describe('ChatInput approval flow', () => {
   })
 
   it('shows the whole command on the card, once, from the first frame', () => {
-    // No ghost and no settle guard between the request and its command: the
-    // card states the command itself, whether or not the transcript's row for
-    // the call is in view.
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /tmp')
@@ -567,7 +563,7 @@ describe('ChatInput approval flow', () => {
     expect(screen.queryByTestId('approval-input')).not.toBeInTheDocument()
   })
 
-  it('a first-use AWS card keeps its text beside the choices, with its tool row in view or with none', () => {
+  it('a first-use AWS card keeps its text beside the choices, with a tool row or with none', () => {
     const text = 'First use of this AWS account and role\nAccount: 000000000000\nRole: MadeUpVerifyRole'
     const withMeta = (extra: Record<string, unknown>) => {
       const state = stateWithApproval()
@@ -575,22 +571,11 @@ describe('ChatInput approval flow', () => {
       row.meta = { ...row.meta, tool_input: text, ...extra }
       return createTestStore(state)
     }
-    // The call's own row is on screen. This card states its request whether
-    // or not that row is in view, so the text shows with or without the flag.
-    const pill = document.createElement('button')
-    pill.getBoundingClientRect = () => ({ top: 100, bottom: 120 }) as DOMRect
-    const unregister = registerToolPill('tc-1', pill)
-    try {
-      const plain = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({}) })
+    for (const flag of [{}, { aws_first_use: '1' }]) {
+      const card = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta(flag) })
       expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
       expect(screen.getByTestId('approval-input')).toHaveTextContent(/Account: 000000000000\s+Role: MadeUpVerifyRole/)
-      plain.unmount()
-      const own = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({ aws_first_use: '1' }) })
-      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
-      expect(screen.getByTestId('approval-input')).toHaveTextContent(/Account: 000000000000\s+Role: MadeUpVerifyRole/)
-      own.unmount()
-    } finally {
-      unregister()
+      card.unmount()
     }
     // A sub-agent's card: a coordinator row, which names no tool row at all.
     const target = { origin: 'coordinator', id: 'ap-123', slot: 'slot-1', instance: 'inst-123' }

@@ -370,7 +370,7 @@ function ChatInput({
   const {
     pendingApproval, hasApproval, approvalId, approvalPickerSignal,
     approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
-    approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus, showGhost,
+    approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus,
   } = approval
   const activeSlot = slotId
   // Read the composer-spellcheck preference here rather than as a prop, so every
@@ -870,7 +870,7 @@ function ChatInput({
     const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(measure); else measure() })
     ro.observe(wrap)
     return () => { ro.disconnect(); forgetAfterSlide(measure) }
-  }, [inlineToolbarWhileFits, value, showGhost, composerCollapsed])
+  }, [inlineToolbarWhileFits, value, composerCollapsed])
   // Every status line the box draws above or below the text is a strip too:
   // the send-held notice while an upload is in flight, the voice bar's
   // Recording strip (drawn while recording whenever the dictation panel is
@@ -930,18 +930,18 @@ function ChatInput({
     const ro = new ResizeObserver(measure)
     ro.observe(wrap)
     return () => ro.disconnect()
-  }, [inlineToolbarWhileFits, showGhost, composerCollapsed])
+  }, [inlineToolbarWhileFits, composerCollapsed])
   const sizerPinned = inlineToolbarWhileFits && manualHeight === null && box !== null
   // Shown only where nothing above it in the chain below would win, so Tab never fills a box whose placeholder says something else.
   const fillFromSuggestion = useCallback((v: string) => { valueFromUserRef.current = true; onChange(v) }, [onChange])
   const followUpGhost = useFollowUpGhost({ options: followUpOptions, value, onUserEdit: fillFromSuggestion, composerControl, claimKey: ime.claimKey,
-    enabled: !touchInput && !!onFollowUpSelect && !showGhost && connected && !typingLock && !disabledProp && !voiceRecording && !transcribingIsHonest && !continuePlaceholder && !voiceModePlaceholder && !optimizing })
+    enabled: !touchInput && !!onFollowUpSelect && connected && !typingLock && !disabledProp && !voiceRecording && !transcribingIsHonest && !continuePlaceholder && !voiceModePlaceholder && !optimizing })
   const activePlaceholder = !connected ? offlinePlaceholder : typingLock ? '' : disabledProp ? (lockedPlaceholder ?? i18nT('components.chatInput.stopping')) : voiceRecording ? i18nT(voiceMuted ? 'components.chatInput.muted_click_mic_to_stop' : 'components.chatInput.recording_click_mic_to_stop') : transcribingIsHonest ? i18nT('components.chatInput.transcribing_please_wait') : continuePlaceholder || voiceModePlaceholder || followUpGhost.placeholder || resolvedPlaceholder
   // The sigil hint is a label and may be cut to one line. Every other
   // placeholder here is a sentence the user needs whole, so it still wraps —
   // including a caller's own `placeholder`, which `resolvedPlaceholder` carries.
   const placeholderIsHint = !placeholder && activePlaceholder === resolvedPlaceholder
-  const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !showGhost && !composerCollapsed })
+  const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !composerCollapsed })
   // The send slot's branch and its stop control, read by the cluster below and
   // by the stop key, so the key presses only the Stop on screen.
   const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
@@ -993,7 +993,7 @@ function ChatInput({
       style={{ maxWidth: 'var(--mc-input-width, 900px)', ...(manualHeight !== null ? { minHeight: (INPUT_DRAG_MIN_H + stripH + keyboardLift) + 'px' } : {}), ...(keyboardLift > 0 ? { paddingBottom: `calc(0.25rem + ${keyboardLift}px)`, ['--glass-shelf-lift' as string]: `${keyboardLift}px` } : {}) }}>
 
       {/* Knowledge context chip */}
-      {!showGhost && knowledgeChip}
+      {knowledgeChip}
       <RunInTerminalConfirm
         open={!!terminal.confirmation}
         command={terminal.confirmation?.code ?? ''}
@@ -1020,7 +1020,7 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
             actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
@@ -1056,7 +1056,7 @@ function ChatInput({
           would pin a height nobody can see being pinned — while the 6px box is
           still the only thing separating the strip above from the bar that
           replaces the composer. Keep the box, drop the affordance. */}
-      {!showGhost && (isTouch || composerCollapsed
+      {(isTouch || composerCollapsed
         ? <div aria-hidden="true" data-testid="composer-top-gap" className="h-[6px] shrink-0" />
         : <div
         ref={resizeHandleLifecycleRef}
@@ -1184,7 +1184,7 @@ function ChatInput({
         </Glass>
       )}
 
-      {!showGhost && prefillHint && (
+      {prefillHint && (
         <Glass variant="chip" thickness="thick" radius={8} className="glass-accent flex items-center gap-2 px-4 py-2 m-1.5">
           <span className="text-accent text-[13px]"><ClipboardList className="lucide-inline" /> {i18nT('components.chatInput.plan_pre_filled_add_context_then_send')}</span>
         </Glass>
@@ -1218,7 +1218,7 @@ function ChatInput({
           while a deliberate collapse persists and therefore does — the bar
           rendered after this block is that way back. */}
       <AnimatePresence initial={false}>
-      {!showGhost && !composerCollapsed && (<motion.div
+      {!composerCollapsed && (<motion.div
         key="input-container"
         initial={{ opacity: 1, height: 'auto' }}
         animate={{ opacity: 1, height: 'auto' }}
@@ -1722,7 +1722,7 @@ function ChatInput({
       </ComposerSizer></motion.div>)}
       </AnimatePresence>
 
-      {!showGhost && composerCollapsed && (
+      {composerCollapsed && (
         <CollapsedComposerBar collapsedBarRef={collapsedBarRef} expandComposer={expandComposer} collapsedDraftLine={collapsedDraftLine} />
       )}
       </Glass>
@@ -1741,8 +1741,7 @@ function ChatInput({
           most of the collapse — the assembly gave back 57px with the shelf still
           mounted against 89px without it, at a 1500x950 viewport — so keeping it
           would have shipped a "reclaim the space" control that reclaimed little. */}
-      {!showGhost &&
-        !composerCollapsed &&
+      {!composerCollapsed &&
         (onProjectClick ||
           (sessionOnPeer && !!projectProp) ||
           (onModelClick && modelName) ||

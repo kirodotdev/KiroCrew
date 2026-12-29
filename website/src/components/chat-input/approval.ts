@@ -3,8 +3,7 @@ import { Trans } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, type useAppDispatch } from '../../store'
-import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotMessages, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
-import { useToolPillVisible } from '../../store/toolPillRegistry'
+import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTab, selectSlotMessages, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
 import { api } from '../../api/client'
 import { isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
 import { safeSetItem, safeGetItem } from '../../utils/safeStorage'
@@ -35,12 +34,11 @@ import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
 import { asNamed, sessionAllowLabel } from './sessionAllow'
 import { CommandFamily } from './commandFamily'
-import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { showInvisible } from '../../utils/invisibleText'
 
 /* The slot's approval chrome as state: the pending tool approval (its
-   decision submit, the approval-mode discovery hint and nudge, the ghost
-   pill mirror, the failure notice) and the pending sub-agent spawns. The
+   decision submit, the approval-mode discovery hint and nudge,
+   the failure notice) and the pending sub-agent spawns. The
    composer renders the bar; `SpawnApprovalCard` renders the spawns. */
 
 type AppDispatch = ReturnType<typeof useAppDispatch>
@@ -142,24 +140,6 @@ export const approvalRequestKey = (id: string | null | undefined, mid: string | 
  *  colour at the same half opacity as the held Trust beside it, so it reads as
  *  held too: a dimmed accent fill still read as live. */
 export const approvalPrimaryBtnClass = 'inline-flex items-center justify-center gap-1 px-3 py-1 rounded-md bg-accent border border-transparent text-accent-fg text-[12px] font-medium cursor-pointer font-body hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-transparent disabled:border-border disabled:text-text disabled:font-normal'
-
-/** The transcript scroller of the pane `el` sits in: the first `.chat-container`
- *  under the nearest ancestor that holds one (the composer dock is its sibling). */
-function paneTranscript(el: HTMLElement | null): HTMLElement | null {
-  for (let n = el?.parentElement ?? null; n && n !== document.body; n = n.parentElement) {
-    const scroller = n.querySelector<HTMLElement>('.chat-container')
-    if (scroller) return scroller
-  }
-  return null
-}
-
-/** Whether folding the composer can move `scroller`'s rows: giving back the
- *  dock's room only drops them while the transcript sits within that room (its
- *  bottom padding) of its bottom. Scrolled further up, nothing moves. */
-function foldMovesRows(scroller: HTMLElement): boolean {
-  const room = parseFloat(getComputedStyle(scroller).paddingBottom) || 0
-  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= room
-}
 
 /** What a card prints of a call's input beside *shown*, the command it already
  *  shows whole. A shell call's command is then not printed again; whatever else
@@ -466,49 +446,6 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
    *  The heading may be agent-written, so the card names the tool apart from it. */
   const approvalToolName = (typeof approvalMeta?.tool_name === 'string' && approvalMeta.tool_name) || approvalLabelRaw
 
-  // Subscribe to the inline pill's viewport visibility. The card shows the
-  // whole request either way; what changes is how it sits. While the
-  // transcript's row for this call is in view, the card is fused to the
-  // composer and offers the approval-mode hint. Once that row scrolls out of
-  // view (`showGhost`), the card stands on its own (fully rounded) and offers
-  // "Show in chat" to scroll back to the row. See src/store/toolPillRegistry.ts.
-  const pillVisible = useToolPillVisible(approvalToolCallId)
-
-  // Settle guard: when a new approval arrives, suppress the ghost for a brief
-  // window so the Virtuoso list has time to mount the ToolCallLine and register
-  // the pill. Without this, the ghost flashes for 1-2 frames then collapses
-  // once the in-chat pill reports itself visible.
-  const [ghostSettled, setGhostSettled] = useState(false)
-  useEffect(() => {
-    if (!approvalToolCallId) { setGhostSettled(false); return }
-    setGhostSettled(false)
-    const t = setTimeout(() => setGhostSettled(true), 150)
-    return () => clearTimeout(t)
-  }, [approvalToolCallId])
-
-  // The ghost folds the composer away, and at the bottom of the transcript the
-  // rows drop by the room that frees, which can bring the tool row into view on
-  // its own. Hiding the ghost then would give the room back and lift the row out
-  // of view again, every frame. So a ghost that shows while the fold can move the
-  // rows is held (below, once the card's row is known) until the reader scrolls
-  // this pane's transcript or presses "Show in chat"; from then on the row coming
-  // into view hides it.
-  const ghostWanted = !pillVisible && ghostSettled
-  const [ghostHeld, setGhostHeld] = useState(false)
-
-  // A first-use AWS card's text is the server's own (the account and role the
-  // request resolved to), which no tool row shows: it is never folded away, so
-  // the choices are not offered without it.
-  // Whether the page holds the call's row: a card open for hours can be older than the page.
-  const approvalRowLoaded = useAppSelector(s => !!approvalToolCallId
-    && (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).some(m => m.role === 'tool' && m.meta?.tool_call_id === approvalToolCallId))
-  const approvalRowHidden = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || ((ghostWanted || ghostHeld) && ghostSettled))
-  // A card its turn does not wait for can stay open for hours, and the chat goes on
-  // meanwhile: it never folds the composer away.
-  const keepsComposer = approvalMeta?.outlives_turn === '1'
-  const showGhost = approvalRowHidden && !keepsComposer
-  const canShowInChat = approvalRowHidden && approvalRowLoaded
-
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer. A receipt
   // says back the person's own answer, so it waits for nobody.
@@ -530,12 +467,6 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     setApprovalNoticeKind('status')
     setApprovalNotice(message)
   }, [])
-  const showInChat = useCallback(() => {
-    if (!approvalToolCallId) return
-    setGhostHeld(false)
-    dispatch(openActivityToTool(approvalToolCallId))
-  }, [approvalToolCallId, dispatch])
-
   // `withReceipt` false: the decision's standing effect was recorded elsewhere
   // (a soft-confirm card's Always allow writes Settings first), so no line here
   // says what it was, as for Always allow this tool.
@@ -719,32 +650,6 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     return () => approvalActionsRow.removeEventListener(REJECT_APPROVAL_EVENT, rejectOnce)
   }, [approvalActionsRow, handleApprovalAction])
 
-  useLayoutEffect(() => {
-    if (!ghostWanted || keepsComposer) return
-    const scroller = paneTranscript(approvalActionsRow)
-    if (scroller && foldMovesRows(scroller)) setGhostHeld(true)
-  }, [ghostWanted, keepsComposer, approvalActionsRow])
-  // Declared after the hold, so a new approval's commit clears it last.
-  useLayoutEffect(() => {
-    setGhostHeld(false)
-  }, [approvalToolCallId])
-
-  // The held ghost goes when the reader scrolls this pane's transcript: a wheel,
-  // a finger, a scrolling key or a grab on its scrollbar. Input anywhere else
-  // (the card's own command box, another pane, a plain press) moves nothing
-  // here, and neither does a downward input at the bottom, so those keep it:
-  // each release there would fold and unfold the composer once more.
-  useEffect(() => {
-    if (!ghostHeld) return
-    const scroller = paneTranscript(approvalActionsRow)
-    if (!scroller) return
-    return attachUserScrollIntent(scroller, (dir) => {
-      if (!dir) return
-      if (dir === 'down' && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1) return
-      setGhostHeld(false)
-    })
-  }, [ghostHeld, approvalActionsRow])
-
   return {
     pendingApproval, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
@@ -754,7 +659,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalReadingId, approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction,
+    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, approvalDescription, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,
   }
 }

@@ -441,17 +441,6 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(document.activeElement).toBe(box)
   })
 
-  it('draws Show in chat as a live control, not in the muted look of a disabled one', async () => {
-    // Its transcript row is out of view (no pill registered), so the chip shows.
-    const state = stateWithApproval()
-    ;(state.chat!.messages as unknown[]).push({ role: 'tool', content: 'Tool: Running: ls /tmp', meta: { tool_call_id: 'tc-1' } })
-    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
-    const chip = await screen.findByRole('button', { name: 'Show pending tool call in chat' })
-    expect(chip.className.split(/\s+/)).toContain('text-text')
-    expect(chip.className.split(/\s+/)).not.toContain('text-muted')
-    expect(chip.className.split(/\s+/)).toContain('font-medium')
-  })
-
   it('wraps a grant receipt that names a long family or command', async () => {
     const shell = stateWithApproval()
     Object.assign(shell.chat!.messages[1].meta!, { full_command: '/work/bin/repository_automation_and_release_management --help', base_command: '/work/bin/repository_automation_and_release_management' })

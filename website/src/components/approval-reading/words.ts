@@ -42,24 +42,9 @@ export function confirmText(reading: ApprovalReading | undefined): string | null
   return lossList(losses)
 }
 
-export function headline(reading: Extract<ApprovalReading, { ok: true }>): string {
-  if (reading.losses.length) return lossList(reading.losses)
-  if (reading.steps.length === 1) return say(reading.steps[0].title)
-  return i18nT('components.approvalReading.run_steps', { count: reading.steps.length })
-}
-
-export function riskText(reading: Extract<ApprovalReading, { ok: true }>): string {
-  const known = reading.losses.length
-    ? i18nT('components.approvalReading.risk_items', { items: lossList(reading.losses) })
-    : i18nT('components.approvalReading.risk_none')
-  // Two sentences of their own, so each gets a line: a list joiner has none in every locale.
-  return reading.unchecked ? `${known}\n${i18nT('components.approvalReading.risk_unchecked')}` : known
-}
-
-export function whyText(why: string, relayed: boolean): string {
+/** Why the card appeared, only when a rule made it; '' otherwise. */
+export function whyText(why: string): string {
   switch (why) {
-    case 'yolo_off':
-      return relayed ? i18nT('components.approvalReading.why_yolo_off_background') : i18nT('components.approvalReading.why_yolo_off')
     case 'soft_confirm':
       return i18nT('components.approvalReading.why_soft_confirm')
     case 'deny_override':
@@ -67,6 +52,6 @@ export function whyText(why: string, relayed: boolean): string {
     case 'rule':
       return i18nT('components.approvalReading.why_rule')
     default:
-      return i18nT('components.approvalReading.why_unknown')
+      return ''
   }
 }

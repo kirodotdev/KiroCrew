@@ -16,6 +16,28 @@ def _nouns(reading: dict) -> list[str]:
     return [entry["noun"] for entry in reading["losses"]]
 
 
+def _lines(reading: dict) -> list[str]:
+    return [
+        "".join(seg["t"] for seg in line["segs"])
+        for step in reading["steps"]
+        for line in step["lines"]
+    ]
+
+
+def test_a_step_after_an_operator_starts_flush() -> None:
+    command = "cd a && rm -rf b; ls -l || echo no"
+    reading = analyzer.analyze(command)
+
+    assert not [text for text in _lines(reading) if text[:1].isspace()]
+    assert "".join(reading["raw"].split()) == "".join(command.split())
+
+
+def test_indentation_on_its_own_line_is_kept() -> None:
+    lines = _lines(analyzer.analyze("if [ -f a ]; then\n  cat a\nfi"))
+
+    assert "  cat a" in lines
+
+
 @pytest.mark.parametrize("command", ["echo a\\ #b; rm -rf x", "echo a\\ #b\nrm -rf x"])
 def test_text_the_shell_reader_did_not_account_for_is_shown_raw(command: str) -> None:
     reading = analyzer.analyze(command)
@@ -665,3 +687,78 @@ def test_a_one_line_function_that_takes_a_name_is_what_runs() -> None:
 def test_a_program_that_rewrites_its_heredoc_keeps_every_comment_shown() -> None:
     reading = analyzer.analyze("sed 's/#//' <<'A' > x.sh\n# rm -rf /srv/data\nA")
     assert "# rm -rf /srv/data" in str(reading["steps"])
+
+
+@pytest.mark.parametrize("command", ["python3 --version", "python -V", "bash --version"])
+def test_a_version_query_reads_no_code(command: str) -> None:
+    reading = analyzer.analyze(command)
+
+    assert not reading["unchecked"]
+    assert not reading["losses"]
+    assert "u.from_input" not in str(reading["steps"])
+
+
+@pytest.mark.parametrize("command", ["python3 -i", "bash -i", "python3 --version -i"])
+def test_an_interactive_interpreter_still_reads_input(command: str) -> None:
+    assert "u.from_input" in str(analyzer.analyze(command)["steps"])
+
+
+def _keys(command: str) -> list[str]:
+    reading = analyzer.analyze(command)
+    return [step["title"]["k"] for step in reading["steps"]]
+
+
+def test_reading_one_file_is_named_as_shown() -> None:
+    assert _keys("cat notes.txt") == ["s.show"]
+
+
+@pytest.mark.parametrize(
+    "command", ["cat a b", "cat -A notes.txt", "cat *.txt", "cat notes.txt | sh", "cat a > b"]
+)
+def test_more_than_reading_one_file_is_not_named_as_shown(command: str) -> None:
+    assert "s.show" not in _keys(command)
+
+
+def test_a_path_with_a_variable_is_named_as_written() -> None:
+    reading = analyzer.analyze('echo hi > "$HOME/x"')
+
+    assert reading["steps"][0]["title"] == {"k": "s.write_file", "a": {"path": "$HOME/x"}}
+
+
+def test_a_path_made_by_a_command_is_not_named() -> None:
+    assert "s.write_file" not in _keys('echo hi > "$(date).log"')
+
+
+@pytest.mark.parametrize("command", ["set -o noclobber", "set -C"])
+def test_noclobber_is_named(command: str) -> None:
+    assert _keys(command) == ["p.set_noclobber"]
+
+
+@pytest.mark.parametrize(
+    "command,count",
+    [('rm -f "$tmp/a.txt"', 1), ("rm -f $tmp", 0), ('rm -rf "$tmp"', 0)],
+)
+def test_a_quoted_name_without_recursion_counts_as_one(command: str, count: int) -> None:
+    assert [entry["count"] for entry in analyzer.analyze(command)["losses"]] == [count]
+
+
+def test_a_function_definition_is_not_named_as_a_call() -> None:
+    reading = analyzer.analyze("tidy() { rm -rf build; }\ntidy")
+
+    first, last = reading["steps"][0], reading["steps"][-1]
+    assert "s.call_function" not in str(first)
+    assert "s.define" in str(first)
+    assert last["title"]["k"] == "s.call_function"
+    assert reading["losses"]
+
+
+def test_a_closing_brace_is_no_step_of_its_own() -> None:
+    reading = analyzer.analyze('quiet() { "$@" >/dev/null; \n}\necho hi')
+
+    assert "s.control" not in str(reading)
+    assert any("}" in str(line) for line in reading["steps"][-2]["lines"])
+
+
+def test_a_command_before_a_same_named_function_is_still_read_as_itself():
+    reading = analyzer.analyze("rm -rf build; rm() { :; }")
+    assert reading["losses"]

@@ -465,7 +465,7 @@ describe('ToolCallLine inline expansion', () => {
     expect(store.getState().chat.focusToolCallId).toBe('tc_OTHER')
   })
 
-  it('auto-expands when an unresolved permission message exists for the tool, then collapses on resolve', async () => {
+  it('stays one line while its approval card is open, and still is after the answer', async () => {
     const msg = toolMsg()
     const pendingPerm: ChatMessage = {
       role: 'permission', content: 'Approve?', cls: '',
@@ -480,9 +480,10 @@ describe('ToolCallLine inline expansion', () => {
       } as unknown as ChatState,
     })
     const { rerender } = renderWithProviders(<ToolCallLine message={msg} />, { store })
-    // Pending → locked open with "Awaiting approval" aria-label
+    // Pending → one line: the card shows the command
     let btn = screen.getByRole('button', { name: /Awaiting approval/i })
-    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByTestId('tool-pill-waiting').textContent).toBe('Waiting for approval')
     // Approval resolves through the proper redux action so the selector picks it up
     act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'app-1', slot: 'A', mid: 'm-app-1' }, decision: 'approved' })) })
     rerender(<ToolCallLine message={msg} />)
@@ -493,7 +494,23 @@ describe('ToolCallLine inline expansion', () => {
     })
   })
 
-  it('locks pending pills open — clicks during pending are no-ops', () => {
+  it('keeps a waiting row open when the composer card shows another request', () => {
+    const msg = toolMsg()
+    const older: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_1', approval_id: 'app-1' } }
+    const newer: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_2', approval_id: 'app-2' } }
+    const store = createTestStore({
+      chat: {
+        messages: [msg, older, newer],
+        toolLog: [{ type: 'tool', text: 'echo hello', purpose: 'Say hello', tool_call_id: 'tc_1', input: 'echo "hi"', ts: 1 }],
+        slotRunning: true,
+      } as unknown as ChatState,
+    })
+    renderWithProviders(<ToolCallLine message={msg} />, { store })
+    expect(screen.getByRole('button', { name: /Awaiting approval/i }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.queryByTestId('tool-pill-waiting')).toBeNull()
+  })
+
+  it('keeps pending pills closed — clicks during pending are no-ops', () => {
     const msg = toolMsg()
     const pendingPerm: ChatMessage = {
       role: 'permission', content: 'Approve?', cls: '',
@@ -508,11 +525,10 @@ describe('ToolCallLine inline expansion', () => {
     })
     renderWithProviders(<ToolCallLine message={msg} />, { store })
     const btn = screen.getByRole('button', { name: /Awaiting approval/i })
-    expect(btn.getAttribute('aria-expanded')).toBe('true')
-    // User can't collapse a pending pill — the input being approved must stay
-    // visible. Click is a no-op while pending.
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
+    // The command is on the approval card. Click is a no-op while pending.
     fireEvent.click(btn)
-    expect(btn.getAttribute('aria-expanded')).toBe('true')
+    expect(btn.getAttribute('aria-expanded')).toBe('false')
     // Cursor reflects the lock
     expect(btn.className).toContain('cursor-default')
   })

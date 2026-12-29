@@ -4630,9 +4630,17 @@ it is not protected (checked before opening and again on the opened file), it is
 regular file with one link opened without following a link, and it is under 256 KB;
 at most four per command, one script deep, redacted, off the event loop. A remote
 workspace's scripts are not read from this host. A command over 32,000 characters
-gets no reading. Nothing is run to learn about a command, the card never says a
-command is safe, and the owner row always says ownership cannot be told. An approve
-button that also allows later calls keeps its own words.
+gets no reading. Nothing is run to learn about a command, and the card never says a
+command is safe or whose things it touches. An approve button that also allows later
+calls keeps its own words.
+
+The card: the heading is the agent's stated purpose, then one muted line with the
+kind, the time and, only when a rule made the card, the reason. A Visual/Raw switch
+sits under it. Visual shows the call's other arguments by name (a `description`
+equal to the heading is left out) and the steps on one code surface with continuous
+line numbers; Raw shows the command and every argument. What cannot be undone shows
+as a red step title and in the confirm button, and a cue names a red step that is
+out of view. What was not read keeps its own line. There is no left accent line.
 
 Surfaces: the chat input card, background request cards, the notification feed and
 detail panel, and the inbox. Design: the readable approval card RFC (PR #60942).

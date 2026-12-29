@@ -185,6 +185,12 @@ def lines_of(
         plain(cursor, stop)
         while segments and not segments[-1]["t"].strip():
             segments.pop()
+        if at > 0 and source[at - 1] != "\n":
+            # A step that starts mid-line: the space after ``&&`` is not indentation.
+            while segments and not segments[0].get("k") and not segments[0]["t"].strip():
+                segments.pop(0)
+            if segments and not segments[0].get("k"):
+                segments[0]["t"] = segments[0]["t"].lstrip()
         if segments:
             if not segments[-1].get("k"):
                 segments[-1]["t"] = segments[-1]["t"].rstrip()
