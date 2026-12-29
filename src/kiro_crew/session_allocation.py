@@ -833,25 +833,25 @@ class SessionAllocationService:
             for session in self._sessions.values()
         )
 
-    def get_pid(self, key: str) -> int | None:
+    def _session_process(self, key: str) -> tuple[Any, Any]:
+        """Read a session's client and its process identifier together."""
         session = self._sessions.get(self._owner._fold_key(key))
         if not session:
-            return None
-        try:
-            return session.provider.client._pid
-        except AttributeError:
-            return None
-
-    def get_pid_identity(self, key: str) -> tuple[int, str | None] | None:
-        """Return ``(pid, spawn_start_token)`` snapshotted from the session's client."""
-        session = self._sessions.get(self._owner._fold_key(key))
-        if not session:
-            return None
+            return None, None
         try:
             client = session.provider.client
             pid = client._pid
         except AttributeError:
-            return None
+            return None, None
+        return client, pid
+
+    def get_pid(self, key: str) -> int | None:
+        pid: int | None = self._session_process(key)[1]
+        return pid
+
+    def get_pid_identity(self, key: str) -> tuple[int, str | None] | None:
+        """Return ``(pid, spawn_start_token)`` snapshotted from the session's client."""
+        client, pid = self._session_process(key)
         if not isinstance(pid, int):
             return None
         token = getattr(client, "_spawn_start_token", None)

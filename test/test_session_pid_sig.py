@@ -954,6 +954,16 @@ class TestSpawnTokenPublishGuard:
         assert boundary.get_pid_identity("B") == (7002, "tok-start-only")
         assert boundary.get_pid_identity("C") == (7003, None)
         assert boundary.get_pid_identity("missing") is None
+        assert boundary.get_pid("A") == 7001
+        assert boundary.get_pid("B") == 7002
+        assert boundary.get_pid("missing") is None
+        boundary._sessions["d"] = SimpleNamespace(provider=SimpleNamespace(client=None))
+        boundary._sessions["e"] = SimpleNamespace(
+            provider=SimpleNamespace(client=SimpleNamespace(_pid=None))
+        )
+        for key in ("D", "E"):
+            assert boundary.get_pid(key) is None
+            assert boundary.get_pid_identity(key) is None
 
         sp = AcpSessionProvider.__new__(AcpSessionProvider)
         sp._runtime = SimpleNamespace(_spawn_start_token="rt-spawn-tok")
