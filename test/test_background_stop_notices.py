@@ -432,7 +432,7 @@ def test_the_minutes_a_notice_names_are_never_fewer_than_are_left(monkeypatch, m
 
     manual_clock.install(monkeypatch, notices)
     now = notices.time.monotonic()
-    assert [notices.minutes_left(now + s) for s in (0, 1, 60, 119, 3600)] == [1, 1, 1, 2, 60]
+    assert [notices.minutes_left(now + s) for s in (0, 1, 60, 119, 3600.000001)] == [1, 1, 1, 2, 60]
 
 
 def test_a_note_ends_no_wait_for_a_job(make_state, provider):

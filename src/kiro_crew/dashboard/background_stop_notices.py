@@ -59,7 +59,8 @@ _TURNS_PAUSED_NOTE = (
 
 def minutes_left(ends: float) -> int:
     """Whole minutes until the monotonic time *ends*, never fewer than are left."""
-    return max(1, math.ceil((ends - time.monotonic()) / 60))
+    # To the millisecond: the subtraction's float error must not count as one more minute.
+    return max(1, math.ceil(round(ends - time.monotonic(), 3) / 60))
 
 
 # ── the person: which chat ──
