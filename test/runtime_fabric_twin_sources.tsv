@@ -19,7 +19,7 @@ kiro_crew.acp.runtime_tree_kill:_record_tree_in_background	e1bd8d593e693e4c	c0e3
 kiro_crew.agent_parts.spec_lookup:_scanned_name	25860171994b50f8	c0e3a653c34b		kiro_crew.spec_lookup_fabric:scanned_name
 kiro_crew.agent_scratch_trees:_read_index_document	966c4ab590a0f381	c0e3a653c34b		kiro_crew.agent_scratch_trees_fabric:read_index_document
 kiro_crew.context_assembly.worker_mcp:_worker_spec	044ff51cec4632ac	c0e3a653c34b		kiro_crew.fabric_worker_mcp:_worker_spec
-kiro_crew.context_assembly.worker_mcp:turn_block	35d82750fa3752f8	c0e3a653c34b		kiro_crew.fabric_worker_mcp:turn_block_on
+kiro_crew.context_assembly.worker_mcp:turn_block	0bb187659999bfb1	4318705ac5b1		kiro_crew.fabric_worker_mcp:turn_block_on
 kiro_crew.crew_log.projection_registry:_work_opaque	60d722c308aa94fd	c0e3a653c34b		kiro_crew.crew_log.work_fold_charge_fabric:work_opaque_bytes
 kiro_crew.crew_log.store_units:_list_slot_index	be4fe07ab53de737	cf6edea6db06		kiro_crew.crew_log.fabric_store_units:_list_slot_index
 kiro_crew.cron_service.service.run_execution:_wait_awake	f868b549df6244a7	9e8c0e59cefa		kiro_crew.cron_wake_fabric:wait_awake
@@ -36,7 +36,7 @@ kiro_crew.executors:_AdmissionSlot.release	d4cee2eb327e41de	c0e3a653c34b		kiro_c
 kiro_crew.executors:_run_admitted	ab52b8f7a07ca68c	c0e3a653c34b		kiro_crew.executors_fabric:run_admitted_on
 kiro_crew.kas_env_shim:windows_child_resolution	b6d2e76278b6828e	c0e3a653c34b		kiro_crew.kas_mcp_lazy:windows_child_resolution
 kiro_crew.llm_helpers_parts.background_turns:background_turn	90f07c7ac52e6636	b9d4a081ac13		kiro_crew.fabric_person_background_turns:person_background_turn,kiro_crew.fabric_person_background_turns:person_background_for_turn
-kiro_crew.mcp_gateway.backend:spawn_backend	1a5074090890644a	ed4d27012078	[["launch_command = command", 2], ["start_id = platform_compat.get_process_start_id", 11]]	kiro_crew.mcp_gateway.per_chat_copy:spawn_copy
+kiro_crew.mcp_gateway.backend:spawn_backend	081fd109104e60ef	4318705ac5b1	[["launch_command = command", 2], ["start_id = platform_compat.get_process_start_id", 11]]	kiro_crew.mcp_gateway.per_chat_copy:spawn_copy
 kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	c0e3a653c34b		kiro_crew.mcp_gateway.http_session:_ask
 kiro_crew.mcp_shared_calls:_StepPool.__init__	00720b04882707f2	c0e3a653c34b		kiro_crew.mcp_shared_calls_fabric:RankedStepPool.__init__
 kiro_crew.messaging.driver:TurnDriver._drive	aa53b151233cc5d8	c0e3a653c34b	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events

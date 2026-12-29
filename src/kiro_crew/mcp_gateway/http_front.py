@@ -1473,7 +1473,7 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     if done:
         if isinstance(call.exception(), ConnectionError):
             return _refuse(request, 503)  # stopping: closed unanswered, for the next daemon
-        return web.json_response(call.result(), headers=headers)
+        return web.json_response(http_front_handshakes.told(msg, call), headers=headers)
     # A held call (an unanswered question, a long wait): the client's HTTP stack ends a
     # request that sends no response headers within its own timeout (300 s in KAS's
     # fetch), so the answer goes as an SSE stream: headers now, keepalives, the message.
@@ -1488,9 +1488,8 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
             if done:
                 break
             await response.write(b": keepalive\n\n")
-        await response.write(
-            b"event: message\ndata: " + json.dumps(call.result()).encode("utf-8") + b"\n\n"
-        )
+        answer = json.dumps(http_front_handshakes.told(msg, call)).encode("utf-8")
+        await response.write(b"event: message\ndata: " + answer + b"\n\n")
     except (ConnectionError, asyncio.CancelledError):
         # The client went away: nobody reads this answer, as with a JSON reply it
         # hung up on. The call itself is not cancelled in the backend.

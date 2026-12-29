@@ -512,6 +512,7 @@ async def spawn_copy(
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
         launch_hash=hashing.hash_command(command, args),  # the approved launch, unwrapped
+        launch_argv=(command, *args),
     )
     backend._last_ping_response_mono = now
     backend._stderr_task = stderr_task

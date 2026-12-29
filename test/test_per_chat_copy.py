@@ -1243,6 +1243,7 @@ async def test_a_copy_carries_the_identity_of_the_launch_it_was_approved_as(
     await finished(backend.process.wait(), "the copy exits")
     await finished(backend._stderr_task, "its stderr ends")
     assert backend.launch_hash == hashing.hash_command(command, args)
+    assert backend.launch_argv == (command, *args)  # what a forced stop reads
 
 
 def _launch_recorded_as(profile: str, argv: list[str]) -> per_chat_copy.PerChatLaunch:

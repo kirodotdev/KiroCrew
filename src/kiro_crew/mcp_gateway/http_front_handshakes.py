@@ -14,6 +14,8 @@ import itertools
 from collections import Counter
 from typing import Any
 
+from kiro_crew.kas_mcp_lazy_records import announced_handshake
+
 _ORDER = itertools.count(1)
 
 
@@ -54,6 +56,19 @@ def answered(grant: Any, session: Any, call: "asyncio.Future[Any]") -> None:
         session.close()  # no client has its id, or will use it
     elif not session.closed and front._keep(grant, session):
         http_front_carry.note_handshake(grant, session, reply)
+
+
+def told(msg: dict[str, Any], call: "asyncio.Future[Any]") -> Any:
+    """What the client that sent *msg* gets for *call*, its answer.
+
+    An ``initialize`` answer says ``listChanged`` for what the server declared, since the
+    daemon itself announces a changed list (``daemon.replacement``). :func:`answered` notes
+    the server's own answer, which the next daemon compares with a fresh one.
+    """
+    reply = call.result()
+    if msg.get("method") != "initialize" or not isinstance(reply, dict) or "result" not in reply:
+        return reply
+    return {**reply, "result": announced_handshake(reply["result"])}
 
 
 def is_out(grant: Any, session: Any) -> bool:
