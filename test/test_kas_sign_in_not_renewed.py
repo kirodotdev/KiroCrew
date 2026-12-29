@@ -11,6 +11,7 @@ engine callback run as in production.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -24,11 +25,11 @@ from aiohttp.test_utils import TestServer
 from kiro_crew.acp import kas_host_auth
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, answer_get_access_token
+from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.kas_machine import raise_turn_error
 from kiro_crew.auth import refresh as refresh_mod
-from kiro_crew.auth import store as store_mod
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.dashboard import kiro_readiness
 from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
@@ -69,11 +70,15 @@ class _Service:
     def __init__(self) -> None:
         self.status = 200
         self.calls = 0
+        self.failure = {"message": "no"}
+        self.on_call: Callable[[], None] | None = None
 
     async def answer(self, _request: web.Request) -> web.Response:
         self.calls += 1
+        if self.on_call is not None:
+            self.on_call()
         if self.status != 200:
-            return web.json_response({"message": "no"}, status=self.status)
+            return web.json_response(self.failure, status=self.status)
         return web.json_response(
             {"accessToken": "at-new", "refreshToken": "rt-2", "expiresIn": 3600}
         )
@@ -96,6 +101,14 @@ async def service(monkeypatch):
 
 
 @pytest.fixture
+def no_backoff(monkeypatch):
+    delays = (0.0, 0.0)
+    monkeypatch.setattr(
+        kas_host_auth, "REFRESH_RETRY_DELAYS_SECS", delays
+    )  # flake-ok: zero backoff, the tests count tries and never wait
+
+
+@pytest.fixture
 def store(tmp_path):
     with patch("kiro_crew.auth.bridge.data_home", return_value=tmp_path):
         yield TokenStore(tmp_path)
@@ -106,8 +119,8 @@ def runtime(tmp_path):
     rt = AcpRuntime(work_dir=tmp_path / "ws", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
     rt._kas_host_auth = True
 
-    async def answer_request(_method: str) -> dict:
-        return await answer_get_access_token()
+    async def answer_request(_method: str, *, rejected_digest: str | None = None) -> dict:
+        return await answer_get_access_token(rejected_digest=rejected_digest)
 
     rt._harness_resolved = SimpleNamespace(answer_request=answer_request)
     rt.send_error = AsyncMock()
@@ -123,16 +136,21 @@ async def _turn_error(runtime: AcpRuntime) -> AcpError:
     return raised.value
 
 
-@pytest.mark.parametrize("status", [403, 429, 500, 503])
+@pytest.mark.parametrize(
+    ("identity", "status"),
+    [("social", 403), ("social", 429), ("social", 500), ("social", 503), ("builder_id", 403)],
+)
 @pytest.mark.asyncio
-async def test_a_put_off_renewal_never_reads_as_signed_out(service, store, runtime, status):
-    store.save(_token())
+async def test_a_put_off_renewal_never_reads_as_signed_out(
+    service, store, runtime, no_backoff, identity, status
+):
+    store.save(_token(identity=identity))
     service.status = status
     err = await _turn_error(runtime)
     assert str(err) == _NOT_RENEWED
     assert (err.sign_in_needed, err.auth_required, err.transient) == (False, False, False)
     assert _terminal_error_meta(err) == {"notice": "sign_in_not_renewed"}
-    assert store.refresh_rejected("social") is None
+    assert store.refresh_rejected(identity) is None
 
 
 @pytest.mark.asyncio
@@ -148,13 +166,18 @@ async def test_no_network_never_reads_as_signed_out(store, runtime, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("identity", "status"),
-    [("social", 401), ("social", 400), ("builder_id", 401), ("builder_id", 403)],
+    ("identity", "status", "failure"),
+    [
+        ("social", 401, {"message": "no"}),
+        ("social", 400, {"message": "no"}),
+        ("builder_id", 400, {"error": "invalid_grant"}),
+        ("builder_id", 403, {"error": "access_denied"}),
+    ],
 )
 @pytest.mark.asyncio
-async def test_a_refused_sign_in_still_ends(service, store, runtime, identity, status):
+async def test_a_refused_sign_in_still_ends(service, store, runtime, identity, status, failure):
     store.save(_token(identity=identity))
-    service.status = status
+    service.status, service.failure = status, failure
     err = await _turn_error(runtime)
     assert err.auth_required is True
     assert str(err).startswith("Not signed in to Kiro.")
@@ -162,7 +185,27 @@ async def test_a_refused_sign_in_still_ends(service, store, runtime, identity, s
 
 
 @pytest.mark.asyncio
-async def test_a_served_token_ends_the_not_renewed_reading(service, store, runtime):
+async def test_a_refused_live_token_whose_renewal_fails_is_not_signed_out(
+    service, store, runtime, no_backoff
+):
+    """Kiro refused the token early, the engine asked again, and the service is down."""
+    live = _token()
+    live.expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    store.save(live)
+    await runtime._answer_get_access_token(1)
+    service.status = 503
+    for request_id in (2, 3):
+        await runtime._answer_host_request(
+            request_id, METHOD_KAS_AUTH_GET_ACCESS_TOKEN, {"forceRefresh": True}
+        )
+    assert service.calls == 3
+    with pytest.raises(AcpError) as raised:
+        raise_turn_error(runtime, _ENGINE_SIGNED_OUT, None, backend=ACP_BACKEND_KAS)
+    assert str(raised.value) == _NOT_RENEWED
+
+
+@pytest.mark.asyncio
+async def test_a_served_token_ends_the_not_renewed_reading(service, store, runtime, no_backoff):
     """Kiro refusing a token the engine just got is a sign-out again."""
     store.save(_token())
     service.status = 503
@@ -172,32 +215,55 @@ async def test_a_served_token_ends_the_not_renewed_reading(service, store, runti
     assert (await _turn_error(runtime)).auth_required is True
 
 
-@pytest.mark.parametrize("status", [403, 429, 503])
+@pytest.mark.parametrize(("status", "tries"), [(403, 1), (429, 3), (503, 3)])
 @pytest.mark.asyncio
-async def test_a_try_later_answer_is_kept_then_asked_again(service, store, monkeypatch, status):
+async def test_a_try_later_answer_is_kept_then_asked_again(
+    service, store, monkeypatch, no_backoff, status, tries
+):
     store.save(_token())
     now = [1000.0]
-    monkeypatch.setattr(store_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(refresh_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
     service.status = status
     for _ in range(5):
         with pytest.raises(HostAuthCallbackError):
             await answer_get_access_token()
-    assert service.calls == 1
-    now[0] += store_mod.RENEWAL_HOLD_SECS
+        now[0] += 1
+    # The first ask spends its tries; the others are answered from memory, and do
+    # not push the end of the hold out.
+    assert service.calls == tries
+    now[0] = 1000.0 + refresh_mod.KEPT_FAILURE_HOLD_SECS
     service.status = 200
     assert (await answer_get_access_token())["accessToken"] == "at-new"
-    assert service.calls == 2
+    assert service.calls == tries + 1
 
 
 @pytest.mark.asyncio
-async def test_a_new_sign_in_is_asked_about_at_once(service, store):
+async def test_a_new_sign_in_is_asked_about_at_once(service, store, no_backoff):
     store.save(_token())
     service.status = 429
     with pytest.raises(HostAuthCallbackError):
         await answer_get_access_token()
-    store.save(_token())  # even one that holds the same refresh token
+    store.save(_token("rt-new-sign-in"))
     service.status = 200
     assert (await answer_get_access_token())["accessToken"] == "at-new"
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_landing_during_the_outage_is_not_held(service, store, no_backoff):
+    """The failure is about the token that was due, not the one saved meanwhile."""
+    store.save(_token())
+    service.status = 503
+    fresh = _token("rt-new-sign-in")
+    fresh.expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    def sign_in_on_the_last_try() -> None:
+        if service.calls == 3:
+            store.save(fresh, hold_refresh_lock=False)
+
+    service.on_call = sign_in_on_the_last_try
+    with pytest.raises(HostAuthCallbackError):
+        await answer_get_access_token()
+    assert refresh_mod._held_failures == {}
 
 
 @pytest.mark.parametrize(

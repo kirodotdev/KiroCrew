@@ -45,6 +45,10 @@ import hashlib
 import logging
 import time
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from kiro_crew.auth.store import TokenStore
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +104,30 @@ def _refresh_failure_text(exc: BaseException) -> str:
     if isinstance(exc, RefreshError) and not isinstance(exc, RefreshRejected) and exc.status:
         return f"refresh failed: HTTP {exc.status}. Your login was kept."
     return "refresh failed"
+
+
+async def _hold_outage(store: TokenStore, exc: BaseException, rejected_digest: str | None) -> None:
+    """Keep a 5xx or 429 for a while once the callback's tries are spent.
+
+    Not done where the issuer is asked (``refresh.ensure_fresh``): the callback's own
+    second and third try would then be answered from memory. A sign-in that landed
+    meanwhile is live, so it is not the token this failure is about.
+    """
+    from kiro_crew.auth.refresh import RefreshError, _hold_failure
+    from kiro_crew.auth.store import TokenStoreError
+
+    if not isinstance(exc, RefreshError) or exc.held or exc.status is None:
+        return
+    if not _is_transient_refresh_error(exc):
+        return
+    try:
+        stored = await asyncio.to_thread(store.resolve)
+    except TokenStoreError:
+        return
+    if stored is not None and (
+        stored.is_expired() or token_digest(stored.access_token) == rejected_digest
+    ):
+        _hold_failure(stored, exc.status)
 
 
 class HostAuthCallbackError(Exception):
@@ -235,9 +263,12 @@ async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
                 if (
                     delay is None
                     or not _is_transient_refresh_error(exc)
+                    # From memory: another try gets the same answer.
+                    or getattr(exc, "held", False)
                     # The next try must START inside the window, after the backoff.
                     or time.monotonic() - started + delay >= REFRESH_RETRY_WINDOW_SECS
                 ):
+                    await _hold_outage(store, exc, rejected_digest)
                     raise
                 # Type only: see the last handler below.
                 logger.info(

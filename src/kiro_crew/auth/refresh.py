@@ -107,13 +107,15 @@ class RefreshError(Exception):
     def __init__(self, message: str = "", *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+        #: Answered from memory (:func:`_held_failure`): the issuer was not asked.
+        self.held = False
 
 
 class RefreshRejected(RefreshError):
     """The issuer REFUSED the refresh grant.
 
     For SSO-OIDC and an external IdP that is a 4xx naming a dead grant
-    (:data:`_REFUSAL_ERROR_CODES`); for the social service, any 400/401/403.
+    (:data:`_REFUSAL_ERROR_CODES`); for the social service, any 400/401.
 
     Distinct from every other refresh failure because it is not transient: an
     unreachable or erroring issuer may honour the same refresh token a minute
@@ -140,8 +142,9 @@ class RefreshBlocked(RefreshError):
 
 
 # The social service's statuses that mean "this grant is refused" rather than
-# "try later". It sends no OAuth error code, so the status is all there is.
-_REJECTED_STATUSES = frozenset({400, 401, 403})
+# "try later". It sends no OAuth error code, so the status is all there is. It
+# answers 401 for a refresh token it does not know, so a 403 is not that verdict.
+_REJECTED_STATUSES = frozenset({400, 401})
 
 # OAuth error codes an issuer sends with a 400 that mean "try later", not "refused"
 # (RFC 8628 3.5 ``slow_down``, RFC 6749 4.1.2.1 ``temporarily_unavailable``).
@@ -235,7 +238,8 @@ async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
 
 #: How long a 4xx that kept the login is answered from memory: the KAS engine
 #: asks about twice a second while it has no token, and asking the issuer again
-#: within this window gets the same answer.
+#: within this window gets the same answer. The KAS callback keeps a 5xx or 429
+#: the same way once its own retries are spent (``kas_host_auth._hold_outage``).
 KEPT_FAILURE_HOLD_SECS = 30.0
 
 # identity -> (refresh-token digest, when, HTTP status). Only the status is kept,
@@ -260,7 +264,11 @@ def _held_failure(token: KasToken) -> RefreshError | None:
     if time.monotonic() - held[1] >= KEPT_FAILURE_HOLD_SECS:
         _held_failures.pop(token.identity, None)
         return None
-    return RefreshError(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
+    failure = RefreshError(
+        f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2]
+    )
+    failure.held = True
+    return failure
 
 
 def _is_kept_status(status: int | None) -> bool:

@@ -902,7 +902,9 @@ login was kept. Neither records a refusal marker; a kept 4xx clears any existing
 marker for that identity under its refresh lock. A 4xx that kept the login is
 answered from memory for 30s (`refresh.KEPT_FAILURE_HOLD_SECS`, keyed on the
 refresh token), so an engine re-asking about twice a second does not reach the
-issuer each time. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
+issuer each time. The callback keeps a 5xx or 429 the same way once its tries are
+spent, and does not retry an answer that came from memory. A network failure is
+not kept. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
 classed by its status the same way and is never a refusal, and an error page
 that does not decode keeps its status.
 
@@ -912,7 +914,8 @@ SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
 from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
 `invalid_scope` keeps the login. The social service names no OAuth error, so
-there a 400/401/403 is refused only if its body is readable and does not ask the client to wait.
+there a 400/401 is refused only if its body is readable and does not ask the client
+to wait. A 403 is kept: that service answers 401 for a refresh token it does not know.
 
 A renewal that failed without a refusal (`provider.renewal_may_work_later`) makes the
 callback raise `HostSignInNotRenewed`. The engine words every failed callback as
