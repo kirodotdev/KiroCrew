@@ -97,7 +97,7 @@ def _lost_news(end: Any, session_id: str) -> bool:
 
 async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> AsyncIterator[Any]:
     """The events of the prompt that goes on, its transient failures retried."""
-    from kiro_crew.dashboard.chat_turn.recovery import _shared_dependency_delay
+    from kiro_crew.dashboard.chat_runner import _shared_dependency_delay
     from kiro_crew.llm_helpers import (
         TRANSIENT_RETRIES,
         acp_error_is_throttle,
@@ -109,7 +109,7 @@ async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     from kiro_crew.llm_helpers_parts.turn_stream import _TURN_ACTED_KINDS, _discard_failed_prompt
     from kiro_crew.slack import wake_turns
     from kiro_crew.slack.handler import EVENT_COMPLETE, STOP_REASON_CANCELLED, LLMEvent
-    from kiro_crew.subagent_parts.run_limits import _TRANSIENT_CONTINUE_MSG
+    from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
     prompt = background_settle.FAILED_WAKE_PROMPT
     delay = background_settle.FAILED_WAKE_SETTLE_SECS

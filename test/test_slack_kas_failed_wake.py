@@ -23,7 +23,7 @@ from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import wake_turns
-from kiro_crew.subagent_parts.run_limits import _TRANSIENT_CONTINUE_MSG
+from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _TOLD = [LLMEvent(kind="text_chunk", text="Both numbers: 1 and 2.")]
@@ -255,7 +255,7 @@ async def test_a_retry_waits_as_long_as_the_provider_asked(thread, monkeypatch):
         asked.append((exc, delay))
         return delay
 
-    monkeypatch.setattr("kiro_crew.dashboard.chat_turn.recovery._shared_dependency_delay", _floor)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_runner._shared_dependency_delay", _floor)
     await thread.start(_Failing([], [_DROP], _TOLD)).fire()
     assert asked == [(_DROP, 0.0)]
 
