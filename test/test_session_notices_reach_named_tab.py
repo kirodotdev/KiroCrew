@@ -285,7 +285,7 @@ async def test_a_channel_chat_shown_only_in_a_result_tab_keeps_its_channel_notic
     sent: list[tuple[str, str, str]] = []
     delivered = asyncio.Event()
 
-    async def deliver(state, session_key, text, *, tool_name):
+    async def deliver(state, session_key, text, *, tool_name, ready):
         sent.append((session_key, text, tool_name))
         delivered.set()
 
