@@ -1723,9 +1723,15 @@ it keeps; the time lives in cron instead of the inbox store.
   kept with the old engine's reason, at its cap (120 s after the turn that spent it), its
   runtime (on the awake clock from the arm, `model.runtime_elapsed`, approval holds handed
   back), its stop file, 5 cycles with no session, 5 failed turns or a structural error of its
-  last turn; its first reason is kept, and each stop writes the old engine's stop line, record
-  and counter. A resume resets each spent bound on its own; a loop with no stored reason, or
-  one its stop file ended, does not resume. Its fire skips the policy
+  last turn; its first reason is kept, and the stop that turns the job off writes the old
+  engine's stop line, record and counter once (a stop whose disable did not land leaves that
+  to the next one). A person's resume resets each spent bound on its own; a loop with no
+  stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
+  by a resume cut off before the job was on. An arm and a release run to their end when
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, keeps the quiet time when only the text changes, and signs a new text again with the right the old grant gives; only a running loop takes an approval hold. A
+  loop takes the arming turn's right only when that turn follows the chat's mode, never the
+  listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
+  signed. Its fire skips the policy
   check a schedule's runs; `KIROCREW_AUTONUDGE=0`, an approval hold and a missing signing key
   skip the run, the first fire in a process waits for the boot pacer, critical memory holds
   it, and 3 sessionless cycles defer it once per streak. The ends are read again when its wake

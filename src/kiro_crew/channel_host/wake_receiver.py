@@ -429,3 +429,9 @@ async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = Fal
         return
     orch._wakes = wakes
     orch.dashboard_state._wakes = wakes
+    svc = getattr(orch, "autonudge_svc", None)
+    if svc is not None:
+        from kiro_crew.autonudge import join_loop_jobs
+
+        # Its loops' changes reach the nudge service's watchers from the first one.
+        join_loop_jobs(svc, lambda: getattr(orch, "_wakes", None))
