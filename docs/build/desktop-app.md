@@ -110,6 +110,19 @@ The electron-builder configuration lives in
   on the same Electron, so any other Electron app's rpm (and the nightly rpm)
   claims the same link paths and rpm refuses the second install, in-app
   updates included, as a file conflict.
+  In an update rpm runs the old package's removal script after the new package's
+  post-install, and electron-builder's removal script takes the
+  `/usr/bin/kirocrew-desktop` link and the AppArmor profile away without asking
+  whether this is an update. The `build.afterPack` step
+  `website/electron/scripts/rpm-update-scripts.js` therefore gives fpm two more
+  scripts. `--rpm-posttrans` runs after the old package's removal script and does
+  the post-install again when the command is gone, which also repairs an update
+  from a package without this step. `--after-upgrade` makes fpm run our own
+  removal script at an uninstall only, so a downgrade keeps the command too. A
+  deb needs neither: dpkg runs the old package's removal script before the new
+  package's post-install. `website/electron/test/rpm-update-scripts.test.js` runs
+  the scripts in rpm's order, and `scripts/smoke-linux-packages.sh` updates and
+  downgrades a real rpm.
   Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
   binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
   Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
