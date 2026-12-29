@@ -712,8 +712,7 @@ async def _post_to_launch_channel(
             posted_ts = await post_after_rate_limit(
                 lambda text=display_safe(part), thread=thread_ts: slack.post_message(
                     launch_channel, text, thread
-                ),
-                context=f"Cron '{job.name}'",
+                )
             )
             # Overflow parts continue in the launch thread, else under the first post.
             thread_ts = thread_ts or posted_ts or None

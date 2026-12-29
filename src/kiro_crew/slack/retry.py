@@ -135,18 +135,20 @@ async def open_dm_with_retry(
     return None  # unreachable but satisfies type checker
 
 
-async def post_after_rate_limit(post: Callable[[], Awaitable[_T]], *, context: str) -> _T:
-    """Send with *post*, and once more when Slack answers a rate limit (429).
+async def post_after_rate_limit(post: Callable[[], Awaitable[_T]]) -> _T:
+    """Send with *post*, and once more after ``Retry-After`` when Slack answers a 429.
 
     A 429 is Slack's word that it took nothing, so the second send cannot double the
     message. Any other failure may have been posted, so it is raised at once.
     """
+    from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+    from kiro_crew.slack.no_stream_reply import _wait_retry_after
+
     try:
         return await post()
-    except SlackApiError as exc:
-        if getattr(getattr(exc, "response", None), "status_code", None) != 429:
+    except Exception as exc:
+        if not _slack_rate_limited(exc):
             raise
-        delay = min(max(1.0, _retry_after_secs(exc) or 0.0), _MAX_RETRY_AFTER_SECS)
-        logger.warning("%s: Slack rate limit, posting again in %.1fs", context, delay)
-    await asyncio.sleep(delay)
+        limited = exc
+    await _wait_retry_after(limited)
     return await post()

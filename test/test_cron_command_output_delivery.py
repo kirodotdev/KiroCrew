@@ -557,10 +557,10 @@ async def test_a_rate_limited_post_is_sent_once_more_after_the_wait(monkeypatch)
     from cron_gateway_integration_helpers import _make_command_job
     from slack_sdk.errors import SlackApiError
 
-    from kiro_crew.slack import retry
+    from kiro_crew.slack import no_stream_reply
 
     slept = AsyncMock()
-    monkeypatch.setattr(retry, "asyncio", MagicMock(sleep=slept))
+    monkeypatch.setattr(no_stream_reply, "asyncio", MagicMock(sleep=slept))
     gw, _ = _posting_gw(monkeypatch)
     limited = SlackApiError("ratelimited", _SlackAnswer(429, {"Retry-After": "7"}))
     gw.slack.post_message = AsyncMock(side_effect=[limited, "900.1"])

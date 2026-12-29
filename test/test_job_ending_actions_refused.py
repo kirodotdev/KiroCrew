@@ -56,7 +56,7 @@ async def _post(app: web.Application, path: str, body: dict) -> tuple[int, dict]
 
 
 def _is_refused(status: int, data: dict, then: str) -> None:
-    assert (status, data["code"], data["jobs"]) == (409, _CODE, 1)
+    assert (status, data.get("code"), data.get("jobs")) == (409, _CODE, 1)
     assert data["error"].endswith(f"stop it or wait for it to end, then {then}")
 
 
@@ -65,7 +65,7 @@ async def test_the_project_route_refuses_while_a_job_runs(tmp_path):
     slot, state = _switch_state()
     _job()
     status, data = await _post(_make_switch_app(state), "project", {"project": str(tmp_path)})
-    _is_refused(status, data, "switch")
+    _is_refused(status, data, "change the folder")
     assert slot.project == ""
 
 
@@ -74,7 +74,7 @@ async def test_clearing_the_project_refuses_before_the_clear_is_prepared(tmp_pat
     slot, state = _switch_state(str(tmp_path))
     _job()
     status, data = await _post(_make_switch_app(state), "project", {"project": ""})
-    _is_refused(status, data, "switch")
+    _is_refused(status, data, "change the folder")
     assert slot.project == str(tmp_path)
     state.sessions.aprepare_cwd_clear.assert_not_awaited()
 
@@ -94,7 +94,7 @@ async def test_the_workspace_route_refuses_before_the_reset():
     slot.workspace = "old-ws"
     _job()
     status, data = await _post(_make_switch_app(state), "workspace", {"workspace": "new-ws"})
-    _is_refused(status, data, "switch")
+    _is_refused(status, data, "change the workspace")
     assert slot.workspace == "old-ws"
     state.sessions.reset.assert_not_awaited()
 

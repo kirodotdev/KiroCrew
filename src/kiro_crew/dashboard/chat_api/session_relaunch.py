@@ -553,7 +553,7 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         # The reset below would stop a background job of this chat (the agent switch's check).
-        jobs_409 = _background_jobs_response(pre_provider)
+        jobs_409 = _background_jobs_response(pre_provider, "change the workspace")
         if jobs_409 is not None:
             return jobs_409
         prior_workspace = slot.workspace
@@ -898,7 +898,9 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         if project != slot.project:
             # The next message restarts the agent in the new folder, which would stop a
             # background job of this chat (the agent switch's check).
-            jobs_409 = _background_jobs_response(state.sessions.get_provider(session_key))
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "change the folder"
+            )
             if jobs_409 is not None:
                 return jobs_409
         if not project:
