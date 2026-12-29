@@ -11,8 +11,9 @@ the recorded url with the recorded headers, following the streamable-HTTP
 transport (``Mcp-Session-Id``, ``MCP-Protocol-Version``, a JSON or an event-stream
 answer).
 
-A server that refuses ``initialize`` with a 4xx other than 401 or 403 is spoken to
-over the older two-endpoint ``sse`` transport instead, the fallback KAS itself
+A server that refuses ``initialize`` with a 4xx other than 401, 403 or 429 is spoken
+to over the older two-endpoint ``sse`` transport instead (a 429 is a limit, reported
+with its ``Retry-After`` and the server's own message), the fallback KAS itself
 makes: a GET to the url opens an event stream whose ``endpoint`` event names where
 each message is POSTed, and the answers arrive on that stream as ``message``
 events. A stream that ends is opened again by the next message, which first sends
