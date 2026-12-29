@@ -27,15 +27,8 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
 from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
-from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
+from kiro_crew.messaging.commands import YOLO_PHRASING_MARKDOWN, run_yolo_command
 from kiro_crew.messaging.link import build_dm_session_key
-from kiro_crew.safety_override import (
-    ARM_POLICY_DENIED_TEXT,
-    ARM_REFUSED_TEXT,
-    describe_grant_lifetime,
-    safety_override,
-    yolo_policy_permits,
-)
 from kiro_crew.sel import sel
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import parse_command_argument
@@ -332,72 +325,20 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
     sensitive-path keystone, governance ceiling and deny-list all run ahead
     of the auto-approve ladder in ``TurnDriver``, so a hard DENY still wins.
 
-    The three grant mutators run off-loop: ``activate`` resolves the ad-hoc
-    duration through a live config read and each writes a SEL record, so
-    calling them inline would put filesystem latency on the event loop.
+    The ladder, its replies, the off-loop mutators and the SEL row live in
+    :func:`~kiro_crew.messaging.commands.run_yolo_command`.
     """
-    so = safety_override()
-    arg = parse_command_argument(inbound.text)
-    action = arg.lower().split()[0] if arg else ""
+    from kiro_crew.dashboard.chat_yolo import chat_app_refusal
 
-    if action in ("on", "off", "renew") and not self._is_owner(inbound.person_email):
-        sel().log_api_access(
-            caller=f"webex:{inbound.person_email}",
-            operation="webex.yolo_mode",
-            outcome="denied",
-            source="webex",
-            resources=f"yolo_{action}",
-            error="not_owner",
-        )
-        await self._reply(inbound, YOLO_OWNER_ONLY)
-        return
-
-    if action in ("on", "off", "renew"):
-        outcome = "allowed"
-        if action == "on":
-            if so.is_active():
-                reply = f"🟢 YOLO is already ON ({describe_grant_lifetime()})."
-            elif (await asyncio.to_thread(so.activate, "webex")).active:
-                reply = (
-                    f"🟢 YOLO ON ({describe_grant_lifetime()}) — every tool "
-                    f"auto-approves. Denied-by-policy tools are still blocked."
-                )
-            else:
-                reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
-                outcome = "denied"
-        elif action == "off":
-            from kiro_crew import kept_grants
-
-            # Unconditional: deactivate() also zeroes the deadline of a grant
-            # that already lapsed, which closes the renew grace window so a
-            # later "/yolo renew" cannot resurrect it, and records the
-            # operator's decision either way.
-            await asyncio.to_thread(so.deactivate, "webex")
-            reply = "🔴 YOLO OFF — tools ask for approval again."
-            if not await kept_grants.settle():  # the answer waits for the disk
-                reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
-        else:
-            renewed = (await asyncio.to_thread(so.renew, "webex")).renewed
-            reply = (
-                f"🟢 YOLO renewed ({describe_grant_lifetime()})."
-                if renewed
-                else "🔴 YOLO is not active — use `/yolo on` first."
-            )
-        sel().log_api_access(
-            caller=f"webex:{inbound.person_email}",
-            operation="webex.yolo_mode",
-            outcome=outcome,
-            source="webex",
-            resources=f"yolo_{action}",
-        )
-        await self._reply(inbound, reply)
-        return
-
-    status = f"ON 🟢 ({describe_grant_lifetime()})" if so.is_active() else "OFF 🔴"
-    await self._reply(
-        inbound,
-        f"YOLO is {status}.\nUsage: `/yolo on | off | renew`",
+    reply = await run_yolo_command(
+        parse_command_argument(inbound.text),
+        source="webex",
+        caller=f"webex:{inbound.person_email}",
+        caller_is_owner=self._is_owner(inbound.person_email),
+        phrasing=YOLO_PHRASING_MARKDOWN,
+        settings_refusal=chat_app_refusal,
     )
+    await self._reply(inbound, reply)
 
 
 async def _handle_dashboard(self: WebexDispatcher, inbound: "WebexInbound") -> None:

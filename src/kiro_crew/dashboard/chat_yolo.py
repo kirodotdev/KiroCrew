@@ -230,16 +230,16 @@ def scope() -> str:
 
 #: The code a YOLO pick gets while YOLO is off in Settings (:func:`pick_refused_off`).
 YOLO_OFF_CODE = "yolo_off"
-#: Slack's reply to ``/yolo on`` and ``!yolo on`` while YOLO is off in Settings.
+#: A chat app's reply to ``/yolo on`` (Slack's ``!yolo on`` too) while YOLO is off in Settings.
 YOLO_OFF_REPLY = "🔒 YOLO is off. Turn it on in the dashboard: Settings > Security."
 
 
 def pick_refused_off(current: str | None = None) -> bool:
-    """Whether a dashboard or Slack YOLO pick is refused: YOLO is off in Settings.
+    """Whether a dashboard or chat app YOLO pick is refused: YOLO is off in Settings.
 
     YOLO turns on only from Settings > Security, after its typed confirm. A pick
-    on the dashboard or in Slack while the scope is Off (a stale picker in a
-    second tab, an approval card's YOLO, Slack's ``/yolo on``) must not arm the
+    on the dashboard or in a chat app while the scope is Off (a stale picker in a
+    second tab, an approval card's YOLO, a chat app's ``/yolo on``) must not arm the
     gateway grant. A policy deny of ``yolo`` also reads as Off; it keeps its own
     refusal. *current* is a :func:`scope` the caller already read, so one
     decision covers both the refusal and the route the pick takes.
@@ -251,8 +251,8 @@ def settings_served() -> bool:
     """Whether this gateway serves Settings > Security, where YOLO turns on.
 
     The dashboard's boot installs the change callback (``set_change_callback``);
-    a ``--slack-only`` gateway has no Settings and never does, so there Slack's
-    ``/yolo on`` and ``!yolo on`` still arm the gateway grant.
+    a ``--slack-only`` gateway has no Settings and never does, so there a chat app's
+    ``/yolo on`` and Slack's ``!yolo on`` still arm the gateway grant.
     """
     return _store.on_change is not None
 
@@ -266,6 +266,18 @@ def audit_off_refusal(
     refusal into a grant. Does file I/O: call it off the event loop.
     """
     _audit_refusal(caller, operation, resource, source, "denied", YOLO_OFF_CODE)
+
+
+def chat_app_refusal(caller: str, source: str) -> str:
+    """The reply to a chat app's ``/yolo on`` that YOLO off in Settings refuses, else "".
+
+    What Telegram, Teams and Webex pass to ``messaging.commands.run_yolo_command``. The
+    refusal is on record. Does file I/O: call it off the event loop.
+    """
+    if not (settings_served() and pick_refused_off()):
+        return ""
+    audit_off_refusal(caller, f"{source}.yolo_mode", "yolo_on", source=source)
+    return YOLO_OFF_REPLY
 
 
 def audit_policy_refusal(

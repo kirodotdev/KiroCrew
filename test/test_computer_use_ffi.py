@@ -596,6 +596,8 @@ class _FakeCG:
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
         #: ``CGEventType`` -> what ``CGEventSourceSecondsSinceLastEventType`` answers.
         self.idle_seconds: dict[int, float] = {}
+        #: The same for the combined session state, where it differs from the HID one.
+        self.session_idle_seconds: dict[int, float] = {}
         self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
@@ -616,7 +618,8 @@ class _FakeCG:
         self.calls.append(
             ("CGEventSourceSecondsSinceLastEventType", (_num(state), _num(event_type)))
         )
-        return self.idle_seconds.get(_num(event_type), 3600.0)
+        age = self.idle_seconds.get(_num(event_type), 3600.0)
+        return self.session_idle_seconds.get(_num(event_type), age) if _num(state) == 0 else age
 
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))

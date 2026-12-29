@@ -23,6 +23,7 @@ from webex_dispatch_helpers import (
 )
 
 from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
+from kiro_crew.messaging import commands as yolo_commands
 from kiro_crew.webex import transport_dispatch as webex_dispatch
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import build_help_text, parse_command
@@ -43,10 +44,10 @@ class TestYolo:
     @pytest.mark.asyncio
     async def test_a_bare_yolo_reports_status_and_usage(self) -> None:
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=self._grant()):
+        with mock.patch.object(yolo_commands, "safety_override", return_value=self._grant()):
             await d.handle_message(_inbound("/yolo"))
         reply = d.client.sent[-1][1]
-        assert "OFF" in reply and "on | off | renew" in reply
+        assert "OFF" in reply and "`/yolo on` | `off` | `renew`" in reply
 
     @pytest.mark.asyncio
     async def test_yolo_on_activates_and_audits(self) -> None:
@@ -57,8 +58,8 @@ class TestYolo:
         """
         so = self._grant()
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
-            with mock.patch.object(webex_dispatch, "sel") as sel_mock:
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
+            with mock.patch.object(yolo_commands, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
         so.activate.assert_called_once_with("webex")
         assert "YOLO ON" in d.client.sent[-1][1]
@@ -70,7 +71,7 @@ class TestYolo:
     async def test_yolo_on_when_already_active_does_not_re_activate(self) -> None:
         so = self._grant(active=True)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
             await d.handle_message(_inbound("/yolo on"))
         so.activate.assert_not_called()
         assert "already ON" in d.client.sent[-1][1]
@@ -94,8 +95,8 @@ class TestYolo:
         so = self._grant()
         so.activate.return_value = SimpleNamespace(active=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
-            with mock.patch.object(webex_dispatch, "sel") as sel_mock:
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
+            with mock.patch.object(yolo_commands, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
         assert d.client.sent[-1][1] == expected
         assert sel_mock.return_value.log_api_access.call_args.kwargs["outcome"] == "denied"
@@ -110,7 +111,7 @@ class TestYolo:
         """
         so = self._grant(active=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
             await d.handle_message(_inbound("/yolo off"))
         so.deactivate.assert_called_once_with("webex")
         assert "YOLO OFF" in d.client.sent[-1][1]
@@ -127,7 +128,7 @@ class TestYolo:
             at_sync.append((so.deactivate.called, list(d.client.sent)))
             return True
 
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
             with mock.patch.object(kept_grants, "settle", _settled, create=True):
                 await d.handle_message(_inbound("/yolo off"))
         assert len(at_sync) == 1, "the off was confirmed without waiting for the disk"
@@ -141,9 +142,24 @@ class TestYolo:
         so = self._grant()
         so.renew.return_value = SimpleNamespace(renewed=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
-        with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
             await d.handle_message(_inbound("/yolo renew"))
         assert "not active" in d.client.sent[-1][1]
+
+    @pytest.mark.asyncio
+    async def test_yolo_on_is_refused_while_settings_has_it_off(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_yolo
+
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        so = self._grant()
+        d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
+        with mock.patch.object(yolo_commands, "safety_override", return_value=so):
+            await d.handle_message(_inbound("/yolo on"))
+        so.activate.assert_not_called()
+        assert d.client.sent[-1][1] == chat_yolo.YOLO_OFF_REPLY
 
 
 # /kirocrew dashboard — presigned login link

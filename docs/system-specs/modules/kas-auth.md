@@ -125,7 +125,7 @@
 > buttons, and under a stored sign-in. Its form posts `POST /api/kas-login/api-key` `{key?, first?}`
 > (`dashboard/handlers/kas_api_key.py`, `_require_machine_owner`): the key is written to the data
 > home's `.env` (0600) through the channel savers' `.env` writer, after the config gets
-> `agent.kas_bundle` and `agent.kas_api_key_sign_in`, plus `agent.kas_api_key_first` when
+> `agent.kas_api_key_sign_in`, plus `agent.kas_api_key_first` when
 > *first* is supplied (the checkbox is ticked by default, and shows only while a sign-in is
 > stored). Omitting *first* leaves the stored priority unchanged, including when the setting is
 > absent; with no sign-in stored the key signs in regardless (`bridge.api_key_sign_in_applies`).
@@ -151,7 +151,7 @@
 > Both routes hold `agents._get_config_lock()`, shared with the channel savers, across
 > their reads, writes and config rollback. They reuse `handlers.messaging._write_env_or_roll_back`.
 > A new key is refused (`key_from_environment`) before writing when the launch environment owns it.
-> If `config.local.json` sets `kas_bundle`, `kas_api_key_sign_in` or `kas_api_key_first`,
+> If `config.local.json` sets `kas_api_key_sign_in` or `kas_api_key_first`,
 > either route refuses with 409 `local_override` before writing, even if the pinned value matches.
 > Saving also refuses a pinned `acp_backend`, which removal leaves alone.
 > The check uses the loader's overlay reader; a hand edit during a request is not locked out.
@@ -617,17 +617,22 @@ credential with a refused override stops without contacting any host. A personal
 sign-in cannot host because the relay has no GovCloud Region. Hosting holds without
 sending a lease and checks for a later commercial sign-in. A kiro-cli or SSO cache
 token whose store names its Region is offered to that partition's host or to none.
-A token with no Region is skipped when the expected profile ARN names GovCloud.
+A token that nothing ties to a Region is not sent at all, whatever profile is expected.
 The SQLite token and Region are read in one transaction, so a concurrent sign-in
 cannot mix their snapshots.
-For a kiro-cli OIDC token with no Region in its blob, the same store's
-`state` row `auth.idc.region` supplies it. Social and external IdP tokens do not
-inherit that row. A token with neither a Region nor an expected profile ARN still
-uses the commercial default: the OIDC token key is shared with Builder ID, so
-missing metadata does not distinguish it from an unknown Identity Center sign-in. An
-organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
+When a token's own row or file names no Region, only data of the same sign-in supplies it:
+
+| Token | Region from |
+|---|---|
+| kiro-cli organization (External IdP) | the profile ARN in the `state` row `api.codewhisperer.profile`, which kiro-cli saves at that sign-in and picks its own hosts from |
+| kiro-cli SSO-OIDC | the `state` row `auth.idc.region`, else `us-east-1`: with neither it is a Builder ID token, which kiro-cli renews there |
+| kiro-cli Google or GitHub | `us-east-1`, the service has no GovCloud side |
+| SSO cache file | its `profileArn`, else `us-east-1` for a social sign-in |
+
+An organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
 While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
-there with any profile is final. Each host's listing reads every page (`nextToken`,
+there with any profile is final. A listed profile whose ARN is in the other partition is dropped,
+at every host, so a viewer that lists only such profiles counts as listing none. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
 Before any profile has been read, a host that refuses or sends an unreadable answer is
@@ -803,9 +808,11 @@ pasted without its scheme and with no `@`, as Kiro's profile page copies it, get
 `https://` from the Identity Center start-URL normaliser, and the form sends it as a
 start URL; a value with an `@` stays an e-mail address) and
 `region` (the control-plane region the profile is resolved in; when empty, the callback's
-`external_idp_region` if `kiro_cps_hosts` lists it, else `us-east-1`; a typed one wins,
-but when the callback names a listed Region in the other AWS partition the sign-in ends
-before discovery, so no code is exchanged and no token exists. An organization in both
+`external_idp_region`, or its partition's default Region when `kiro_cps_hosts` does not
+list it, or `us-east-1` when the callback names no Region; a typed one wins,
+but when the callback names any Region in the other AWS partition the sign-in ends
+before discovery, so no code is exchanged and no token exists. A typed GovCloud Region
+also ends it there when the callback names no Region. An organization in both
 partitions needs the GovCloud Region and the work e-mail filled in):
 
 ```
@@ -885,12 +892,36 @@ shutdown budget) for an in-flight renewal to finish
 than consumed at the issuer and lost to the hard exit.
 
 The callback (`acp/kas_host_auth.answer_get_access_token`) retries a renewal
-that failed on the network (an aiohttp connection error such as DNS or connect,
-or a timeout) twice, 0.5s then 1.5s later, and starts no retry 10s past the
-first try. A refused or blocked renewal is never retried. The engine caches the
-token it was served until that token's expiry and never asks again when Kiro
-refuses it, so the runtime keeps a one-way digest of the last token it served
-(never the token). When a Crew-owned start fails because the host fail-closed
+that failed in transit (an aiohttp connection error such as DNS or connect, or a
+timeout) or that the issuer answered with a 5xx or 429 (`RefreshError.status`),
+twice, 0.5s then 1.5s later, and starts no retry 10s past the first try. A
+refused or blocked renewal, or any other 4xx, is never retried. When the last
+try failed in transit or on a 5xx/429, the engine is told the sign-in service is
+unavailable and the login was kept; another 4xx names its status and says the
+login was kept. Neither records a refusal marker; a kept 4xx clears any existing
+marker for that identity under its refresh lock. A 4xx that kept the login is
+answered from memory for 30s (`refresh.KEPT_FAILURE_HOLD_SECS`, keyed on the
+refresh token), so an engine re-asking about twice a second does not reach the
+issuer each time. A proxy's own answer (`aiohttp.ClientHttpProxyError`) is
+classed by its status the same way and is never a refusal, and an error page
+that does not decode keeps its status.
+
+A renewal is refused (`RefreshRejected`) only on proof the grant is dead. For
+SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
+`unauthorized_client`, `expired_token`, `invalid_grant` or `invalid_client`, read
+from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
+kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
+`invalid_scope` keeps the login. The social service names no OAuth error, so
+there a 400/401/403 is refused only if its body is readable and does not ask the client to wait.
+
+The engine caches the token it was served until that token's expiry. After
+Kiro rejects it, the engine asks again with `{"forceRefresh": true}`; the
+runtime keeps a one-way digest of the last token it served (never the token)
+and hands it to the callback with that request, which renews the token through
+`rejected_access_token` while the vault still holds it (under the refresh lock,
+so many runtimes refused at once make one refresh; a token a peer already
+replaced is served as it is). A pod that borrows its host's sign-in does not
+pass the hint to the host. When a Crew-owned start fails because the host fail-closed
 its governance read (`KasGovernanceOffError`),
 `kas_host_auth.sign_in_refused` renews that token
 (`rejected_access_token`, under the same lock, so many starts at once make one
@@ -1368,8 +1399,8 @@ started in a new process, runs on whatever account the vault holds then.
   (`KasToken.refresh_blocker`: stored client credentials, a token endpoint) -- a
   refresh that cannot even be attempted raises `auth/refresh.RefreshBlocked`, as
   permanent as a rejection but with no issuer asked and so no marker recorded.
-  When a refresh IS refused (issuer answers 400/401/403,
-  `auth/refresh.RefreshRejected`), the refresher records a token-free marker beside
+  When a refresh IS refused (the issuer names a dead grant,
+  `auth/refresh.RefreshRejected`; see the callback paragraph for the rule), the refresher records a token-free marker beside
   the vault (`TokenStore.mark_refresh_rejected`, cleared by any new credential
   landing in the slot), and that marker is what `kirocrew doctor` (`crew vault:`
   line), `KasLoginService.status()` (`refresh_rejected`) and the dashboard's

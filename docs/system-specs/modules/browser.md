@@ -233,8 +233,19 @@ install stopped while it waits keeps the marker. A repair (`venv --upgrade`) hol
 nothing; an install that keeps the venv, and the Chromium download, hold and stop
 nothing.
 
-The daemon starts with a scrubbed environment built by one function and pinned
-by one test:
+Kiro's Chromium, the daemon and the helper workers start without the credentials
+in the gateway's own environment (`env.browser_env`): the names `sandbox.scrub_env`
+drops; every name in the shared credential class (`AGENT_ENV_CREDENTIAL_CLASS`), the
+model sign-in keys and Chromium's optional `GOOGLE_API_KEY` among them; the
+telemetry exporter's and package installers' settings (`OTEL_`, `PIP_`, `UV_`,
+`npm_config_`), whose values can hold a credential; and the variables named in
+`telemetry.traces_otlp_headers_env`, each `telemetry.otlp_endpoints[]` entry's
+`headers_env` (a disabled entry's too) and the edition's own telemetry destinations,
+compared without case on Windows. Proxy, display, locale, `HOME` and `PATH`
+variables are inherited.
+
+On top of that, the daemon starts with a scrubbed environment built by one function
+and pinned by one test:
 
 | Variable | Value | Why |
 |---|---|---|
@@ -2031,7 +2042,8 @@ args, *, state, caller)`, which answers `(body, http_status)`. The route only
 authenticates and validates the body, then calls it; an app's `PagePort`
 (`apps/browser_page_port.py`, handed out by `ctx.browser.page(slot)`) calls the same function with the slot's own
 runtime key (`dashboard:<slot>`), so the Bot and an app share every gate from one
-copy (all but the gateway's own origins, which only the route's request carries),
+copy (all but the gateway's own origins, which only the route's request carries;
+an app's ops carry the trusted front's origins alone),
 in this order: the `capabilities.browse` check for that key, then for each agent
 the key runs as that has a `task` profile, under that profile alone (it can refuse,
 never permit; [governance.md](governance.md) "Profile resolution + binding"); the navigate gate
@@ -2749,12 +2761,22 @@ Chrome, so such a tab would act as the owner. Only the gateway knows that set (a
 tunnel or tailnet name joins at runtime), so the gateway judges the URL
 `navigate`, `tabs new` or `http_get` asks for (`url_blocked`) before it is
 requested, as well as every landing. An operator-listed loopback origin keeps its
-own rule above. The set comes from the route's request, so it is the Bot's: an
+own rule above. The trusted front's origins
+([dashboard-token-auth.md](dashboard-token-auth.md), `KIROCREW_TRUSTED_FRONT_ORIGINS`)
+are not in that set and are refused beside it; no listed loopback origin stands for
+one of them: when its host is loopback or the unspecified address, in any spelling
+the gate reads as one of the two, its port is refused under every listed loopback
+spelling
+(`url_gate.NeverLocal`). The set comes from the route's request, so it is the Bot's: an
 app's own `PagePort` ops (one door, above) do not carry it, since an app's
-in-gateway code runs trusted and this gate is no boundary against it. **Accepted
+in-gateway code runs trusted and this gate is no boundary against it. They do carry
+the trusted front's origins, read off the gateway's Application an app's browser SDK
+is built with (`gateway_app`), so the navigate gate refuses a front origin for an
+app's page port as it does for a route request. That is no boundary against an app
+either. With no front origin configured an app's ops carry nothing. **Accepted
 residual:** an address that reaches the gateway but is not one of those origins
-(another scheme or port on a trusted host, say) passes the gate, on the request
-and on every landing.
+(another scheme or port on a trusted host, say, or a listed host name on a trusted
+front's port) passes the gate, on the request and on every landing.
 
 Passwords never pass the model: `type` and `paste` refuse a password field, the
 frame masks one, and logins happen during takeover.

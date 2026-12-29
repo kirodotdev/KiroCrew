@@ -370,8 +370,11 @@ class BotInbox(NoQuietTime):
         crew = signed is True and await asyncio.to_thread(
             wake_rights.runs_in_chat_mode, thread.inbox, event
         )
+        listed = signed is False and await asyncio.to_thread(
+            wake_rights.runs_as_listed, thread.inbox, event
+        )
         message = replace(message, delivery_id=str(event["id"]))
-        line = wake_line(message, crew=crew, now=time.time())
+        line = wake_line(message, crew=crew or listed, now=time.time())
         return await inbox_worker._receive(
             self._orch,
             "bot",
@@ -382,6 +385,7 @@ class BotInbox(NoQuietTime):
             row_meta=row_meta(line, [line]),
             signed=True,
             crew=crew,
+            listed=listed,
             tab=thread.tab,
             is_for=thread.is_for,
             admit_also=wake_batch.admits(

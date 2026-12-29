@@ -141,7 +141,7 @@ def _flat(answer: dict[str, Any]) -> dict[str, Any]:
 class PagePort:
     """The page of one app slot: view it, read it, act on it, through the Bot's own door."""
 
-    __slots__ = ("_app", "_key", "_verbs", "_verb_gate", "_state")
+    __slots__ = ("_app", "_key", "_verbs", "_verb_gate", "_state", "_http_app")
 
     def __init__(
         self,
@@ -151,6 +151,7 @@ class PagePort:
         verbs: Any = (),
         state: Any,
         verb_gate: Callable[[str], tuple[str, str] | None] | None = None,
+        http_app: Any = None,
     ) -> None:
         """*verbs* is the set the owner approved (``app-grants``); *state* the dashboard's.
 
@@ -166,6 +167,9 @@ class PagePort:
         self._verbs = frozenset(v for v in (verbs or ()) if v in VERBS)
         self._verb_gate = verb_gate
         self._state = state
+        #: The gateway's Application: the navigate gate reads the trusted front's
+        #: origins off it (``browser_ops._own_origins``).
+        self._http_app = http_app
 
     @property
     def slot(self) -> str:
@@ -181,7 +185,7 @@ class PagePort:
     def _caller(self) -> Any:
         from kiro_crew.dashboard.handlers.browser_ops import GatewayCaller
 
-        return GatewayCaller(f"app:{self._app}")
+        return GatewayCaller(f"app:{self._app}", http_app=self._http_app)
 
     def _audit(self, outcome: str, error: str = "") -> None:
         """One row in the gateway's audit log, as ``run_browser_op`` writes for an op."""

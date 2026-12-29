@@ -41,7 +41,10 @@ def _enable(batch: bool) -> None:
 def test_a_null_list_is_read_as_empty_and_the_server_is_mounted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, key: str
 ) -> None:
-    p = _agent_spec(tmp_path, monkeypatch, {"mcpServers": {"srv": {"command": "x"}}, key: None})
+    p = _agent_spec(tmp_path, monkeypatch, {"mcpServers": {}, key: None})
+    glob = tmp_path / "mcp.json"
+    glob.write_text(json.dumps({"mcpServers": {"srv": {"command": "x"}}}), encoding="utf-8")
+    monkeypatch.setattr(mcp_mod, "_GLOBAL_MCP_JSON", glob)
 
     _enable(batch)
 
