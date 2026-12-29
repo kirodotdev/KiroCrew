@@ -594,6 +594,27 @@ describe('hooks page — lifecycle event picker', () => {
     }
   })
 
+  it('saves a tool-filter event as a glob when the hook was a regex message hook', async () => {
+    hooksPayload = {
+      hooks: [{
+        id: 'h1', name: 'was regex', event: 'UserPromptSubmit', matcher: '^deploy', command: 'true',
+        matcher_mode: 'regex', skills: [],
+        timeout: 30, enabled: true, last_run: 0, last_status: '', run_count: 0,
+      }],
+    }
+    renderPage()
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    fireEvent.click(await screen.findByLabelText('Event'))
+    fireEvent.click(await screen.findByRole('option', { name: 'ApprovalDecided' }))
+    await waitFor(() => expect(screen.getByLabelText('Event')).toHaveTextContent('ApprovalDecided'))
+
+    // The mode control is hidden for a tool filter, so the hidden regex must not be sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateHook).toHaveBeenCalledTimes(1))
+    expect(updateHook.mock.calls[0][1]).toMatchObject({ event: 'ApprovalDecided', matcher_mode: 'glob' })
+  })
+
   it('shows a stored event the picker no longer offers instead of the first option', async () => {
     hooksPayload = {
       hooks: [{

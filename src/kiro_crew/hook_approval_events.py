@@ -101,13 +101,21 @@ async def _fire(
             session_key=session_key,
             tool_match_names=match_names or None,
             request_id=request_id,
-            decision=decision,
+            approval_decision=decision,
         )
     except asyncio.CancelledError:
         raise
     except Exception:
         # Notify-only: a failing hook or store must never reach the prompt.
         logger.warning("%s hook fire failed", event_name, exc_info=True)
+
+
+def _tool_name(event: Any) -> str:
+    """The tool's own name, or the harness's tool id's name (``claude#Edit``), never
+    the title or input, which carry the call's arguments."""
+    return getattr(event, "tool_name", "") or (
+        str(getattr(event, "harness_tool_id", "") or "").rpartition("#")[2]
+    )
 
 
 def _match_names(event: Any) -> tuple[str, ...]:
@@ -145,7 +153,7 @@ def schedule_approval_requested(state: Any, event: Any, *, session_key: str) -> 
             HOOK_EVENT_APPROVAL_REQUESTED,
             session_key=session_key,
             request_id=str(getattr(event, "request_id", "")),
-            tool_name=getattr(event, "tool_name", "") or "",
+            tool_name=_tool_name(event),
             match_names=_match_names(event),
         ),
     )
@@ -185,7 +193,7 @@ async def _after_requested(
         HOOK_EVENT_APPROVAL_DECIDED,
         session_key=session_key,
         request_id=str(getattr(event, "request_id", "")),
-        tool_name=getattr(event, "tool_name", "") or "",
+        tool_name=_tool_name(event),
         match_names=_match_names(event),
         decision=decision,
     )

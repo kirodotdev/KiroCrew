@@ -1218,16 +1218,16 @@ class ScriptHookStore:
         session_model: str | None = None,
         replay: bool = False,
         request_id: str | None = None,
-        decision: str | None = None,
+        approval_decision: str | None = None,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
         turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
-        ``request_id`` and ``decision`` belong to the two notify-only approval
+        ``request_id`` and ``approval_decision`` belong to the two notify-only approval
         events: both carry ``request_id`` (with ``session_key`` it names the
-        prompt), and ``ApprovalDecided`` also carries ``decision``.
+        prompt), and ``ApprovalDecided`` also carries it as ``decision``.
 
         ``extra_hooks`` run after the stored ones, through the same matcher, gate
         and spawn, and are never persisted: they belong to the caller (an agent
@@ -1345,7 +1345,7 @@ class ScriptHookStore:
         if event in HOOK_EVENTS_APPROVAL:
             hook_event["request_id"] = request_id or ""
             if event == HOOK_EVENT_APPROVAL_DECIDED:
-                hook_event["decision"] = decision or ""
+                hook_event["decision"] = approval_decision or ""
 
         extra_ids = {id(h) for h in extra_hooks}
         # The extra hooks' own payload: their workspace as ``cwd``, and on a tool

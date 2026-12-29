@@ -488,7 +488,7 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
         <div className="flex gap-2 items-center">
           {/* The matcher is dropped HERE, for a trigger whose payload cannot be
               filtered, so the value survives a round trip through the picker. */}
-          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
+          <SendBtn onClick={() => onSave({ name, event, matcher: dormantMark(event) ? '' : matcher, matcher_mode: isToolHook ? 'glob' : matcherMode, command, skills, timeout, scope_bot: scopeBot, scope_folder: scopeFolder.trim() })}>{i18nT('pages.hooksPage.save')}</SendBtn>
           <Btn onClick={onCancel} className="h-9 px-4 text-sm font-semibold rounded-lg">{i18nT('pages.hooksPage.cancel')}</Btn>
         </div>
       </div>

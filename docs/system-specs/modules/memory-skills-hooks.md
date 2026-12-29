@@ -12586,7 +12586,9 @@ for a card the turn went on from, so the second event comes at the person's late
 answer (or `expired` when the card is retired unanswered). Each fire is its own `asyncio` task, held in the gateway's `_background_tasks` set (else `hook_approval_events._TASKS`), as `schedule_pending_approval` holds its own;
 the prompt never awaits it, and the second awaits the first before it runs, so a
 hook sees the two in order. A request that is not the turn's own (`native_child_call`
-or a `sub_session_id`) fires neither.
+or a `sub_session_id`) fires neither, and neither does a turn a messaging channel
+started (`_directive_channel_origin`, or a channel server's turn that
+`card_notice.started_turn` knows). A Stop that closes an open card reads `expired`.
 
 **Payload.** `hook_event_name`, `cwd`, `session_key`, `request_id`, `tool_name`
 (the request's canonical tool name, never its title or command), and on

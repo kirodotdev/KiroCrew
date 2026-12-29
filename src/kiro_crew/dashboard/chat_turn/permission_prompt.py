@@ -1000,18 +1000,21 @@ async def _on_permission_prompt(
                 crew_log_session=_crew_log_sid,
                 turn=_crew_log_turn_no,
             )
-            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
-            # hook cannot hold up or answer the card. The card's close fires
-            # ``ApprovalDecided`` after it, on whichever path decides the card.
-            from kiro_crew.hook_approval_events import schedule_approval_requested
-
-            _open_card.hook_requested = schedule_approval_requested(
-                state, event, session_key=session_key
-            )
-            _open_card.hook_event = event
-            _open_card.hook_session_key = session_key
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
+
+            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
+            # hook cannot hold up or answer the card. The card's close fires
+            # ``ApprovalDecided`` after it, on whichever path decides the card. A
+            # turn a messaging channel started fires neither.
+            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
+                from kiro_crew.hook_approval_events import schedule_approval_requested
+
+                _open_card.hook_requested = schedule_approval_requested(
+                    state, event, session_key=session_key
+                )
+                _open_card.hook_event = event
+                _open_card.hook_session_key = session_key
 
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.

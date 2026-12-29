@@ -133,7 +133,7 @@ class TestTheStoreFire:
             tool_name="write",
             session_key="dashboard:chat-1",
             request_id="7",
-            decision="approved",
+            approval_decision="approved",
         )
         assert [c["hook"] for c in ran.calls] == ["all", "writes"]
         payload = ran.calls[0]["payload"]
@@ -144,6 +144,16 @@ class TestTheStoreFire:
         assert payload["decision"] == "approved"
         assert "cwd" in payload
         assert "tool_input" not in payload and "subagent_id" not in payload
+
+    @pytest.mark.asyncio
+    async def test_a_harness_tool_id_names_the_tool(self, tmp_path: Path, ran) -> None:
+        store = _store(
+            tmp_path, {"name": "edits", "event": HOOK_EVENT_APPROVAL_REQUESTED, "matcher": "Edit"}
+        )
+        state = SimpleNamespace(_hook_store=store)
+        event = _event(tool_name="", harness_tool_id="claude#Edit", title="Edit a.py")
+        await approval_hooks.schedule_approval_requested(state, event, session_key="s")
+        assert [c["payload"]["tool_name"] for c in ran.calls] == ["Edit"]
 
     @pytest.mark.asyncio
     async def test_requested_carries_no_decision(self, tmp_path: Path, ran) -> None:
@@ -379,3 +389,49 @@ class TestTheDashboardPrompt:
             HOOK_EVENT_APPROVAL_DECIDED,
         ]
         assert ran.calls[1]["payload"]["decision"] == "approved"
+
+    @pytest.mark.asyncio
+    async def test_a_stop_reports_an_open_card_as_expired(self, tmp_path: Path, ran) -> None:
+        from kiro_crew.dashboard import chat_handlers
+
+        store = _store(
+            tmp_path,
+            {"name": "req", "event": HOOK_EVENT_APPROVAL_REQUESTED},
+            {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED},
+        )
+        await run_turn(
+            TurnScript(
+                events=[
+                    _ask(),
+                    Do(lambda ctx: chat_handlers._unblock_pending_waits(ctx.state, ctx.slot)),
+                    Wait(1),
+                    _DONE,
+                ],
+                run_kwargs={"_directive_owner_origin": True},
+                setup=lambda ctx: setattr(ctx.state, "_hook_store", store),
+            )
+        )
+        await async_wait_until(lambda: len(ran.calls) >= 2)
+        assert ran.calls[1]["event"] == HOOK_EVENT_APPROVAL_DECIDED
+        assert ran.calls[1]["payload"]["decision"] == "expired"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_a_messaging_channel_started_fires_nothing(
+        self, tmp_path: Path, ran
+    ) -> None:
+        store = _store(
+            tmp_path,
+            {"name": "req", "event": HOOK_EVENT_APPROVAL_REQUESTED},
+            {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED},
+        )
+        record = await run_turn(
+            TurnScript(
+                events=[_ask(), _DONE],
+                answers={"req-1": APPROVED},
+                run_kwargs={"_directive_channel_origin": True},
+                setup=lambda ctx: setattr(ctx.state, "_hook_store", store),
+            )
+        )
+        assert [call.args[0] for call in record.calls("approve_tool")] == ["req-1"]
+        await asyncio.sleep(0)
+        assert ran.calls == []
