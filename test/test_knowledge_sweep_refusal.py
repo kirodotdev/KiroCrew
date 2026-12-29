@@ -26,7 +26,11 @@ from kiro_crew.knowledge.extractor import EntityExtractor
 from kiro_crew.knowledge.folder_watcher import FolderWatcher
 from kiro_crew.knowledge.ingestion import IngestionPipeline
 from kiro_crew.knowledge.llm_pool_runtime import KnowledgeKasUnstartable
-from kiro_crew.knowledge.llm_pool_session import KnowledgeHostMemoryCritical, KnowledgeKasSignedOut
+from kiro_crew.knowledge.llm_pool_session import (
+    KnowledgeHostMemoryCritical,
+    KnowledgeKasSignedOut,
+    KnowledgeSignInNotRenewed,
+)
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.knowledge.watcher import KnowledgeWatcher
@@ -46,8 +50,9 @@ REFUSALS = pytest.mark.parametrize(
     [
         llm_pool.KnowledgeKiroCliSignedOut,
         lambda: llm_pool.KnowledgeSpecUnconfirmed("knowledge_spec_unconfirmed: test"),
+        KnowledgeSignInNotRenewed,
     ],
-    ids=["kiro_cli_signed_out", "spec_unconfirmed"],
+    ids=["kiro_cli_signed_out", "spec_unconfirmed", "sign_in_not_renewed"],
 )
 
 
@@ -261,6 +266,10 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         str(llm_pool.KnowledgeHarnessUnavailable("no harness"))[:500],
         str(llm_pool.KnowledgeKiroCliSignedOut())[:500],
         str(KnowledgeKasSignedOut())[:500],
+        str(KnowledgeSignInNotRenewed())[:500],
+        # KnowledgeOrganizationBlocked's.
+        "Couldn't add the document because your organization's security settings are blocking "
+        "Kiro.",
         str(KnowledgeHostMemoryCritical())[:500],
         str(KnowledgeKasUnstartable(KasUnavailable("KAS could not start", "Restart.")))[:500],
         f"{llm_pool.KnowledgeSpecUnconfirmed.code}: the background agent's spec could not be "
@@ -274,16 +283,22 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         "nothing was added. Add the document again once memory frees up (a watched-folder "
         "file: press Retry on the Knowledge page). Documents already in the library stay "
         "searchable.",
+        "Knowledge Library extraction couldn't renew your Kiro sign-in, so nothing was added. "
+        "You don't need to sign in again. Add the document again in a minute (a watched-folder "
+        "file is read again on its own). Documents already in the library stay searchable.",
     ],
     ids=[
         "lts",
         "kiro_cli",
         "kas",
+        "sign_in_not_renewed",
+        "organization_blocked",
         "memory",
         "kas_unstartable",
         "spec",
         "legacy_kiro_cli",
         "legacy_memory",
+        "legacy_sign_in_not_renewed",
     ],
 )
 @pytest.mark.asyncio

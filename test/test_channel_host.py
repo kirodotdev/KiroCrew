@@ -506,7 +506,10 @@ class TestDeliver:
         assert not await deliver.deliver_to_session(lambda: _state(), "dashboard:chat-1-a", "hi")
 
     @pytest.mark.asyncio
-    async def test_a_paused_session_is_not_queued(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("held_by", ["holds_slot", "resume_owes"])
+    async def test_a_paused_session_is_not_queued(
+        self, monkeypatch: pytest.MonkeyPatch, held_by: str
+    ) -> None:
         from kiro_crew import crew_pause
         from kiro_crew.dashboard import session_deliver
 
@@ -514,7 +517,7 @@ class TestDeliver:
             raise AssertionError("a paused session is never handed the message")
 
         monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
-        monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: True)
+        monkeypatch.setattr(crew_pause, held_by, lambda slot: True)
         monkeypatch.setattr(
             deliver,
             "_resolve_slot",

@@ -85,7 +85,7 @@ SITES: dict[str, str] = {
     "subagent_manager/continuation.py::_deliver_followups_impl::spawn_mode": "route:follow-up",
     # No person's turn rights reach these: Crew's own automation, a channel, a peer.
     "cli.py::main::_run_chat": "no person: the terminal client, the owner's own process",
-    "dashboard/chat_turn/agent_started.py::_on_agent_turn::_run_chat": "no person: agent",
+    "dashboard/chat_turn/agent_started.py::_spawn_agent_turn::_run_chat": "no person: agent",
     "dashboard/approval_news.py::start_turn::enqueue_or_run_prompt": (
         "the turn's own: news of its card opens with the asking turn's marks"
         " (approval_opener.marks_to_reopen, test_approval_opener)"
@@ -137,6 +137,7 @@ SITES: dict[str, str] = {
     "slack/gateway_runtime/nudge_dashboard_fire.py::_start_dashboard_wake_turn::_run_chat": (
         "no person: a wake"
     ),
+    "channel_host/deliver.py::_start_loop_turn::_run_chat": "no person: a loop job's wake",
     "slack/gateway_runtime/result_egress.py::_deliver_result::enqueue_or_run_prompt": (
         "channel: a result delivered back"
     ),

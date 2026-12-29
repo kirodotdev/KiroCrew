@@ -114,6 +114,11 @@ class ChannelType:
     #: their own user id: they save an empty list, message the bot, and the Bots
     #: page shows the id the server refused (``refused_senders``).
     senders_optional: bool = False
+    #: The states this chat app's server writes in its ``status.json`` (:func:`_status`).
+    #: Any other state there, such as one another app's server left under the entry's
+    #: name, is no word. A server that writes ``connecting`` writes it before it
+    #: listens, so for its app alone a missing or unreadable file reads ``connecting``.
+    statuses: frozenset[str] = frozenset()
 
 
 CHANNEL_TYPES: dict[str, ChannelType] = {
@@ -130,6 +135,8 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         # checks, which the owner check asks again.
         owner_id=re.compile(r"^[UW][A-Z0-9]{1,19}$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
+        # Socket Mode only (``kirocrew_channel_slack.status``).
+        statuses=frozenset({"unreachable"}),
     ),
     # Under the wecom_v2 Feature Preview (``channel_host.app_previews``).
     "wecom": ChannelType(
@@ -151,6 +158,16 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
         fixed_env=(("CHANNEL_REAL", "1"),),
         conversations=False,
         senders_optional=True,
+        statuses=frozenset(
+            {
+                "taken_over",
+                "credentials_rejected",
+                "unreachable",
+                "connecting",
+                "inbox_unreadable",
+                "bot_id_changed",
+            }
+        ),
     ),
 }
 
@@ -606,6 +623,8 @@ def connections_for(
     same bot. ``taken_over`` is true when the entry's server stopped because another
     connection took its WeCom bot over, ``credentials_rejected`` when WeCom refused
     its Bot ID or Secret (its ``status.json``); a restart clears either.
+    ``unreachable`` is true while a WeCom or Slack server has not reached its chat app
+    for a minute; its next good connection clears it.
     """
     from kiro_crew.channel_host.host import server_dir
 
@@ -665,7 +684,9 @@ def connections_for(
             # The server's own word counts only for the entry the host applied, while
             # its server runs: a file an earlier run left says nothing about this one.
             status = (
-                _status(server_dir(state_dir, row["server"])) if runs and kind == "wecom" else {}
+                _status(server_dir(state_dir, row["server"]), ct.statuses)
+                if runs and ct is not None and ct.statuses
+                else {}
             )
             stopped = str(status.get("state") or "")
             if ct is not None and kind == "wecom":
@@ -711,19 +732,23 @@ def grant_bot(raw: Any) -> str:
     return ""
 
 
-def _status(folder: Path) -> dict[str, Any]:
-    """The ``status.json`` of the running server in *folder* (``kirocrew_channel_wecom``).
-    Its ``state`` is why it is not talking to its chat app: ``taken_over``,
-    ``credentials_rejected`` or ``unreachable`` (while it keeps retrying), "" once WeCom
-    accepted its sign-in; ``refused_senders`` the last sender ids it refused. A file
-    that is missing or cannot be read proves no sign-in, so it reads ``connecting``.
+def _status(folder: Path, statuses: frozenset[str]) -> dict[str, Any]:
+    """The ``status.json`` of the running server in *folder* (``kirocrew_channel_wecom``,
+    ``kirocrew_channel_slack.status``). Its ``state`` is why it is not talking to its chat
+    app: ``taken_over``, ``credentials_rejected`` or ``unreachable`` (while it keeps
+    retrying), "" once the chat app accepted it; ``refused_senders`` the last sender ids
+    it refused. Only a state in *statuses* (``ChannelType.statuses``) counts; a file that
+    is missing or cannot be read reads ``connecting`` where the app's server writes it.
     shortcut: a state an earlier start left counts until this start replaces it;
     upgrade by reading only a state this child start wrote."""
     try:
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raw = None
-    return raw if isinstance(raw, dict) else {"state": "connecting"}
+    if not isinstance(raw, dict):
+        return {"state": "connecting" if "connecting" in statuses else ""}
+    state = raw.get("state")
+    return raw if isinstance(state, str) and state in statuses else {**raw, "state": ""}
 
 
 #: The most refused senders a row names, as the server keeps them.

@@ -31,10 +31,12 @@ from kiro_crew.agent import (
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
@@ -473,8 +475,12 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
                 _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
             )
             gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except FileNotFoundError:
+            # The key the server switch resolves: a raw key aliasing onto a name
+            # the store declares is another server, so nothing is copied for it.
+            key = _kiro_global_key_for_row(gservers, name, server=True)
+            spec: Any = gservers.get(key) if key is not None else None
+            spec = spec if isinstance(spec, dict) else None
+        except (FileNotFoundError, AmbiguousServerKey):
             spec = None
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             gservers, spec = None, None
@@ -827,18 +833,17 @@ def _mcp_hot_reload_active(request: web.Request) -> bool:
     falls back to the reset that was always correct — a skipped reset is the
     one outcome a user cannot see.
 
-    A True answer is also the moment the re-injecting and relaunching providers are MARKED:
+    The re-injecting and relaunching providers are MARKED here, whatever the answer:
     nothing in their engine watches the file, so the skip is only correct if
-    each of them is told a change is due. Marking is a flag per provider, never
+    each of them is told a change is due, and the reset leaves one alone whose turn
+    or background job still runs. Marking is a flag per provider, never
     on the wire, so it runs here under the writer's own locks.
     """
     try:
         sessions = request.app["state"].sessions
         providers = list(sessions.active_providers()) + list(sessions.warm_providers())
-        if not live_sessions_apply_mcp_live(providers):
-            return False
         mark_sessions_for_mcp_change(sessions)
-        return True
+        return live_sessions_apply_mcp_live(providers)
     except Exception:
         logger.warning("MCP hot-reload gate failed; resetting sessions instead", exc_info=True)
         return False

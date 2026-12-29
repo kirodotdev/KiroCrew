@@ -342,7 +342,7 @@ in-app-browser hand-off below applies.
 
 | Field | Type | Notes |
 |---|---|---|
-| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed |
+| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed, and a new one may not be a Windows device name (`WINDOWS_DEVICE_STEMS`: `nul`, `con`, …) on any platform, because Windows reports that name as present in every folder; an artifact already stored under one stays readable and deletable |
 | `name` | string | Human-readable display name |
 | `kind` | enum | `widget`, `html`, `markdown`, `svg`, `json`, `text`, `webapp`, `image`, `dashboard`, `canvas` — inferred on save when the caller omits it (see [Kind inference](#kind-inference)), except `dashboard`, which inference never returns and a caller passes explicitly (see [Dashboard packages](#dashboard-packages-kinddashboard)), and `canvas`, which only a `.canvas` source path infers (see [Canvases](#canvases-kindcanvas)) |
 | `source` | enum | `chat` (default), `cron`, `subagent`, `manual`, `import`, `dashboard`, `slack`, `cli`, `task-runner`, `unknown`; a non-string the store is asked to record is a validation error (400 on the create route). The create route still falls back to the request's own source for a falsy value (`{}`, `[]`), and a `source_path` dedup update never reads the field |
@@ -2831,7 +2831,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.

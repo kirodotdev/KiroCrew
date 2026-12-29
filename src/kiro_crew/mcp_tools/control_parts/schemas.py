@@ -287,7 +287,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "until_pid": {
                         "type": "integer",
-                        "minimum": 2,
+                        "minimum": 0,
                         "description": "A pid from your own shell, not a connected computer",
                     },
                 },
@@ -649,10 +649,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["events"],
                         "description": (
-                            '"events": no monitor loop; each change of a GitHub pull '
-                            "request wakes this chat once, with wake_instructions as the "
-                            "text, when MCP event subscriptions are on. objective is not "
-                            "used; budgets, wake_on_terminal and also_wake_on are refused."
+                            '"events": the same watch, run by the Event service on MCP '
+                            "events instead of a monitor loop, when MCP event "
+                            "subscriptions are on. GitHub pull requests only; every "
+                            "other argument works as without it, except also_wake_on, "
+                            "which is refused."
                         ),
                     },
                 },

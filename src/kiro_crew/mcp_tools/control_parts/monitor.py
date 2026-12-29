@@ -522,27 +522,23 @@ def _parsed_also_wake_on(
     return extras, ""
 
 
-#: The ``monitor_watch`` arguments a watch on MCP events has no use for: it holds no loop,
-#: so no budget, each change wakes the chat once, and it reads one pull request.
-EVENTS_UNUSED_ARGS = (
-    "max_runtime_secs",
-    "max_agent_turns",
-    "max_tokens",
-    "max_provider_errors",
-    "wake_on_terminal",
-    "also_wake_on",
-)
+#: The ``monitor_watch`` arguments a watch on MCP events does not take yet. An extra that
+#: cannot be read fails the server's whole poll, so it would count against the watch,
+#: which the recorded decision on extras rules out (docs/decisions/, also_wake_on).
+EVENTS_UNUSED_ARGS = ("also_wake_on",)
 
 
-def _events_watch(args: dict[str, Any], target: str) -> str:
-    """The ``monitor_watch`` directive with ``deliver: "events"``: the chat subscribes to
-    the pull request on the gateway's ``kirocrew-watch`` (applied by
-    ``session_directive_apply_monitor._monitor_watch_events``) instead of arming a monitor."""
+def _events_watch(args: dict[str, Any], payload: dict[str, Any]) -> str:
+    """The ``monitor_watch`` directive with ``deliver: "events"``: the same watch, with
+    the same arguments and defaults, run by the Event service on the gateway's
+    ``kirocrew-watch`` (applied by ``session_directive_apply_monitor._monitor_watch_events``)
+    instead of a monitor loop."""
     unused = [field for field in EVENTS_UNUSED_ARGS if field in args]
     if unused:
         return (
-            f'Error: monitor_watch with deliver: "events" does not use {", ".join(unused)}. '
-            "Leave it out."
+            f'Error: monitor_watch with deliver: "events" does not take {", ".join(unused)} '
+            "yet. Leave it out, or call monitor_watch without deliver to wait on other "
+            "pull requests too."
         )
     if args["kind"] != "github_pull_request":
         # Only gh is handed to the server the gateway owns (``owned_targets.owned_env``).
@@ -558,24 +554,16 @@ def _events_watch(args: dict[str, Any], target: str) -> str:
             "which are off on this Kiro Crew (mcp_gateway.event_subscriptions.enabled). "
             "Call it without deliver to arm a monitor instead."
         )
-    payload: dict[str, Any] = {
-        "kind": args["kind"],
-        "target": target,
-        "objective": args["objective"],
-        "deliver": "events",
-        "wake_instructions": str(args.get("wake_instructions") or "").strip(),
-    }
-    if args.get("interval_secs") is not None:
-        payload["interval_secs"] = int(args["interval_secs"])
     return _emit_directive(
         "monitor_watch",
-        payload,
+        {**payload, "deliver": "events"},
         "Watch on MCP events requested for this session; it is set up when this turn's "
         "result is processed. Reply with one line saying the watch was requested, then end "
         'your turn. The outcome is a transcript notice: "Automation loop armed: …" or '
-        '"Automation loop NOT armed: <reason> [status N]". Each change of the pull request '
-        'then wakes this chat once. list(kind: "subscriptions") shows it, and cancel with its '
-        "evs_ id ends it; monitor_stop does not.",
+        '"Automation loop NOT armed: <reason> [status N]". It wakes this chat as a '
+        "structured monitor does, with a [Monitor wake] turn, and stops itself as one does. "
+        'list(kind: "subscriptions") shows it, and cancel with its evs_ id ends it; '
+        "monitor_stop does not.",
     )
 
 
@@ -607,8 +595,6 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
     preflight_refusal = _arming_preflight_refusal("monitor_watch", sk)
     if preflight_refusal:
         return preflight_refusal
-    if "deliver" in args:
-        return _events_watch(args, target)
     payload = {
         "kind": args["kind"],
         "target": target,
@@ -634,6 +620,8 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
         "wake_instructions": str(args.get("wake_instructions") or "").strip(),
         "wake_on_terminal": bool(args.get("wake_on_terminal")),
     }
+    if "deliver" in args:
+        return _events_watch(args, payload)
     if also_wake_on:
         payload["also_wake_on"] = also_wake_on
     return _emit_directive(

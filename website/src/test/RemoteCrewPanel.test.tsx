@@ -1281,7 +1281,7 @@ describe('RemoteCrewPanel', () => {
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
-    const notice = await screen.findByText(/signed in through Identity Center, but its portal address could not be read/i)
+    const notice = await screen.findByText(/signs in through Identity Center, but its portal address could not be read/i)
     expect(notice.textContent).not.toMatch(/did not answer/)
     expect(screen.getByRole('radio', { name: /^Builder ID$/i })).not.toBeChecked()
     expect(screen.getByRole('radio', { name: /Company SSO/i })).not.toBeChecked()

@@ -233,9 +233,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import responsive_chat, steer_retract
 
     if _prompt_depth == 0:
+        if _crew_log_actor not in run_mode.ROUTINE_TURNS:
+            # Every new turn passes here, whichever way its words came in.
+            run_mode.taken_over(slot.key)
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now
         # belongs to a turn that ended without settling it (a hard Stop, a restart).
@@ -641,6 +645,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
+    #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
+    turn._gave_up = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -1384,15 +1391,19 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # reports a Stop holds; a kindless one is a person's message put back), or it is a
     # turn that did not land and queued nothing (a tool call written as text, a
     # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
-    # none of the exits that reset the cycle's state, so it is reset here.
+    # none of the exits that reset the cycle's state, so it is reset here. A Stop in a
+    # job's turn cancels the retry that waits behind it (``agent_started``).
     if (
         turn._prompt_depth == 0
         and not (turn._noticed_leak or turn._recovering_promise)
-        and not any(
-            item.get("kind")
-            and isinstance(item.get("meta"), dict)
-            and _RECOVERY_TURN_META_KEY in item["meta"]
-            for item in (*slot._queue, *slot._held_reports)
+        and (
+            not any(
+                item.get("kind")
+                and isinstance(item.get("meta"), dict)
+                and _RECOVERY_TURN_META_KEY in item["meta"]
+                for item in (*slot._queue, *slot._held_reports)
+            )
+            or (turn._agent_started and _stop_pressed(turn))
         )
     ):
         slot._transient_5xx_retries = 0

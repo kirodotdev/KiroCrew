@@ -175,6 +175,7 @@ export function KasBundleSetup({
           name={name}
           probe={probe ?? KAS_ROW_UNREAD}
           sandboxRemedy={status.sandbox_remedy}
+          wslDistro={status.wsl_distro_name}
           sandboxFixCommand={status.sandbox_fix_command}
           workloadPodNoSandbox={workloadPodNoSandbox}
         />

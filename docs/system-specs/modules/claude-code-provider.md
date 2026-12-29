@@ -3123,14 +3123,20 @@ single-valued and **no provider selector is re-added**. The harness switch is
 ### Clearing effort live
 
 The adapter's `effort` select offers `default` beside the levels. A write of it
-clears the adapter's flag layer, which hands effort back to the CLI's own per-model
-resolution. That is what a cold start with no slot level runs, so `clear_effort`
-writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
-dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.115.0 session, each read
-back. A session that did not advertise `default`, or refused the write, keeps the
-reset, with the slot's level put back first. So does a session with an inherited
-level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
+clears the adapter's flag layer, and the CLI then runs its own default for the
+model. That is what a cold start with no slot level runs when Claude Code's own
+settings name no level, so `clear_effort` writes `default`
+(`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the dashboard to reset the
+session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl` is the evidence:
+`high` and then `default` written on one 0.115.0 session, each read back. When those
+settings do name one (`modelSettings.<model>.effortLevel`), the select's
+`currentValue` names it at `session/new`, and a cold start runs it while a `default`
+write runs the CLI's own default for the model. So the provider records that level
+before its first effort write (`_started_effort`, `AcpProvider.harness_default_effort`)
+and the clear writes it back on the model the session started on; any other model
+keeps the `default` write. A session that did not advertise the value the clear writes,
+or refused the write, keeps the reset, with the slot's level put back first. So does a
+session with an inherited level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
 factory as `inherited_effort`): a cold start applies that level, not the adapter's
 default. A slot clear (`every_model=True`) also drops the levels stored for models
 the session ran before, so a fallback restore does not re-apply one; a refused

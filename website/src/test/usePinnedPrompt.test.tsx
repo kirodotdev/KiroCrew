@@ -1010,6 +1010,19 @@ describe('usePinnedPrompt caps the card at the transcript floor', () => {
   })
 })
 
+/** A page hidden with `display: none` lays everything out at 0 and tells the
+ *  observers so. Read as rows, that folds the card to nothing until it is shown. */
+it('holds the pinned card while the page is hidden', () => {
+  const h = renderPin()
+  const g = mountGeometry(5)
+  wire(h, g)
+  const shown = h.result.current.pinned
+  expect(shown).toMatchObject({ idx: 2 })
+  for (const el of [g.scroller, g.fold, g.card, ...g.rows]) setRect(el, 0, 0)
+  act(() => { h.result.current.updatePinnedPrompt() })
+  expect(h.result.current.pinned).toEqual(shown)
+})
+
 /**
  * Reduced motion must remove the eased TRAVEL of the jump, not its convergence.
  * The landing is re-derived every frame because rows mount, images load and the

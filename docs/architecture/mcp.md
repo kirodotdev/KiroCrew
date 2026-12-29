@@ -979,6 +979,41 @@ one (`test/test_mcp_probe_stale_error.py`).
   helpers, so both paths negotiate the same way. The stdio probe and the
   gateway's stdio backend handshake (`send_initialize`) offer the same revision
   and take the same one step down.
+- **Behind an HTTP proxy** `mcp_remote_route.route_remote_url` picks the way to each
+  remote server. It takes the proxy from `http_proxy.resolve_proxy` (the environment,
+  else the Windows or macOS settings; never `~/.netrc`). With no proxy, a SOCKS proxy
+  only, or a host on the bypass list (`NO_PROXY`), the connection is direct and pinned
+  as above, and so is every plain `http` url. For `https` with a proxy the same vet runs
+  first, so the same ports, literal addresses and names are refused. Then a name with any address that is not public
+  stays direct and pinned, so a server on this computer or in the private network
+  never goes through the proxy. A name with public addresses only goes through it, and
+  the proxy is asked for one of those checked addresses (IPv4 first, the next one only
+  after a 5xx), never for the name. So
+  does a name this computer cannot look up within 1.5 seconds, unless it can only be a
+  local one (one label, `.localhost`, `.local`, `.internal`), which is refused.
+  Only that last kind reaches the proxy as a name, for the proxy to look up. The request
+  runs inside a `CONNECT` tunnel with the url's own host as the server name (SNI), the
+  certificate's name and the `Host` header. The certificate is checked end to end, so a
+  host that cannot prove the name gets a TLS greeting and never the request.
+  Known limit: a proxy that allows by name only can refuse the address, on a computer
+  whose own DNS answers; the refusal is shown and the name is not tried after it. A host
+  whose lookup failed is not looked up again within one sign-in
+  (`failed_lookups_once`), so the waits fit in the sign-in's own time limit. Plain `http` has no such check, which is why it stays direct. The error texts name the
+  proxy's host and port and never its user name or password. The probe, its older
+  HTTP+SSE transport, the OAuth metadata fetch (`mcp_oauth_discovery.py`), the sign-in
+  that Crew does itself (`connections/crew_oauth_dcr.py`) and the opencode sign-in probe
+  use this route.
+  **In a chat** the Kiro agent engine follows the same rule
+  (`acp/kas_engine_proxy.py`): Node's `fetch` uses no proxy by itself, so with a proxy
+  configured the engine starts with a `--require` preload that routes each request of
+  its `fetch`, and each redirect, by these rules. The settings go to the engine in one variable
+  that the preload deletes before the engine runs, so the agent's tools get the same
+  environment as without it. `NODE_USE_ENV_PROXY` is not set, because every tool would
+  inherit it and a local server would go to the proxy. Where the operator sets
+  `NODE_USE_ENV_PROXY=1`, Node's own proxy support stays in charge and there is no
+  preload. A server with headers runs through Crew's bridge, which reads the proxy
+  variables itself. Pinned by `test/test_mcp_remote_route.py` and
+  `test/test_kas_engine_proxy.py`.
 - **Disabled servers are never spawned.** `probe_all()` returns a muted row as
   an unprobed `status: "disabled"` placeholder with no error text, keeping the
   tools of its last real probe, and writes nothing to the probe cache.
@@ -1682,8 +1717,8 @@ its new address was checked); `422` when the address did not check out
 - **Adding checks the address.** Nothing is saved unless it answers as a v0.1 registry,
   first without the key, which tells a source that needs one from a source that only
   accepts one. A pasted `…/v0.1/servers` is cut to the base address.
-- **The fetch.** Each request goes through the vet and the pinned connection the remote
-  probe uses (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
+- **The fetch.** Each request goes through the vet and the pinned connection of the remote
+  probe's direct way (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
   metadata address is refused, a private address is allowed, `http` is accepted for a
   private address only, and a redirect is refused and named. No HTTP proxy is used.
 - **The status of a built-in source** comes from a request of its own, sent the way its
@@ -1748,7 +1783,27 @@ reads a raw slash key's list under the alias it mounts as
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
 When the store or a provider global holds the row's name itself, that entry is the mount
 and the raw key mounts beside it as `playwright-mcp-2`, so the route writes the list
-under the row's name instead.
+under the row's name instead. `POST /api/mcp/toggle` leaves such a raw key as it was
+too: a name the store installs (a launch or a registry pointer) is switched in the store, and a name a
+provider global declares beside the raw key is refused with `409`
+`mcp_server_name_ambiguous`, since a Kiro global stub under the name would sit in front
+of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
+launches nothing, so the switch goes to the raw key, the server mounted under the name.
+The spec sync on an enable copies no raw key into the mount of a name the store
+declares. A switch-on of such a name lifts the store's mute and a mute on the one raw
+key whose alias it is, since one muted key keeps every server with that alias off; when
+several raw keys share the alias and one is muted, it is refused with `409`
+`mcp_server_name_ambiguous`. A switch-off mutes a raw key that launches the same server
+as the store's entry too: the two mount once, and a mute on one alone would make the
+rebuild mount the raw key again as `playwright-mcp-2`. "The same server" is judged in
+the form the rebuild compares, each entry emitted as the rebuild emits it (full command
+path, `~` and `${HOME}` expanded) and then normalized, so `npx` and `/usr/bin/npx` are
+one server. Two entries whose launch (the `STORE_LAUNCH_KEYS` fields) is the same but
+whose other fields differ, `disabledTools` aside, are refused with `409`
+`mcp_server_name_ambiguous`: the rebuild may carry such fields over (sign-in `scopes`,
+`autoApprove`) and mount them once. When such a raw key shares the alias with another raw key, the switch-off is
+refused with `409` `mcp_server_name_ambiguous`, since the switch-on of the muted pair
+would be refused too.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself
@@ -2098,9 +2153,10 @@ while recalling the earlier turns. Measured on KAS 0.66.62 behind kiro-cli 2.34.
 the refused re-injection in the same session) and `mcp-live-remove-live.jsonl` (a
 withdrawn one). The bundle route runs the same engine over the same wire. So the
 gate is `live_sessions_apply_mcp_live` -- every live provider hot-reloads OR
-re-injects -- and when it holds, `_mcp_hot_reload_active` MARKS each re-injecting
-provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call
-that skips the reset. The provider applies the mark at its next turn boundary,
+re-injects -- and `_mcp_hot_reload_active` MARKS each re-injecting
+provider (`mark_mcp_config_changed`, a flag, never on the wire) in the same call,
+also when the answer is a reset: that one leaves a session alone while its turn or
+background job runs. The provider applies the mark at its next turn boundary,
 under the shared-turn claim and before the prompt
 (`acp/session_provider_mcp_reinject.py`): `AcpRuntime.evict_session` (the
 standard `session/close`, which keeps the stored record -- unlike KAS's own
@@ -2155,13 +2211,21 @@ mark (the composition's launch-snapshot holds pass to the kept handle and its
 stub claim is pushed again); a different one clears the old handle's digest,
 evicts the session and sends the load, and from then on the hook sends on every
 call, a fallback retry's recompose included. A handle with no recorded digest is evicted before the load, as it always
-was. Comparing the whole of both carriers rather than a list of fields means a
+was. The close also stops every background job the session runs, so one kind of
+difference waits for a job (`provider_jobs_held`: it runs, its wake may still come,
+or the turn it started is unread): a set that only adds servers the session does not
+have (`only_adds_servers`). That turn runs on the set the session has and the mark is
+set again, so the first turn after the job applies it. Every other difference is
+applied at once and ends the job: a server removed, switched off or edited, a tool
+switched off, an approval changed, another credential, or anything the comparison
+does not know. Comparing the whole of both carriers rather than a list of fields means a
 field the digest does not know about makes it differ and reloads the session. The warm pool is marked too: a pre-spawned KAS session applies the
 change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
 fence the gate bumps in the same call and the fill loop compares across its
-start, marking that provider at its enqueue re-check.
+start, marking that provider at its enqueue re-check. One that cannot apply the
+change live (Claude Code) is discarded there instead, and the fill starts another.
 
 The MCP Servers writes that never reset a session mark the same way, through the
 same helper (`mcp_hot_reload.mark_sessions_for_mcp_change`): Apply, the server and
@@ -3809,7 +3873,7 @@ It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged or closed (once each) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `start` (`"current"`, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
 | `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
 
@@ -3819,6 +3883,24 @@ the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
 an empty page, so a subscriber learns at once that nothing will come. A reset (below)
 is not a first poll: an end found then is passed over and the page says
 `truncated`, so a subscriber already watching can go on.
+
+`pull_request.changed` with `start: "current"` is an explicit opt-in to the state
+now, not a replay: nothing that happened before the first poll is sent. Its first
+poll (a null cursor, or a reset, which still says `truncated`) compares the read with
+a cursor that has seen nothing, so it returns one facts change carrying the current
+`observation` and facts (`previous_fingerprint` empty), and the cursor of that same
+read, so no change can fall between them. A pull request already merged or closed
+comes back as its end instead of `already_ended`, in the shape and with the
+`eventId` and `timestamp` a later merge or close has, and the subscription is then
+finished: later polls read nothing and send nothing. Extras are treated as on any
+later read, as `monitoring.also_wake` treats a watch's first tick: one already merged
+or closed fires its end, and a failed read counts one toward `max_extra_read_errors`
+(so a limit of 1 retires it at once) or, without the limit, fails the poll. The
+current state is sent whatever `maxAgeMs`, and `maxEvents` pages the extras after
+it. Its `eventId` hashes the subscription's key, count 1, the fingerprint and
+`current`, so a retried first poll that reads the same facts gives the same id, and
+no later change shares it. Provider errors are the same errors as without it. `start`
+is not part of the subscription's key, so a cursor stays valid with it set or not.
 
 What holds:
 
@@ -3876,7 +3958,8 @@ What holds:
   server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
   passes over an occurrence older than the limit: it is not sent, the cursor moves
   past it and `truncated` is true; `truncated` is also set when the floor passed the
-  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  cursor's last read. It does not apply to a null cursor, nor to the current state
+  `start: "current"` sends. `maxEvents` and `maxAgeMs`
   take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
   For `pull_request.changed` the cursor also keeps `q`, a digest of the condition keys
   the shared read names, and `p`, the previous view below. A version 2 cursor from
@@ -3919,9 +4002,24 @@ What holds:
   and `pull_request.ended` read only the lifecycle, so it does not. The shared
   GitHub cooldown is the task coordinator's, registered in the gateway process only, so
   in this process only the server's own cooldown (above) applies. An extra whose end was sent is
-  not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
-  `unreadable` after the watch's provider-error budget, which belongs to the
-  subscriber here.
+  not read again. Without `max_extra_read_errors`, an open extra that cannot be read
+  fails the poll. With it, an extra's failed read is counted per extra in the cursor
+  (`e`, by the extra's digest) instead and the poll goes on, so the watched pull
+  request's own changes still come. A good read resets the count. At the count the
+  extra is retired: one `pull_request.changed` occurrence with `change: "ended"`,
+  `state: "unreadable"` and the failed read's `reason_code`, whose `eventId` is built
+  from the subscription and the extra, so a replay gives the same id; the extra is
+  not read again. This is `monitoring.also_wake.apply_also_wake_results`'s rule, which
+  retires at the watch's `max_provider_errors`, so a subscriber passing that number
+  retires at the same read. A failure shared by every read never retires an extra:
+  a failed read of the watched pull request still fails the whole poll and moves no
+  count, and an extra's `rate_limited` read or skipped one (the shared cooldown)
+  neither counts nor resets, as the old monitor treats a skipped read. GitHub's rate
+  limit is the whole process's here (this server's cooldown answers it with no
+  request sent), so it says nothing about the extra itself. The argument is not
+  part of the subscription key, and a cursor without `e` counts from zero. A first
+  poll sends nothing, so a failure there counts one and the retirement comes on a
+  later poll.
 - **It decides nothing about a wake.** Every new fingerprint or condition-key set is an occurrence. The
   provider's `status` and `reason_code` ride along as data; the judge is the Event
   service's.
@@ -3983,10 +4081,14 @@ is in no agent spec:
   retained as evidence, and the critical audit before anything is created
   (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
   pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
-  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
-  answer says whether the row is live, waiting for its first read, or paused. The tool
-  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
-  and refuses while the switch is off. Without `deliver` the tool and the applier are as
+  one row, and `start: "current"`, so its first poll carries the current state) as a
+  watch row (`SOURCE_WATCH`, one live per session), which the Event
+  service runs as the structured monitor
+  ([monitor-architecture](../system-specs/modules/monitor-architecture.md), "Opt-in
+  terminal wake"). No monitor loop is armed. A watch row is outside the 48 wakes a day
+  of an event row: its budgets bound it. Its answer says whether the row is live or
+  waiting for its first read. The tool refuses `also_wake_on`, and refuses while the
+  switch is off. A build that polls only `mcp` rows never loads a watch row. Without `deliver` the tool and the applier are as
   before. The generic `subscribe` and `list(kind=event)` refuse the name, and
   `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
   user's own server of that name keeps its own answer.

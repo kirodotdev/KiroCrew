@@ -173,7 +173,7 @@ def _redact_tool_field(text: str | None, *, limit: int = _MAX_TOOL_FIELD) -> str
 
 
 #: Wire frame pushed onto ``slot._pending`` at a turn's end, before the queue
-#: drain or the cycle's end writes anything (``chat_turn.queue_drain._mark_turn_end``); a
+#: drain or the cycle's end writes anything (``chat_turn.turn_end_row._mark_turn_end``); a
 #: recovery the ending turn queued for itself is the same turn and gets none.
 #: ``done`` marks the end of the whole queue cycle; this marks the end of one
 #: turn, which is where an app's stream on a user's session stops
@@ -784,6 +784,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MODEL_UNENTITLED_KIND,
         RECOVERY_PROVENANCE_META_KEY,
         REQUEUED_STEER_ROW_MID_META,
+        RESOURCE_INSTRUCTION_META_KEY,
         RESOURCE_WAKE_KIND,
         SEED_DECLINED_NOTICE_KIND,
         SESSION_START_FAILED_KIND,
@@ -824,6 +825,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_inject_row,
         carries_attachments,
         has_recovery_provenance,
+        instruction_revision,
         is_synthetic_payload_item,
         is_synthetic_recovery_item,
         is_system_injection,

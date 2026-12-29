@@ -46,6 +46,13 @@ operation's type from `types`, or an `Error`. `Error::Api` holds a
 `CrewApiError` with the status, the Crew API error code, the request id and
 `Retry-After`; the set of codes is open, so fall back on the status.
 
+`403 trusted_front_refused` comes from the gateway's
+[trusted-front port](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#trusted-front),
+which did not accept the credential; it may have expired. Get a new credential
+and call once more; if the answer is the same, stop. This client sends the
+credential only as `Authorization: Bearer`, so the port's verifier must read that
+header. It sends no `Origin` or `Referer`, so on that port it can only read.
+
 Approvals are answered by the machine owner with `api::decide_owner_approval`.
 
 With the machine owner's credential, `api::create_chat_message` sends a message

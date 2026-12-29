@@ -270,6 +270,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _drop_live_config_snapshot,
     _ensure_event_loop,
     _fake_computer_use_backend,
+    _forget_app_boot_latch,
     _forget_app_declared_row_listings,
     _forget_app_turn_approver,
     _forget_crew_api_grant_request_counts,
@@ -481,6 +482,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
+    _forget_pr_watch_turns,
     _forget_seen_notifications_file,
     _forget_workers_a_person_ended,
     _fresh_kas_workflow_dashboard_state,
@@ -544,6 +546,7 @@ from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for
 )
 from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_refused_refresh_tokens,
+    _forget_renewed_sign_ins,
 )
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -660,6 +663,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
     _fresh_aws_key_drop_log,
 )
 from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_scratch_moved_notes,
     _forget_unpersisted_scratch_refusals,
     _forget_unsaveable_scratch_trees,
     _fresh_released_sessions_warning,

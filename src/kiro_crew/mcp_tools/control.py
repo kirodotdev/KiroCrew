@@ -143,7 +143,9 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         seconds=seconds,
         reason_safe=reason_safe,
         identified=identified,
-        until_pid=int(until_pid) if until_pid is not None else None,
+        # 0 and 1 are what an agent with no process to watch sends. Neither names
+        # one (0 is the caller's group, 1 is init), so it waits the plain duration.
+        until_pid=int(until_pid) if until_pid is not None and until_pid >= 2 else None,
     )
 
 
@@ -394,6 +396,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: the hook's execution identity is unavailable; Global was not used"
     if execution.memory_mode != "persistent":
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+    if is_grants(execution.app):
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="register_hook", outcome="denied"
+        )
+        return "Error: a turn started by an app cannot register a hook"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     # After the member prefix: a member's id always holds a ":", so only a Global
