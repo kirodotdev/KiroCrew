@@ -74,7 +74,7 @@ def test_rf_row_36_an_app_backend_scope_keeps_mains_memory_high(
             bmod._processes.pop(name, None)
             bmod._allocated_ports.pop(name, None)
             bmod._lifecycle_generation.pop(name, None)
-    assert "MemoryMax=10000M" in spawned[0] and "MemoryHigh=9000M" in spawned[0]
+    assert "MemoryMax=10000M" in spawned[0] and "MemoryHigh=9900M" in spawned[0]
     # A chat engine's scope on the same gateway has none with the fabric on.
     engine = sandbox.cgroup_scope_argv(["engine"])
     assert any(a.startswith("MemoryHigh=") for a in engine) is not fabric
