@@ -663,7 +663,18 @@ class KasHarness(MembershipHarness):
 
         marks_pointers = loopback.harness_marks_pointers(self)
 
-        def _build() -> tuple[
+        def _build() -> Any:
+            # A session confined beyond the standard tier keeps every remote server's
+            # own bridge: the gateway's shared session is fenced less than it is.
+            from kiro_crew.acp import kas_env_launch
+            from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
+
+            mode = self.spawn_sandbox_mode
+            allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
+            with kas_env_launch.share_scope(allowed):
+                return _build_projection()
+
+        def _build_projection() -> tuple[
             list[dict[str, Any]],
             Any,
             dict[str, Any],

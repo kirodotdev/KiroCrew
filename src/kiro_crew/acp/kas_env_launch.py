@@ -50,6 +50,7 @@ callers run it off the event loop.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import hashlib
 import hmac
 import json
@@ -653,6 +654,27 @@ def relay_withheld_headers(
     return _shim_entry(stdio, SHARED_SESSION, agent_id, server, version), True
 
 
+#: Whether the session being projected may attach to the gateway's shared remote
+#: session. The harness sets it per projection (:func:`share_scope`); a caller that
+#: sets nothing projects as an unconfined session.
+_SHARE_ALLOWED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "kas_remote_share_allowed", default=True
+)
+
+
+@contextlib.contextmanager
+def share_scope(allowed: bool) -> Any:
+    """Project the session in this block as one that may (*allowed*) or may not share.
+
+    A session confined beyond the ``standard`` sandbox tier keeps its per-chat bridge, as
+    it keeps its per-chat stdio servers (``session_confinement.uses_shared_backends``)."""
+    token = _SHARE_ALLOWED.set(allowed)
+    try:
+        yield
+    finally:
+        _SHARE_ALLOWED.reset(token)
+
+
 def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | None:
     """*snapshot* (a ``headersHelper`` bridge) as a gateway ``share`` one, or ``None``.
 
@@ -666,15 +688,17 @@ def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | 
     from kiro_crew.acp.kas_app_identity import gateway_bound_port
     from kiro_crew.mcp_gateway import remote_share
 
+    if not _SHARE_ALLOWED.get():
+        return None
     port = gateway_bound_port()
     if not port or not _gateway_reachable(int(port)):
         return None
     if not _server_sharing_on(server):
         return None
-    if not _runs_the_editions_helper(server, snapshot):
+    if not remote_share.edition_serves(server, snapshot["url"], tuple(snapshot["headers_helper"])):
         return None
     sign_in = remote_share.sign_in_for(snapshot["url"])
-    if not sign_in or _needs_proxy(snapshot["url"]):
+    if not sign_in or remote_share.needs_proxy(snapshot["url"]):
         return None
     share, token = remote_share.register(snapshot["url"], server, sign_in)
     return {
@@ -688,18 +712,27 @@ def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | 
 def _server_sharing_on(server: str) -> bool:
     """Whether the operator's sharing switches leave *server* shared: sharing is on for
     the whole Kiro Crew (``mcp_gateway.enabled``) and this server is not turned off
-    (``stub_overrides``), kept one per chat (``cwd_use``) or never pooled. The same
-    reads the stdio pooling path makes; an unreadable config shares nothing."""
+    (``stub_overrides``), kept one per chat (``cwd_use``), kept per chat by the edition
+    or never pooled. The same reads the stdio pooling path makes; an unreadable layer or
+    degraded ``mcp_gateway`` section reads as defaults, so it shares nothing."""
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.mcp_gateway.rewriter import UNPOOLABLE_SERVERS
+    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+    from kiro_crew.mcp_gateway import remote_share
+    from kiro_crew.mcp_gateway.folder_use import edition_per_chat
 
     try:
-        gateway = KiroCrewConfig.load().mcp_gateway
-        return (
-            bool(gateway.enabled)
-            and server not in UNPOOLABLE_SERVERS
-            and (gateway.stub_overrides or {}).get(server) is not False
-            and (gateway.cwd_use or {}).get(server) != "uses_cwd"
+        cfg = KiroCrewConfig.load()
+        if (
+            cfg._base_unreadable
+            or cfg._overlay_unreadable
+            or cfg._config_layer_unread
+            or DEGRADED_WHOLE_CONFIG in cfg.degraded_sections
+            or "mcp_gateway" in cfg.degraded_sections
+        ):
+            logger.debug("the MCP sharing switches were read degraded; not sharing")
+            return False
+        return server not in edition_per_chat((server,)) and remote_share.switches_allow(
+            cfg.mcp_gateway, server
         )
     except Exception:  # noqa: BLE001 - an unreadable config keeps the per-chat bridge
         logger.debug("could not read the MCP sharing switches", exc_info=True)
@@ -719,39 +752,6 @@ def _gateway_reachable(port: int) -> bool:
         return (config_dir() / dashboard_socket_name(port)).is_socket()
     except OSError:
         return False
-
-
-def _runs_the_editions_helper(server: str, snapshot: Mapping[str, Any]) -> bool:
-    """Whether *snapshot* is the edition's own server *server*: its url and the very
-    ``headersHelper`` the edition ships for it.
-
-    Only then does the helper stand for the edition sign-in the share uses. A helper
-    the user declared (another account, a tenant header) keeps the runtime's own bridge,
-    so its identity and headers reach the server as configured.
-    """
-    from kiro_crew.agent_parts.spec_build import _extra_mcp_servers
-
-    shipped = _extra_mcp_servers().get(server)
-    if not isinstance(shipped, Mapping) or shipped.get("url") != snapshot.get("url"):
-        return False
-    own = _helper_argv(shipped.get("headersHelper"))
-    return own is not None and own == snapshot.get("headers_helper")
-
-
-def _needs_proxy(url: str) -> bool:
-    """Whether *url* is reached through a configured HTTP proxy (or an unusable one).
-
-    The share connects straight to the vetted address, so a server only a proxy
-    reaches keeps the runtime's own bridge, which goes through the proxy.
-    shortcut: such a server is not shared; route the share through the proxy when a
-    proxied hosted server needs it.
-    """
-    from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
-
-    try:
-        return resolve_proxy(url) is not None
-    except ProxyUnavailable:
-        return True
 
 
 def crew_connection_slug(name: str, entry: Mapping[str, Any], backend: str) -> str:

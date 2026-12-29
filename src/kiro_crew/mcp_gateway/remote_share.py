@@ -79,6 +79,8 @@ MAX_HELD_BYTES = 256 * 1024 * 1024
 SLOT_WAIT_SECS = 120.0
 #: How long ending one upstream session may take (gateway shutdown waits on it).
 _CLOSE_TIMEOUT_SECS = 5.0
+#: How long reading the provider's account may take before the call is refused.
+_ACCOUNT_READ_SECS = 10.0
 #: Connections the share may hold open to its one vetted url: a tool's event stream
 #: stays open while it runs, and its elicitation answer and every other runtime's
 #: requests need connections of their own beside it.
@@ -198,6 +200,19 @@ class SharedRemoteSession:
         self._slotted: set[int] = set()
         #: Upstream sessions this share started (for tests and the E2E).
         self.sessions_started = 0
+        #: Replaced by a session of another account: nothing more is admitted or sent.
+        self._superseded = False
+
+    def supersede(self) -> None:
+        """Mark this session replaced (an account switch), before anything awaits.
+
+        From now on no request is sent on it, no handshake publishes, and its callers are
+        refused, so no call runs on the previous account once the replacement exists."""
+        self._superseded = True
+
+    def _refuse_if_superseded(self) -> None:
+        if self._superseded:
+            raise _Refused(404, {}, b'{"error":"session_not_found"}', local=True)
 
     # -- callers -------------------------------------------------------------
 
@@ -308,6 +323,9 @@ class SharedRemoteSession:
         import aiohttp
 
         client = await self._client_session()
+        # After the last wait before the POST: a request that queued for a slot or a
+        # client across an account switch is refused here, never sent with the old bearer.
+        self._refuse_if_superseded()
         self._use(client)
         try:
             resp = await client.post(
@@ -392,6 +410,8 @@ class SharedRemoteSession:
                 bearer, token = await self._bearer(refused=token)
                 resp = await self._send(done, session_id, bearer, protocol)
             self.release(resp)
+            if self._superseded:
+                raise _Refused(503, {}, b'{"error":"account_changed"}')
         except BaseException:
             # The server granted a session the handshake did not finish (its answer was
             # cut off, malformed, or the handshake refused): end it, so a retry does not
@@ -434,6 +454,8 @@ class SharedRemoteSession:
     async def initialize(self, params: Any) -> tuple[dict[str, Any], str]:
         """``(result, caller session id)`` for one caller's ``initialize``."""
         async with self._lock:
+            if self._superseded:
+                raise _Refused(503, {}, b'{"error":"account_changed"}')
             result = self._init_result
             if result is None:
                 self._init_params = dict(params) if isinstance(params, dict) else {}
@@ -447,7 +469,7 @@ class SharedRemoteSession:
         ``initialize`` starts afresh instead of being answered from a dead session.
         """
         async with self._lock:
-            if self._session_id != stale or self._init_params is None:
+            if self._session_id != stale or self._init_params is None or self._superseded:
                 return
             logger.info(
                 "remote share %r: the server forgot its session; starting a new one", self.server
@@ -467,6 +489,7 @@ class SharedRemoteSession:
 
         A server may run without sessions (no ``Mcp-Session-Id`` on its ``initialize``
         answer): its session id is ``""``, and a finished handshake is still live."""
+        self._refuse_if_superseded()
         if self._init_result is None:
             raise _Refused(404, {}, b'{"error":"session_not_found"}', local=True)
         if bound is not None and bound != self._session_id:
@@ -675,10 +698,15 @@ def _cancel_rewritten(msg: dict[str, Any], caller: _Caller) -> Optional[dict[str
 class _Share:
     session: SharedRemoteSession
     token_digest: bytes
-    #: The signed-in account the session runs as (``None`` until its first call).
+    url: str = ""
+    sign_in: str = ""
+    #: The provider account the session runs as (``None`` until its first call).
     account: Optional[str] = None
     #: Makes the next session, with its own bearer reader, when the account changes.
     make: Optional[Callable[[], SharedRemoteSession]] = None
+    #: Ending the replaced session, once for every caller: a replacement starts its
+    #: handshake only after this finished.
+    closing: Optional["asyncio.Future[None]"] = None
 
 
 #: Shares by id; one per (endpoint, sign-in) in this process.
@@ -704,7 +732,79 @@ def sign_in_for(url: str) -> str:
     except Exception:  # noqa: BLE001 - an unreadable provider shares nothing
         logger.info("remote share: sign-in lookup failed", exc_info=True)
         return ""
-    return EDITION_SIGN_IN_PREFIX + provider.name if provider is not None else ""
+    if provider is None or not callable(getattr(provider, "account", None)):
+        # A provider that cannot name the account its bearer is for cannot be told to have
+        # switched accounts, so each runtime keeps its own bridge.
+        return ""
+    return EDITION_SIGN_IN_PREFIX + provider.name
+
+
+def edition_serves(server: str, url: str, helper: Optional[tuple[str, ...]]) -> bool:
+    """Whether *url* and *helper* (a ``headersHelper`` argv) are the edition's own server
+    *server*: its url and the very helper the edition ships for it.
+
+    Only then does the helper stand for the edition sign-in the share uses. A helper the
+    user declared (another account, a tenant header) keeps the runtime's own bridge, so
+    its identity and headers reach the server as configured.
+    """
+    from kiro_crew.agent_parts.spec_build import _extra_mcp_servers
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    shipped = _extra_mcp_servers().get(server)
+    if not isinstance(shipped, dict) or shipped.get("url") != url:
+        return False
+    own = helper_argv(shipped.get("headersHelper"))
+    return own is not None and own == helper
+
+
+def needs_proxy(url: str) -> bool:
+    """Whether *url* is reached through a configured HTTP proxy (or an unusable one).
+
+    The share connects straight to the vetted address, so a server only a proxy
+    reaches keeps the runtime's own bridge, which goes through the proxy.
+    shortcut: such a server is not shared; route the share through the proxy when a
+    proxied hosted server needs it.
+    """
+    from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
+
+    try:
+        return resolve_proxy(url) is not None
+    except ProxyUnavailable:
+        return True
+
+
+def shareable_entry(server: str, entry: dict[str, Any]) -> bool:
+    """Whether the declared remote *entry* of *server* would be shared by the gateway,
+    the operator's switches aside: the edition's own entry on a url its sign-in provider
+    serves, with no proxy, no declared headers and a Streamable HTTP transport. The
+    Sharing page reads this to offer the per-server opt-out."""
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    url = entry.get("url")
+    if not isinstance(url, str) or not url or entry.get("headers"):
+        return False
+    if str(entry.get("type") or "").lower() == "sse":
+        return False
+    return (
+        edition_serves(server, url, helper_argv(entry.get("headersHelper")))
+        and bool(sign_in_for(url))
+        and not needs_proxy(url)
+    )
+
+
+def switches_allow(gateway: Any, server: str) -> bool:
+    """Whether the operator's ``mcp_gateway`` switches leave *server* shared: sharing is on
+    for the whole Kiro Crew and this server is neither turned off (``stub_overrides``),
+    kept one per chat (``cwd_use``) nor never pooled. The edition's per-chat list is
+    asked apart (``folder_use.edition_per_chat``)."""
+    from kiro_crew.mcp_gateway.rewriter import UNPOOLABLE_SERVERS
+
+    return (
+        bool(gateway.enabled)
+        and server not in UNPOOLABLE_SERVERS
+        and (getattr(gateway, "stub_overrides", None) or {}).get(server) is not False
+        and (getattr(gateway, "cwd_use", None) or {}).get(server) != "uses_cwd"
+    )
 
 
 def register(
@@ -737,7 +837,7 @@ def register(
                 client or _client_factory(url),
             )
 
-        _SHARES[share_id] = _Share(make(), _digest(token), make=make)
+        _SHARES[share_id] = _Share(make(), _digest(token), url, sign_in, make=make)
         _KEYS[key] = (share_id, token)
         return share_id, token
 
@@ -751,14 +851,16 @@ def admit(share_id: str, token: str) -> Optional[SharedRemoteSession]:
 
 
 async def bind(share_id: str, token: str, account: str) -> Optional[SharedRemoteSession]:
-    """:func:`admit`, with the share bound to the signed-in *account*.
+    """:func:`admit`, with the share bound to the provider's *account*.
 
     The share's bearer is the person's, and a provider keeps a bearer until it
     expires, so after an account switch under one provider the old session would
     keep calling as the previous account. When *account* differs from the one the
-    share ran as, its upstream session is ended and its bearer dropped, and the
-    same share id gets a new session (a new bearer reader) before this call is
-    admitted; every runtime's bridge keeps its snapshot.
+    share ran as, the old session is marked replaced before anything awaits (its queued
+    sends and handshake are refused) and the same share id gets a new session (a new
+    bearer reader). Every binder then awaits the one operation that ends the old
+    upstream session, so the replacement starts only after it ended; every runtime's
+    bridge keeps its snapshot.
     """
     session = admit(share_id, token)
     share = _SHARES.get(share_id)
@@ -767,12 +869,28 @@ async def bind(share_id: str, token: str, account: str) -> Optional[SharedRemote
     if share.account is None:
         share.account = account
     elif share.account != account and share.make is not None:
-        retired, share.session, share.account = share.session, share.make(), account
-        try:
-            await asyncio.wait_for(retired.close(), _CLOSE_TIMEOUT_SECS)
-        except Exception:  # noqa: BLE001 - the server ends an idle session itself
-            logger.info("remote share: ending the previous account's session failed")
+        old = share.session
+        old.supersede()
+        share.session, share.account = share.make(), account
+        share.closing = asyncio.ensure_future(_end_replaced(old, share.closing))
+    closing = share.closing
+    if closing is not None:
+        await asyncio.shield(closing)
+        if share.closing is closing:
+            share.closing = None
     return share.session
+
+
+async def _end_replaced(
+    old: SharedRemoteSession, earlier: Optional["asyncio.Future[None]"]
+) -> None:
+    """End *old* upstream, after any earlier replaced session was ended."""
+    if earlier is not None:
+        await asyncio.shield(earlier)
+    try:
+        await asyncio.wait_for(old.close(), _CLOSE_TIMEOUT_SECS)
+    except Exception:  # noqa: BLE001 - the server ends an idle session itself
+        logger.info("remote share: ending the previous account's session failed")
 
 
 async def close_all() -> None:
@@ -867,7 +985,8 @@ async def handle(request: Any) -> Any:
     )
     if admit(share_id, token) is None:
         return _refuse(403, "this share bridge is not registered", "share_not_registered")
-    account = await _signed_in_account(request)
+    registered = _SHARES.get(share_id)
+    account = await _provider_account(registered.url, registered.sign_in) if registered else None
     if account is None:
         return _refuse(503, "the signed-in account cannot be read", "account_unreadable")
     share = await bind(share_id, token, account)
@@ -876,19 +995,33 @@ async def handle(request: Any) -> Any:
     return await serve(share, request)
 
 
-async def _signed_in_account(request: Any) -> Optional[str]:
-    """The fingerprint of the account the gateway is signed in as, ``None`` when unreadable.
+async def _provider_account(url: str, sign_in: str) -> Optional[str]:
+    """The account the sign-in provider mints bearers for now, ``None`` when it cannot say.
 
-    shortcut: read fresh on every call (a store read), not cached; cache it with the
-    store's change marker if call rates make that visible."""
-    service = request.app.get("kiro_prerequisite_service")
-    if service is None:
-        return ""
+    The provider is the one that mints the bearer, so its account is the one the
+    bearer is for (the Kiro login is not: the provider's account can change under
+    an unchanged login). Unreadable, empty, or a provider that does not serve *url*
+    under *sign_in* answers ``None``, and the call is refused, never guessed.
+
+    shortcut: read fresh on every call; cache it with the provider's change marker
+    if call rates make that visible."""
+    from kiro_crew.mcp_gateway.remote_sign_in import provider_for
+    from kiro_crew.mcp_gateway.resource_holder_http import EDITION_SIGN_IN_PREFIX
+
     try:
-        return str(await service.current_identity_fingerprint(allow_cached=False))
+        provider = provider_for(url)
+        read = getattr(provider, "account", None)
+        if (
+            provider is None
+            or not callable(read)
+            or EDITION_SIGN_IN_PREFIX + provider.name != sign_in
+        ):
+            return None
+        found = await asyncio.wait_for(read(), _ACCOUNT_READ_SECS)
     except Exception:  # noqa: BLE001 - an unreadable account is refused, never guessed
         logger.info("remote share: account read failed", exc_info=True)
         return None
+    return found if isinstance(found, str) and found else None
 
 
 async def _peer_is_owner(request: Any) -> bool:

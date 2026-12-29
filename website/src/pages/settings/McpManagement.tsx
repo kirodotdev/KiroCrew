@@ -58,6 +58,7 @@ import {
   staleDisplayLaunch,
   waitingForApproval,
   withCurrentLaunch,
+  remoteShareView,
 } from './mcpManagementModel'
 import {
   DetailsToggle,
@@ -213,7 +214,7 @@ export function McpManagement() {
   // new command, or one paused because sharing is off, is not counted.
   const switchedOnCount = useMemo(
     () =>
-      servers.filter(s => rowState(s, !!status?.enabled, status?.launch_refused) === 'shared').length,
+      servers.filter(s => rowState(remoteShareView(s), !!status?.enabled, status?.launch_refused) === 'shared').length,
     [servers, status],
   )
   const supported = status?.supported ?? true
@@ -866,7 +867,8 @@ export function McpManagement() {
             </tr>
           </thead>
           <tbody className="block md:table-row-group">
-            {servers.map(s => {
+            {servers.map(row => {
+              const s = remoteShareView(row)
               const state = rowState(s, !!status?.enabled, status?.launch_refused)
               const waiting = state === 'needs_reapproval'
               const stored = waiting ? status?.launch_refused?.[s.name] : undefined
@@ -947,7 +949,9 @@ export function McpManagement() {
                         refusal={refusal}
                         busy={busy}
                         reading={previewLaunch.isPending && previewLaunch.variables?.name === s.name}
-                        supported={supported}
+                        // shortcut: a remote server opted out here is turned back on by
+                        // editing mcp_gateway.stub_overrides; only the opt-out is offered.
+                        supported={supported && row.can_stub}
                         describedBy={describedBy}
                         onShare={() => {
                           setError(null)

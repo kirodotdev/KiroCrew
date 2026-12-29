@@ -339,6 +339,18 @@ export const REASON_LABEL_KEY: Record<string, string> = {
 }
 
 /**
+ * The row as the table draws it. A remote server the gateway shares as one session
+ * has no stdio pipe to stub (`can_stub` is false), yet it has the same per-server
+ * opt-out, written to the same setting; it is drawn as a row that can be switched off.
+ * The bulk actions read the raw row, so none of them turns a remote server on.
+ */
+export function remoteShareView(s: McpManagedServer): McpManagedServer {
+  if (s.remote_share !== true || s.can_stub) return s
+  // A remote server has no working-folder question, so none is asked.
+  return { ...s, can_stub: true, stub: s.remote_shared === true, cwd_proven: true }
+}
+
+/**
  * The states a row can be in, as a closed set -- deliberately not the i18n keys,
  * so "is this row shared" is a type check rather than a string compare against a
  * key that lives in 13 catalogs.
