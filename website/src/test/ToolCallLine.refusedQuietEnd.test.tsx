@@ -23,7 +23,7 @@ const LS_KEY = 'mc-chat-config'
 const TC = 'tc_quiet'
 
 const REFUSED_OUTPUT =
-  'Error: nothing_to_do was not applied — a person opened this turn, so it owes them a reply. Answer in text (even one line) instead.'
+  'Error: nothing_to_do was not applied — a person opened this turn, so it owes them a reply. Answer them in text now, in this same turn (even one line), before it ends. Do not call nothing_to_do again in this turn.'
 const APPLIED_OUTPUT = 'Nothing new to report. patrol: no new activity on the watched PRs'
 const APPLIER_ERROR_OUTPUT = 'Error applying nothing_to_do: boom'
 

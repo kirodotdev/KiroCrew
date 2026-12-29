@@ -1010,7 +1010,8 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
 
 QUIET_END_REFUSED_USER_TURN = (
     "Error: nothing_to_do was not applied — a person opened this turn, so it "
-    "owes them a reply. Answer in text (even one line) instead."
+    "owes them a reply. Answer them in text now, in this same turn (even one "
+    "line), before it ends. Do not call nothing_to_do again in this turn."
 )
 
 
