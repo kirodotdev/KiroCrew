@@ -146,9 +146,13 @@ def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
 def _match_denied_command(item: str, pattern: str) -> bool:
     """Keep pin-only built-ins executable in a bound profile's deny plane.
 
-    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Other patterns still use fnmatch, and allow-mode matching is unchanged. On
+    Windows a pattern is also matched against the spellings Windows runs as the same
+    program (``spec_denied_gate.deny_readings``: ``Git.EXE push`` reads ``git push``);
+    elsewhere that is the command as written.
     Imports stay local: platform composition imports security during boot.
     """
+    from kiro_crew.platform.spec_denied_gate import _readings
     from kiro_crew.security.argv_rules import argv_rule_hit
     from kiro_crew.security.denied_rules import _rule_id_for_pattern
     from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
@@ -159,7 +163,13 @@ def _match_denied_command(item: str, pattern: str) -> bool:
     for rule in PIN_ONLY_DENIED_RULES:
         if rule.id == rule_id:
             return argv_rule_hit(item, {rule.pattern}) is not None
-    return _match_command(item, pattern)
+    # A doubtful reading (a quoted path that may be printed, not run) and a ``None`` one
+    # judge nothing here, so no command main permitted is denied on a guess.
+    readings, doubtful = _readings(item)
+    return any(
+        isinstance(text, str) and text not in doubtful and _match_command(text, pattern)
+        for text in readings
+    )
 
 
 def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
