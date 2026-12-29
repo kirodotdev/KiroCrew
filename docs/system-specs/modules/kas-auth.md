@@ -1095,6 +1095,7 @@ auth/
   refresh.py         # per-identity refresh + cross-process single-flight lock
   store.py           # SecretVault adapter (kas/.vault) + identity priority resolver
   service.py         # KasLoginService: begin/poll/cancel/logout state machine for the API
+  sign_in_input.py   # checks on typed start URLs, e-mail domains and Regions
   shape.py           # install-shape detection -> transport selection
   login/
     endpoints.py     # endpoint constants (mirror consts.rs; env-overridable)
