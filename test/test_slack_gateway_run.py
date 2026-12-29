@@ -31,6 +31,7 @@ from slack_gateway_helpers import (
     _mock_context_builder,
     _mock_dashboard_state,
     _mock_sessions,
+    _record_threshold_requests,
     stop_after_boot,
 )
 
@@ -478,21 +479,6 @@ class TestRunMethod:
         orch._shutdown.assert_awaited_once()
 
 
-def _record_threshold_requests(monkeypatch) -> list[tuple[int, ...]]:
-    """Record every ``gc.set_threshold`` call, still passing it to the real collector."""
-    import gc
-
-    real = gc.set_threshold
-    calls: list[tuple[int, ...]] = []
-
-    def spy(*args: int) -> None:
-        calls.append(args)
-        real(*args)
-
-    monkeypatch.setattr(gc, "set_threshold", spy)
-    return calls
-
-
 class TestRunFreezesBootHeap:
     """run() freezes the boot heap and turns cyclic GC back on once the socket is bound."""
 
@@ -556,8 +542,6 @@ class TestRunFreezesBootHeap:
 
     @pytest.mark.asyncio
     async def test_dashboard_boot_freezes_once_after_the_dashboard_binds(self, monkeypatch):
-        import gc
-
         before = gc.get_threshold()
         orch = _make_orchestrator()
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
@@ -568,8 +552,6 @@ class TestRunFreezesBootHeap:
 
     @pytest.mark.asyncio
     async def test_api_only_boot_freezes_once_after_the_api_server_binds(self, monkeypatch):
-        import gc
-
         before = gc.get_threshold()
         orch = _make_orchestrator(no_dashboard=True)
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
