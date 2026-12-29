@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../types'
 import { parseBlocks } from '../hooks/useBlockAssembler'
-import { stripPartialOptionMarker } from '../app-sdk/protocol/optionMarker'
+import { findLastOptionMarker } from '../app-sdk/protocol/optionMarker'
 
 /**
  * Draw a widget, code fence or options marker whole when a steer cut the reply inside it.
@@ -23,10 +23,14 @@ import { stripPartialOptionMarker } from '../app-sdk/protocol/optionMarker'
 const JOINED_AWAY = Symbol('joinedAway')
 type Joined = ChatMessage & { [JOINED_AWAY]?: true }
 
-/** Whether *text* ends inside an options marker: its last line holds a
- *  `[OPTIONS:` head the streaming view would still hide as unfinished. */
+/** Whether *text* ends inside an options marker: its last line holds an
+ *  `[OPTIONS:` head and no finished marker on that line. A finished marker
+ *  (`[OPTIONS: A | B]`) is closed, even with nothing after it. */
 function endsInOptions(text: string): boolean {
-  return /\[OPTIONS:/i.test(text.slice(text.lastIndexOf('\n') + 1)) && stripPartialOptionMarker(text) !== text
+  const lineStart = text.lastIndexOf('\n') + 1
+  if (!/\[OPTIONS:/i.test(text.slice(lineStart))) return false
+  const last = findLastOptionMarker(text)
+  return !last || (last.index ?? 0) < lineStart
 }
 
 /** Whether the renderer reads *text* as ending inside a widget, fence or options marker. */

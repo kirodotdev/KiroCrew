@@ -55,6 +55,11 @@ describe('joinSteerSplitConstructs', () => {
     ])
   })
 
+  it('leaves a finished options marker alone', () => {
+    const rows = [a('Pick one:\n[OPTIONS: A | B]'), steer(), a('Sure, doing A.')]
+    expect(joinSteerSplitConstructs(rows)).toBe(rows)
+  })
+
   it('stops at the part that closes the construct at its very end', () => {
     expect(drawn([a(HEAD), steer(), a(TAIL), steer('second'), a('Plain reply.')])).toEqual([
       'assistant:' + HEAD + TAIL,
