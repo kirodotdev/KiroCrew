@@ -565,7 +565,12 @@ instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 hosts are sent with no path. With no Region typed, the sign-in uses the one the host
 names: such a portal, or `start.<region>.us-gov-home.awsapps.com`.
 `start.us-gov-home.awsapps.com` names none and starts in `us-gov-west-1`, and any
-other host in `us-east-1`. A path the user typed is kept. A URL it cannot
+other host in `us-east-1`. The company SSO form's Region is a list that also takes a
+typed name. While no Region is chosen it shows the one the host names
+(`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
+against both), with a line saying it came from the URL, or, for
+`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not
@@ -1230,14 +1235,15 @@ processes without refusing the send.
   approved, `_persist_and_finish` moves the sign-in marker, saves the new token and
   deletes every other slot, all under the sign-out flock (above). A switch that
   fails or is abandoned keeps the previous account.
-- **Sign in again over a dead slot.** A sign-in that names no `replaces` (the
-  card at the sign-in banner) still lands under any slot that outranks it. After
-  the save, under the same flock, each such slot is deleted when it reads signed
-  out to every reader (`whoami.is_signed_in`: nothing to renew it, or a recorded
-  refusal), or when it is expired and cannot even attempt a refresh
-  (`KasToken.refresh_blocker`, or a client registration past its expiry). Each is judged and deleted under its refresh lock
-  (`TokenStore.delete_if`). Any outranking slot that stays (a live one, or one
-  whose state cannot be read) makes the poll answer `previous_identity_not_removed`.
+- **A sign-in that names no `replaces`.** It began while nobody was signed in, or over
+  a slot that no longer works. Another sign-in can still finish while it waits (a
+  `kirocrew kas login` in a shell, then a dashboard sign-in). The one approved last is
+  the one in use: after the save, under the same flock, every slot that outranks it is
+  deleted, a live one included. A slot below it hides nothing and stays. One that cannot
+  be deleted makes the poll answer `previous_identity_not_removed`. Approval is when
+  the token arrives, which can be long before the save (a profile lookup, a profile
+  pick, a hidden tab that does not poll). The sign-in marker is read then, and when it
+  has moved by the save, nothing is stored and the poll answers `signed_in_during_login`.
   A 400 whose OAuth `error` is `slow_down` or `temporarily_unavailable` is a
   transient refresh failure, not a refusal, so it records no marker.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
