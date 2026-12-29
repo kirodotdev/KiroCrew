@@ -20,6 +20,7 @@ import os
 import re
 import stat
 import sys
+import time
 import zipfile
 from email.parser import Parser
 from pathlib import Path
@@ -152,6 +153,25 @@ class TestStartupInstall:
             kas_engine_install, "install_pinned_engine", lambda *a, **k: pytest.fail("installed")
         )
         kas_engine_startup.ensure_engine_at_startup()
+
+    def test_a_start_with_an_engine_removes_downloads_that_were_cut_off(self, roots, monkeypatch):
+        """A home whose engine now comes in the package never installs again, so the start
+        is the only place left that can remove them."""
+        packaged, home = roots
+        _engine_tree(packaged)
+        old = time.time() - 2 * 3600
+        for name in (".staging-1.2.3-orphan", ".staging-1.2.3-live"):
+            (home / name / "downloads").mkdir(parents=True)
+        for entry in (".staging-1.2.3-orphan/downloads", ".staging-1.2.3-orphan"):
+            os.utime(home / entry, (old, old))
+        earlier = _engine_tree(home, version="0.1.0")
+        monkeypatch.setattr(
+            kas_engine_install, "install_pinned_engine", lambda *a, **k: pytest.fail("installed")
+        )
+        kas_engine_startup.ensure_engine_at_startup()
+        assert not (home / ".staging-1.2.3-orphan").exists()
+        assert (home / ".staging-1.2.3-live").is_dir()
+        assert earlier.is_dir(), "an earlier engine can still be in use, or needed by a rollback"
 
     def test_a_failed_install_is_logged_loud_and_never_raises(self, monkeypatch, caplog):
         def fail(*_a, **_k):
