@@ -57,10 +57,10 @@ class _PinnedTime:
 
 
 @pytest.fixture(autouse=True)
-def _pinned_clocks(monkeypatch):
+def _pinned_clocks(_floor_monkeypatch):
     """Both clocks at ``_NOW``, so a stamp crosses from ``awake_now`` unchanged."""
-    monkeypatch.setattr(live_turn, "awake_now", lambda: _NOW)
-    monkeypatch.setattr(live_turn, "time", _PinnedTime(_NOW))
+    _floor_monkeypatch.setattr(live_turn, "awake_now", lambda: _NOW)
+    _floor_monkeypatch.setattr(live_turn, "time", _PinnedTime(_NOW))
 
 
 def _ago(secs: float) -> float:
