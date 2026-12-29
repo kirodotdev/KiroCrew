@@ -17,7 +17,7 @@ Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
-``_deepseek_read_only_issue``, ``_pi_gate_nonce``, ``_session_id``, ``_session_key``,
+``_deepseek_read_only_issue``, ``_extra_env``, ``_pi_gate_nonce``, ``_session_id``, ``_session_key``,
 ``_side_read_only``, ``_spec_denied_tools``, ``_spec_shell_allowlist``,
 ``_spec_write_allowlist``, ``_spec_write_cwd``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
