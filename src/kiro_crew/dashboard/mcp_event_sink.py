@@ -184,6 +184,9 @@ class McpEvents:
         self.bots = bots
 
     async def close(self) -> None:
+        from kiro_crew.dashboard import mcp_watch_turns
+
+        mcp_watch_turns.unbind(self.source)
         await self.source.close()
         await self.holders.close()
         if self.bots is not None:
@@ -223,12 +226,15 @@ async def start_mcp_events(
     inbox = ChatInbox(lambda: getattr(orch, "_wakes", None), bots)
     # Opened off the loop: another connection may hold the file's write lock.
     events = await asyncio.to_thread(LocalEvents, store_path(home), inbox)
+    from kiro_crew.dashboard import mcp_watch_turns
+
     source = McpSource(
         events,
         build_event=signed_event,
         permitted=_permitted_for(lambda: orch.dashboard_state, owned),
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
+        on_watch_stop=mcp_watch_turns.stop_notice(orch),
     )
     holders = EventHolders(
         socket_path,
@@ -242,7 +248,11 @@ async def start_mcp_events(
     )
     source.bind(holders)
     found = McpEvents(source, holders, servers, owned, bots)
+    # A pull request watch's wake turn reports its start and end to its row, through
+    # the one observer pair the process keeps: bound first, as a start sends the wakes
+    # its outbox kept.
     try:
+        await mcp_watch_turns.bind(source)
         await source.start()
         await bots.start()
     except BaseException:
