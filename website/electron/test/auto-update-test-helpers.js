@@ -64,6 +64,8 @@ function makeDeps(opts = {}) {
     // whatever the host filesystem happens to allow.
     probeBundleWritable: () => bundleWritable,
     externallyManaged,
+    // Whether the test process itself may become root is the host's business.
+    rootBarred: () => false,
     feedBase: "https://cdn.example.dev/feed",
     // A Mac update that is not prepared beside the app: Squirrel does it all at the
     // quit. mac-prepare.test.js has the lane with a prepared one.

@@ -2562,7 +2562,7 @@ ones the packager never reads). The body is optional JSON:
 
 `relaunchPath` is for an install whose launch path changes with each version,
 such as a version-pinned payload behind a stable launch link. When the app
-relaunches after an apply (the start-time apply, or Restart now) it normally calls Electron's `app.relaunch()`, which
+relaunches after an apply (the start-time apply, or Restart now) it normally calls `app.relaunch()`, which
 re-runs the path the app was started as. A macOS app opened from the Dock is
 started as its version's own payload path, so it would come back on the version
 the apply just replaced, and the dashboard would keep offering Restart to update. With
@@ -2758,6 +2758,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   a port another process forwards, say), only "Install when I quit" is
   offered. A shell without `canRelaunch` offers Restart now whenever
   `relaunch` exists.
+- **A .deb or .rpm never starts its next copy through Electron.** Electron's own
+  `app.relaunch()` sets the kernel flag `no_new_privs` on the new copy. The flag cannot be
+  taken off and every child inherits it, so `pkexec` could not become root and each later
+  update failed without a password dialog, as did `sudo` in the app's terminal.
+  `relaunchAsChild` (`relaunch-intent.js`) replaces `app.relaunch` at startup with an
+  ordinary child process that waits for this one to end. It starts through `bash`, which
+  first closes the open files and sockets that Chromium would hand on. Every caller goes
+  through it, the start that electron-updater makes after it has installed the package
+  included. An AppImage keeps Electron's, because its program is gone once the process
+  ends. A copy that has the flag all the same (an older version restarted it) refuses to
+  arm an update (`cannotBecomeRoot`, code `reopen-first`), and About says to quit the
+  app and open it from the applications menu, without a Retry button. Its quit leaves the
+  downloaded package out.
 - **Every apply is logged to `gateway-launch.log`.** `updateCommand` writes
   `[update] managed update command started (pid N)` when it spawns and
   `... ended: <outcome>, ran N ms, N bytes of output` when it ends, on quit and
