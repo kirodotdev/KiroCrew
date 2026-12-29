@@ -2612,6 +2612,7 @@
       "approval_title_more": "Mostrar mais",
       "approval_title_less": "Mostrar menos",
       "approval_command_more": "Mostrar comando completo",
+      "approval_position": "{{current}} de {{total}}",
       "approval_input_label": "Entrada",
       "approval_cramped": "Não há espaço para mostrar a solicitação inteira. Aumente a altura da janela ou feche o teclado na tela para permiti-la.",
       "receipt_allowed_once": "Permitido uma vez — {{productName}} vai perguntar de novo na próxima vez",

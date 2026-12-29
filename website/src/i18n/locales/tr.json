@@ -2877,6 +2877,7 @@
       "approval_title_more": "Daha fazla göster",
       "approval_title_less": "Daha az göster",
       "approval_command_more": "Komutun tamamını göster",
+      "approval_position": "{{current}} / {{total}}",
       "approval_input_label": "Girdi",
       "approval_cramped": "Bu isteği tam göstermek için yeterli yer yok. İzin vermek için pencereyi uzatın veya ekran klavyesini kapatın.",
       "receipt_allowed_once": "Bir kez izin verildi — {{productName}} bir dahaki sefere yeniden sorar",

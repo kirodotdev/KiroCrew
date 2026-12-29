@@ -2612,6 +2612,7 @@
       "approval_title_more": "Afficher plus",
       "approval_title_less": "Afficher moins",
       "approval_command_more": "Afficher la commande complète",
+      "approval_position": "{{current}} sur {{total}}",
       "approval_input_label": "Entrée",
       "approval_cramped": "Pas assez de place pour afficher cette demande en entier. Agrandis la fenêtre en hauteur ou ferme le clavier à l’écran pour l’autoriser.",
       "receipt_allowed_once": "Autorisé une fois — {{productName}} redemandera la prochaine fois",
