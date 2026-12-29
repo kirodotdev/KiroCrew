@@ -614,3 +614,9 @@ def test_a_tool_calls_create_past_its_deadline_takes_no_place(monkeypatch):
         )
 
     assert asyncio.run(run()) is False
+
+
+def test_only_the_session_window_can_be_turned_off(monkeypatch):
+    """Zero is the owner's setting for session creates; any other verb's zero admits none."""
+    monkeypatch.setitem(rl._BUDGETS, rl.WEBHOOK_SEND, 0)
+    assert not rl.allow_create(rl.WEBHOOK_SEND, "token")

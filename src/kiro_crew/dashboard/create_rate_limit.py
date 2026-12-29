@@ -159,7 +159,7 @@ def has_create_budget(verb: str, caller_key: str, *, now: float | None = None) -
         from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
 
         budget = create_rate_limit_fabric.budget(verb, budget)
-        if budget == 0:  # the owner turned the window off
+        if budget == 0 and verb == SESSION_CREATE:  # the owner turned the window off
             return True
     if now is None:
         now = time.monotonic()
@@ -191,7 +191,7 @@ def allow_create(verb: str, caller_key: str, *, now: float | None = None) -> boo
         from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
 
         budget = create_rate_limit_fabric.budget(verb, budget)
-        if budget == 0:  # the owner turned the window off
+        if budget == 0 and verb == SESSION_CREATE:  # the owner turned the window off
             return True
     if now is None:
         now = time.monotonic()
