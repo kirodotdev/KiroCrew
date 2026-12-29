@@ -76,6 +76,7 @@ from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
 from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
+from kiro_crew.mcp_sent_file import key_for
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
@@ -681,6 +682,8 @@ async def _handle_connection(
                 # ever return — turning any call slower than the grace window into a
                 # forced degrade of a perfectly healthy pooled session.
                 "capabilities": list(REGISTERED_CAPABILITIES),
+                # What the stub seals the copy of a sent file with. It hides the nonce.
+                "sent_key": key_for(conn.tenant_nonce),
             },
         )
         # One line per stub, which grows mcp-gatewayd.stdout for as long as the
