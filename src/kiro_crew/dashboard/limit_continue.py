@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
 from kiro_crew.dashboard.chat_utils import USAGE_LIMIT_KIND
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.slot_ownership import slot_not_found
@@ -160,11 +161,12 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
     """The ``meta`` of the usage-limit row the chat ends on, else ``None``.
 
     Walks back to the newest ``error`` row, which counts only when it is a
-    usage-limit row; a user or assistant row with content first
-    means the chat moved on. A system notice or a sub-agent card the gateway wrote
-    (``is_gateway_subagent_card``) is not a turn and is walked past,
-    except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
-    a person's own change to the chat and still ends the wait.
+    usage-limit row; a user or assistant row with content first means the chat moved
+    on. A system notice, or a sub-agent card that carries the gateway's own tag
+    (``SUBAGENT_COMPLETION_META_KEY``), is not a turn and is walked past. A model's
+    reply worded like that card has no tag and is an answer. A session switch or
+    reload row (``_PERSON_CHANGE_KINDS``) follows a person's own change to the chat
+    and still ends the wait.
     """
     for m in reversed(messages):
         role = m.get("role")
@@ -174,7 +176,7 @@ def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
             return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
             continue
-        if is_gateway_subagent_card(m):
+        if SUBAGENT_COMPLETION_META_KEY in meta and is_gateway_subagent_card(m):
             continue
         if role in ("user", "assistant") and m.get("content"):
             return None

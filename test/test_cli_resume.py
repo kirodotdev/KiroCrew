@@ -263,7 +263,9 @@ def test_resume_with_nothing_recorded_says_so_and_asks_no_gateway(stop_record, m
     cli_resume.resume_cmd(_args())
 
     assert gateway.pressed == []
-    assert "nothing to resume" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "nothing to resume" in out
+    assert "only waited for a sub-agent or a background job is not resumed" in out
 
 
 def test_all_presses_resume_all_with_crew_mode(stop_record, monkeypatch):
