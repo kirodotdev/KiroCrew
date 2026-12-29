@@ -1054,8 +1054,8 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         logger.debug("app telemetry: %s waits, its install is not known this pass", app)
         _published(inbox, run)
         return 0
-    token = _app_epoch(state[1], label, moves, install, spec)  # once per pass
-    _write_consent_quietly(telemetry, token)
+    told = _app_epoch(state[1], label, moves, install, spec)  # once per pass
+    _write_consent_quietly(telemetry, told)
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     for name in _published(inbox, run):
@@ -1063,7 +1063,7 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
             break  # what is left waits for the next pass
         try:
             recorded += _drain_file(
-                app, spec, inbox, name, run, state, (label, moves), install, token
+                app, spec, inbox, name, run, state, (label, moves), install, told
             )
         except _Moved as moved:
             recorded += moved.recorded

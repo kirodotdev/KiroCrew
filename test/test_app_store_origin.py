@@ -229,8 +229,10 @@ def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, mo
     _install(tmp_path, "weather-app", registry_id="")
     root = manager.apps_dir()
     # Python 3.13+: Path.is_dir answers false for any error, so a return to it must fail here.
-    monkeypatch.setattr(type(root), "is_dir", lambda self: False if self == root else True)
-    real = type(root).iterdir
+    real_is_dir, real = type(root).is_dir, type(root).iterdir
+    monkeypatch.setattr(
+        type(root), "is_dir", lambda self: False if self == root else real_is_dir(self)
+    )
 
     def unlisted(self):
         if self == root:

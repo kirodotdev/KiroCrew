@@ -278,7 +278,7 @@ def test_leaving_the_public_name_and_back_voids_rows_written_away(
     seed.append({"name": "weather-app", "repo": url})
     fu.refresh_public_app_ids()
     ae.drain_app("weather-app", data, spec)
-    token = _told(data)["epoch"]
+    told_epoch = _told(data)["epoch"]
     before = app_consent.name_moves("weather-app")
 
     def away(on: bool) -> None:
@@ -291,7 +291,7 @@ def test_leaving_the_public_name_and_back_voids_rows_written_away(
         fu.refresh_public_app_ids()
 
     away(True)
-    queued = _publish(data, _line("el.run_started"), epoch=token)
+    queued = _publish(data, _line("el.run_started"), epoch=told_epoch)
     away(False)
     fu.refresh_public_app_ids()
     assert app_consent.name_moves("weather-app") == before + 2

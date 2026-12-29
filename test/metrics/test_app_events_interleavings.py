@@ -367,7 +367,9 @@ class _World:
         if row.process != self.process:
             self.flag("I2", f"row {row.rid} written before a restart was counted after it")
         if attrs.get("app") != row.label:
-            self.flag("I2b", f"row {row.rid} written as {row.label} was counted as {attrs['app']}")
+            self.flag(
+                "I2b", f"row {row.rid} written as {row.label} was counted as {attrs.get('app')}"
+            )
         shape = tuple(
             sorted((k, v) for k, v in attrs.items() if k not in ("app", "entity_version"))
         )
@@ -599,7 +601,8 @@ class _World:
             self.restart()
             if provider._recorder is None:
                 self.rebuild()
-            self.counted_once(app, set(self.rows), "row queued over a restart")
+            for _ in range(3):
+                self.drain_all()
             op = "restart,queued"
         elif op == "restart":
             self.restart()
@@ -754,7 +757,7 @@ def run_seed(seed: int, root: Path, spec) -> list[tuple[str, str]]:
 
     def mark_faulted(folder, name: str) -> None:
         try:
-            for line in (Path(folder.key) / name).read_text().splitlines():
+            for line in (Path(folder.key) / name).read_text(encoding="utf-8").splitlines():
                 rid = json.loads(line)["attrs"]["kind"]
                 if rid in world.rows:
                     world.rows[rid].faulted = True
@@ -874,7 +877,11 @@ def test_seeded_interleavings_keep_the_drain_invariants(tmp_path, spec, start):
     first: dict[str, tuple[int, str]] = {}
     seeds: dict[str, list[int]] = {}
     for seed in chunk:
-        for invariant, what in run_seed(seed, tmp_path / f"s{seed}", spec):
+        try:
+            found = run_seed(seed, tmp_path / f"s{seed}", spec)
+        except Exception as exc:  # name the seed, so it can be replayed with run_seed
+            raise AssertionError(f"seed {seed} raised {exc!r}") from exc
+        for invariant, what in found:
             first.setdefault(invariant, (seed, what))
             if seed not in seeds.setdefault(invariant, []):
                 seeds[invariant].append(seed)

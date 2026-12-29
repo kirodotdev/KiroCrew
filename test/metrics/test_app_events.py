@@ -1186,13 +1186,13 @@ def test_a_name_moved_and_back_voids_only_that_apps_lines(tmp_path, spec, rec, m
     _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})
     ae.drain_app("app-a", a, spec)
     ae.drain_app("app-b", b, spec)
-    old_token = _told(a)["epoch"]
+    told_before = _told(a)["epoch"]
     _publish(b, _line("el.run_started"))
     _scan(monkeypatch, {"app-b": "1.0.0"})  # app-a to dev mode: private
     _scan(monkeypatch, {"app-a": "1.0.0", "app-b": "1.0.0"})  # and back
-    _publish(a, _line("el.run_started"), epoch=old_token)  # written while private
+    _publish(a, _line("el.run_started"), epoch=told_before)  # written while private
     assert ae.drain_app("app-a", a, spec) == 0
-    assert _told(a)["epoch"] != old_token
+    assert _told(a)["epoch"] != told_before
     assert ae.drain_app("app-b", b, spec) == 1
 
 
@@ -1639,7 +1639,7 @@ def test_a_hidden_personal_app_has_its_event_points_dropped_not_relabelled(
     )
     keep = _Keep()
     reader = PeriodicExportingMetricReader(
-        df.wrap_if_narrowed(dest, keep, personal_ids=True), export_interval_millis=math.inf
+        df.wrap_if_narrowed(dest, keep, personal_ids=True), export_interval_millis=3_600_000
     )
     provider = MeterProvider(metric_readers=[reader])
     meter = provider.get_meter("kiro.crew")
@@ -1665,7 +1665,7 @@ def test_an_event_point_whose_label_the_recorder_replaced_is_dropped(monkeypatch
     )
     keep = _Keep()
     reader = PeriodicExportingMetricReader(
-        df.wrap_if_narrowed(dest, keep), export_interval_millis=math.inf
+        df.wrap_if_narrowed(dest, keep), export_interval_millis=3_600_000
     )
     provider = MeterProvider(metric_readers=[reader])
     counter = provider.get_meter("kiro.crew").create_counter(ae.APP_EVENT)
