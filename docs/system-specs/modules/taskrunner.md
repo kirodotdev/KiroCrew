@@ -962,6 +962,29 @@ screens it through `_validate_spec_path` (`hooks.validate_file_path`, off the ev
 loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
+An app caller (a non-empty `app` claim) that names an `agent` on `POST /api/taskrunner`, `POST
+/api/taskrunner/plan` or `POST /api/taskrunner/{task_id}/execute` must name one of its own agents:
+`_foreign_agent_refusal` (`dashboard/handlers/taskrunner_app_agent.py`) runs the proof `ctx.turns`
+holds a turn to (`agent_turn_sdk._not_own_denial`, off the event loop): the file the session
+resolver picks for the
+name, `agent.spec_pins` applied, must be the `<app>--<agent>.json` the app bridge wrote. A file's
+stem (`<app>--<agent>`, the only name of a spec that declares none) passes too, when it starts
+with the app's own `<app>--` prefix and the resolver picks `<stem>.json` in the user agents folder
+(`_own_filed_stem`). That test reads no install record and no manifest, so it answers the same
+while an install is damaged or an update runs; a `.json` file the owner made by hand under that
+prefix runs by its stem, as it did before the check. A markdown spec under the prefix is refused by
+every name, and so is a spec file that has a second hard link, the app's own filed copy included:
+the resolver reads no such file. Any other
+name, a name pinned to another file, a name two specs declare with no pin, a non-string or a proof
+that cannot run answers `403 not_own_agent` before fair admission, the inline spec write and the
+runner. On execute, a run that has begun keeps its agent, so the name must also be the one the run
+keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app_agent=)` compares
+again under its start reservation and raises `AgentTurnRefused` on a mismatch, answered the same
+way. Each such request files one `app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`):
+`denied` as a refused spawn's is, `allowed` with the agent named (on execute in one `finally`,
+whatever way the request ends). A request that names no agent and a caller with no app claim are not
+judged there.
+
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
 install keeps the state it had: the gateway, off the event loop once the dashboard

@@ -1081,7 +1081,24 @@ def serialize_slot(
     if slack_origin_channel or slack_origin_thread_ts:
         payload["slack_origin_channel"] = slack_origin_channel
         payload["slack_origin_thread_ts"] = slack_origin_thread_ts
+    # Present only while a resume run (the Resume all press or the restart's own)
+    # holds this chat behind its bound, so the sidebar says it waits for its turn.
+    if payload.get("interrupted") and _resume_waiting(self, slot.key):
+        payload["resume_waiting"] = True
     return payload
+
+
+def _resume_waiting(state: DashboardState, key: str) -> bool:
+    """Whether a resume run holds chat *key* and has not started its turn yet."""
+    # Imported here: chat_resume_all imports the dashboard state.
+    from kiro_crew.dashboard.chat_resume_all import waiting_names
+
+    if key in waiting_names(state):
+        return True
+    # Still held after the boot's resume ended (refused or failed): recorded, not waiting.
+    if getattr(state, "_boot_resume_settled", False):
+        return False
+    return key in (getattr(state, "_boot_resume_held", None) or ())
 
 
 def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:

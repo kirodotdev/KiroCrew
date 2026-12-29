@@ -61,7 +61,8 @@ _BOT_CRON_SESSION_HINT = (
 def _delivered_text(message: object) -> str:
     """The text a ``Done`` or ``Report`` raised with *message* carries.
 
-    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing;
+    A falsy value (``None``, ``0``, ``[]``, ``""``) gives ``""``, which sends nothing
+    of the script's (the gateway itself says when a ``Done`` ended a repeating job);
     any other value that is not a string gives ``str()`` of it (``Done(42)`` gives
     ``"42"``), because the gateway only sends text.
     """

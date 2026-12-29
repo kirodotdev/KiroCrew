@@ -157,6 +157,18 @@ def waiting_names(state: object) -> frozenset[str]:
     return frozenset(getattr(state, _WAITING_ATTR, None) or ())
 
 
+def push_held_rows(state: object) -> None:
+    """Push a slots frame once a held chat stops waiting without a turn of its own.
+
+    A started turn pushes its own frame; a chat refused, failed or let go does not,
+    so its row would keep ``resume_waiting`` until some later frame.
+    """
+    try:
+        state.push_slots_update()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - a lost frame never stops the resume
+        logger.warning("resume: slots push after a held chat stopped waiting failed", exc_info=True)
+
+
 def _crew_roots(state: DashboardState) -> dict[str, str]:
     """Each live slot's Crew Mode root (``crew_root``), ``""`` on a row that is no worker.
 
@@ -410,6 +422,8 @@ async def _resume_candidates(
             # failed or cancelled), so the next candidate is never left waiting.
             dispatched[index].set()
             waiting.discard(name)
+            if name not in resumed:
+                push_held_rows(state)
 
     await asyncio.gather(
         *(_one_then_done(index, name, slot) for index, (name, slot) in enumerate(candidates))
@@ -506,6 +520,8 @@ def _clear_run(state: DashboardState, task: asyncio.Task[Any]) -> None:
     current = getattr(state, _RUN_ATTR, None)
     if current is not None and current[0] is task:
         setattr(state, _RUN_ATTR, None)
+        # A run cancelled before its first step never drained its waiting set.
+        setattr(state, _WAITING_ATTR, set())
 
 
 def start_resume_all(
@@ -553,6 +569,9 @@ def start_resume_all(
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]
     outcome = _new_outcome(len(candidates), run_id)
+    # Held from the answer on, not from the task's first step: a slots frame in
+    # between (the restart's handoff pushes one) must already mark them waiting.
+    setattr(state, _WAITING_ATTR, {name for name, _slot in candidates})
     task = asyncio.ensure_future(
         _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
     )

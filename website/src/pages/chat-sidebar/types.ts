@@ -104,6 +104,9 @@ export interface Slot {
   // The interrupted turn ended on a sign-in error with nothing after it
   // (`newest_error_is_sign_in`), so the row names the sign-in first.
   interrupted_by_sign_in?: boolean
+  // A resume run (Resume all, or the restart's own) holds this interrupted chat
+  // behind its bound; its turn starts by itself (`resume_waiting` in slots_frame).
+  resume_waiting?: boolean
   // The slot snapshot can report live child work before the detailed activity
   // map hydrates after reconnect. Never present that gap as an idle interruption.
   subagents_running?: boolean
