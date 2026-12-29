@@ -9427,7 +9427,9 @@ After expiry, re-authorization is required. A 5-minute grace window allows `!yol
 
 - *Created chats.* A chat's own YOLO also reaches the chats its agent created, and theirs.
   The `session_create` and `session_fork` routes note on the new chat which chat asked
-  (`dashboard/yolo_lineage.py`), only for a running turn that sends as the crew. The note
+  (`dashboard/yolo_lineage.py`), only for a running turn that sends as the crew. A batch
+  `work_dispatch` notes it on each worker its starts open
+  ([when](learn-cron-dashboard.md#gateway-restart)). The note
   is memory only and names the creator's slot object, so a restart or a reused name ends
   it. A created chat reads its creator's live grant on each check and copies nothing. An app, cron,
   unattended or channel chat, one a teammate may steer, and one with its own picked mode take

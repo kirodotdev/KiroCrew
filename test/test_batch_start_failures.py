@@ -249,7 +249,7 @@ def _dispatch(monkeypatch, record: Any, store: Any = None) -> tuple[dict, list[A
     monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
     monkeypatch.setattr(
-        batch, "spawn", lambda coro, clean=False: (spawned.append(coro), coro.close())
+        batch, "spawn", lambda coro, *_a, **_k: (spawned.append(coro), coro.close())
     )
     monkeypatch.setattr(fabric, "_batch_record", record)
     if store is not None:

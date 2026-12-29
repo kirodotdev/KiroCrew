@@ -161,7 +161,7 @@ async def test_the_restart_passes_carry_it_on_when_the_gateway_died_too(
     }
     with monkeypatch.context() as patched:
         patched.setattr(
-            batch, "spawn", lambda coro, clean=False: coro.close()
+            batch, "spawn", lambda coro, *_a, **_k: coro.close()
         )  # the watch dies here
         await handover.watch(cut.state, cut.key, body, {"target": worker}, fence=None, attested="")
     batch.STARTS.done(CONDUCTOR, item_id)  # the queue is in memory: it dies with the gateway
@@ -337,7 +337,7 @@ async def test_a_worker_opened_again_keeps_the_dispatchs_harness_and_folder(
     item_id, worker = await cut.open()
     body = _body(item_id, folder_id="f-picked")
     with monkeypatch.context() as patched:
-        patched.setattr(batch, "spawn", lambda coro, clean=False: coro.close())
+        patched.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())
         await handover.watch(
             cut.state,
             cut.key,
@@ -375,7 +375,7 @@ async def test_a_seed_that_could_not_be_saved_is_told_to_its_conductor(
     def full(*_a: Any) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(batch, "spawn", lambda coro, clean=False: coro.close())
+    monkeypatch.setattr(batch, "spawn", lambda coro, *_a, **_k: coro.close())
     saved = await handover.watch(
         cut.state, cut.key, _body(item_id), {"target": worker}, fence=None, attested=""
     )

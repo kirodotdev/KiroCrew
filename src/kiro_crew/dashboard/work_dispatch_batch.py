@@ -37,6 +37,7 @@ import json
 import logging
 import random
 import re
+import weakref
 from collections import Counter, deque
 from contextvars import ContextVar
 from pathlib import Path
@@ -653,16 +654,53 @@ _TASKS: set["asyncio.Task[None]"] = set()
 #: (``send_to_target``'s ``sender_clean``). Never stored: a restart's passes read False.
 SENDER_CLEAN: ContextVar[bool] = ContextVar("work_dispatch_sender_clean", default=False)
 
+#: The chat whose own YOLO the running starts' workers follow (:func:`yolo_lender`). Never
+#: stored: a restart's passes read None, as a restart drops the link of a created chat.
+YOLO_LENDER: ContextVar["weakref.ref[Any] | None"] = ContextVar(
+    "work_dispatch_yolo_lender", default=None
+)
 
-def spawn(coro: Any, sender_clean: bool = False) -> None:
+
+def spawn(coro: Any, sender_clean: bool = False, lender: "weakref.ref[Any] | None" = None) -> None:
     """Run *coro* (a :func:`start_items`) in the background, holding its task."""
-    token = SENDER_CLEAN.set(sender_clean)  # the task takes a copy
+    clean_token = SENDER_CLEAN.set(sender_clean)  # the task takes a copy
+    lender_token = YOLO_LENDER.set(lender)
     try:
         task = asyncio.ensure_future(coro)
     finally:
-        SENDER_CLEAN.reset(token)
+        YOLO_LENDER.reset(lender_token)
+        SENDER_CLEAN.reset(clean_token)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
+
+
+def yolo_lender(state: Any, asked: Any, caller: str) -> "weakref.ref[Any] | None":
+    """The chat behind *asked* (``yolo_lineage.ask``) while the turn that asked still runs.
+
+    Read as the starts are queued: they open their chats after that turn may have ended.
+    """
+    from kiro_crew.dashboard import yolo_lineage
+
+    if asked is None or yolo_lineage._asking(state, caller) != (asked.creator, asked.turn):
+        return None
+    return weakref.ref(asked.creator)
+
+
+def _link_yolo(state: Any, worker: str, slot: Any) -> None:
+    """Link *slot*, the chat a start opened as *worker*, to its :data:`YOLO_LENDER`.
+
+    The link ``yolo_lineage.note_created`` writes for one create, without its check that
+    the asking turn still runs, which :func:`yolo_lender` made. ``creator_of`` judges
+    both chats at every read.
+    """
+    from kiro_crew.dashboard import chat_yolo, yolo_lineage
+
+    lender = YOLO_LENDER.get()
+    if lender is None or lender() is None or slot is None or state.get_slot(worker) is not slot:
+        return
+    slot._yolo_creator = lender
+    chat_yolo.set_creator_reader(lambda session: yolo_lineage.creator_of(state, session))
+    chat_yolo.linked()
 
 
 def queued_item_ids(key: str) -> frozenset[str]:
@@ -936,6 +974,7 @@ async def _start_one(
             )[:2000],
         }
 
+    from kiro_crew.dashboard import yolo_lineage
     from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
     from kiro_crew.fabric_session_create import (
         release_ledger_exempt,
@@ -978,6 +1017,8 @@ async def _start_one(
         folder = ""
     try:
         if not worker:
+            # This start's own: the starts run side by side in one request's context.
+            opened = yolo_lineage.capture()
             created = await sc.create_session(
                 state,
                 caller_session_key=key,
@@ -996,6 +1037,7 @@ async def _start_one(
             )
             worker = str(created.get("target") or "")
             if worker:
+                _link_yolo(state, worker, opened.opened)
                 async with STARTS.record_lane():
                     await asyncio.to_thread(fabric.batch_note_made, key, item_id, worker)
     except Exception as exc:  # noqa: BLE001 - written on the item

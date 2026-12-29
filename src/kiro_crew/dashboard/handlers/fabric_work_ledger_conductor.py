@@ -321,6 +321,7 @@ async def retry_unbound_as(
     attested_caller: str = "",
     outside_text: bool = False,
     unreadable: list[str] | None = None,
+    lender: "weakref.ref[Any] | None" = None,
 ) -> tuple[int, int]:
     """Queue a start for every unstarted item of *key*'s stored batches, audited as *label*.
 
@@ -331,7 +332,9 @@ async def retry_unbound_as(
 
     Each seed goes with its own dispatching turn's ``outside_text``, and with
     *outside_text* (the turn asking for this retry) as outside text whatever that was.
-    *unreadable* gets the id of each stored batch whose file cannot be read.
+    The workers follow *lender*'s YOLO (``work_dispatch_batch.yolo_lender``), except those
+    whose seed is outside text. *unreadable* gets the id of each stored batch whose file
+    cannot be read.
     """
     from kiro_crew.dashboard import work_dispatch_batch as batch
 
@@ -398,8 +401,12 @@ async def retry_unbound_as(
         by_session.setdefault(tag, []).append((item_id, stored_spec))
     batch.STARTS.add(key, retry)
     for tag, queue in by_session.items():
+        lends = None if sessions[tag].get(batch.OUTSIDE_FIELD) else lender
         batch.spawn(
-            batch.start_items(state, key, sessions[tag], queue, fence=fence, write=write, bind=bind)
+            batch.start_items(
+                state, key, sessions[tag], queue, fence=fence, write=write, bind=bind
+            ),
+            lender=lends,
         )
     routes._audit(key, "work_dispatch_batch", "ok", resources=f"{label} {len(retry)}")
     return len(retry), len(queued)
@@ -498,8 +505,12 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     """
     from kiro_crew.budget_report import forecast_reply
     from kiro_crew.dashboard import work_dispatch_batch as batch
+    from kiro_crew.dashboard import yolo_lineage
     from kiro_crew.dashboard.handlers._shared import member_request_scope
 
+    # Read before any await: whose ask these chats are (``yolo_lineage``).
+    caller = request.headers.get("X-Session-Key", "")
+    asked = yolo_lineage.ask(request.app.get("state"), caller)
     key, refusal = await routes._caller_key(request, "work_dispatch_batch")
     if refusal is not None:
         return refusal
@@ -514,11 +525,9 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             "code_channel", "a code channel's conductor dispatches one item per call"
         )
     # Asked while the dispatching turn runs: its seeds are sent after it may have ended.
-    outside = sender_is_outside(state, request.headers.get("X-Session-Key", ""))
+    outside = sender_is_outside(state, caller)
     try:
-        clean = wake_mark_is_clean(
-            state, caller_slot_key(state, request.headers.get("X-Session-Key", ""))
-        )
+        clean = wake_mark_is_clean(state, caller_slot_key(state, caller))
     except Exception:  # noqa: BLE001 - unreadable: the seeds mark the chats they reach
         clean = False
     try:
@@ -537,7 +546,6 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         )
     # Main's reader of the caller's scope, under the history key it authenticated.
     scope = await member_request_scope(request)
-    caller = request.headers.get("X-Session-Key", "")
     fence, denied = await asyncio.to_thread(batch.scope_fence, caller, state, scope)
     if denied:
         routes._audit(caller, "work_dispatch_batch", "denied", error=denied)
@@ -562,6 +570,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             attested_caller=attested,
             outside_text=outside,
             unreadable=unreadable,
+            lender=batch.yolo_lender(state, asked, caller),
         )
         if unreadable:
             kept["unreadable_batches"] = unreadable
@@ -655,6 +664,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 state, key, session, list(created.items()), fence=fence, write=_write, bind=_bind
             ),
             clean,
+            batch.yolo_lender(state, asked, caller),
         )
     routes._audit(
         key,

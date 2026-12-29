@@ -932,6 +932,12 @@ land is a miss (below): it is tried again, and the bell rings from the
   one-item dispatch, a restart) passes it, so a worker takes no Trust or YOLO its
   dispatching turn could not lend; a retry an outside turn asks for sends outside text. Whether its chat was clean then (`send_to_target`'s `sender_clean`)
   goes with the start in memory only (`SENDER_CLEAN`): a seed a restart's pass sends has none.
+  So does the chat that asked (`YOLO_LENDER`), when the turn the call came from may lend its
+  chat's own YOLO (`yolo_lineage.ask`, asked again as the starts are queued): each worker a
+  start opens is linked to it as a one-item create's is
+  ([security: Created chats](security.md)), also once that turn has ended. A retry links the
+  workers it opens the same way, never one whose stored text is outside text, and a
+  restart's pass links none.
   A one-item dispatch's plan also names the session it opened and the harness and folder
   it picked, and its item counts as queued until the hand-over has looked. A bound
   item's reason (its seed was not delivered) is shown too. A reason goes when its item
