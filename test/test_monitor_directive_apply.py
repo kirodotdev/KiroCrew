@@ -480,7 +480,9 @@ async def test_watch_update_and_stop_are_authoritative_and_owned(tmp_path):
         assert "started" in created
         loop = service.get_by_slot("chat-1")
         assert loop is not None and loop.monitor is not None
-        assert trust.is_monitor_owner_credentials_recorded(
+        # GitHub probes with the owner's credentials on every surface
+        # (``channel_owner_credentials``), so it records no grant to depend on.
+        assert not trust.is_monitor_owner_credentials_recorded(
             loop.id, loop.slot_key, loop.monitor.kind, loop.monitor.target
         )
         loop.monitor.last_observation = {"head_revision": "old"}
@@ -517,7 +519,7 @@ async def test_watch_update_and_stop_are_authoritative_and_owned(tmp_path):
             producer_is_user_facing=True,
         )
         assert "updated" in reset
-        assert trust.is_monitor_owner_credentials_recorded(
+        assert not trust.is_monitor_owner_credentials_recorded(
             loop.id, loop.slot_key, loop.monitor.kind, loop.monitor.target
         )
         assert loop.monitor.last_fingerprint == ""
