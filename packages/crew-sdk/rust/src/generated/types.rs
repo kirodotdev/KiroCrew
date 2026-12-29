@@ -1956,7 +1956,7 @@ impl ::std::str::FromStr for ChatListObject {
 pub struct ChatMessage {
     #[doc = "The chat the message was sent to."]
     pub chat: ::std::string::String,
-    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream."]
+    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items."]
     pub id: ::std::string::String,
     pub object: ChatMessageObject,
     #[doc = "The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known."]
