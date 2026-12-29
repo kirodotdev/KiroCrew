@@ -1358,6 +1358,7 @@ def _reset_waiting_sends():
             "_WAITING_CHANNEL_TURNS",
             "_PENDING_SLOTS",
             "_PENDING_QUEUE_IDS",
+            "_PENDING_ROW_MIDS",
             "_RUNNING_SLOTS",
         ):
             getattr(module, name, {}).clear()

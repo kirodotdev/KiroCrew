@@ -195,10 +195,11 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     credential, and folding here keeps a many-job payload well under the ceiling.
 
     ``records`` are history rows as the store serializes them, so each carries at
-    least ``status`` and ``summary``. A row whose status is present and not
+    least ``status`` and ``summary``. Any other row whose status is present and not
     ``success`` counts as a failure and contributes to no other tally: a run that
     crashed says nothing about whether the job had work to do. A ``held`` row, a run
-    that waits for the usage limit, is neither a failure nor a run and counts nowhere.
+    that waits for the usage limit, is neither a failure nor a run and counts nowhere. A
+    ``skipped`` or ``stopped`` row is a run and no failure.
 
     ``same_every_run`` needs more than one run to mean anything, so a single
     recorded run reports False rather than trivially True.
@@ -211,7 +212,7 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         status = str(rec.get("status") or "")
         if status == "held":
             continue
-        if status and status != "success":
+        if status and status not in ("success", "skipped", "stopped"):
             failures += 1
             continue
         runs += 1
@@ -249,7 +250,10 @@ def _fetch_history_stats(
         port = resolve_serving_port()
     except Exception as exc:  # pragma: no cover - resolver is defensive already
         return {}, f"cannot resolve the gateway port ({type(exc).__name__})"
-    secret = read_local_secret(port, dial_host="127.0.0.1")
+    # In-function: a top-level import would bind both names on the mcp-cron facade.
+    from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host
+
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         return {}, "no gateway credential on this host, so run history cannot be read"
 
@@ -261,7 +265,10 @@ def _fetch_history_stats(
     for jid in job_ids:
         if time.time() - started > _JSON_HISTORY_BUDGET_SECS:
             return stats, "the run-history fetch ran out of time before every job was read"
-        url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
+        url = (
+            f"http://{loopback_url_host(port)}:{port}"
+            f"/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
+        )
         req = urllib.request.Request(url, method="GET", headers=headers)
         try:
             with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS, **over) as resp:

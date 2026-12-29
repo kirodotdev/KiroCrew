@@ -105,6 +105,17 @@ def test_a_key_refused_on_every_host_gives_no_reading(hosts, answer, auth_state,
     assert _FAKE_KEY not in caplog.text
 
 
+@pytest.mark.parametrize("silent", [(500, {}), (403, {})], ids=["500", "403"])
+@pytest.mark.parametrize("first", [True, False])
+def test_a_host_that_could_not_judge_the_key_leaves_it_unrefused(hosts, silent, first):
+    """That host may know the key, so its credits are not said to be unavailable."""
+    answers = [silent, (400, _REFUSED_KEY)] if first else [(400, _REFUSED_KEY), silent]
+    with control_plane(answers[0]) as us, control_plane(answers[1]) as eu:
+        hosts(us, eu)
+        result = key_api.fetch_usage_limits_with_api_key(_FAKE_KEY)
+    assert result == api.UsageResult(None, api.AUTH_OTHER)
+
+
 def test_a_body_with_no_credit_plan_ends_the_read_on_that_host(hosts):
     """The host knew the key and has no plan to report: another host would not know it."""
     with control_plane((200, {"usageBreakdownList": []})) as us, control_plane() as eu:

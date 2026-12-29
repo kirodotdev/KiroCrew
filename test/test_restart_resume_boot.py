@@ -71,6 +71,43 @@ def test_a_planned_restart_resumes_only_the_chats_it_recorded_once(
     dispatched.started.assert_awaited_once()
 
 
+@pytest.mark.parametrize("asked", ["2020-01-01T00:00:00Z", ""], ids=["old", "fresh"])
+def test_a_planned_restart_goes_on_with_the_wake_up_it_cut_not_with_an_older_turn(
+    tmp_path, dispatched, monkeypatch, asked
+):
+    """A request that a crash cut waits for the person, also below a cut wake-up."""
+    cut = {"kind": "gateway_restart_interruption"}
+
+    def _chat(state):
+        slot = state.get_or_create_slot("chat")
+        slot.append("user", "count the files", "msg", asked, meta={"mid": "m-count"})
+        slot.append("error", "The gateway restarted", "msg", asked, meta=cut)
+        slot.append("user", "note RED", "msg", meta={"inboxDeliveryId": "sch_a_1"})
+        slot.append("error", "The gateway restarted", "msg", meta=cut)
+        return slot
+
+    state = _make_state(tmp_path)
+    slot = _chat(state)
+    _record(monkeypatch, tmp_path, ["chat"])
+    ((_event, outcome),) = [c.args for c in _boot(state).call_args_list]
+
+    assert outcome["resumed"] == ["chat"]
+    (entry,) = list(slot._queue)
+    assert "cutTurn" not in entry["meta"]
+
+    if not asked:  # an old one is left to the Resume of its own chat
+        pressed = _make_state(tmp_path)
+        slot = _chat(pressed)
+
+        async def _press() -> None:
+            assert mod.start_resume_all(pressed, {"app": ""})[0] == 202
+            await _drain(pressed)
+
+        asyncio.run(_press())
+        (entry,) = list(slot._queue)
+        assert entry["meta"]["cutTurn"]
+
+
 def _lineage_from_these_slots(monkeypatch) -> None:
     """The Crew Mode lineage from the test's own slots, as the shared count
     fixture builds it, so no root a test sees is remembered past it."""

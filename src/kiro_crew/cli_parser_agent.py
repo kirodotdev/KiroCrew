@@ -656,10 +656,20 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
+        choices=(
+            "success",
+            "failure",
+            "timeout",
+            "cancelled",
+            "held",
+            "skipped",
+            "stopped",
+            "error",
+        ),
         default=None,
         help="Keep only runs with this status; 'held' is a run that waits for your usage "
-        "limit, and 'error' keeps every run that did not succeed",
+        "limit, 'skipped' one that did not start, 'stopped' one the person stopped, and 'error' "
+        "keeps every run that went wrong",
     )
     cron_history.add_argument(
         "--run",

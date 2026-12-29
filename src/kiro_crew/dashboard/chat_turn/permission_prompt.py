@@ -252,9 +252,14 @@ async def _on_permission_prompt(
     _defer_key = deferred_approvals.deferral_key(
         slot, turn, event, getattr(getattr(turn, "_deny_override", None), "key", "")
     )
+    # The model speaks in this turn, so it read what the turn opened with.
+    deferred_approvals.note_heard(slot, turn.message)
     if deferred_approvals.is_waiting(slot, _defer_key):
         # The same call again while its card is open: that card answers both.
         await _decline_for_now(turn, event)
+        return _Flow.CONTINUE
+    if _warning := deferred_approvals.take_warning(slot, _defer_key):
+        await _decline_for_now(turn, event, _warning)
         return _Flow.CONTINUE
     # Interactive approval — send to frontend, wait for decision
     #
@@ -527,6 +532,9 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
+    if _set_aside := getattr(turn, "_mode_set_aside", ""):
+        # The chat's Trust or YOLO is on and a job wake's hold kept it off this call.
+        perm_meta["mode_set_aside"] = _set_aside
     if (turn._no_auto_approve or _override_offer is not None) and (
         grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):
@@ -917,6 +925,7 @@ async def _on_permission_prompt(
     # would hold the turn as long again.
     _deferred = False
     _foreground = 0.0
+    _creates: list[str] = []
     # Whether turning YOLO on would have answered this prompt, for the timeout
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
@@ -1002,6 +1011,19 @@ async def _on_permission_prompt(
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
 
+            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
+            # hook cannot hold up or answer the card. The card's close fires
+            # ``ApprovalDecided`` after it, on whichever path decides the card. A
+            # turn a messaging channel started fires neither.
+            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
+                from kiro_crew.hook_approval_events import schedule_approval_requested
+
+                _open_card.hook_requested = schedule_approval_requested(
+                    state, event, session_key=session_key
+                )
+                _open_card.hook_event = event
+                _open_card.hook_session_key = session_key
+
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.
             from kiro_crew.dashboard.state import row_mid
@@ -1035,6 +1057,7 @@ async def _on_permission_prompt(
             turn._card_waited = (str(event.request_id), fut)
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
                 if _defer_key:
+                    _creates = deferred_approvals.look_for_new_files(event, client)
                     if not turn._approval_deferred:
                         # It reads the config file; a cancel meanwhile still closes the card.
                         _foreground = await asyncio.to_thread(
@@ -1179,6 +1202,7 @@ async def _on_permission_prompt(
             session_kinds=tuple(_shared),
             settle_by_session=_answer_by_session,
             hold_loops_after=_approval_window - _foreground,
+            creates=_creates,
         )
         return _Flow.CONTINUE
     if (
@@ -1316,6 +1340,7 @@ async def _on_permission_prompt(
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
         else:
             # BEFORE approve_tool, not after: the approval response

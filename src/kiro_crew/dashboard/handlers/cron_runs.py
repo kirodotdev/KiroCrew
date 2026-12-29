@@ -54,6 +54,7 @@ from kiro_crew.dashboard.handlers.cron_shared import (
     _cron_unreadable_response,
     _invalid_path_id_response,
     _refuse_foreign_app_job,
+    _refuse_teammate_routine,
 )
 from kiro_crew.dashboard.notification_coordinator import unsaved
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
@@ -291,6 +292,8 @@ async def api_cron_run(request: web.Request) -> web.Response:
         return app_denied
     if (foreign := await _foreign_job_refusal(request, job_id, missing_ok=True)) is not None:
         return foreign
+    if (owners := await _refuse_teammate_routine(request, job_id)) is not None:
+        return owners
     # Freshness-guaranteed lookup: this endpoint is handed a job id minted by
     # ANOTHER process (`kirocrew cron add`, the MCP cron_add tool), which writes
     # crons.json directly. The cache-only `list_jobs()` would not see that job
