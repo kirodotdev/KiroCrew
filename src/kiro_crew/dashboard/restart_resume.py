@@ -692,7 +692,11 @@ async def resume_after_restart(state: DashboardState) -> None:
             return
         from kiro_crew import shutdown_event
         from kiro_crew.dashboard.chat_resume_all import _RUN_ATTR as RESUME_ALL_RUN_ATTR
-        from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
+        from kiro_crew.dashboard.chat_resume_all import (
+            RESTART_RESUME_MODES,
+            push_held_rows,
+            start_resume_all,
+        )
         from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 
         # A chat that starts before the boot's MCP apply lands runs its own copy of
@@ -732,6 +736,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         if status < 300:
             # The run holds them from here (``chat_resume_all.waiting_names``).
             state._boot_resume_held = []
+            push_held_rows(state)
         logger.info(
             "Resume after restart: %d chat(s) recorded, %s started (status %d)",
             len(names),
@@ -740,6 +745,14 @@ async def resume_after_restart(state: DashboardState) -> None:
         )
     except Exception:
         logger.warning("Resume after restart failed", exc_info=True)
+    finally:
+        # The chats still held stay recorded as cut, but no run will start them now,
+        # so their rows stop saying they wait (``slots_frame._resume_waiting``).
+        if getattr(state, "_boot_resume_held", None):
+            from kiro_crew.dashboard.chat_resume_all import push_held_rows as _push
+
+            state._boot_resume_settled = True
+            _push(state)
 
 
 async def _restore_owner_action_notes(state: DashboardState) -> None:

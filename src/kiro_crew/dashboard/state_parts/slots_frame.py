@@ -1092,7 +1092,12 @@ def _resume_waiting(state: DashboardState, key: str) -> bool:
     # Imported here: chat_resume_all imports the dashboard state.
     from kiro_crew.dashboard.chat_resume_all import waiting_names
 
-    return key in waiting_names(state) or key in (getattr(state, "_boot_resume_held", None) or ())
+    if key in waiting_names(state):
+        return True
+    # Still held after the boot's resume ended (refused or failed): recorded, not waiting.
+    if getattr(state, "_boot_resume_settled", False):
+        return False
+    return key in (getattr(state, "_boot_resume_held", None) or ())
 
 
 def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:
