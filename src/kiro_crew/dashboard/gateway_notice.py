@@ -201,6 +201,10 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
 GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
 
+# A Kiro sign-in that could not be renewed now and was not refused. Its English is
+# ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"
+
 # The Windows spawn a host policy refused (``AcpSpawnBlocked``). Its English is
 # ``spawn_blocked.spawn_blocked_message``; the file it names rides in
 # ``notice_args["binary"]``.

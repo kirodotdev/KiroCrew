@@ -4681,6 +4681,8 @@
         "kas_signed_out": "Not signed in to Kiro. Sign in from Settings → Kiro account, then send your message again.",
         "sign_in_renewed_retrying": "Kiro refused this message. Your sign-in was renewed. Trying once more…",
         "signed_in_refused": "You're signed in, but Kiro refused this message. A new subscription can take a minute to start. Wait a minute, then send it again. If it keeps happening, ask your admin to check your Kiro subscription.",
+        "sign_in_not_renewed": "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a minute. If it keeps happening, check your network.",
+        "sign_in_not_renewed_recovered": "Couldn't renew your Kiro sign-in at first. It works now.",
         "windows_spawn_blocked": "Windows would not start the agent program ({{binary}}). AppLocker, an EDR product or group policy on this computer likely blocked it. Ask your IT administrator to allow that file, then start a new chat.",
         "install_removed": "The files {{productName}} is running from were removed. Restart {{productName}}, then send your message again.",
         "install_removed_cause": "The files {{productName}} is running from were removed.",

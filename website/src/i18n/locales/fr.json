@@ -10836,6 +10836,8 @@
         "kas_signed_out": "Tu n’es pas connecté à Kiro. Connecte-toi dans Paramètres → Compte Kiro, puis renvoie ton message.",
         "sign_in_renewed_retrying": "Kiro a refusé ce message. Ta connexion a été renouvelée. Nouvel essai en cours…",
         "signed_in_refused": "Tu es connecté, mais Kiro a refusé ce message. Un nouvel abonnement peut mettre une minute à fonctionner. Attends une minute, puis renvoie ton message. Si ça se reproduit, demande à ton administrateur de vérifier ton abonnement Kiro.",
+        "sign_in_not_renewed": "Impossible de renouveler ta connexion à Kiro. Tu n’as pas besoin de te reconnecter. Réessaie dans une minute. Si ça se reproduit, vérifie ton réseau.",
+        "sign_in_not_renewed_recovered": "Ta connexion à Kiro n’a pas pu être renouvelée au début. Elle fonctionne maintenant.",
         "windows_spawn_blocked": "Windows n’a pas pu démarrer le programme de l’agent ({{binary}}). AppLocker, un produit EDR ou une stratégie de groupe sur cet ordinateur l’a probablement bloqué. Demande à ton administrateur informatique d’autoriser ce fichier, puis lance une nouvelle discussion.",
         "install_removed": "Les fichiers depuis lesquels {{productName}} s’exécute ont été supprimés. Redémarre {{productName}}, puis renvoie ton message.",
         "install_removed_cause": "Les fichiers depuis lesquels {{productName}} s’exécute ont été supprimés.",
