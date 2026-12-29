@@ -267,8 +267,7 @@ class LateApprovals:
                 raise ApprovalDeferred
         if self._full(deferred_approvals.LATE_ANSWERS_MAX):
             return await start()
-        # Before the card and its window: it can read a slow disk.
-        creates = await asyncio.to_thread(deferred_approvals.files_it_creates, event, client)
+        creates: list[str] = []
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
         holds: list[YesHolds] = []
@@ -284,11 +283,20 @@ class LateApprovals:
             _card_secs.reset(secs)
             _yes_holds.reset(held)
             _answered_by_mode.reset(token)
+        # Beside the card, which a slow disk must not hold back, and before the window starts.
+        look = asyncio.ensure_future(
+            asyncio.to_thread(deferred_approvals.files_it_creates, event, client)
+        )
         try:
+            await asyncio.wait({look, task}, return_when=asyncio.FIRST_COMPLETED)
+            if look.done():
+                creates += look.result()
             done, _ = await asyncio.wait({task}, timeout=window)
-        except asyncio.CancelledError:
+        except BaseException:
             task.cancel()
             raise
+        finally:
+            look.cancel()
         if done:
             answer = task.result()
             if persons_yes(answer) and not by_mode:

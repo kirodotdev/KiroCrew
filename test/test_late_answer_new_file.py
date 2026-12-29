@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,6 +208,48 @@ async def test_a_sub_agents_late_yes_says_it_too(
     assert then == (None if steered else heard[0]), "told once"
     # The person's yes is still there for the same call.
     assert await late.ask(_write(str(file)), client, "card", AsyncMock(), bool) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers", [True, False], ids=["answered", "left open"])
+async def test_a_slow_look_for_the_file_holds_no_card_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: bool
+) -> None:
+    monkeypatch.setattr(deferred_approvals, "APPROVAL_FOREGROUND_SECS", 0)
+    file = tmp_path / "notes.txt"
+    looked = threading.Event()
+    look = deferred_approvals.files_it_creates
+
+    def slow(event: Any, client: Any) -> list[str]:
+        assert looked.wait(30)
+        return look(event, client)
+
+    monkeypatch.setattr(deferred_approvals, "files_it_creates", slow)
+    drawn = asyncio.Event()
+    answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+
+    async def card() -> bool:
+        drawn.set()
+        return await answer
+
+    late = LateApprovals(waiting=lambda _on: None, authority=lambda: "")
+    asked = asyncio.ensure_future(late.ask(_write(str(file)), AsyncMock(), "card", card, bool))
+    try:
+        await await_until(drawn)  # while the look still runs
+        if answers:
+            answer.set_result(True)
+            assert await asked is True, "a yes waits for no look"
+            return
+    finally:
+        looked.set()
+    with pytest.raises(ApprovalDeferred):
+        await asked
+    file.write_text("the person's")
+    answer.set_result(True)
+    monkeypatch.setattr(
+        deny_notice, "steer_notice_into_refused_turn", AsyncMock(return_value=False)
+    )
+    assert str(file) in (await late.next_prompt() or "").split(_TOLD)[1]
 
 
 @pytest.mark.parametrize(
