@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../types'
 import { parseBlocks } from '../hooks/useBlockAssembler'
-import { findLastOptionMarker } from '../app-sdk/protocol/optionMarker'
+import { findLastOptionMarker, optionMarkerOpenAtEnd } from '../app-sdk/protocol/optionMarker'
 
 /**
  * Draw a widget, code fence or options marker whole when a steer cut the reply inside it.
@@ -23,15 +23,9 @@ import { findLastOptionMarker } from '../app-sdk/protocol/optionMarker'
 const JOINED_AWAY = Symbol('joinedAway')
 type Joined = ChatMessage & { [JOINED_AWAY]?: true }
 
-/** Whether *text* ends inside an options marker: its last line holds an
- *  `[OPTIONS:` head and no finished marker on that line. A finished marker
- *  (`[OPTIONS: A | B]`) is closed, even with nothing after it. */
-function endsInOptions(text: string): boolean {
-  const lineStart = text.lastIndexOf('\n') + 1
-  if (!/\[OPTIONS:/i.test(text.slice(lineStart))) return false
-  const last = findLastOptionMarker(text)
-  return !last || (last.index ?? 0) < lineStart
-}
+/** Whether *text* ends inside an options marker still being written
+ *  (`optionMarkerOpenAtEnd`): a finished one, or one only named in prose, is not. */
+const endsInOptions = optionMarkerOpenAtEnd
 
 /** Whether the renderer reads *text* as ending inside a widget, fence or options marker. */
 function endsOpen(text: string): boolean {
@@ -46,14 +40,21 @@ function liesBetween(m: ChatMessage): boolean {
   return m.role === 'thinking' || (m.role === 'user' && !!m.meta?.steer)
 }
 
+/** `closeOffset`'s answer when *next* does not continue *head*'s construct. */
+const NOT_A_CONTINUATION = -2
+
 /** The offset in *next* where the construct open at the end of *head* closes,
- *  or -1 when it stays open. Only lines that can close one are checked, so the
- *  usual reply costs one parse per closer line rather than one per line. */
+ *  -1 when it stays open, or `NOT_A_CONTINUATION`. Only lines that can close
+ *  one are checked, so the usual reply costs one parse per closer line rather
+ *  than one per line. */
 function closeOffset(head: string, next: string): number {
-  // An options marker is one line, so it ends with the continuation's first line.
+  // An options marker is one line: the continuation's first line must finish it
+  // into a marker the renderer accepts, or the two rows are left as they are.
   if (endsInOptions(head)) {
     const nl = next.indexOf('\n')
-    return nl < 0 ? -1 : nl + 1
+    const end = nl < 0 ? next.length : nl + 1
+    const marker = findLastOptionMarker(head + next.slice(0, nl < 0 ? next.length : nl))
+    return marker && (marker.index ?? 0) >= head.lastIndexOf('\n') + 1 ? end : NOT_A_CONTINUATION
   }
   let start = 0
   while (start < next.length) {
@@ -86,8 +87,9 @@ export function joinSteerSplitConstructs(messages: ChatMessage[]): ChatMessage[]
       const m = messages[j]
       if (liesBetween(m)) continue
       if ((m.role !== 'assistant' && m.role !== 'streaming') || typeof m.content !== 'string') break
-      parts.push(j)
       closedAt = closeOffset(text, m.content)
+      if (closedAt === NOT_A_CONTINUATION) break
+      parts.push(j)
       if (closedAt >= 0) break
       text += m.content
       // Closed exactly at this part's end: the rows after it are not ours.

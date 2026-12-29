@@ -60,6 +60,15 @@ describe('joinSteerSplitConstructs', () => {
     expect(joinSteerSplitConstructs(rows)).toBe(rows)
   })
 
+  it.each([
+    ['in inline code', 'End with `[OPTIONS: A | B]` on its own line.'],
+    ['in prose', 'Explain the literal [OPTIONS:] syntax here'],
+    ['with no closer that the next row finishes', 'Type [OPTIONS: to start a marker'],
+  ])('leaves a marker named %s alone', (_name, head) => {
+    const rows = [a(head), steer(), a('Sure, doing A.')]
+    expect(joinSteerSplitConstructs(rows)).toBe(rows)
+  })
+
   it('stops at the part that closes the construct at its very end', () => {
     expect(drawn([a(HEAD), steer(), a(TAIL), steer('second'), a('Plain reply.')])).toEqual([
       'assistant:' + HEAD + TAIL,
