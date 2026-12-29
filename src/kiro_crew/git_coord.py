@@ -241,8 +241,11 @@ async def adds_nothing(run: Project, step: Task, before: str) -> bool:
 
     Files are compared, not commits: whoever committed them, and whether a commit went
     through, does not count. Files back at the start of the step's first attempt count as
-    nothing too, and so does a state that cannot be read.
+    nothing too, and so does a state that cannot be read. False outside the run's own
+    worktree, where a step has no diff, so its first review already fails closed.
     """
+    if not _git_runs_in_own_worktree(run):
+        return False
     now = await snapshot(run)
     if not now or not before or now == before:
         return True

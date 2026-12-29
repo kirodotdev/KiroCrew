@@ -219,7 +219,6 @@ async def test_a_rejected_step_is_told_what_it_already_did(tmp_path: Path, rever
         patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects),
         patch("kiro_crew.git_coord.commit_step", AsyncMock(return_value="abc123")),
         patch("kiro_crew.git_coord.revert_step", AsyncMock()) as revert,
-        patch("kiro_crew.git_coord.adds_nothing", AsyncMock(return_value=False)),
     ):
         assert await runner._execute_single_task(run, step, "key") is True
 
