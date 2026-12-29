@@ -2861,7 +2861,7 @@ The sidebar's interrupted-session count is unchanged.
 | `admitted`, `running`, `cancelling`, `reconciling` | the chat's running turn | sent |
 | `completed`, `failed`, `expired`, `cancelled`, `unknown_outcome` | the transcript; no extra label | sent |
 | `rejected` | refusal notice by the composer, with whose limit and the next step | restored |
-| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action), Dismiss; no bubble or error row | restored |
+| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action; it does nothing while a new chat is being made, as Send is held then), Dismiss; no bubble or error row | restored |
 | someone else typing (typing lease, never an `OperationState`) | composer read-only, button row replaced by "X is typing…"; Stop and Steer stay for a running turn; with `KIROCREW_SHARED_CREW_PREVIEW=1`, a Take over button | kept, read-only |
 | someone took the lease over from this person (preview only) | composer read-only, "X took over typing" in the banner, Take over to take it back | kept, read-only |
 | this person took the lease over (preview only) | composer unlocks once the lease is re-read | kept, editable |

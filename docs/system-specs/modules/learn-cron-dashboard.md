@@ -8589,7 +8589,7 @@ thread pane shares.
 | `composerHost.ts` | The main composer's host state: its live draft store and slot-switch refs (`ComposerDraftSync` mirrors each committed draft), the intake refs and prefill hint, the Side Chat hand-off (which also carries text `utils/composerRestore::restoreToComposer` held for a chat because the browser would not store it, once that chat is shown here or in a `ChatPane` and nothing else is staged), and the voice host options |
 | `sessionPicks.ts` | The model picker's roster, the agent / model / project staged for the next new session, and the choices made about a session (answer an approval, switch agent or model, pick the project) |
 | `turnActions.ts` | The steer mutation and its receipt adapter (with the action-error slot and the staged message quote), the refused-press notice, and regenerate |
-| `composerSend.ts` | `send()`, the main composer's turn submission, with the turn-start and running-state effects ahead of it |
+| `composerSend.ts` | `send()`, the main composer's turn submission, with the turn-start and running-state effects ahead of it. While a new chat that will take the view is being made (`selectNewChatOpening`), Send is held (`useNewChatOpening`) and typed text is not sent: the create-carry moves it there |
 | `panelTabs.ts` | The run-in-terminal bridge's event-time config (this chat's project, the terminal config) and the MCP App tab reveal |
 | `followupCardActions.ts` | The follow-up and folder-suggestion cards' actions |
 | `paneLayout.tsx` | The pane's layout state (sidebar pin state / width, side panel dock, rename editor, split view) and the panel widths, phone sessions toggles and memory-mode chip |
