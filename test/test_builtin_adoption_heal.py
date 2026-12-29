@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import git_repo_templates
 import pytest
@@ -24,6 +25,7 @@ from kiro_crew.apps import (
     builtin_adoption_apply,
     builtin_adoption_gate,
     builtin_adoption_heal,
+    builtin_host_grants,
     execution,
     manager,
     manager_adopt,
@@ -71,6 +73,32 @@ def _drop(home, *keys: str) -> None:
 
 def _backups(home):
     return sorted((home / "app-adoption" / "backup").glob("*"))
+
+
+_STRICT = f"/api/apps/{NAME}/pod/up"
+
+
+def _give_host_grants(monkeypatch) -> None:
+    """The test pin froze no host grants; give the app one strict path."""
+    grants = SimpleNamespace(app=NAME, strict_internal_paths=(_STRICT,))
+    monkeypatch.setattr(builtin_host_grants, "frozen_host_grants", lambda: (grants,))
+
+
+def _strict() -> bool:
+    return _STRICT in builtin_host_grants.strict_internal_paths()
+
+
+def _main_strict() -> bool:
+    """The rule on main: only an app with a real host grant."""
+    return builtin_adoption_gate.adopted_under_pin_trust(NAME)
+
+
+def _blanket(home, on: bool) -> None:
+    path = home / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.setdefault("agent", {})["apps_allow_third_party"] = on
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    _invalidate_config_cache()
 
 
 def _trusted(home) -> list[str]:
@@ -232,6 +260,22 @@ async def test_an_adopted_record_is_known_without_its_grant(world):
     assert builtin_adoption_gate.adopted_record(NAME)
 
 
+async def test_strict_paths_follow_main_unless_the_app_cannot_run(world, monkeypatch):
+    await _adopt()
+    _give_host_grants(monkeypatch)
+    assert _main_strict() and _strict()  # a real host grant
+    _drop(world.home, *_TRUST_KEYS)
+    assert not _main_strict() and _strict()  # record lost: it cannot run
+    _blanket(world.home, True)
+    assert not _main_strict() and not _strict()  # runs without a grant: as on main
+    # The set the gateway read at its start never loses a path main would have.
+    for at_start, later in ((False, True), (True, False)):
+        _blanket(world.home, at_start)
+        read = _strict()
+        _blanket(world.home, later)
+        assert read >= _main_strict()
+
+
 def _snapshot_before_each_step(monkeypatch, home, into) -> list:
     """Copy *home* before every rename, replace, move and unlink: what a kill there leaves."""
     shots: list = []
@@ -265,6 +309,7 @@ async def test_a_kill_at_any_step_of_a_heal_loses_nothing(
     """From the first move to the last write: the local edit survives, the strict paths
     hold before anything is recovered, and the next boot ends adopted and granted."""
     await _adopt()
+    _give_host_grants(monkeypatch)
     adopted_config = (world.home / "config.json").read_text(encoding="utf-8")
     (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
     _drop(world.home, *_TRUST_KEYS)
@@ -283,8 +328,13 @@ async def test_a_kill_at_any_step_of_a_heal_loses_nothing(
         if marker_restored:  # the owner put an earlier config back before the restart
             (world.home / "config.json").write_text(adopted_config, encoding="utf-8")
         _invalidate_config_cache()
-        strict = builtin_adoption_gate.adopted_record(NAME)
+        strict = _strict()  # nothing recovered yet
         await adoption.apply_builtin_adoptions()
+        for on in (True, False):  # the start read, under each setting
+            _blanket(world.home, on)
+            read, main = _strict(), _main_strict()
+            runs = builtin_adoption_gate.may_run_now(NAME)
+            strict = strict and read >= main and (read == main if runs else read)
         manager.sweep_completed_swap_leftovers(NAME)
         await _stage()
         manager.sweep_completed_swap_leftovers(NAME)
@@ -305,18 +355,11 @@ async def test_an_app_the_blanket_setting_runs_is_left_until_it_cannot_run(world
     (manager.app_dir(NAME) / "my-note.txt").write_text("local edit", encoding="utf-8")
     _drop(world.home, *_TRUST_KEYS)
 
-    def blanket(on: bool) -> None:
-        path = world.home / "config.json"
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        raw["agent"]["apps_allow_third_party"] = on
-        path.write_text(json.dumps(raw), encoding="utf-8")
-        _invalidate_config_cache()
-
     async def stop(name):
         raise AssertionError("a running app is never stopped")
 
     monkeypatch.setattr(routes, "_stop_backend_and_observe", stop)
-    blanket(True)
+    _blanket(world.home, True)
 
     assert await _stage() == {NAME: "skipped"}
     assert _note_in_place(world.home) and _backups(world.home) == []
@@ -327,7 +370,7 @@ async def test_an_app_the_blanket_setting_runs_is_left_until_it_cannot_run(world
     assert execution.repository_bound_grant_denied(NAME, repository=REPOSITORY) is None
     assert install._adoption_pending(NAME) is None
 
-    blanket(False)
+    _blanket(world.home, False)
     assert execution.app_execution_denied(NAME, action="activate") is not None
     assert await _stage() == {NAME: "healed"}
     assert _trusted(world.home) == [NAME] and not _note_in_place(world.home)

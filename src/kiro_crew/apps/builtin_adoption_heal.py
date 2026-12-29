@@ -112,16 +112,6 @@ async def _recover_killed_heal(name: str) -> None:
                 audit(name, ledger.commit, "recovered")
 
 
-async def _may_run_now(name: str) -> bool:
-    """Whether *name*'s app may run as it is: turned on and admitted to execute."""
-    from kiro_crew.apps.execution import app_execution_denied
-    from kiro_crew.apps.routes import _app_may_run_after_install
-
-    if not await _app_may_run_after_install(name):
-        return False
-    return await asyncio.to_thread(app_execution_denied, name, action="adoption_heal") is None
-
-
 async def heal_lost_adoption(pin: AdoptionPin) -> str:
     """Adopt *pin*'s app again when :func:`heal_candidate`: ``healed`` or why not.
 
@@ -137,11 +127,14 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
         no_copy_baseline,
         plan_grant,
     )
+    from kiro_crew.apps.builtin_adoption_gate import may_run_now
     from kiro_crew.apps.manager import app_lifecycle_lock, readopt_record
 
     name = pin.name
     await _recover_killed_heal(name)
-    if not await asyncio.to_thread(heal_candidate, pin) or await _may_run_now(name):
+    if not await asyncio.to_thread(heal_candidate, pin) or await asyncio.to_thread(
+        may_run_now, name
+    ):
         return "skipped"  # asked before the fetch too: a working app costs no network
 
     def _failed(code: str) -> str:
@@ -175,7 +168,9 @@ async def heal_lost_adoption(pin: AdoptionPin) -> str:
             if isinstance(plan, str):
                 return _failed(plan)
             baseline = await asyncio.to_thread(no_copy_baseline, pin)
-            if await _may_run_now(name):  # the tree of a running app is never swapped
+            if await asyncio.to_thread(
+                may_run_now, name
+            ):  # the tree of a running app is never swapped
                 return "skipped"
             backup = _backup_path(name)
             kept: list[str] = []

@@ -365,17 +365,23 @@ def config_top_keys() -> frozenset[str]:
 def strict_internal_paths() -> frozenset[str]:
     """Exact strict-internal paths the pin rows contribute.
 
-    For an adopted record, granted or not (``adopted_record``): the tier only restricts.
+    For an app adopted under pin trust, and for an adopted record that may not run:
+    the gateway reads this once at its start, before a lost grant is put back. One that
+    runs without the grant, by the blanket third-party setting, has none.
     """
     frozen = frozen_host_grants()
     if not frozen:
         return frozenset()
-    from kiro_crew.apps.builtin_adoption_gate import adopted_record, adopted_under_pin_trust
+    from kiro_crew.apps.builtin_adoption_gate import (
+        adopted_record,
+        adopted_under_pin_trust,
+        may_run_now,
+    )
 
     return frozenset(
         p
         for g in frozen
-        if adopted_under_pin_trust(g.app) or adopted_record(g.app)
+        if adopted_under_pin_trust(g.app) or (adopted_record(g.app) and not may_run_now(g.app))
         for p in g.strict_internal_paths
     )
 
