@@ -1786,6 +1786,8 @@ the dashboard draws that part.
   so you need no close button of your own.
 - Label the button that calls `next()` Next, and Done on the last step: the line of an
   agent's guide names them.
+- Call `next()` only from the person's press. A step that moves on by itself skips lines
+  the person never read, and on an agent's guide it skips the agent's steps too.
 - When a component throws while drawing, the dashboard draws that part itself, at the same
   step, until the page is loaded again. An error in your click handler is yours to catch.
 - Your look appears only while the control is on screen; otherwise the dashboard's card
