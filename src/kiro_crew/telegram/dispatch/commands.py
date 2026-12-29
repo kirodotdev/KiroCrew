@@ -172,12 +172,15 @@ async def _handle_yolo(
     deny-by-default before dispatch ever runs, which is why the user id is
     trustworthy as the audited caller; only the owner (``_is_owner``) changes it.
     """
+    from kiro_crew.dashboard.chat_yolo import chat_app_refusal
+
     reply = await run_yolo_command(
         arg,
         source="telegram",
         caller=str(user_id),
         caller_is_owner=self._is_owner(user_id),
         phrasing=YOLO_PHRASING_PLAIN,
+        settings_refusal=chat_app_refusal,
     )
     await self._reply(chat_id, reply, thread=thread)
 

@@ -24,7 +24,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
-from kiro_crew.deny_notice import DENY_CAUSE_APPROVAL_DEFERRED, host_reject_kwargs
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
+    DENY_CAUSE_BOT_WAKE_NO_ASKER,
+    host_reject_kwargs,
+)
 from kiro_crew.late_approvals import (
     _LOOK_SECS,
     ApprovalDeferred,
@@ -183,6 +187,10 @@ async def answer(driver: TurnDriver, event: Any, *, held: list[str], purpose: st
 
     Raises :class:`ApprovalDeferred` when its card stays open and the turn goes on.
     """
+    # Nobody's message asked for the call: no mode's default and no prompt answers it.
+    if driver.nobody_to_ask is not None and driver.nobody_to_ask(event):
+        return CardAnswer(False, DENY_CAUSE_BOT_WAKE_NO_ASKER)
+
     # The prompt is answerable from its dispatch: its wait starts there.
     asked: list[trace_steps.Asked | None] = []
 

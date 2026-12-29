@@ -56,6 +56,10 @@ UNKEYED_LOCKS: Dict[str, str] = {
     # RFC D12: the dashboard hides Settings > Developer > Debug tools. Browser-only;
     # the config read lists it in ``locked_controls`` so the dashboard learns of it.
     "debug_tools": "Settings > Developer > Debug tools is hidden; its overlays stay off",
+    "trusted_front": (
+        "KIROCREW_TRUSTED_FRONT_MODE is ignored; no trusted-front port is opened, so "
+        "no caller is admitted on a front's word"
+    ),
 }
 
 #: Config path prefix of every Feature Preview switch (``dashboard.feature_previews.<name>``).

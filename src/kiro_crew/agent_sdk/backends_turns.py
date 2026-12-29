@@ -1089,7 +1089,8 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # (``acp.failure_text_hold``). A claude chat on the shared runtime (the ACP
 # runtime sharing preview, off for claude by default) reads membership only to keep
 # that text from marking a steer read, and still shows it as a reply.
-# codex is not a member: its failure text ends the turn on ``end_turn``
+# codex is not a member: its failure text ends the turn on ``end_turn``, or from
+# codex-acp 2.16.1 on a bare ``Codex turn failed.`` read the same way
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.
 # kiro-cli, kas, opencode, goose, deepseek, pi, copilot, strands, mimocode and

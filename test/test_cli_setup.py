@@ -1046,6 +1046,20 @@ class TestSetupChannelGating:
         self._run_setup(monkeypatch, tmp_path, agent_only=True)
         assert "✅ Agent installed" in capsys.readouterr().out
 
+    def test_agents_kept_on_old_settings_are_named_with_the_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The default agent was written; the ones built with ``agent.json`` were not."""
+        from kiro_crew import agent
+
+        overrides = tmp_path / "agent.json"
+        overrides.write_text("", encoding="utf-8")
+        monkeypatch.setattr(agent, "_user_overrides_path", lambda: overrides)
+        self._run_setup(monkeypatch, tmp_path, agent_only=True)
+        out = capsys.readouterr().out
+        assert "✅ Agent installed" in out
+        assert f"Some agents keep their last settings: Kiro Crew cannot read {overrides}" in out
+
     def test_slack_flag_opts_into_slack_steps(self, tmp_path, monkeypatch):
         """--slack runs the guided Slack credential + slash-command steps in order."""
         calls = self._run_setup(monkeypatch, tmp_path, slack=True)

@@ -231,7 +231,7 @@ def test_settings_another_writer_changed_since_are_left_alone(home, monkeypatch)
     with key_save_txn.held():
         pass
     assert _section(home, "agent")["kas_api_key_sign_in"] is False
-    assert _section(home, "agent")["kas_bundle"] is True
+    assert _section(home, "agent")["acp_backend"] == "kas"
     assert not _record(home).exists()
 
 
