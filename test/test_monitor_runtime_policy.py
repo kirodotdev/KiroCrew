@@ -222,6 +222,9 @@ async def test_persisted_structured_budget_above_the_absolute_maximum_is_quarant
     (row,) = [entry for entry in raw["loops"] if entry["id"] == loop.id]
     row["monitor"]["budgets"]["max_runtime_secs"] = MONTH + 1
     store.write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record: the store an older build left, which the first start adopts.
+    # With the record, the gateway's own copy of the row would replace the edit.
+    service._store.row_digests_path.unlink()
     restored = AutoNudgeService(base_dir=tmp_path)
     restored._load()
     try:
@@ -314,6 +317,9 @@ async def test_malformed_structured_record_is_still_quarantined(tmp_path, monkey
     for row in rows:
         row["monitor"]["budgets"]["max_runtime_secs"] = "not-a-number"
     store.write_text(json.dumps(raw))
+    # No digest record: the store an older build left, which the first start adopts.
+    # With the record, the gateway's own copy of the row would replace the edit.
+    service._store.row_digests_path.unlink()
     restored = AutoNudgeService(base_dir=tmp_path)
     restored._load()
     row = restored.get_by_slot("broken")

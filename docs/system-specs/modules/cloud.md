@@ -3498,6 +3498,10 @@ default regardless of this client-side flag.
 `install.ps1` takes the first of `python3.12`, `python`, `python3` and the `py`
 launcher that is a 64-bit Python 3.12 or newer. It asks `py` with the Python
 Install Manager's automatic install off, so the look itself installs nothing.
+With none there it installs Python 3.12 from winget's own source (`--source winget`,
+because a failing Store source makes winget install nothing), or with choco. When that
+install fails it says so with the exit code; it asks for a new shell only when the
+install worked and PATH does not have it yet.
 
 `kirocrew cloud launch` runs `python -m kiro_crew`, which imports the whole CLI —
 including gateway/cron/session modules (plus `apps/bridges` and the PTY

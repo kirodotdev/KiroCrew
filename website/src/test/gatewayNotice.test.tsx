@@ -338,6 +338,13 @@ describe('a red row whose turn already recovered', () => {
     expect(resolveGatewayNotice(legacy, [legacy, resumed, answer], 0)?.text).toBe(GN.turn_interrupted_restart_recovered)
   })
 
+  it('reads past the sub-agent cards a restart left, before and after the Continue', () => {
+    const row = errorRow('turn_interrupted_restart')
+    const card = msg('assistant', { content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card], 0)).toMatchObject({ card: 'error' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card, answer], 0)).toMatchObject({ card: 'notice' })
+  })
+
   it('keeps the red ask until a Continue below it has answered', () => {
     const row = errorRow('turn_interrupted_restart')
     expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart })

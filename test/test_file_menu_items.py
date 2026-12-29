@@ -134,6 +134,12 @@ def test_unknown_surface_is_reported():
     assert any("unknown surface" in e for e in _errors(items=[bad]))
 
 
+def test_file_change_row_is_a_valid_surface():
+    m = _manifest(items=[dict(_ITEM, surfaces=["file-change-row"])])
+    assert m.validate() == []
+    assert m.contributes.fileMenuItems[0].surfaces == ["file-change-row"]
+
+
 def test_no_surface_is_reported():
     bad = dict(_ITEM, surfaces=[])
     assert any("at least one surface" in e for e in _errors(items=[bad]))

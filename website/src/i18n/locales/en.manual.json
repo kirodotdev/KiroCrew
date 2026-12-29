@@ -920,7 +920,7 @@
       "yolo_approves_everything": "YOLO approves with no card, including most deny rules you turned on.",
       "normal_line": "Asks before making changes.",
       "reads_line": "Also searches memory and past chats.",
-      "approve_for_me_line": "Approves routine actions. Asks when unsure.",
+      "approve_for_me_line": "Approves routine actions. When unsure, asks or refuses.",
       "trust_line": "Asks only for risky actions.",
       "yolo_line": "Approves everything except hard limits and YOLO-stop rules.",
       "how_approvals_work_link": "View mode details",
@@ -2222,6 +2222,7 @@
       "agent_restart_required_detail": "{{name}} is installed on the gateway host. Press Check again to pick it up. If this line is still here after that, restart {{productName}} on that host.",
       "agent_unverified_detail": "{{productName}} could not confirm that {{name}} is installed. Press Check again to verify the installation before using this agent. Setup stays open until your chosen agent is ready. You can switch agents here, or later in Settings > Agent Harness.",
       "agent_ready_to_use": "{{name}} is installed and ready to use.",
+      "agent_version_unreadable_detail": "{{name}} is installed, but {{productName}} can't read its version here. {{productName}} works only with version {{version}}. With another one, the first message is refused.",
       "sandbox_blocked_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so {{name}} stays unavailable until it can.",
       "sandbox_windows_agent_detail": "{{productName}} runs {{name}} inside a sandbox that keeps your credentials out of its reach. {{productName}} cannot build that sandbox for {{name}} on native Windows, so {{name}} does not run here. Choose an agent here that runs on Windows, or run {{productName}} under WSL, on Linux or on macOS to use {{name}}.",
       "workload_pod_no_sandbox": "This host can't build a sandbox, as in a Kubernetes Restricted pod. To make the container the only boundary, set this and restart {{productName}}.",
@@ -2549,7 +2550,13 @@
         "cron_deny_refused_body": "Rule {{rule}} refused: {{command}}. This rule cannot be allowed for a job.",
         "cron_deny_refused_body_about": "Rule {{rule}} refused: {{command}}. About this rule: {{about}}. This rule cannot be allowed for a job.",
         "cron_deny_allow_once_action": "Allow once and rerun now",
-        "cron_deny_review_action": "Review in job"
+        "cron_deny_review_action": "Review in job",
+        "wake_waits_title": "Wake-up waiting in a closed chat",
+        "wake_waits_named_title": "Wake-up waiting in “{{chat}}”",
+        "wake_waits_body": "“{{text}}” was due {{due}}. It comes when you open the chat.",
+        "wake_waits_event_body": "It was due {{due}}. It comes when you open the chat.",
+        "wake_chat_deleted_title": "Wake-up of a deleted chat",
+        "wake_chat_deleted_body": "“{{text}}” was due {{due}}. Its chat is deleted, so it cannot come."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",
@@ -3059,6 +3066,7 @@
       "work_holders_more_one": "{{n}} more",
       "work_holders_more_other": "{{n}} more",
       "work_kind_approval": "waiting for approval",
+      "work_kind_background_job": "background job",
       "work_kind_callback": "incoming message",
       "work_kind_channel_handler": "channel message",
       "work_kind_other": "other work",
@@ -4203,7 +4211,7 @@
       "addition_from_registry": "It is installed from the MCP registry ({{id}}) for {{name}} only.",
       "addition_from_source": "It is installed from {{source}} ({{id}}) for {{name}} only.",
       "addition_from_card": "It is set up on this card for {{name}} only.",
-      "addition_runs_unasked": "Runs without asking you: {{tools}}.",
+      "addition_runs_unasked": "Runs without asking you: {{tools}}. Other tools follow your current approval settings.",
       "addition_no_new_grants": "Adds no new grant to run a tool without asking; your current approval settings still apply.",
       "addition_runs_all_unasked": "Every tool runs without asking you.",
       "addition_skill": "Give {{name}}’s worker the {{skill}} skill.",
@@ -4989,6 +4997,8 @@
         "reason_goal_loop": "It has a goal loop running. Closing stops the loop.",
         "reason_monitor": "It has a monitor watching for changes. Closing stops the monitor.",
         "reason_work": "It still has work running. Closing stops that work.",
+        "reason_background_tasks_one": "It has {{count}} background task running. Closing stops it.",
+        "reason_background_tasks_other": "It has {{count}} background tasks running. Closing stops them.",
         "reason_setting": "Nothing is running in it. You are asked because “{{setting}}” is turned on in Settings.",
         "actions": "The conversation and the draft in your message box are kept, and you can reopen the session later.",
         "confirm": "Close session",
@@ -5206,6 +5216,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -7004,7 +7015,7 @@
         "stopped_session_close": "Stopped when the chat's session closed",
         "stopped_shutdown": "Stopped when Kiro shut down",
         "stopped_memory": "Stopped because it used too much memory",
-        "stopped_trust_expired": "Stopped because the trust grant that allowed it expired",
+        "stopped_trust_expired": "Stopped because the YOLO that allowed it ended",
         "stopped_time_limit": "Stopped at the 2-hour limit",
         "stopped_run_deadline": "Stopped because its run ended or reached a limit",
         "waiting_for_approval": "Waiting for your approval",
@@ -7022,6 +7033,9 @@
         "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
         "move_all_failed": "Couldn't move the running tasks to the background.",
         "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
+      },
+      "recoveryCard": {
+        "wake_up": "Wake-up"
       }
     },
     "chatPage": {
@@ -12219,7 +12233,7 @@
       "fresh_start": "Fresh start",
       "fresh_start_failed": "Fresh start didn't finish. The conversation was kept.",
       "fresh_start_confirm_title": "Give this bot a fresh start?",
-      "fresh_start_confirm_body": "Anything it's working on stops, and it forgets this conversation. The messages stay here, folded away.",
+      "fresh_start_confirm_body": "Its current reply and its background jobs stop, and it forgets this conversation. Workers it started keep going. The messages stay here, folded away.",
       "fresh_start_confirm_action": "Fresh start",
       "fresh_start_failed_queued": "Messages are still queued. Wait for them to finish, then try Fresh start again.",
       "fresh_start_failed_busy": "The bot is still working and didn't stop. Stop it first, then try Fresh start again.",
@@ -12548,6 +12562,8 @@
       "open_session": "Open session",
       "new_chat_with": "New chat with {{name}}",
       "session_closed": "Session closed.",
+      "session_closed_tasks_stopped_one": "Session closed. {{count}} running background task stopped.",
+      "session_closed_tasks_stopped_other": "Session closed. {{count}} running background tasks stopped.",
       "undo_close": "Undo"
     },
     "cronUtils": {
