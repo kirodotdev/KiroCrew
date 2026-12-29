@@ -974,7 +974,13 @@ Two distinct serializations:
   startup calls `notify_runs_ended_by_restart` once it publishes the service, so
   the chat that launched the run gets the failure through the normal completion
   notice. The load writes the failed status back, so a later boot never
-  notifies the same run again.
+  notifies the same run again. A restart, an update or a plain stop leaves the
+  run in the same state as a killed gateway: a run whose step the stop cuts stays
+  stored `running` (`RunRegistry.begin_shutdown`, called by every stop path through
+  `interrupted_job_turns.record_stop`, or the stop signal), so the next start tells
+  its chat. Told by the stopping gateway, the chat's turn would die with it. A run
+  that finished, one a person cancelled, one no record was ever written for, and an
+  Incognito or Temporary run, which no store holds, settle at once as before.
   Snapshot `ended_at` is the terminal event's timestamp; if a nonactive run
   has none (a restored interruption or driver exception), it uses the last
   recorded event as the latest known activity. This fallback remains unchanged
