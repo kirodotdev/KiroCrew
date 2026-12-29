@@ -306,6 +306,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
       : null,
   ].filter((note): note is string => note !== null)
 
+  // Stops are all that settled: no run succeeded, so nothing here "finished".
+  const onlyStopped = counts.stopped > 0 && counts.done === 0
+
   // The state glyph and the chip icons are aria-hidden (lucide's default), so a
   // screen reader would hear only bare numbers. Each one carries sr-only words,
   // ranked exactly like the glyph below. The idle Bot glyph states nothing.
@@ -319,7 +322,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
         ? i18nT('pages.chat.subagentRunCard.state_failed')
         : settled > 0
           ? settled >= total && fullyObservable
-            ? i18nT('pages.chat.subagentRunCard.state_finished')
+            ? onlyStopped
+              ? i18nT('pages.chat.subagentCompletionCard.stopped')
+              : i18nT('pages.chat.subagentRunCard.state_finished')
             : null
           : queued > 0
             ? i18nT('pages.chat.subagentRunCard.state_queued')
@@ -344,7 +349,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
             : counts.failed > 0
               ? <AlertCircle size={15} className="text-danger" />
               : settled > 0
-                ? <CheckCircle2 size={15} className="text-ok" />
+                ? onlyStopped
+                  ? <Square size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                  : <CheckCircle2 size={15} className="text-ok" />
                 : queued > 0
                   ? <Clock size={15} className="text-muted" />
                   : <Bot size={15} className="text-accent/70" />}

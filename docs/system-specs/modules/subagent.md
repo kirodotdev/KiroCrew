@@ -6439,7 +6439,9 @@ event's words (`subagent_ending.STOPPED_BEFORE_COMPLETING`, or
 `STOPPED_AS_IT_FINISHED` when `answer_finished` is true), and `spawn_list` lists it
 as `[stopped]` (`[stopped as it finished its answer]`) rather than `[done]`. A run
 whose start card a person rejected (`start_rejected`) carries `START_REJECTED_NOTE`
-there instead, and `spawn_list` lists it as `[stopped: the person rejected its start]`. A stop
+there instead, and `spawn_list` lists it as `[stopped: the person rejected its start]` with
+that note on the next line. The `spawn_sub_agents` audit row counts stopped children apart
+(`stopped`), and a call with one is `partial`, not `completed`. A stop
 that fell short (its kill failed) carries that text in `error`, so it reads as
 `[ENDED WITH ERROR · ...]` above and `spawn_list` lists it as `[done]` with its error.
 

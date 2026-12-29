@@ -952,6 +952,13 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     expect(screen.getByTestId('chip-stopped').querySelector('.sr-only')?.textContent).toBe('2 agents stopped')
   })
 
+  it('shows a batch where every run was stopped as stopped, not completed', () => {
+    const allStopped = WAVE.replace('8 ✅ · 1 ❌ · 0 ⏹ of 9 agents', '0 ✅ · 0 ❌ · 9 ⏹ of 9 agents')
+    renderWithProviders(<SubagentCompletionCard message={msg(allStopped)} />, { store: store() })
+    expect(screen.getByTestId('glyph-stopped')).toBeTruthy()
+    expect(screen.getByTestId('glyph-state').textContent).toBe('Stopped')
+  })
+
   it('says a mid-wave chunk is partly delivered', () => {
     renderWithProviders(<SubagentCompletionCard message={msg(CHUNK)} />, { store: store() })
     expect(screen.getByTestId('glyph-state').textContent).toBe('Partly delivered')

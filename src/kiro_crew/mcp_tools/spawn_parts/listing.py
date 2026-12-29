@@ -151,6 +151,9 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             if a.get("failover_from"):
                 scope += f"  failover: {a['failover_from']}→{a.get('backend', '?')}"
             lines.append(f"{a['id']}  [{status}]{err}{progress}{scope}  {_redact(a['task'])[:60]}")
+            if a.get("start_rejected") is True:
+                # A caller with no parent session polls here and gets no completion event.
+                lines.append(f"  {START_REJECTED_NOTE}")
             if guard_note := a.get("guard_note"):
                 lines.append(f"  {guard_note}")
     # Always append available agents (fresh read from disk). Same grammar filter and

@@ -672,6 +672,13 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     expect(screen.getByTestId('subagent-card-state').textContent).toBe('Failed')
   })
 
+  it('shows a wave where every run was stopped as stopped, not finished', () => {
+    const store = storeWith({ a1: agent('a1', 'stopped') })
+    renderWithProviders(<SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />, { store })
+    expect(screen.getByTestId('subagent-card-glyph-stopped')).toBeTruthy()
+    expect(screen.getByTestId('subagent-card-state').textContent).toBe('Stopped')
+  })
+
   it('names the awaiting chip and the glyph for a parked wave', () => {
     const parked = { ...agent('a1', 'pending'), approval_id: 'spawn:a1' } as SubagentActivity
     renderWithProviders(

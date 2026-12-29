@@ -184,8 +184,15 @@ def test_a_rejected_start_is_told_as_the_persons_no_on_every_read(monkeypatch):
     assert status.startswith(f"[STOPPED · {PERSON_SAID_NO}]\n")
     listed = _read("spawn_list", {}, rejected())
     assert "abc123  [stopped: the person rejected its start]" in listed
+    assert PERSON_SAID_NO in listed
     record = _wave_record(rejected(), monkeypatch)
     assert (record["status"], record["note"]) == ("stopped", PERSON_SAID_NO)
+    row = mcp_core.sel().log_tool_invocation.call_args.kwargs
+    assert (row["outcome"], row["metadata"]["completed"], row["metadata"]["stopped"]) == (
+        "partial",
+        0,
+        1,
+    )
 
 
 def test_a_plain_stop_carries_no_start_rejected_field():

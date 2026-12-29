@@ -210,7 +210,10 @@ export function CompletionCardFrame({
   const headlineId = useId()
   const live = running > 0
 
-  const stopped = parsed.kind === 'single' && parsed.outcome === 'stopped'
+  // A batch is stopped when stops are all it has to report: no run succeeded.
+  const stopped = parsed.kind === 'single'
+    ? parsed.outcome === 'stopped'
+    : parsed.stopped > 0 && parsed.ok === 0
   // The model the run actually served (issue #3582), shown as a chip on the
   // single-agent card. When the spawn pinned a model AND the served id differs,
   // it is a downgrade (routing/config/availability) — flag it so a model-pinned
@@ -256,7 +259,7 @@ export function CompletionCardFrame({
           ) : partial ? (
             <CircleDashed size={15} className="text-muted" data-testid="glyph-partial" />
           ) : stopped ? (
-            <Square size={15} className="text-muted" />
+            <Square size={15} className="text-muted" data-testid="glyph-stopped" />
           ) : (
             <CheckCircle2 size={15} className="text-ok" />
           )}
@@ -273,7 +276,9 @@ export function CompletionCardFrame({
                   ? i18nT('pages.chat.subagentCompletionCard.state_partial')
                   : noFinalReply
                     ? i18nT('pages.chat.subagentCompletionCard.state_some_no_final_reply')
-                    : i18nT('pages.chat.subagentCompletionCard.completed')}
+                    : stopped
+                      ? i18nT('pages.chat.subagentCompletionCard.stopped')
+                      : i18nT('pages.chat.subagentCompletionCard.completed')}
             </span>
           )}
         </span>
