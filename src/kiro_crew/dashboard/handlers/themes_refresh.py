@@ -26,12 +26,13 @@ from kiro_crew.dashboard.handlers.themes_gates import (
 )
 from kiro_crew.dashboard.handlers.themes_install import (
     _THEME_INSTALL_ERROR_CODES,
+    _THEME_SOURCE_RECORD_STUCK,
     _do_install,
     _install_payload,
 )
 from kiro_crew.dashboard.handlers.themes_recovery import (
     _read_record_recovering,
-    _recover_stashed_record_locked,
+    _settle_leftovers_locked,
     _theme_install_lock,
 )
 from kiro_crew.dashboard.theme_validate import _installed_theme_dir, _safe_theme_slug
@@ -164,18 +165,20 @@ def _remove_pack_and_record(slug: str, pack: Path) -> str | None:
     """Delete an installed pack and its source record under the per-slug lock.
 
     ``None`` once both are gone; otherwise which part stayed: ``"pack"`` (a file
-    another program holds open survives the delete) or ``"record"`` (the folder
+    another program holds open survives the delete), ``"record"`` (the folder
     is gone, but its record, set-aside record or promotion journal could not be
-    removed; the recorded URL or folder path would stay on disk). The pack may
-    already be gone, so a retried Delete clears a record an earlier one left.
+    removed; the recorded URL or folder path would stay on disk) or
+    ``"pending"`` (what a cut-short promotion left could not be settled just now,
+    and nothing was removed). The pack may already be gone, so a retried Delete
+    clears a record an earlier one left.
     """
     with _theme_install_lock(slug):
         # A promotion cut short may have left the old pack in its backup: recovery
         # renames it back (or removes the backup of one that landed) so this
         # Delete removes it with the rest instead of leaving it where nothing
-        # lists it.
-        if theme_sources.has_promotion_leftovers(slug):
-            _recover_stashed_record_locked(slug)
+        # lists it. Until that is settled the slug stays as it is.
+        if not _settle_leftovers_locked(slug):
+            return "pending"
         if pack.is_dir() and not rmtree_force(pack):
             return "pack"
         if not theme_sources.remove_record(slug):
@@ -184,7 +187,13 @@ def _remove_pack_and_record(slug: str, pack: Path) -> str | None:
 
 
 def _theme_delete_incomplete(part: str) -> web.Response:
-    """The 500 a Delete answers when *part* (``"pack"`` or ``"record"``) stayed."""
+    """What a Delete answers when *part* stayed: a 500 for ``"pack"`` or
+    ``"record"``, and for ``"pending"`` the 503 an install answers when a cut-short
+    promotion cannot be settled yet."""
+    if part == "pending":
+        return web.json_response(
+            {"error": _THEME_SOURCE_RECORD_STUCK, "code": "theme_source_record_stuck"}, status=503
+        )
     error = (
         "the theme folder could not be fully removed; "
         "close any program using its files and try again"

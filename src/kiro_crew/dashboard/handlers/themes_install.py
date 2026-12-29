@@ -26,6 +26,7 @@ from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers.themes_recovery import (
     _dir_identity,
     _recover_stashed_record_locked,
+    _settle_leftovers_locked,
     _theme_install_lock,
 )
 from kiro_crew.dashboard.theme_validate import (
@@ -684,6 +685,13 @@ def _do_install(
         if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
             legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
+                # A promotion of `custom/` cut short between its renames leaves
+                # it empty with the pack in its backup: the identity read below
+                # would miss the pack and fork a twin. Settle that first, and
+                # while it cannot be settled refuse rather than fork.
+                if not _settle_leftovers_locked(_THEME_LEGACY_SLUG):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, _THEME_SOURCE_RECORD_STUCK, 503
                 if (
                     # The installed pack is this pack (total read; see helper).
                     _installed_theme_identity(_THEME_LEGACY_SLUG) == identity

@@ -192,6 +192,7 @@ async def _call(
     if user is not None:
         app["state"] = SimpleNamespace(owner_id=_OWNER)
     app.router.add_get("/api/themes", th.api_themes)
+    app.router.add_post("/api/themes", th.api_themes_create)
     app.router.add_post("/api/themes/install", th.api_themes_install)
     app.router.add_get("/api/themes/{slug}", th.api_theme_detail)
     app.router.add_put("/api/themes/{slug}", th.api_theme_detail)

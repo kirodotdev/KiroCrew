@@ -45,11 +45,13 @@ from kiro_crew.dashboard.handlers.themes_gates import (
 )
 from kiro_crew.dashboard.handlers.themes_install import (
     _THEME_INSTALL_ERROR_CODES,
+    _THEME_SOURCE_RECORD_STUCK,
     _do_install,
     _install_payload,
 )
 from kiro_crew.dashboard.handlers.themes_recovery import (
     _read_record_recovering,
+    _settle_leftovers_locked,
     _theme_install_lock,
 )
 from kiro_crew.dashboard.handlers.themes_refresh import (
@@ -266,24 +268,33 @@ async def api_themes_create(request: web.Request) -> web.Response:
     # existing <slug>.json AND an installed <slug>/ dir — otherwise a create that
     # lands right after an install would leave two same-slug themes (a .json
     # record and a dir), the duplicate-slug corruption the installer guards too.
-    def _create_locked() -> bool:
+    # An install cut short between its renames leaves the slug empty with its pack
+    # in a backup, so that is settled first, and a slug it cannot settle yet stays
+    # reserved for it.
+    def _create_locked() -> str:
         with _theme_install_lock(slug):
             themes_path.mkdir(parents=True, exist_ok=True)
+            if not _settle_leftovers_locked(slug):
+                return "pending"
             if (
                 target.exists()
                 or _installed_theme_dir(slug).exists()
                 or slug in _OFFICIAL_THEME_SLUGS
             ):
-                return False
+                return "taken"
             _atomic_write_theme_json(
                 target, json.dumps(theme_data, indent=2) + "\n"
             )
-            return True
+            return "created"
 
     created = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _create_locked
     )
-    if not created:
+    if created == "pending":
+        return web.json_response(
+            {"error": _THEME_SOURCE_RECORD_STUCK, "code": "theme_source_record_stuck"}, status=503
+        )
+    if created == "taken":
         return web.json_response({"error": f"theme '{slug}' already exists"}, status=409)
     return web.json_response({"ok": True, "slug": slug, "theme": theme_data})
 
@@ -771,7 +782,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _THEME_GIT_SANDBOX_UNAVAILABLE,
         _THEME_REFRESH_CONFLICT,
         _THEME_REFRESH_SLUG_CHANGED,
-        _THEME_SOURCE_RECORD_STUCK,
         _clone_github,
         _copy_installed_theme,
         _installed_theme_identity,

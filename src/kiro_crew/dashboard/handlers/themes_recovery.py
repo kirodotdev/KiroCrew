@@ -102,16 +102,16 @@ def _recover_stashed_record_locked(slug: str) -> str:
     - the directory at the slug has the journal's identity: the set-aside record
       is renamed back;
     - another directory is at the slug: a new pack landed, so the set-aside
-      record is removed, and so is the backup when it has the identity (the
-      displaced old pack, which the swap would have deleted).
+      record is removed, and so is the backup (the displaced old pack, which the
+      swap would have deleted) unless the journal proves it another directory.
 
     Identity decides only the record. A journal with no identity, an unproven
     journal, or none at all, proves no directory, so the set-aside record is
     removed and the pack stays unrecorded, never mis-recorded.
     ``"inconclusive"``, with every file left for a later attempt: something could
-    not be read or moved just now, an identity read gave less than the journal
-    holds, or something other than a directory stands at the slug while the
-    backup is still there.
+    not be read, moved or removed just now, an identity read gave less than the
+    journal holds, or something other than a directory stands at the slug while
+    the backup is still there.
     """
     journal_state, journal = theme_sources.read_swap_journal(slug)
     if journal_state == "unreadable":
@@ -139,11 +139,21 @@ def _recover_stashed_record_locked(slug: str) -> str:
         match = _same_dir(dest_id, want) if dest_state == "dir" else "no"
         if match == "unknown" and want is not None:
             return "inconclusive"
-        if match == "no" and dest_state == "dir" and backup_state == "dir" and backup_id:
+        if (
+            match == "no"
+            and dest_state == "dir"
+            and backup_state == "dir"
+            and backup_id
+            and _same_dir(backup_id, want) != "no"
+        ):
             # Both are directories only once a promotion has landed, so the
             # backup is its displaced old pack: the swap deletes it, and so does
-            # recovery, bound to the identity just read.
-            rmtree_force(backup, expect=(backup_id[0], backup_id[1]))
+            # recovery, bound to the identity just read. A directory under that
+            # name that the journal proves is another one (a snapshot restored
+            # since) is not the swap's, and stays. A removal that fails keeps
+            # the journal, so a later attempt finishes it.
+            if not rmtree_force(backup, expect=(backup_id[0], backup_id[1])):
+                return "inconclusive"
         original = match == "yes"
     outcome = theme_sources.settle_stashed_record(slug, restore=original)
     if outcome == "inconclusive":
@@ -151,6 +161,20 @@ def _recover_stashed_record_locked(slug: str) -> str:
     if journal_state != "none" and not theme_sources.remove_swap_journal(slug):
         return "inconclusive"
     return outcome
+
+
+def _settle_leftovers_locked(slug: str) -> bool:
+    """Resolve what a cut-short promotion of *slug* left, before a writer claims the slug.
+
+    The caller holds the slug's lock. A promotion stopped between its two renames
+    leaves the slug empty and its pack in the backup, so a writer that judged the
+    slug free first would claim it, and recovery would later put the pack back
+    beside it. ``False`` when recovery is inconclusive: the slug stays reserved for
+    that recovery, and the writer refuses instead of claiming it.
+    """
+    if not theme_sources.has_promotion_leftovers(slug):
+        return True
+    return _recover_stashed_record_locked(slug) != "inconclusive"
 
 
 def _read_record_recovering(slug: str, leftovers: set[str] | None = None) -> dict[str, Any] | None:

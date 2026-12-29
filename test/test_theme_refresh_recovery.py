@@ -35,6 +35,7 @@ from test_theme_refresh import (
     allow_install,
     themes_dir,
 )
+from theme_install_helpers import _VALID_VARS, _write
 
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers import themes as th
@@ -1053,3 +1054,144 @@ class TestRefreshRenameOntoAnEditorTheme:
         assert _accent(themes_dir) == "#111111" and _record(themes_dir)["path"] == str(
             src.resolve()
         )
+
+
+# ── The backup recovery removes, and every writer settling first ──────────
+
+
+def _swap_in_another_backup(themes_dir: Path, backup: str) -> Path:
+    """Put a different directory where the swap's backup is, under its name, as a
+    restored snapshot would. It is made before the original goes, so it cannot
+    reuse the original's inode number."""
+    other = themes_dir / ".restored-copy"
+    other.mkdir()
+    (other / "keep.txt").write_text("restored", encoding="utf-8")
+    shutil.rmtree(themes_dir / backup)
+    other.rename(themes_dir / backup)
+    return themes_dir / backup / "keep.txt"
+
+
+class TestTheBackupRecoveryRemoves:
+    def test_a_backup_with_another_identity_is_left_alone(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Once a promotion has landed, recovery removes the backup only while it is
+        the directory the journal identified: another directory under that name is
+        not the swap's to delete."""
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename2-after")
+        (backup,) = _backups(themes_dir)
+        kept = _swap_in_another_backup(themes_dir, backup)
+        assert th._read_record_recovering("lcars") is None
+        assert kept.read_text(encoding="utf-8") == "restored"
+        assert not _journal_file(themes_dir).exists()
+
+    def test_a_backup_that_will_not_go_keeps_the_journal(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A removal of the displaced old pack that fails (a file another program
+        holds open) leaves recovery inconclusive with its journal, so a later
+        attempt finishes it."""
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename2-after")
+        (backup,) = _backups(themes_dir)
+        real = th.rmtree_force
+        with monkeypatch.context() as m:
+            m.setattr(
+                th,
+                "rmtree_force",
+                lambda path, **kw: False if Path(path).name == backup else real(path, **kw),
+            )
+            assert th._recover_stashed_record_locked("lcars") == "inconclusive"
+        assert _backups(themes_dir) == [backup] and _journal_file(themes_dir).exists()
+        assert th._recover_stashed_record_locked("lcars") != "inconclusive"
+        assert _backups(themes_dir) == [] and not _journal_file(themes_dir).exists()
+
+
+def _legacy_pack(root: Path, name: str) -> Path:
+    """A pack whose name filters to nothing: an old install of it sits at ``custom``."""
+    root.mkdir(parents=True, exist_ok=True)
+    _write(root / "theme.json", {"name": name, "emoji": "x", "level": 0, "formatVersion": 1})
+    _write(root / "variables.json", _VALID_VARS)
+    return root
+
+
+def _cut_between_renames(themes_dir: Path, slug: str) -> str:
+    """Leave *slug* as a promotion stopped between its renames leaves it: journaled,
+    with its pack in the backup and nothing at the slug."""
+    backup = theme_sources.backup_name(slug, "0123456789ab")
+    assert theme_sources.write_swap_journal(slug, backup, th._dir_identity(themes_dir / slug)[1])
+    (themes_dir / slug).rename(themes_dir / backup)
+    return backup
+
+
+class TestEveryWriterSettlesACutShortPromotion:
+    """A promotion stopped between its renames leaves the slug empty with the pack in
+    its backup. A writer that took the slug for free would claim it, and the next
+    recovery would put the pack back beside what it wrote; so each writer settles
+    that under the slug's lock first, and refuses while it cannot."""
+
+    @pytest.mark.asyncio
+    async def test_an_editor_create_sees_the_pack_recovery_puts_back(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        assert not (themes_dir / "lcars").exists()
+        status, out = await _call(
+            "POST", "/api/themes", body={"name": "LCARS", "emoji": "x", **_VALID_VARS}
+        )
+        assert status == 409, out
+        assert not (themes_dir / "lcars.json").exists()
+        assert (themes_dir / "lcars").is_dir() and _backups(themes_dir) == []
+
+    @pytest.mark.asyncio
+    async def test_an_editor_create_keeps_off_a_slug_recovery_cannot_settle(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename1-after")
+        monkeypatch.setattr(th, "_recover_stashed_record_locked", lambda slug: "inconclusive")
+        status, out = await _call(
+            "POST", "/api/themes", body={"name": "LCARS", "emoji": "x", **_VALID_VARS}
+        )
+        assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        assert not (themes_dir / "lcars.json").exists()
+
+    @pytest.mark.asyncio
+    async def test_delete_removes_nothing_while_recovery_cannot_settle(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _crash_at(themes_dir, tmp_path, monkeypatch, "rename2-after")
+        monkeypatch.setattr(th, "_recover_stashed_record_locked", lambda slug: "inconclusive")
+        status, out = await _call("DELETE", "/api/themes/lcars")
+        assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        assert (themes_dir / "lcars").is_dir() and _journal_file(themes_dir).exists()
+
+    def test_a_legacy_pack_reinstall_lands_on_its_own_slug(
+        self, themes_dir: Path, tmp_path: Path
+    ) -> None:
+        """The legacy identity check reads ``custom/`` after recovery has put the pack
+        back, so the reinstall updates it instead of forking a hashed twin."""
+        _legacy_pack(themes_dir / "custom", "\u4e3b\u9898")
+        _cut_between_renames(themes_dir, "custom")
+        src = _legacy_pack(tmp_path / "src", "\u4e3b\u9898")
+        theme, err, status = th._do_install("local", {"path": str(src)})
+        assert (status, err) == (200, None) and theme is not None and theme["slug"] == "custom"
+        assert sorted(p.name for p in themes_dir.iterdir() if p.name.startswith("custom")) == [
+            "custom"
+        ]
+        assert _backups(themes_dir, "custom") == []
+
+    def test_a_legacy_pack_reinstall_refuses_while_recovery_cannot_settle(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _legacy_pack(themes_dir / "custom", "\u4e3b\u9898")
+        backup = _cut_between_renames(themes_dir, "custom")
+        real = th._recover_stashed_record_locked
+        monkeypatch.setattr(
+            th,
+            "_recover_stashed_record_locked",
+            lambda slug: "inconclusive" if slug == "custom" else real(slug),
+        )
+        src = _legacy_pack(tmp_path / "src", "\u4e3b\u9898")
+        theme, err, status = th._do_install("local", {"path": str(src)})
+        assert theme is None and status == 503, err
+        assert sorted(p.name for p in themes_dir.iterdir() if p.name.startswith("custom")) == []
+        assert (themes_dir / backup).is_dir()
