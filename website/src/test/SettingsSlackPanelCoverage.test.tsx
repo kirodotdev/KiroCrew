@@ -1233,7 +1233,7 @@ describe('SlackPanel Reconnect', () => {
     // click's own answer: the call returned and the button is usable again.
     await waitFor(() => expect(reconnect).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(headerReconnect()).not.toBeDisabled(), { timeout: 5_000 })
-    expect(screen.getByText(/^Slack rejected the stored tokens \(invalid_auth\)/)).toBeInTheDocument()
+    expect(screen.getByText(/^Reconnect failed\. Slack rejected the stored tokens \(invalid_auth\)/)).toBeInTheDocument()
     expect(screen.getAllByText(/Slack rejected the stored tokens/)).toHaveLength(1)
   })
 
@@ -1330,7 +1330,7 @@ describe('SlackPanel Reconnect', () => {
 
     // A failed reconnect keeps it; a successful one retires it.
     fireEvent.click(screen.getByTestId('slack-reconnect-save-row'))
-    expect(await screen.findByText(/^Slack rejected the stored tokens/, undefined, { timeout: 5_000 })).toBeInTheDocument()
+    expect(await screen.findByText(/^Reconnect failed\. Slack rejected the stored tokens/, undefined, { timeout: 5_000 })).toBeInTheDocument()
     expect(screen.getByTestId('slack-reconnect-save-row')).toBeInTheDocument()
     reconnect.mockResolvedValue({ connected: true, connect_error: '' })
     fireEvent.click(screen.getByTestId('slack-reconnect-save-row'))

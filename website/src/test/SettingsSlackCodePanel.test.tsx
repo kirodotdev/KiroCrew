@@ -155,7 +155,7 @@ describe('Code channels card', () => {
     expect(section).toHaveTextContent(/On: lets the agent open a Slack channel for each coding task, with a context bar and a diff tab, invite you to it, and post and pin messages and keep notes there under its own name\. Your Slack app gets 7 permissions for this\./)
     expect(section).not.toHaveTextContent(/adds 7 permissions/)
     expect(section).not.toHaveTextContent('later release')
-    expect(section).toHaveTextContent('You can remove the permissions in Slack later.')
+    expect(section).toHaveTextContent('Off: nothing changes, and you can remove the permissions in Slack later.')
     expect(screen.getByTitle(/You can turn code channels off and remove their permissions later\./)).toBeInTheDocument()
     expect(section).not.toHaveTextContent("changes your Slack app's manifest")
   })
@@ -723,10 +723,10 @@ describe('Code channels card', () => {
       agents: folder === 'aaaaaaaaaaaa' ? ['builder'] : ['builder', 'reviewer'],
     }))
     const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
-    expect(card).not.toHaveTextContent(/can’t be saved here/)
+    expect(card).not.toHaveTextContent(/not installed in this folder/)
     await userEvent.click(within(card).getByLabelText('Default folder'))
     await userEvent.click(await screen.findByRole('option', { name: 'Dev' }))
-    const warning = await within(card).findByText(/“reviewer” can’t be saved here/)
+    const warning = await within(card).findByText(/“reviewer” is not installed in this folder’s project/)
     expect(warning).toBeInTheDocument()
     // Nothing failed: a configuration warning, not an error alert.
     expect(warning.closest('[role="alert"]')).toBeNull()

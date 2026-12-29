@@ -4,10 +4,6 @@
     "label": "pages.settings.remoteCrewPanel.identity_builder_id"
   },
   {
-    "message": "pages.settings.remoteCrewPanel.sign_in_needed",
-    "label": "pages.settings.remoteCrewPanel.start_sign_in"
-  },
-  {
     "message": "pages.settings.securityPanel.configPending.invalid_json",
     "label": "pages.settings.securityPanel.configPending.discard"
   },
