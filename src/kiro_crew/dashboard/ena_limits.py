@@ -269,7 +269,9 @@ class EnaLimitsProbe:
     adds each increase between consecutive readings. A drop in any counter
     means the driver was reloaded, which restarts all of them from zero, so
     every new value is then added whole. The driver's raw totals run from boot,
-    so neither figure is a raw value.
+    so neither figure is a raw value. A reading that looks like a failed device
+    query (:meth:`_is_held`) changes neither the total nor the reading the next
+    increase is measured from.
 
     ``*_delta`` is measured against a timestamped history, not against the
     previous call. ``/api/system`` has several pollers (this page, the topbar,
@@ -343,6 +345,23 @@ class EnaLimitsProbe:
             self._history.popleft()
         return ref
 
+    def _is_held(self, current: dict[str, int], gauge: int | None) -> bool:
+        """Whether an all-zero reading may be a failed query, so must not be counted.
+
+        The driver ignores a failed device query and answers zero for every
+        metric, the gauge included. Counting that would read the next good
+        reading as a reload and add the driver's whole since-boot count. A
+        gauge above zero proves the query worked, so those zeros are a reload.
+        Otherwise zeros are held after a positive reading, and as a first
+        reading when the gauge is zero too. A first reading without a gauge is
+        accepted: it is also what a host that was never throttled answers.
+        """
+        if gauge or any(current.values()):
+            return False
+        if self._last_raw:
+            return any(self._last_raw.values())
+        return gauge == 0
+
     def _accumulate(self, current: dict[str, int]) -> None:
         # A reload restarts every counter at once, but one that has already
         # climbed back to its old value does not show it by itself.
@@ -387,16 +406,18 @@ class EnaLimitsProbe:
             if not current:
                 self._fail(now, f"{iface}: no allowance counters")
                 return None
-            if stats.get(_GAUGE) == 0 and not any(current.values()):
-                # A failed device query still answers, with every metric zero
-                # (the gauge too); counting it would read the next good reading
-                # as a reload and add the driver's whole since-boot count.
-                return None
+            gauge = stats.get(_GAUGE)
+            held = self._is_held(current, gauge)
+            if held and not self._last_raw:
+                return None  # nothing counted yet to report
             self._backoff = 0.0
-            if not self._last_raw:
-                self._since_epoch = self._wall()
-            self._accumulate(current)
-            self._history.append((now, dict(self._totals)))
+            if not held:
+                if not self._last_raw:
+                    self._since_epoch = self._wall()
+                self._accumulate(current)
+                # Held readings stay out of the history, so window_s reaches
+                # back to a reading that was counted.
+                self._history.append((now, dict(self._totals)))
             ref_ts, ref = self._reference(now)
             out: dict[str, object] = {
                 "iface": iface,
@@ -407,8 +428,8 @@ class EnaLimitsProbe:
                 if key in current:
                     out[f"{key}_delta"] = total - ref.get(key, 0)
                     out[f"{key}_since_start"] = total
-            if _GAUGE in stats:
-                out["conntrack_available"] = int(stats[_GAUGE])
+            if gauge is not None and not held:
+                out["conntrack_available"] = int(gauge)
             return out
 
 

@@ -574,13 +574,6 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
   const since = netLimitsSince(limits.since_epoch * 1000)
   const present = NET_LIMIT_KEYS.filter((k) => isMetricNumber(netLimitCount(limits, k, 'since_start')))
   if (present.length === 0) return null
-  const now = present.filter((k) => (netLimitCount(limits, k, 'delta') ?? 0) > 0)
-  const earlier = present.filter((k) => (netLimitCount(limits, k, 'since_start') ?? 0) > 0)
-  const status = now.length > 0
-    ? { cls: 'text-danger', text: i18nT('pages.performanceTab.net_limits_hit_now', { secs, limits: now.map(netLimitLabel).join(', ') }) }
-    : earlier.length > 0
-      ? { cls: 'text-warn', text: i18nT('pages.performanceTab.net_limits_hit_earlier', { secs, limits: earlier.map(netLimitLabel).join(', ') }) }
-      : { cls: 'text-muted', text: i18nT('pages.performanceTab.net_limits_ok', { time: since }) }
   // Own full-width table, not grid Stats: the 3-column stats grid squeezed
   // "356,190 now · 8,891,189 total" onto two or three lines. Narrow-first: the
   // numbers stay on one line while the labels and headers wrap (tighter
@@ -594,7 +587,6 @@ function NetLimitsStats({ limits }: { limits: NetLimits }) {
       <div className="text-[11.5px] font-medium text-text-strong break-words">
         {i18nT('pages.performanceTab.net_limits_heading', { iface: limits.iface })}
       </div>
-      <div className={`text-[11.5px] mt-0.5 break-words ${status.cls}`} data-testid="net-limits-status">{status.text}</div>
       <div className="mt-1.5 max-w-[520px] overflow-x-auto" data-testid="net-limits-table">
       <table className="w-full text-[12.5px]">
         <thead>

@@ -230,19 +230,105 @@ def _zero_reading(driver: _FakeDriver) -> dict[str, int]:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
-def test_an_all_zero_reading_between_good_ones_is_discarded(driver: _FakeDriver) -> None:
+def test_an_all_zero_reading_between_good_ones_is_held(driver: _FakeDriver) -> None:
     clock = _Clock()
     probe = _probe(clock)
     probe.sample()  # pps 100: the baseline
     clock.t += 2
     good = _zero_reading(driver)
-    assert probe.sample() is None
+    held = probe.sample()
+    # The section stays, without a gauge the failed query did not really read.
+    assert held is not None
+    assert held["pps_delta"] == 0 and held["pps_since_start"] == 0
+    assert "conntrack_available" not in held
     clock.t += 2
     driver.values.update(good)
     out = probe.sample()
     assert out is not None
     assert out["pps_delta"] == 0 and out["pps_since_start"] == 0
     assert out["bw_in_since_start"] == 0
+    assert out["conntrack_available"] == 9000
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_an_all_zero_reading_without_a_gauge_adds_nothing(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    driver.names.remove("conntrack_allowance_available")
+    probe.sample()  # pps 100: the baseline
+    clock.t += 2
+    good = _zero_reading(driver)
+    held = probe.sample()
+    assert held is not None and held["pps_since_start"] == 0
+    clock.t += 2
+    driver.values.update(good)
+    out = probe.sample()
+    assert out is not None
+    assert out["pps_delta"] == 0 and out["pps_since_start"] == 0
+    assert out["bw_in_since_start"] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_a_held_reading_keeps_the_totals_and_the_window(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    probe.sample()  # pps 100: the baseline
+    clock.t += 2
+    driver.values["pps_allowance_exceeded"] = 142
+    probe.sample()
+    good = _zero_reading(driver)
+    for _ in range(10):  # 20 s of failed queries
+        clock.t += 2
+        held = probe.sample()
+        assert held is not None and held["pps_since_start"] == 42
+    clock.t += 2
+    driver.values.update(good)
+    driver.values["pps_allowance_exceeded"] = 150
+    out = probe.sample()
+    assert out is not None
+    assert out["pps_since_start"] == 50
+    # The 8 may have come at any time since the last counted reading.
+    assert out["pps_delta"] == 8 and out["window_s"] == 22.0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+def test_a_zero_gauge_on_a_never_throttled_host_is_reported(driver: _FakeDriver) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    driver.values = {"conntrack_allowance_available": 9000}
+    probe.sample()  # every counter 0: the baseline
+    clock.t += 2
+    driver.values["conntrack_allowance_available"] = 0
+    out = probe.sample()
+    assert out is not None
+    assert out["conntrack_available"] == 0
+    assert out["conntrack_since_start"] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")
+@pytest.mark.parametrize("before", [100, 3], ids=["climbs-below", "climbs-past"])
+def test_a_reload_that_stays_at_zero_counts_its_climb_from_zero(
+    driver: _FakeDriver, before: int
+) -> None:
+    clock = _Clock()
+    probe = _probe(clock)
+    driver.values = {
+        "pps_allowance_exceeded": before,
+        "conntrack_allowance_available": 9000,
+    }
+    probe.sample()
+    driver.values["pps_allowance_exceeded"] = 0  # reloaded: the gauge is still good
+    for _ in range(3):
+        clock.t += 2
+        quiet = probe.sample()
+        assert quiet is not None
+        assert quiet["pps_since_start"] == 0 and quiet["conntrack_available"] == 9000
+    clock.t += 2
+    driver.values["pps_allowance_exceeded"] = 5
+    out = probe.sample()
+    assert out is not None
+    # Counted from zero even once the counter is past its value before the reload.
+    assert out["pps_since_start"] == 5
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIOCETHTOOL is Linux-only")

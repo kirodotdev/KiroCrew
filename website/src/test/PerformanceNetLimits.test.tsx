@@ -51,49 +51,47 @@ describe('Performance › Network: EC2 network limits', () => {
     expect(screen.queryByTestId('net-limits')).toBeNull()
   })
 
-  it('says no throttling and lists every limit at 0 when nothing moved', async () => {
+  it('lists every limit at 0, uncoloured, when nothing moved', async () => {
     system = { ...BASE, net_limits: QUIET }
     renderNetwork()
-    await waitFor(() => {
-      // "since <first reading's time>", not "since the gateway started": the
-      // baseline is the first metrics request, which is all the probe can know.
-      expect(screen.getByTestId('net-limits-status').textContent).toMatch(/^No throttling since \S.*\d.*\.$/)
-    }, { timeout: 8000 })
+    await waitFor(() => expect(screen.getByTestId('net-limits')).toBeTruthy(), { timeout: 8000 })
     const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent)
     expect(headers[0]).toBe('Last 10 s')
+    // "Since <first reading's time>", not "since the gateway started": the
+    // baseline is the first metrics request, which is all the probe can know.
     expect(headers[1]).toMatch(/^Since \S.*\d/)
     expect(screen.getByText('EC2 network limits (eth0)')).toBeTruthy()
     for (const label of ['Inbound bandwidth', 'Outbound bandwidth', 'Packets per second', 'Tracked connections', 'Metadata / DNS / NTP']) {
       expect(screen.getByText(label)).toBeTruthy()
     }
+    for (const key of ['bw_in', 'bw_out', 'pps', 'conntrack', 'linklocal']) {
+      const cells = [...screen.getByTestId(`net-limit-${key}`).querySelectorAll('td')]
+      expect(cells.map((c) => c.textContent)).toEqual(['0', '0'])
+      for (const cell of cells) expect(cell.className).not.toMatch(/text-(danger|warn)/)
+    }
     expect(screen.getByText('Connections available')).toBeTruthy()
   })
 
-  it('names the limit hit over the interval the server measured', async () => {
+  it('marks the limit hit over the interval the server measured', async () => {
     system = { ...BASE, net_limits: { ...QUIET, pps_delta: 42, pps_since_start: 120 } }
     renderNetwork()
-    await waitFor(() => {
-      const status = screen.getByTestId('net-limits-status')
-      expect(status.textContent).toContain('Throttling in the last 10 s')
-      expect(status.textContent).toContain('Packets per second')
-      expect(status.className).toContain('text-danger')
-    }, { timeout: 8000 })
+    await waitFor(() => expect(screen.getByTestId('net-limit-pps')).toBeTruthy(), { timeout: 8000 })
+    expect(screen.getByTestId('net-limit-pps').querySelector('th')?.textContent).toBe('Packets per second')
     const cells = screen.getByTestId('net-limit-pps').querySelectorAll('td')
     expect([...cells].map((c) => c.textContent)).toEqual(['42', '120'])
     expect(cells[0].className).toContain('whitespace-nowrap')
     expect(cells[0].className).toContain('text-danger')
+    expect(cells[1].className).toContain('text-warn')
     // Large counters stay one value per cell, one line.
     expect(screen.getByTestId('net-limits').querySelector('table')).toBeTruthy()
   })
 
-  it('after a polling gap the status names the longer interval, not "now"', async () => {
+  it('after a polling gap the column names the longer interval', async () => {
     // Only the topbar polled for a minute: the reading compares against a
-    // sample 60 s old, so the status must not claim the last 10 s.
+    // sample 60 s old, so the column must not claim the last 10 s.
     system = { ...BASE, net_limits: { ...QUIET, window_s: 60, pps_delta: 42, pps_since_start: 42 } }
     renderNetwork()
-    await waitFor(() => {
-      expect(screen.getByTestId('net-limits-status').textContent).toContain('Throttling in the last 60 s')
-    }, { timeout: 8000 })
+    await waitFor(() => expect(screen.getByTestId('net-limits')).toBeTruthy(), { timeout: 8000 })
     const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent)
     expect(headers[0]).toBe('Last 60 s')
   })
@@ -106,7 +104,7 @@ describe('Performance › Network: EC2 network limits', () => {
     const now = Date.now()
     system = { ...BASE, net_limits: { ...QUIET, since_epoch: (now - 2 * 86_400_000) / 1000 } }
     renderNetwork()
-    await waitFor(() => expect(screen.getByTestId('net-limits-status')).toBeTruthy(), { timeout: 8000 })
+    await waitFor(() => expect(screen.getByTestId('net-limits')).toBeTruthy(), { timeout: 8000 })
     const twoDaysAgo = new Date(now - 2 * 86_400_000)
     const headers = [...screen.getByTestId('net-limits').querySelectorAll('thead th')].map((h) => h.textContent ?? '')
     expect(headers[1]).toContain(String(twoDaysAgo.getDate()))
@@ -145,14 +143,13 @@ describe('Performance › Network: EC2 network limits', () => {
     expect(screen.getByText('Download').nextElementSibling?.textContent).toMatch(/kB\/s/)
   })
 
-  it('reports earlier throttling once the current sample is clean', async () => {
+  it('marks only the total once the current sample is clean', async () => {
     system = { ...BASE, net_limits: { ...QUIET, bw_out_since_start: 7 } }
     renderNetwork()
-    await waitFor(() => {
-      const status = screen.getByTestId('net-limits-status')
-      expect(status.textContent).toContain('Throttled earlier')
-      expect(status.textContent).toContain('Outbound bandwidth')
-      expect(status.className).toContain('text-warn')
-    }, { timeout: 8000 })
+    await waitFor(() => expect(screen.getByTestId('net-limit-bw_out')).toBeTruthy(), { timeout: 8000 })
+    const cells = screen.getByTestId('net-limit-bw_out').querySelectorAll('td')
+    expect([...cells].map((c) => c.textContent)).toEqual(['0', '7'])
+    expect(cells[0].className).not.toMatch(/text-(danger|warn)/)
+    expect(cells[1].className).toContain('text-warn')
   })
 })
