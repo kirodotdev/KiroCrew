@@ -142,7 +142,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
 
   // No hand-off: this sits inside the control that opens Settings › About,
   // whose own notice of the failure asks the agent. Not announced from here: the
-  // control's name hides its contents, so the status span beside it speaks.
+  // control's name hides its contents, so the alert beside it speaks.
   const status = (labelClass: string, size: number) => failure
     ? <ErrorNotice variant="inline" announce={false} message={failure} className="min-w-0" messageClassName={labelClass} />
     : <><Icon size={size} className="lucide-inline shrink-0" /><span className={labelClass}>{label}</span></>
@@ -171,7 +171,9 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
 
   return (
     <>
-    {failure && <span role="status" className="sr-only">{failure}</span>}
+    {/* An alert, not a status: it is inserted with its text, since the pill is
+        only mounted while it shows, and an inserted status is not read out. */}
+    {failure && <span role="alert" className="sr-only">{failure}</span>}
     {/* An in-page hint, not a native `title`: the pill sits in the desktop
         window's drag band, where a `title` never paints. */}
     <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>

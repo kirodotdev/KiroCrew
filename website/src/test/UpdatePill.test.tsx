@@ -55,7 +55,7 @@ describe('UpdatePill', () => {
     await act(async () => { queryClient.setQueryData(['update-info'], { version: '1.0.0', installRetryFailed: '2.0.0' }) })
     await waitFor(() => expect(pill()).toHaveAccessibleDescription(i18nT('components.updatePill.did_not_install')))
     expect(pill()).toHaveAccessibleName(i18nT('components.updatePill.open_update_settings'))
-    expect(screen.getByRole('status')).toHaveTextContent(i18nT('components.updatePill.did_not_install'))
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('components.updatePill.did_not_install'))
   })
 
   it('a newer version that is ready replaces the failed one', async () => {
