@@ -172,6 +172,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A fresh build can be a hotfix on an old line (0.17.1-rc.1 after
+      # 0.18.0-rc.2): on hold the version tag is published and the channel
+      # alias stays. Runs before anything is published, so a failed tag lookup
+      # leaves a run that a retry completes: once the version tag exists, a
+      # re-run never moves the alias. Runs on re-runs too, because the
+      # promotion check below needs the answer. Nightly has no tags to compare.
+      - name: Check whether the channel alias may move
+        if: env.CHANNEL != 'nightly'
+        run: |
+          set -euo pipefail
+          # awk drops the ^{} peel refs; an ls-remote failure aborts via pipefail.
+          git ls-remote --tags origin 'refs/tags/v*' \
+            | awk -F/ '$NF !~ /\^\{\}$/ {print $NF}' > "$RUNNER_TEMP/repo-tags.txt"
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${VERSION}" --channel "${CHANNEL}" \
+            --tags-file "$RUNNER_TEMP/repo-tags.txt" --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "hold" ]; then
+            echo "ALIAS_HELD=true" >> "$GITHUB_ENV"
+            echo "::notice::A newer ${CHANNEL} release is already tagged; the ${CHANNEL} image alias is NOT moved (hotfix on an old line). Only the version tag is published."
+          elif [ "$VERDICT" != "advance" ]; then
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
+
       # Immutable-version discipline: if the version tag already exists this
       # is a job re-run — never republish different bytes under the same
       # version. The build is skipped; provenance is verified; the channel
@@ -351,27 +375,6 @@ jobs:
           TAG_DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')
           if [ "$TAG_DIGEST" != "$DIGEST" ]; then
             echo "::error::Promoted version tag resolved to ${TAG_DIGEST}, expected recorded digest ${DIGEST}."
-            exit 1
-          fi
-
-      # A fresh build can be a hotfix on an old line (0.17.1-rc.1 after
-      # 0.18.0-rc.2): on hold the version tag is published and the channel
-      # alias stays. Runs on re-runs too, because the promotion check below
-      # needs the answer. Nightly has no tags to compare, so it advances.
-      - name: Check whether the channel alias may move
-        run: |
-          set -euo pipefail
-          # awk drops the ^{} peel refs; an ls-remote failure aborts via pipefail.
-          git ls-remote --tags origin 'refs/tags/v*' \
-            | awk -F/ '$NF !~ /\^\{\}$/ {print $NF}' > "$RUNNER_TEMP/repo-tags.txt"
-          VERDICT=$(python3 scripts/check_feed_advance.py \
-            --new "${VERSION}" --channel "${CHANNEL}" \
-            --tags-file "$RUNNER_TEMP/repo-tags.txt" --self "${GITHUB_REF_NAME}" || true)
-          if [ "$VERDICT" = "hold" ]; then
-            echo "ALIAS_HELD=true" >> "$GITHUB_ENV"
-            echo "::notice::A newer ${CHANNEL} release is already tagged; the ${CHANNEL} image alias is NOT moved (hotfix on an old line). The version tag is published."
-          elif [ "$VERDICT" != "advance" ]; then
-            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
             exit 1
           fi
 

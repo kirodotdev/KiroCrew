@@ -236,7 +236,7 @@ def test_held_promotion_is_checked_on_its_version_tag(
             "Verify promoted stable alias reconciliation",
         )
     ]
-    assert "if" not in steps[0], "a re-run needs the guard's answer too"
+    assert steps[0]["if"] == "env.CHANNEL != 'nightly'", "a re-run needs the answer too"
     # Only the tag that must be read has the promoted digest.
     docker = (
         f'case "$*" in *"{IMAGE}:{checked} "*) echo \'"{DIGEST}"\' ;; '

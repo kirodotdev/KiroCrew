@@ -213,7 +213,10 @@ def test_channel_alias_moves_only_for_new_version_tags() -> None:
     # An rc of an older line is a fresh build too, so the feed guard decides
     # before any alias write. test_insider_follows_stable.py runs the step.
     guard = _step_index(lines, "Check whether the channel alias may move")
-    assert guard < alias
+    # A lookup that fails after the version tag is published would leave the
+    # alias stale for good: the retry finds the tag and skips the alias step.
+    for publish in ("Build and push (version tag)", "Record promoted immutable version tag"):
+        assert guard < _step_index(lines, publish) < alias
     assert "check_feed_advance.py" in "\n".join(_step_body(lines, guard))
     text = "\n".join(body)
     assert text.index("ALIAS_HELD") < text.index("imagetools create -t")
