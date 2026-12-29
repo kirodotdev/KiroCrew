@@ -1,0 +1,58 @@
+import { describe, it, expect } from 'vitest'
+
+import { clipboardTableToMarkdown, tableEdit } from '../utils/tablePaste'
+
+describe('clipboardTableToMarkdown', () => {
+  it('turns a spreadsheet HTML table into a GFM table, first row as header, ragged rows padded', () => {
+    const html = '<meta charset="utf-8"><style>td{color:red}</style><table><tr><td>Name</td><td align="right">Qty</td><td>Note</td></tr>'
+      + '<tr><td>a|b</td><td align="right">2</td></tr></table>'
+    expect(clipboardTableToMarkdown(html, '')).toBe(
+      '| Name | Qty | Note |\n| --- | ---: | --- |\n| a\\|b | 2 |  |',
+    )
+  })
+
+  it('turns TSV into a table', () => {
+    expect(clipboardTableToMarkdown('', 'h1\th2\r\nx\t\r\n')).toBe('| h1 | h2 |\n| --- | --- |\n| x |  |')
+  })
+
+  it('leaves text alone that is not a lone table', () => {
+    // A web page section: the table plus a paragraph the reader also copied.
+    expect(clipboardTableToMarkdown('<p>intro</p><table><tr><td>a</td></tr></table>', 'intro\na')).toBeNull()
+    // A code editor puts HTML without a table beside tab-indented text.
+    expect(clipboardTableToMarkdown('<div>if x {</div>', 'if x {\n\ty()\n}')).toBeNull()
+    // One spreadsheet row, or one column, pastes as the text it is.
+    expect(clipboardTableToMarkdown('<table><tr><td>a</td><td>b</td></tr></table>', 'a\tb')).toBeNull()
+    expect(clipboardTableToMarkdown('<table><tr><td>a</td></tr><tr><td>b</td></tr></table>', 'a\nb')).toBeNull()
+    // Plain text: one line, a line without a tab, uneven columns, every line tab-indented.
+    expect(clipboardTableToMarkdown('', 'a\tb')).toBeNull()
+    expect(clipboardTableToMarkdown('', 'a\tb\nplain')).toBeNull()
+    expect(clipboardTableToMarkdown('', 'a\tb\tc\nd\te')).toBeNull()
+    expect(clipboardTableToMarkdown('', '\tfoo()\n\tbar()')).toBeNull()
+  })
+})
+
+describe('tableEdit', () => {
+  const T = '| a |\n| --- |'
+  const at = (line: number, character: number) => ({ line, character })
+
+  it('separates the table from text around it with blank lines and puts the caret after it', () => {
+    expect(tableEdit('Intro text\r\nnext', { start: at(0, 6), end: at(0, 5) }, T, '\r\n')).toEqual({
+      edit: { range: { start: at(0, 5), end: at(0, 6) }, newText: '\r\n\r\n| a |\r\n| --- |\r\n\r\n' },
+      caret: at(3, 7),
+    })
+    // At an indented empty line under a paragraph: the indent is replaced.
+    expect(tableEdit('para\n  \nnext', { start: at(1, 2), end: at(1, 2) }, T, '\n')).toEqual({
+      edit: { range: { start: at(1, 0), end: at(1, 2) }, newText: '\n| a |\n| --- |\n' },
+      caret: at(3, 7),
+    })
+  })
+
+  it('does not convert inside a fenced code block', () => {
+    expect(tableEdit('```text\n\n```', { start: at(1, 0), end: at(1, 0) }, T, '\n')).toBeNull()
+    // A fence line with an info string opens a block; it never closes one.
+    expect(tableEdit('```\n```ts\n\n```', { start: at(2, 0), end: at(2, 0) }, T, '\n')).toBeNull()
+    // A selection that ends inside a fence.
+    expect(tableEdit('x\n```\ny', { start: at(0, 0), end: at(2, 1) }, T, '\n')).toBeNull()
+    expect(tableEdit('```text\n```\n', { start: at(2, 0), end: at(2, 0) }, T, '\n')).not.toBeNull()
+  })
+})

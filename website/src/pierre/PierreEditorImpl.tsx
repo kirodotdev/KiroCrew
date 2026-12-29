@@ -19,6 +19,7 @@ import {
 } from './config'
 import { activeWorkerPool, contentCacheKey, fenceLanguage, PierreShell, usePierreThemes, usePierreWorkerPool, useRegisterEditorSurface } from './PierreImpl'
 import { isPierreFilePairWithinBudget } from './renderBudget'
+import { clipboardTableToMarkdown, tableEdit } from '../utils/tablePaste'
 
 export interface EditorMarker {
   severity: 'error' | 'warning' | 'info'
@@ -415,6 +416,36 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
     applyMarkers(editor, markers)
     markerApplicationRef.current = { generation: poolState.generation, markers }
   }, [markers, poolState.generation])
+
+  // Spreadsheet cells pasted into a Markdown file become a GFM table. Capture
+  // phase on the wrapper runs before Pierre's own paste listener inside its
+  // shadow root; anything this does not convert reaches Pierre untouched.
+  const isMarkdown = /\.(md|markdown)$/i.test(file.name)
+  useEffect(() => {
+    const container = containerRef.current
+    if (!isMarkdown || container === null) return
+    const onPaste = (e: ClipboardEvent) => {
+      const editor = editorRef.current
+      const target = e.composedPath()[0]
+      const targetEl = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
+      // The editable column only: a live diff's deletions column has its own
+      // `[data-content]`, and Pierre ignores a paste there.
+      if (editor === null || e.clipboardData === null || targetEl?.closest('[data-content]') == null) return
+      if (targetEl.closest('[data-deletions]') !== null) return
+      const selections = editor.getState()?.selections
+      if (selections?.length !== 1) return
+      const table = clipboardTableToMarkdown(e.clipboardData.getData('text/html'), e.clipboardData.getData('text/plain'))
+      if (table === null) return
+      const change = tableEdit(editor.getText(), selections[0], table, dominantLineEnding(latestContentsRef.current))
+      if (change === null) return
+      e.preventDefault()
+      e.stopPropagation()
+      editor.applyEdits([change.edit])
+      editor.setSelections([{ start: change.caret, end: change.caret, direction: 'none' }])
+    }
+    container.addEventListener('paste', onPaste, true)
+    return () => container.removeEventListener('paste', onPaste, true)
+  }, [isMarkdown])
 
   useImperativeHandle(ref, () => ({
     jumpToLine: (line: number, endLine?: number, align?: JumpAlign) => {
