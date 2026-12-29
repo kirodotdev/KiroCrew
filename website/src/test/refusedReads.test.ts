@@ -178,3 +178,46 @@ describe('the transport keeps a permission refusal', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/shared-crew/people', expect.anything())
   })
 })
+
+describe('a mint the owner gate let through', () => {
+  beforeEach(() => {
+    __resetAuthRecoveryStateForTests()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    __resetAuthRecoveryStateForTests()
+  })
+
+  const minted = async () => json(200, { ok: true, slug: 'notion', state: 'minting', token: 't' })
+
+  it.each([
+    ['slug', () => api.connectionsMint('notion'), () => api.connectionsMintState('notion'), '/api/connections/mint?slug=notion'],
+    ['server', () => api.connectionsMintServer('my srv'), () => api.connectionsMintServerState('my srv'), '/api/connections/mint?server=my%20srv'],
+  ])('drops the refusal kept for its own %s state read, and no other', async (_label, start, readState, stateUrl) => {
+    fetchMock.mockImplementation(refusal('owner_only'))
+    await settle(readState())
+    await settle(api.sharedCrewPeople())
+    await settle(api.connectionsMintState('other'))
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => (init?.method === 'POST' ? minted() : refusal('owner_only')()))
+    await start()
+    fetchMock.mockClear()
+    await settle(readState())
+    await settle(api.sharedCrewPeople())
+    await settle(api.connectionsMintState('other'))
+    // Only the started row's own state read reaches the gateway again.
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([stateUrl])
+  })
+
+  it('keeps the refusal when the mint POST is refused too', async () => {
+    fetchMock.mockImplementation(refusal('owner_only'))
+    await settle(api.connectionsMintState('notion'))
+    await settle(api.connectionsMint('notion'))
+    fetchMock.mockClear()
+    await settle(api.connectionsMintState('notion'))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})

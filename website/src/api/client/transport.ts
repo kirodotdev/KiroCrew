@@ -77,6 +77,9 @@ export interface ClientTransport {
     init?: RequestInit,
     send?: (input: string, init?: RequestInit) => Promise<Response>,
   ) => Promise<Response>
+  /** Drop the refusal kept for the one mint-state read `mintStateUrl(query)`, and
+   *  no other read's: called once its own mint POST passed the owner gate. */
+  forgetMintStateRefusal: (query: string) => void
   /** `j` that does not journal `/api/crew-board`'s 404 `no_ledger` (see client.ts). */
   jCrewBoard: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the slot-environment read's 403 `owner_only` (see client.ts). */

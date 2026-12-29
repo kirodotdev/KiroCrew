@@ -188,8 +188,10 @@ code alone: 403 `owner_only` without `X-Auth-Required`, or 401
 has no timer for a refused tab. It asks again when a sign-in may have changed
 the caller (`mc-caller-changed`: a sign-in in this tab's banner, the desktop
 app's sign-in, a sign-in in another dashboard tab, or another dashboard tab
-opened with a `?token=` link), when this tab's own Connect passes the gate, and,
-after a 403 only, once when another sign-in starts. Two changes send no such
+opened with a `?token=` link), when this tab's own Connect passes the gate (the
+mint POST's 2xx also drops the refusal the api client kept for that provider's
+state read, and for no other read), and, after a 403 only, once when another
+sign-in starts. Two changes send no such
 signal, so a tab that the gate now lets in can show no approval link until you
 reload the tab: the owner id changing while the tab is open, and a sign-in by a
 `?token=` link opened on a page that is not the dashboard.

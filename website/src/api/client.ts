@@ -71,7 +71,7 @@ export type { GitLoginStatus, SessionEnvironmentProfile, SessionEnvironmentStart
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
-import { createConnectionsEndpoints } from './client/connections'
+import { createConnectionsEndpoints, mintStateUrl } from './client/connections'
 import { createConfigEndpoints } from './client/config'
 import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
@@ -1435,7 +1435,8 @@ function isDeliberateAbort(error: unknown): boolean {
  * a query's interval, a tab-return or newly mounted observer of a query that holds
  * no data, a websocket invalidation, a direct `fetchQuery`. A sign-in can change
  * the caller, so a banner exchange or another tab loading clears this, and a
- * reload starts empty.
+ * reload starts empty. A connection mint POST that passed the owner gate drops
+ * the one entry for its own state read (`forgetMintStateRefusal`).
  * Only those two codes: `instances_disabled` flips live when `instances.enabled`
  * is written, and any other failure keeps reaching the gateway.
  *
@@ -1470,6 +1471,12 @@ function callerMayHaveChanged(): void {
 const callerChanged = openCallerChannel() // null in an opaque-origin relayed pane (callerChannel.ts)
 if (callerChanged) callerChanged.onmessage = callerMayHaveChanged
 announceCallerChange(callerChanged)
+
+/** Forget the refusal kept for one mint-state read: its own mint POST passed the
+ *  same owner gate, so the caller passes now. Every other kept refusal stays. */
+function forgetMintStateRefusal(query: string): void {
+  refusedReads.delete(mintStateUrl(query))
+}
 
 /** Hands back *r* once a permission refusal in it is kept, so the next ask sees it. */
 async function keepIfRefused(input: string, r: Response, generation: number): Promise<Response> {
@@ -1666,6 +1673,7 @@ const transport: ClientTransport = {
   jNullable,
   jInstancesDisabled,
   jfetch,
+  forgetMintStateRefusal,
   jCrewBoard,
   jSlotEnvironment,
   jRunBackgroundJobs,

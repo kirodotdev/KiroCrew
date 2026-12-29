@@ -166,20 +166,28 @@ export interface ConnectionTestResult {
   toolCount: number
 }
 
-export function createConnectionsEndpoints({ post, put, del, j, jfetch: fetch }: ClientTransport) {
+/** The mint-state read for one row: `slug=<slug>` or `server=<name>`. */
+export const mintStateUrl = (query: string): string => `/api/connections/mint?${query}`
+
+export function createConnectionsEndpoints({ post, put, del, j, jfetch: fetch, forgetMintStateRefusal }: ClientTransport) {
+  /** A started mint passed the owner gate, so the refusal kept for its own state read is no longer this caller's. */
+  const started = (query: string) => (body: unknown) => {
+    forgetMintStateRefusal(query)
+    return body
+  }
   const accounts = {
     // Connections approval-URL mint. POST starts one; GET is the card's feed for it.
     connectionsMint: (slug: string) =>
-      post('/api/connections/mint', { slug }).then(j) as Promise<{ ok: boolean; slug: string; state: string; token: string }>,
+      post('/api/connections/mint', { slug }).then(j).then(started(`slug=${encodeURIComponent(slug)}`)) as Promise<{ ok: boolean; slug: string; state: string; token: string }>,
     connectionsMintState: (slug: string) =>
-      fetch(`/api/connections/mint?slug=${encodeURIComponent(slug)}`).then(j) as Promise<ConnectionMintState>,
+      fetch(mintStateUrl(`slug=${encodeURIComponent(slug)}`)).then(j) as Promise<ConnectionMintState>,
     // The same mint for a remote server the owner added outside the registry,
     // named by its exact mcp.json key. The gateway reads its URL from the owner's
     // own config, so the body carries only the name.
     connectionsMintServer: (server: string) =>
-      post('/api/connections/mint', { server }).then(j) as Promise<{ ok: boolean; slug: string; state: string; token: string }>,
+      post('/api/connections/mint', { server }).then(j).then(started(`server=${encodeURIComponent(server)}`)) as Promise<{ ok: boolean; slug: string; state: string; token: string }>,
     connectionsMintServerState: (server: string) =>
-      fetch(`/api/connections/mint?server=${encodeURIComponent(server)}`).then(j) as Promise<ConnectionMintState>,
+      fetch(mintStateUrl(`server=${encodeURIComponent(server)}`)).then(j) as Promise<ConnectionMintState>,
     // Warm every mintable provider's URL in one activation, so a later Connect
     // serves a URL the warm table already holds instead of paying a cold spawn.
     // Deliberately BODYLESS: what is mintable is a fact about the user's registry
