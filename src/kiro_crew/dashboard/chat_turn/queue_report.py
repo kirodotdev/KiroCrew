@@ -1,8 +1,9 @@
-"""Which agent a queued turn reports to a scheduled job as.
+"""Which agent a queued turn reports to a scheduled job as, and a queued steer's record.
 
 An owner composed by :mod:`kiro_crew.dashboard.chat_runner` (see the package's
 docstring): the queue marks a sub-agent delivery entry with the agent its turn reports
-as, and the turn reads it back while it streams.
+as, and the turn reads it back while it streams. A person's steer into a Crew Mode
+worker is recorded when the drain hands its queued entry over.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from kiro_crew.cron_turn_agents import report_turn_note
-    from kiro_crew.dashboard.chat_runner import _ChatSlot
+    from kiro_crew.dashboard.chat_runner import DashboardState, _ChatSlot, logger
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -72,3 +73,34 @@ def turn_report_note(turn: _ChatTurn) -> AbstractContextManager[None]:
     return report_turn_note(
         turn.slot.key, turn.session_key, turn_reported_agent(turn), on_words=_words_arrived
     )
+
+
+def _record_queued_crew_steers(state: DashboardState, consumed: list[dict]) -> None:
+    """Record the person's queued steers into a Crew Mode worker as they are delivered.
+
+    A send the person typed into a busy worker is queued with ``(root, worker)``
+    on its entry (``crew_steer.mark_crew_steer``). The ``steer`` event is written
+    HERE, when the drain hands the entry to the worker, from the entry's text as it
+    is now (an edit while queued is what the worker gets), so a cancelled entry
+    records nothing. Off the drain's path: a tracked task, and a fault never
+    blocks the turn. The marker is in memory only, so an entry a restart restores
+    is delivered and never recorded.
+    """
+    from kiro_crew.dashboard.chat_handlers import CREW_STEER_QUEUE_KEY
+
+    for item in consumed:
+        marker = item.pop(CREW_STEER_QUEUE_KEY, None)
+        if not (isinstance(marker, tuple) and len(marker) == 2):
+            continue
+        root, worker = marker
+        text = item.get("content")
+        if not isinstance(text, str) or not text:
+            continue
+        try:
+            from kiro_crew.dashboard.chat_handlers import record_crew_steer_later
+
+            # The one ordered path every steer record takes, so this one lands
+            # after the worker's earlier steers and a failure reaches the composer.
+            record_crew_steer_later(state, root, worker, text)
+        except Exception:
+            logger.warning("crew steer: a queued steer was not recorded", exc_info=True)
