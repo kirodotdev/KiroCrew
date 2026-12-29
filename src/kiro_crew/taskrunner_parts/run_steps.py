@@ -177,9 +177,9 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
 
             async def _run_bounded(t: Task) -> bool:
                 async with sem:
-                    if run.status != "running":
-                        # A sibling paused or failed the run while this step queued:
-                        # it stays PENDING and a Resume runs it.
+                    if run.status != "running" or self._stopping():
+                        # A sibling paused or failed the run, or the gateway began to stop,
+                        # while this step queued: it stays PENDING and a Resume runs it.
                         return False
                     return await self._execute_single_task(
                         run,
