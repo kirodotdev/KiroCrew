@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import (
         _HOST_SEARCH_BUILTIN_TOOLS,
         _READ_ONLY_TOOL_KINDS,
+        CORE_MCP_SERVER,
         GateTier,
         HookManager,
         HooksConfig,
@@ -1326,6 +1327,34 @@ def _tier_desktop_drawing(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
 
     if facts.app or not draws_unasked(call.mcp_server, call.mcp_tool, facts.session_key):
         return None
+    if not may_skip_gate(ref, getattr(facts.ctx, "governance", None)):
+        return None
+    if any_configured_profile_governs(ref) or _operator_confirms(facts, (ref,)):
+        return None
+    return ToolHookResult.auto_approve()
+
+
+def _tier_quiet_end(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """Kiro Crew's own quiet end, ``nothing_to_do``, on every approval mode.
+
+    The tool changes no file and runs no command: it only marks that the turn ends with no
+    reply (``docs/decisions/2026-10-03-every-agent-turn-ends-with-text-or-nothing-to-do.md``).
+    A card for it guards nothing, and Deny only makes the model write text instead.
+    The conductors already carry it in ``allowedTools``. Keyed on the transport's
+    proven identity, never the title. After every deny tier, so an owner's deny rule
+    or a ceiling still refuses it; a profile with a say on it, an operator
+    ``confirm_tools`` pattern and a surface that defers to an approver keep its card.
+    ``tool_approval`` still shows it on a Dashboard card turn and a low-fidelity child.
+    """
+    call = facts.call
+    if facts.classifier_only or facts.config.defer_reads_to_approver or not call.identity_trusted:
+        return None
+    if (call.mcp_server, call.mcp_tool) != (CORE_MCP_SERVER, "nothing_to_do"):
+        return None
+    from kiro_crew.platform.governance import may_skip_gate
+    from kiro_crew.platform.governance_profiles import any_configured_profile_governs
+
+    ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
     if not may_skip_gate(ref, getattr(facts.ctx, "governance", None)):
         return None
     if any_configured_profile_governs(ref) or _operator_confirms(facts, (ref,)):

@@ -308,6 +308,17 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
         flags={"read_only": False},
     ),
     Scenario(
+        "quiet-end",
+        TOOL_AUTO_APPROVE,
+        ToolCall(
+            title="Running: @kirocrew-core/nothing_to_do",
+            mcp_server="kirocrew-core",
+            mcp_tool="nothing_to_do",
+            identity_trusted=True,
+        ),
+        flags={"read_only": False},
+    ),
+    Scenario(
         "read-only",
         TOOL_AUTO_APPROVE,
         ToolCall(title="Running: ls -la", is_shell=True, command="ls -la"),
@@ -591,6 +602,7 @@ def test_the_table_is_the_gate_order() -> None:
         ("spec-builtin-grant", "grant"),
         ("batch-guard-grant", "grant"),
         ("desktop-drawing", "grant"),
+        ("quiet-end", "grant"),
         ("read-only", "classify"),
     ]
     targets = next(t for t in GATE_TIERS if t.name == "targets")
@@ -908,6 +920,45 @@ def test_a_configured_profile_keeps_the_card_of_a_drawing(monkeypatch) -> None:
     assert "@kirocrew-core/screen_draw" in asked
 
 
+def _quiet_end() -> Scenario:
+    return next(s for s in TIER_SCENARIOS if s.tier == "quiet-end")
+
+
+def test_a_quiet_end_asks_on_no_other_server_and_with_no_proven_identity() -> None:
+    """Only Kiro Crew's own ``nothing_to_do``, proven by the transport's identity."""
+    quiet = _quiet_end()
+    for call in (
+        dataclasses.replace(quiet.call, mcp_server="ops"),
+        dataclasses.replace(quiet.call, mcp_tool="nothing_to_do_now"),
+        dataclasses.replace(quiet.call, identity_trusted=False),
+    ):
+        verdict = judge_scenario(quiet._replace(call=call))
+        assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), call
+
+
+def test_a_quiet_end_keeps_the_card_where_a_person_or_policy_has_a_say(monkeypatch) -> None:
+    """An operator ``confirm_tools`` pattern, a profile with a say on the tool, and a
+    surface that defers its reads to an approver (a heartbeat run) keep the prompt."""
+    quiet = _quiet_end()
+    for config in (
+        {"confirm_tools": ["@kirocrew-core/nothing_to_do"]},
+        {"defer_reads_to_approver": True},
+    ):
+        verdict = judge_scenario(quiet, grants=config)
+        assert (verdict.action, verdict.tier) == (TOOL_ALLOW, ""), config
+    monkeypatch.setattr(gp, "any_configured_profile_governs", lambda ref: True)
+    assert judge_scenario(quiet).action == TOOL_ALLOW
+
+
+def test_a_quiet_end_the_owner_denied_stays_denied() -> None:
+    """An owner's auto-deny on the tool runs before the grant."""
+    verdict = judge_scenario(
+        _quiet_end(), grants={"auto_deny_tools": ["@kirocrew-core/nothing_to_do"]}
+    )
+    assert verdict.action == TOOL_DENY
+    assert verdict.tier != "quiet-end"
+
+
 def test_classifier_only_drops_every_grant_tier() -> None:
     """Under ``classifier_only`` a grant does not run: the operator-granted build falls
     to the classifier (not read-only, so allow) and the app's own server is not
@@ -920,6 +971,7 @@ def test_classifier_only_drops_every_grant_tier() -> None:
         "spec-builtin-grant",
         "batch-guard-grant",
         "desktop-drawing",
+        "quiet-end",
     )
     for tier in grant_tiers:
         verdict = judge_scenario(by_tier[tier], classifier_only=True)
