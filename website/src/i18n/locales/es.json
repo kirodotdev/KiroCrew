@@ -5354,6 +5354,7 @@
       "search": "Buscar",
       "search_everywhere": "Buscar en todo",
       "show_or_focus_the_kiro_crew_window": "Mostrar o enfocar la ventana de {{productName}}",
+      "split_view_read_failed": "El atajo de Vista dividida no aparece aquí porque no se pudo leer el ajuste de Vista dividida.",
       "use_ctrl_not_option_for_chat_1_9": "Usar ⌃ Ctrl (no ⌥ Option) para los chats 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Usar Ctrl (no Option) para los chats 1 a 9",
       "browser_reserved_hint": "En una pestaña del navegador, el navegador captura estos atajos antes de que la página los reciba — las alternativas funcionan en todas partes; la aplicación de escritorio admite ambas.",
@@ -12822,6 +12823,10 @@
       "keep_sign_in_how": "Con el botón, abre el ajuste de inicio de sesión con {{productName}} y asegúrate de que esté activado.",
       "run_on_kiro_agent_how": "En Configuración → {{tab}}, elige Kiro Agent.",
       "google_client_how": "Elige «{{type}}», añade cada dirección en «{{field}}» y marca «{{option}}»."
+    },
+    "connectPage": {
+      "no_handler": "Esta versión de {{productName}} no puede abrir este enlace. Actualiza {{productName}} y vuelve a abrir el enlace.",
+      "link_used": "Este enlace de conexión ya se usó o está incompleto. Vuelve a abrir el enlace desde la aplicación que lo envió."
     },
     "contextBreakdown": {
       "axis_turn_n": "Turno {{n}}",

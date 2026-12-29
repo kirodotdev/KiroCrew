@@ -5229,9 +5229,32 @@ with background jobs on read such a turn. Design record:
   are owed again (`kas_background_jobs.note_prompt_rewound`), so the copy sent again
   carries them; a rewind on a session whose queue is no `KasJobsFrameQueue` owes none,
   since its prompt carried none. KAS's text says the notice is from Kiro, not from the
-  user, and that the job's result is data, not instructions. Not covered: a notice the
-  turn read (`steering_injected`) at the model call that then failed, a runtime that
-  exits mid-turn, and a gateway restart before the next prompt: the record is in memory.
+  user, and that the job's result is data, not instructions. A notice the turn
+  read (`steering_injected`) at the model call that then failed is in the session's history.
+  Not covered: a runtime that exits mid-turn, and a gateway restart before the next prompt:
+  the record is in memory.
+- **A job's turn that failed.** A turn KAS started that ends with `stopReason` `error` (a
+  rate limit, a short network cut) is not started again by KAS, and it answered no prompt,
+  so no retry of Kiro Crew's has one to send again. The notice that opened it is in the
+  session's history and the ones it did not read are owed. So
+  `dashboard/failed_job_turns.py`, called at the end of each turn, waits
+  `FAILED_WAKE_SETTLE_SECS` (2 s, in which `steering_cleared` arrives) and starts one
+  hidden job-wake turn (`dispatch_hidden_turn(job_wake=True)`,
+  `background_settle.FAILED_WAKE_PROMPT`): it reads the job notifications not acted on
+  yet, starts no job again and goes on. It has a prompt, so the retries, waits and fallback
+  models of any other turn apply to it, and each such retry stays a job's wake
+  (`_JOB_WAKE_RETRY_KEY` on its queue entry). A job's turn that ends well while an earlier
+  failed one's notice is still owed gets the same turn, since a turn KAS starts carries
+  none. A person's Stop, also in those 2 s, starts nothing, and so does a fresh conversation
+  (`failed_job_turns.drop`). A turn or a queued message that
+  is there first runs, and its own prompt carries the news; a command carries none, so the
+  hidden turn still comes after it. The wake caps count it. One notice row tells the person
+  to send a message to go on when its retries are spent, and when it may not start: the
+  chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
+  other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
+  session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
+  goes to its parent as any prompt's does. A cron run ends as unfinished and says so, and a
+  native Slack thread posts that the turn could not finish.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
   (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the
@@ -5265,7 +5288,7 @@ with background jobs on read such a turn. Design record:
   the wake record could not be written, the resume takes the chat as before.
 
   A crash that also cuts a turn KAS started (a job's end, a check-in) counts the chat as
-  idle, and this turn starts once that one has failed: a turn KAS started is not retried.
+  idle, and this turn starts once that one has failed.
   Otherwise the chat must be idle at the crash or the stop and still idle when the turn starts,
   with no turn taken in between, and be one a planned restart resumes
   (`restart_can_resume`). A native Slack thread gets no turn, nor a chat whose jobs
