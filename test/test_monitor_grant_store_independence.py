@@ -29,6 +29,15 @@ def _home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     )
 
 
+@pytest.fixture
+def svc(tmp_path: Path):
+    service = AutoNudgeService(tmp_path / "store")
+    try:
+        yield service
+    finally:
+        service.stop()
+
+
 def _state() -> SimpleNamespace:
     return SimpleNamespace(
         _slots={"chat-1": SimpleNamespace(mode="chat", memory_mode="persistent")},
@@ -60,9 +69,8 @@ async def _granted_watch(svc: AutoNudgeService) -> Any:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("grant", [True, False], ids=["owner_turn", "other_turn"])
 async def test_a_cadence_only_edit_never_writes_the_grant_store(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, grant: bool
+    monkeypatch: pytest.MonkeyPatch, svc: AutoNudgeService, grant: bool
 ) -> None:
-    svc = AutoNudgeService(tmp_path / "store")
     loop = await _granted_watch(svc)
     monkeypatch.setattr(trust, "record_monitor_owner_credentials", _fail)
     monkeypatch.setattr(trust, "forget_monitor_owner_credentials", _fail)
@@ -82,14 +90,12 @@ async def test_a_cadence_only_edit_never_writes_the_grant_store(
     assert trust.is_monitor_owner_credentials_recorded(
         loop.id, loop.slot_key, "bitbucket_pull_request", "bitbucket.org/acme/widgets#10"
     ), "the grant still names the unchanged target"
-    svc.stop()
 
 
 @pytest.mark.asyncio
 async def test_a_target_edit_still_rebinds_through_the_grant_store(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, svc: AutoNudgeService
 ) -> None:
-    svc = AutoNudgeService(tmp_path / "store")
     loop = await _granted_watch(svc)
     monkeypatch.setattr(trust, "record_monitor_owner_credentials", _fail)
 
@@ -105,7 +111,6 @@ async def test_a_target_edit_still_rebinds_through_the_grant_store(
 
     assert updated is None and status == 503, "a failed rebind still rolls the edit back"
     assert svc.get_by_id(loop.id).monitor.cadence_secs == 60
-    svc.stop()
 
 
 class _Service:

@@ -21,11 +21,13 @@ from kiro_crew.dashboard.chat_utils import (
     RecoveryProvenance,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
+    _SYNTHETIC_RECOVERY_MSGS,
     CARRIED_USER_SEGMENT_META_KEY,
     DRAINS_ALONE_META,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.chat_utils_turn_recovery import _REFUSAL_FALLBACK_RESUME_MSG
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY, turn_follows_chat_mode
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
@@ -250,13 +252,16 @@ def _queue_recovery(
         content = turn._message_without_merge_cards
     _replays_this_turn = content in (turn.message, turn._message_without_merge_cards)
     # The direct-owner mark rides only a retry of the owner's own words: this turn's
-    # message, or the row or pre-enrichment text it was handed. Text the runner or a
-    # hook wrote (a Stop hook's continuation, a retry prompt) is nobody's typing, so
-    # a monitor directive it leads to records no owner-credential grant.
+    # message, the row or pre-enrichment text it was handed, or one of the runner's
+    # fixed continuations that finishes that same request. Text a hook wrote (a Stop
+    # hook's continuation) or text that carries injected segments is nobody's
+    # typing, so a monitor directive it leads to records no owner-credential grant.
     _owner_words = (
         _replays_this_turn
         or content == getattr(turn, "_incoming_message", None)
         or (isinstance(_current_message, dict) and content == _current_message.get("content"))
+        or content in _SYNTHETIC_RECOVERY_MSGS
+        or content == _REFUSAL_FALLBACK_RESUME_MSG
     )
     # The sender line is the prompt's, not the person's words: it leaves the
     # requeued text and rides the entry, so the retry stamps it before the text

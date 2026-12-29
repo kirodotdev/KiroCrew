@@ -440,11 +440,19 @@ async def test_a_hard_kill_pops_the_direct_map_with_the_other_steer_maps(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("direct", "narrowed", "expected"),
-    [(True, False, True), (True, True, False), (False, False, False)],
+    ("direct", "narrowed", "emitted", "expected"),
+    [
+        (True, False, False, True),
+        (True, True, False, False),
+        (False, False, False, False),
+        # Output already streamed: the retry is the runner's fixed continuation of the
+        # same request, which keeps the mark the dying turn held.
+        (True, False, True, True),
+        (False, False, True, False),
+    ],
 )
 async def test_a_recovery_requeue_carries_the_direct_mark_as_the_dying_turn_held_it(
-    tmp_path, monkeypatch, direct, narrowed, expected
+    tmp_path, monkeypatch, direct, narrowed, emitted, expected
 ) -> None:
     from test_acp_tool_identity import _stub_state
 
@@ -456,6 +464,10 @@ async def test_a_recovery_requeue_carries_the_direct_mark_as_the_dying_turn_held
     slot._titled = True
 
     async def _die(_msg):
+        if emitted:
+            from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Arming the watch")
         if narrowed:
             # A steer the owner did not type here clears the running turn's mark.
             slot._turn_direct_owner_sent = False
@@ -482,6 +494,7 @@ async def test_a_recovery_requeue_carries_the_direct_mark_as_the_dying_turn_held
         )
 
     (entry,) = [e for e in slot._queue if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
+    assert (entry["content"] == "watch my CR") is not emitted
     assert entry.get("_directive_owner_origin") is True
     assert entry.get(DIRECT_OWNER_KEY, False) is expected
     assert slot._turn_direct_owner_sent is False, "the dying turn's mark ends with it"
@@ -562,6 +575,10 @@ _DIRECT_MARK_WRITE = r"""(?x)
   | \bDIRECT_OWNER_KEY\s*\]\s*=(?!=)
   | \b_directive_direct_owner\s*=(?!=)
   | \b_turn_direct_owner_sent\s*=(?!=)(?!\s*False\b)
+  | \b_steer_direct_owner\s*\[[^\]]*\]\s*=(?!=)
+  | (?:\bDIRECT_OWNER_KEY|["']_directive_direct_owner["'])\s*:(?!=)   # a dict literal
+  | setdefault\(\s*(?:DIRECT_OWNER_KEY|["']_directive_direct_owner["'])
+  | setattr\([^)]*["'](?:_turn|_steer)_direct_owner(?:_sent)?["']
 """
 
 

@@ -1754,8 +1754,9 @@ The limits a registrant must design for:
   rides every path that moves those words to a later turn: the queue entry
   (`_directive_direct_owner`, never persisted, so a restored entry has none), a
   merged drain only when every entry has it, a requeued or taken-back steer
-  (`_steer_direct_owner`), a runtime retry of the owner's own words as the slot
-  holds it (never hook-made text such as a Stop hook's continuation), and a queue edit
+  (`_steer_direct_owner`), a runtime retry of the owner's own words or the
+  runner's fixed continuation of them as the slot holds it (never hook-made text
+  such as a Stop hook's continuation), and a queue edit
   keeps it only when the owner types the edit here, never adding it; non-owner
   dashboard users, a relayed pane, the owner's post in a Bot's home channel, a
   slot an app owns (`slot._app`) and unattended turns receive none, and a later
