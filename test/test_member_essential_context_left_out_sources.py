@@ -24,6 +24,7 @@ from member_essential_context_helpers import (
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import context_omissions, crewmate_prompts
 from kiro_crew import member_essential_context as _mec
+from kiro_crew import pinned_fs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
@@ -292,6 +293,10 @@ def test_guides_the_engine_already_loaded_cost_only_their_header(env, caplog):
     assert not [r for r in caplog.records if "left out" in r.getMessage()]
 
 
+@pytest.mark.skipif(
+    not pinned_fs.supports_pinned_tree_walk(),
+    reason="folder steering refuses to walk by name on this platform",
+)
 def test_folder_steering_is_fitted_against_the_native_form(env, tmp_path):
     """Room the held guides leave in the native form goes to folder steering."""
     guides = _over_budget_guides(env)
