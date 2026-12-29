@@ -4500,8 +4500,9 @@ permission is not approved, the tokens stay and every message is refused with
 removed, paused or expired, or when your app loses the permission.
 
 A message runs a turn in that chat that does not take the chat's Trust or YOLO: your app chose
-to send there, not the owner, so a tool that needs approval waits for the owner's click, as in a
-turn your app starts itself. The agent is told that your app wrote the *instruction*. Nothing of
+to send there, not the owner, so a tool that needs approval waits for the owner's click. (A turn
+your app starts itself in its own chat does take that chat's Trust, and YOLO turned on for the
+whole Gateway, for ordinary tool calls.) The agent is told that your app wrote the *instruction*. Nothing of
 the turn is saved to memory. Every call
 writes one Security Event Log row under your app, naming the connection and never its
 token. There is no MCP tool for it.

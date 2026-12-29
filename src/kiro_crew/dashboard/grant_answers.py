@@ -26,10 +26,11 @@ otherwise wait for a person whatever the mode:
   or to a call the mode did not approve, still goes to a person, as do a form that asks
   for values and a URL ask (a sign-in), because no mode knows the answer to them.
 
-Never on a turn whose text an outside page or sender chose (a Dashboard card's reply, an
-app's turn, an untrusted channel sender's: ``_card_origin``), on a turn a messaging
-channel opened or steered, or on one that reads the end of a workflow run channel content
-started. A card that may be answered neither way still shows: an organisation's web
+Never on a turn whose text an outside page or sender chose (a Dashboard card's reply, a
+Crew API grant's, an untrusted channel sender's: ``_card_origin``), on an app's chat, on a
+turn a messaging channel opened or steered, or on one that reads the end of a workflow run
+channel content started. An app's turn in its own chat takes the mode for its ordinary
+calls alone (:func:`turn_grant`). A card that may be answered neither way still shows: an organisation's web
 ``ask`` (``_no_auto_approve``).
 
 An **owner action** an app's tool asks for (``owner_actions``) is answered as an override
@@ -76,8 +77,8 @@ ANSWERED_BY_SESSION = answering_mode.SESSION
 def turn_grant(state: Any, slot: Any, turn: Any) -> str:
     """The mode that answers *turn*'s tool calls now: ``"yolo"``, ``"trust"`` or ``""``.
 
-    ``""`` on a card's, an app's or an untrusted sender's turn (``_card_origin``) and on
-    a job's wake such a turn may stand behind (``background_tasks.wake_takes_no_grant``).
+    ``""`` on a card's, a Crew API grant's or an untrusted sender's turn (``_card_origin``)
+    and on a job's wake such a turn may stand behind (``background_tasks.wake_takes_no_grant``).
     """
     from kiro_crew.dashboard import background_tasks
 
