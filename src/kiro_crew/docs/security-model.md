@@ -437,9 +437,9 @@ Two further properties:
   it, and
   `agent.sandbox="strict"` changes nothing on Windows. The
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
-  covers this posture in full. On macOS, a
-  spawn is delegated the same way when kiro-cli's internal sandbox is enabled,
-  because the two seatbelt sandboxes cannot nest. On any delegated path — Windows
+  covers this posture in full. On macOS, only a launch of kiro-cli itself can
+  use its internal sandbox. Kiro chats run on KAS, even for a saved `kiro`
+  selection. At an effective tier of `off`, they run without a sandbox. On any delegated path — Windows
   or macOS — Kiro Crew's own credential-directory masks do **not** apply; the
   delegated sandbox's confinement is what holds. The
   [limits](#where-the-layers-stop) section returns to this.

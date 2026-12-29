@@ -4140,7 +4140,13 @@ set, each restored as a 0444 copy as above.
 
 The **Hides** column is applied by Kiro Crew's own sandbox only: the user namespace on a Linux host with user namespaces, and Seatbelt (`sandbox-exec`) on macOS. A Linux host without user namespaces (`detect_backend()` answers `none`), a macOS kiro-cli spawn handed to kiro-cli's internal sandbox, and native Windows get none of it; on native Windows the harnesses Kiro Crew masks there get the [Windows harness mask](#windows-harness-mask) instead at `auto` and `strict`; at `off` those harnesses are refused and do not start, unless `agent.harness_sandbox` or a governance `sandbox.min_level` floor raises their tier.
 
-The **Env scrub** column is applied per tier by the namespace launcher, by Seatbelt's `env -u` prefix and by the `env -u` prefix of a macOS kiro-cli spawn handed to kiro-cli's internal sandbox. On a Linux host without user namespaces, a first-party spawn gets the tier's keys as an `env -u` prefix too (`_first_party_no_backend_passthrough`). Separately, in every mode, `off` included, and on each of these hosts, Kiro Crew drops the Standard row's keys (†) and the gateway's channel tokens (`_AGENT_DENIED_ENV_KEYS`) from an agent session it starts (`scrub_agent_subprocess_env`) and from a spawn through `sandboxed_spawn_argv` (`scrub_env`).
+On macOS, only a launch of kiro-cli itself can use its internal sandbox. Kiro chats, including a saved `kiro` selection, run on KAS. At an effective tier of `off`, those chats run without a sandbox.
+
+The **Env scrub** column is applied per tier by the namespace launcher, by Seatbelt's `env -u` prefix and by the `env -u` prefix of a macOS kiro-cli spawn handed to kiro-cli's internal sandbox.
+
+On Linux, `_first_party_no_backend_passthrough` applies only when the caller marks a fixed first-party command `first_party_fixed_argv=True`, the backend failure is `no_backend`, and no governance `sandbox.min_level` floor is set. It prefixes the fixed command with `env -u` when a trusted `env` is available. A floor that requires a sandbox refuses the spawn. An explicit unsandboxed opt-in without such a floor uses the caller's environment scrub instead.
+
+Separately, in every mode, `off` included, and on each of these hosts, Kiro Crew drops the Standard row's keys (†) and the gateway's channel tokens (`_AGENT_DENIED_ENV_KEYS`) from an agent session it starts (`scrub_agent_subprocess_env`) and from a spawn through `sandboxed_spawn_argv` (`scrub_env`).
 
 | Mode | Config value | Hides | Accessible | Env scrub |
 |------|-------------|-------|------------|-----------|
