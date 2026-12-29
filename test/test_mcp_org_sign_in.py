@@ -116,6 +116,34 @@ async def test_setup_keeps_the_issuers_other_fields_and_drops_them_for_a_new_iss
 
 
 @pytest.mark.asyncio
+async def test_a_setup_that_sends_no_name_keeps_the_stored_one_whole():
+    # The form sends the name only when it was edited, so changing the client ID
+    # in one tab cannot put back a name another tab renamed, or cut one past 200.
+    stored = "N" * 300
+    _write(
+        {
+            "mcpServers": {},
+            "identityProvider": {"issuer": _ISSUER, "clientId": "old", "name": stored},
+        }
+    )
+
+    await handler.api_mcp_org_sign_in_setup(
+        _request(
+            {
+                "issuer": _ISSUER,
+                "clientId": _CLIENT_ID,
+                "was": {"issuer": _ISSUER, "clientId": "old"},
+            }
+        )
+    )
+    assert _read()["identityProvider"] == {
+        "issuer": _ISSUER,
+        "clientId": _CLIENT_ID,
+        "name": stored,
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("body", "code"),
     [

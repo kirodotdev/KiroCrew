@@ -251,11 +251,12 @@ function OrgSetupForm({ initial, busy, onCancel, onSave }: {
   initial: McpOrgSignIn
   busy: boolean
   onCancel: () => void
-  onSave: (issuer: string, clientId: string, name: string, was: { issuer: string; clientId: string }) => void
+  onSave: (issuer: string, clientId: string, name: string | undefined, was: { issuer: string; clientId: string }) => void
 }) {
   // The setup the fields were filled from, fixed when the form opens: a later read
   // of the row (another tab saved) must not vouch for these stale fields.
   const [was] = useState(() => ({ issuer: initial.issuer ?? '', clientId: initial.clientId ?? '' }))
+  const [wasName] = useState(() => initial.name ?? '')
   const issuerRef = useRef<HTMLInputElement>(null)
   const clientRef = useRef<HTMLInputElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
@@ -265,7 +266,11 @@ function OrgSetupForm({ initial, busy, onCancel, onSave }: {
       data-testid="mcp-org-setup"
       onSubmit={e => {
         e.preventDefault()
-        onSave(issuerRef.current?.value ?? '', clientRef.current?.value ?? '', nameRef.current?.value ?? '', was)
+        const issuer = issuerRef.current?.value ?? ''
+        const name = nameRef.current?.value ?? ''
+        // An untouched name under the same issuer is left out, so the stored one
+        // stays as the file has it: another tab may have renamed it since.
+        onSave(issuer, clientRef.current?.value ?? '', name === wasName && issuer === was.issuer ? undefined : name, was)
       }}
     >
       <label className="flex flex-col gap-0.5">

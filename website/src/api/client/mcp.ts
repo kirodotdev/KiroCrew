@@ -242,7 +242,7 @@ export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetc
     mcpOrgSignInCancel: (issuer: string, clientId: string, attempt: string) =>
       post('/api/mcp/org-sign-in/sign-out', { issuer, clientId, cancel: true, attempt }).then(j) as Promise<McpOrgSignIn>,
     // `was`: the setup the form was opened on; another saved since answers 409 org_changed.
-    mcpOrgSignInSetup: (issuer: string, clientId: string, name: string, was: { issuer: string; clientId: string }) =>
+    mcpOrgSignInSetup: (issuer: string, clientId: string, name: string | undefined, was: { issuer: string; clientId: string }) =>
       post('/api/mcp/org-sign-in/setup', { issuer, clientId, name, was }).then(j) as Promise<McpOrgSignIn>,
     mcpOAuthRelay: (server: string, redirectUrl: string) =>
       post('/api/mcp/oauth/relay', { server, redirect_url: redirectUrl }).then(j) as Promise<{ ok: boolean }>,

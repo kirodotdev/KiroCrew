@@ -245,6 +245,26 @@ describe('McpOrgSignInRow', () => {
     expect(setup.mock.calls[0][3]).toEqual({ issuer: ORG.issuer, clientId: ORG.clientId })
   })
 
+  it('leaves an untouched name out of the save, so another tab\'s rename stays', async () => {
+    status.mockResolvedValue({ ...ORG, name: 'Example' })
+    setup.mockResolvedValue(ORG)
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><McpOrgSignInRow /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: /edit/i }))
+    const form = screen.getByTestId('mcp-org-setup')
+    const [, client] = within(form).getAllByRole('textbox')
+    fireEvent.change(client, { target: { value: 'new-client' } })
+    fireEvent.click(within(form).getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(setup).toHaveBeenCalledTimes(1))
+    expect(setup.mock.calls[0].slice(0, 3)).toEqual([ORG.issuer, 'new-client', undefined])
+
+    fireEvent.click(await screen.findByRole('button', { name: /edit/i }))
+    const again = screen.getByTestId('mcp-org-setup')
+    fireEvent.change(within(again).getAllByRole('textbox')[2], { target: { value: 'Renamed' } })
+    fireEvent.click(within(again).getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(setup).toHaveBeenCalledTimes(2))
+    expect(setup.mock.calls[1][2]).toBe('Renamed')
+  })
+
   it('says a save failed when the refusal names no code', async () => {
     status.mockResolvedValue(ORG)
     setup.mockRejectedValue(new ApiError(500, 'Internal Server Error', '{"error":"failed"}'))

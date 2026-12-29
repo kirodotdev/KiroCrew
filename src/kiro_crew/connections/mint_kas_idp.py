@@ -200,7 +200,7 @@ def forget_session(config: dict[str, str]) -> bool | None:
         return None
     name = mcp_grant_kas.kas_idp_session_entry_name(config["issuer"], config["clientId"])
     marker = mcp_grant_kas.kas_idp_signed_out_marker_name(name)
-    from kiro_crew.acp.kas_secret_storage import McpGrantStore, SecretStorageRefused
+    from kiro_crew.agent_sdk.kas_grant_vault import McpGrantStore, SecretStorageRefused
 
     stored: list[bool] = []
 

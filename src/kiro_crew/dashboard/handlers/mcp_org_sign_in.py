@@ -282,13 +282,16 @@ def _merged_block(current: Any, issuer: str, client_id: str, name: Any) -> dict[
 
     A field the form does not show (the authorization or token endpoint, or one a
     newer client wrote) belongs to the issuer it was set for, so it is kept
-    only while the issuer stays the same. An empty name removes the name.
+    only while the issuer stays the same. An empty name removes the name; no name
+    (``None``: the form sends it only when it was edited) keeps the stored one as
+    the file has it, so a form opened before another tab's rename cannot put the
+    old name back.
     """
     kept = dict(current) if isinstance(current, dict) and current.get("issuer") == issuer else {}
     kept.update({"issuer": issuer, "clientId": client_id})
     if isinstance(name, str) and name.strip():
         kept["name"] = name.strip()
-    else:
+    elif name is not None:
         kept.pop("name", None)
     return kept
 
