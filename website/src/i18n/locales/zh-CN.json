@@ -15868,7 +15868,7 @@
         "auto_update_notify_only_on_this_install": "此安装方式无法自行应用更新，因此仅作通知。",
         "auto_update_notify_manual_apply": "此处不会自动安装。有更新时请点击“更新”。",
         "remind_me_about_updates": "提醒我更新",
-        "remind_me_about_updates_hint": "显示更新弹窗、系统通知和顶栏中的更新按钮。关闭后它们将被隐藏，更新仍可在“设置 → 关于”中查看。必需的更新始终会显示。",
+        "remind_me_about_updates_hint": "关闭后，更新不会在顶栏显示，仍可在“设置 → 关于”中查看。必需的更新始终会显示。",
         "update_reminders_setting_unavailable": "无法加载更新提醒设置。加载完成前，开关显示默认值：开启。",
         "update_reminders_save_failed": "无法保存更新提醒设置。",
         "gateway_auto_update_unknown_hint": "首次检查更新后（启动后不久）即可知道此开关是否适用于这里。",

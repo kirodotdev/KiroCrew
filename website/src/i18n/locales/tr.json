@@ -18051,7 +18051,7 @@
         "prerelease_report_prompt": "Erken derlemeleri kullandığınız için teşekkürler. Bunlar Stable kadar test edilmediğinden bozulmalar olur — bir şey yanlış göründüğünde herkese ulaşmadan düzeltilebilmesi için lütfen <report>GitHub'da bildirin</report>.",
         "published": "{{when}} yayımlandı",
         "remind_me_about_updates": "Güncellemeleri bana hatırlat",
-        "remind_me_about_updates_hint": "Güncelleme açılır penceresini, sistem bildirimini ve üst çubuktaki güncelleme düğmesini gösterir. Kapalıyken bunlar gizli kalır ve güncellemeler Ayarlar → Hakkında bölümünde bekler. Zorunlu güncellemeler her zaman gösterilir.",
+        "remind_me_about_updates_hint": "Kapalıyken güncellemeler Ayarlar → Hakkında bölümünde bekler ve üst çubukta görünmez. Zorunlu güncellemeler her zaman gösterilir.",
         "restart_after_installer_note": "Zaten çalıştırdınız mı? Yeni sürümü yüklemek için yeniden başlatın — etkin oturumların bağlantısı kısa süreliğine kesilir.",
         "restart_confirm": "Yeniden başlatmak için tekrar tıklayın",
         "restart_failed": "Yeniden başlatılamadı",

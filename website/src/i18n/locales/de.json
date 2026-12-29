@@ -16295,7 +16295,7 @@
         "auto_update_notify_only_on_this_install": "Diese Installation kann Aktualisierungen nicht selbst anwenden und benachrichtigt nur.",
         "auto_update_notify_manual_apply": "Hier wird nicht automatisch installiert. Nutze Aktualisieren, sobald ein Update da ist.",
         "remind_me_about_updates": "An Updates erinnern",
-        "remind_me_about_updates_hint": "Zeigt das Update-Fenster, die Systembenachrichtigung und die Update-Schaltfläche in der oberen Leiste. Wenn deaktiviert, bleiben sie ausgeblendet und Updates warten unter Einstellungen → Über. Ein erforderliches Update wird immer angezeigt.",
+        "remind_me_about_updates_hint": "Wenn deaktiviert, warten Updates unter Einstellungen → Über und erscheinen nicht in der oberen Leiste. Ein erforderliches Update wird immer angezeigt.",
         "update_reminders_setting_unavailable": "Die Einstellung für Update-Erinnerungen konnte nicht geladen werden. Bis sie geladen ist, zeigt der Schalter den Standardwert: ein.",
         "update_reminders_save_failed": "Die Einstellung für Update-Erinnerungen konnte nicht gespeichert werden.",
         "gateway_auto_update_unknown_hint": "Ob dieser Schalter hier wirkt, zeigt sich nach der ersten Aktualisierungsprüfung kurz nach dem Start.",

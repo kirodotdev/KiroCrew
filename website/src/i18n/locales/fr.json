@@ -16722,7 +16722,7 @@
         "auto_update_notify_only_on_this_install": "Cette installation ne peut pas appliquer les mises à jour elle-même ; elle se contente de prévenir.",
         "auto_update_notify_manual_apply": "Rien ne s’installe automatiquement ici. Utilise Mettre à jour quand une version est prête.",
         "remind_me_about_updates": "Me rappeler les mises à jour",
-        "remind_me_about_updates_hint": "Affiche la fenêtre de mise à jour, la notification système et le bouton de mise à jour de la barre supérieure. Désactivé, ils restent masqués et les mises à jour attendent dans Réglages → À propos. Une mise à jour obligatoire est toujours affichée.",
+        "remind_me_about_updates_hint": "Désactivé, les mises à jour attendent dans Réglages → À propos et n’apparaissent pas dans la barre supérieure. Une mise à jour obligatoire est toujours affichée.",
         "update_reminders_setting_unavailable": "Impossible de charger le réglage des rappels de mise à jour. En attendant, l’interrupteur affiche la valeur par défaut : activé.",
         "update_reminders_save_failed": "Impossible d’enregistrer le réglage des rappels de mise à jour.",
         "gateway_auto_update_unknown_hint": "On sait si ce réglage s’applique ici après la première recherche de mises à jour, peu après le démarrage.",

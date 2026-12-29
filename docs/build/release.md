@@ -107,7 +107,7 @@ mechanism:
   running-version fold wired, and users then reported the raw stamp on four other
   surfaces one by one (the About panel's available-update line, the version chip,
   the Settings footer,
-  and the proactive update popup), each needing its own hotfix.
+  and the update popup, since removed), each needing its own hotfix.
 
   The contract:
 
@@ -122,12 +122,11 @@ mechanism:
     `__version__` and the status frame's `version` (the SPA compares it across
     pushes to force a reload over a gateway upgrade), `latest_version` /
     `update_latest_version` (the arm target `verify_shadow_venv` compares
-    byte-for-byte, and the update popup's per-version snooze/skip keys),
+    byte-for-byte),
     Electron's `info.version` (`versionLooksPrerelease` derives the update lane
     from the `-` suffix, an edition's numeric `-N` build excepted), and every
     `_is_newer` / floor comparison. Folding one of these in place broke the
-    entire stable in-app apply path once (caught in review); folding the snooze
-    key would make dismissing `0.4.0` swallow the next release's rc candidate.
+    entire stable in-app apply path once (caught in review).
   - *Display therefore always reads a folded SIBLING field, never the raw one*:
     `version_display` and `update_latest_version_display` on the status frame,
     `latest_version_display` on `/api/update/check` and the channel-switch
@@ -253,8 +252,8 @@ code.
    name was checked); the display-fold
    contract above is fully present (run the regression gates:
    `test_stable_version_display.py` + the `version_display` tests — a stamped
-   stable build must show `X.Y.Z` on the version chip, the Settings footer, the
-   available-update line, AND the update popup); no existing bare
+   stable build must show `X.Y.Z` on the version chip, the Settings footer AND
+   the available-update line); no existing bare
    `vX.Y.Z` tag. Also run `cd website && npm ci && npm run gen:ui -- --check`
    on the target commit: release builds are strict about the committed find_ui
    index (`ui_index_strict: true`), while `main` and nightly only warn, so a
@@ -1119,10 +1118,8 @@ What each consumer does with it:
   dashboard hostage. Versions are folded per channel first (a promoted
   stable build's `0.3.0rc13` stamp IS the `0.3.0` release). Below the floor,
   `update_required` turns true on the status frame and
-  `GET /api/update/check`, and the dashboard's proactive update modal drops
-  its snooze/skip/Escape affordances — the prompt stays up until the install
-  is updated. The gateway itself keeps running, and every verification or
-  parse failure degrades to the ordinary dismissible prompt: the floor fails
+  `GET /api/update/check`. The gateway itself keeps running, and every
+  verification or parse failure degrades to an ordinary update: the floor fails
   toward freedom, never toward coercion.
 - **Desktop bundles and containers** take no update verdict from the CLI
   feed, and read it for this one field. Neither has a channel file, so the
@@ -1130,12 +1127,8 @@ What each consumer does with it:
   `lts`; a promoted stable build with an rc stamp reads stable). The gateway
   verifies that lane's `latest-cli.json` the same way and keeps the floor
   only when it is below it. A desktop bundle's offer and bytes stay the
-  app's own feed's, which is published apart from the CLI's: while the build
-  the app offers is still below the floor, the prompt stays an ordinary one
-  that can be closed. That holds for this feed floor alone: when the policy
-  floor (`updates.min_version`) binds the install, the prompt stays locked. A
-  container keeps the floor only once the newer image can be pulled from
-  GHCR: the prompt then shows the `docker pull` command for that image.
+  app's own feed's, which is published apart from the CLI's. A container keeps
+  the floor only once the newer image can be pulled from GHCR.
   Before the image is published the container shows nothing, because a floor
   with nothing to pull asks for what nobody can do. The signature check runs
   `openssl` from fixed folders only: on Windows, which has none in its system
@@ -1152,11 +1145,6 @@ What each consumer does with it:
 - **The enterprise governance pin** (`updates.min_version` in
   `security_policy.json`) is independent and OR'd with the feed floor;
   either alone makes the update mandatory.
-- **The desktop app's "Update ready" dialog**, shown once the app has
-  downloaded a build, reads the same `update_required` verdict: for a build
-  that reaches the floor it cannot be closed until the person sets the build
-  to install on quit
-  ([governance.md](../system-specs/modules/governance.md#update-pins-updates--policy-only)).
 
 Rules for setting the floor:
 

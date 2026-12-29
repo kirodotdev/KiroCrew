@@ -16722,7 +16722,7 @@
         "auto_update_notify_only_on_this_install": "Questa installazione non può applicare gli aggiornamenti da sola, quindi si limita ad avvisare.",
         "auto_update_notify_manual_apply": "Qui non si installano da soli. Usa Aggiorna quando ce n’è uno.",
         "remind_me_about_updates": "Ricordami gli aggiornamenti",
-        "remind_me_about_updates_hint": "Mostra la finestra di aggiornamento, la notifica di sistema e il pulsante di aggiornamento nella barra superiore. Se disattivato, restano nascosti e gli aggiornamenti attendono in Impostazioni → Informazioni. Un aggiornamento obbligatorio viene sempre mostrato.",
+        "remind_me_about_updates_hint": "Se disattivato, gli aggiornamenti attendono in Impostazioni → Informazioni e non compaiono nella barra superiore. Un aggiornamento obbligatorio viene sempre mostrato.",
         "update_reminders_setting_unavailable": "Impossibile caricare l’impostazione dei promemoria di aggiornamento. Finché non viene caricata, l’interruttore mostra il valore predefinito: attivo.",
         "update_reminders_save_failed": "Impossibile salvare l’impostazione dei promemoria di aggiornamento.",
         "gateway_auto_update_unknown_hint": "Si saprà se questo interruttore vale qui dopo il primo controllo degli aggiornamenti, poco dopo l’avvio.",

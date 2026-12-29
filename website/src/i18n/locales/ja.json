@@ -15868,7 +15868,7 @@
         "auto_update_notify_only_on_this_install": "このインストール形態では更新を自身で適用できないため、通知のみとなります。",
         "auto_update_notify_manual_apply": "ここでは自動でインストールされません。更新があれば「更新」を使ってください。",
         "remind_me_about_updates": "アップデートを通知する",
-        "remind_me_about_updates_hint": "アップデートのポップアップ、システム通知、上部バーのアップデートボタンを表示します。オフにすると表示されず、アップデートは「設定 → 概要」で確認できます。必須のアップデートは常に表示されます。",
+        "remind_me_about_updates_hint": "オフにすると、アップデートは上部バーに表示されず、「設定 → 概要」で確認できます。必須のアップデートは常に表示されます。",
         "update_reminders_setting_unavailable": "アップデート通知の設定を読み込めませんでした。読み込まれるまで、スイッチはデフォルト値（オン）を表示します。",
         "update_reminders_save_failed": "アップデート通知の設定を保存できませんでした。",
         "gateway_auto_update_unknown_hint": "このスイッチがここで有効かどうかは、起動直後の最初の更新確認のあとでわかります。",

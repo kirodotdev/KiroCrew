@@ -15868,7 +15868,7 @@
         "auto_update_notify_only_on_this_install": "이 설치 형태는 업데이트를 직접 적용할 수 없어 알림만 제공합니다.",
         "auto_update_notify_manual_apply": "여기서는 자동으로 설치되지 않습니다. 업데이트가 있으면 업데이트를 사용하세요.",
         "remind_me_about_updates": "업데이트 알림 받기",
-        "remind_me_about_updates_hint": "업데이트 팝업, 시스템 알림, 상단 바의 업데이트 버튼을 표시합니다. 끄면 표시되지 않으며 업데이트는 설정 → 정보에서 확인할 수 있습니다. 필수 업데이트는 항상 표시됩니다.",
+        "remind_me_about_updates_hint": "끄면 업데이트가 상단 바에 표시되지 않으며 설정 → 정보에서 확인할 수 있습니다. 필수 업데이트는 항상 표시됩니다.",
         "update_reminders_setting_unavailable": "업데이트 알림 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 기본값인 켜짐으로 표시됩니다.",
         "update_reminders_save_failed": "업데이트 알림 설정을 저장할 수 없습니다.",
         "gateway_auto_update_unknown_hint": "이 스위치가 여기에 적용되는지는 시작 직후 첫 업데이트 확인 후에 알 수 있습니다.",

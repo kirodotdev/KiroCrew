@@ -4672,7 +4672,7 @@ its upstream while the on-disk `__version__` outranks the one this process
 imported).
 
 **Whose git config the check's fetch reads.** The boot check, the 12-hour poll
-and the update popup (`GET /api/update/check`) share one isolated check: every
+and `GET /api/update/check` share one isolated check: every
 git call runs under `git_command_env()`, which reads no global config (and,
 outside Windows, no system config) and pins `credential.helper` empty, so no
 credential helper runs. A machine owner's click in About that runs the check
@@ -4723,9 +4723,8 @@ isolated run.
   channel switch still report `git_fetch_failed`. While the cache still holds
   the verdict of the last successful click whose fetch used the operator's
   config (`_click_verdict`, on any standalone checkout), `GET` answers with it
-  and runs no check of its own, so the update popup, which reads its notes
-  through `GET` in every tab, shows the click's answer instead of replacing it
-  with a failure; a later write of a different verdict ends that.
+  and runs no check of its own, instead of replacing it with a failure;
+  a later write of a different verdict ends that.
 
 Commit distance is the primary signal because `__version__` is bumped only at a
 release: comparing version strings alone reported "you're on the latest version"
@@ -4855,13 +4854,10 @@ again beside the unattended pin (ending `deferred`), so neither a slow subscribe
 nor a click just before the swap lets the put-off version promote. A person's
 approve and a policy floor are not stopped.
 `dashboard.update_reminders` (Settings → About, "Remind me about updates", on by
-default) is a display setting and no part of this decision: off keeps the update
-prompt, the desktop app's "Update ready" dialog and system notification, and the
-top-bar update pill from showing, and the update loop installs, notifies and
-defers exactly as it does with the setting on. A prompt that never opened wrote no
-`dashboard.update_nudge` record, so the version is not held as put off. The
-mandatory prompt and the pill for a build below the floor show either way. The
-readers are in the config spec, "Update reminders".
+default) is a display setting and no part of this decision: off keeps the top-bar
+update pill from showing, and the update loop installs, notifies and defers exactly
+as it does with the setting on. The pill for a build below the floor shows either
+way. The readers are in the config spec, "Update reminders".
 The managed-venv route
 does not pause admission and does not restart: it builds, promotes and records
 "update ready, restart to use it" (`update_restart_ready`), and the new version
@@ -4874,8 +4870,7 @@ served BEFORE that derivation answers for itself wherever no git subprocess is
 needed — the packaged shapes from their baked stamp, a policy provider from the
 boot-frozen pins, the managed venv from its own layout — so only a checkout
 reads `unknown`, its branch and remote being what git alone can report. That
-matters because the update modal opens on the first boot after an app update,
-before any check has run. `GET /api/update/check` derives and records it too,
+matters on the first boot after an app update, before any check has run. `GET /api/update/check` derives and records it too,
 and returns it: the user asked, so its git probes are warranted where a status
 frame could not afford them. A policy provider the CHECK resolves after the
 derivation (a live policy refresh) downgrades the cycle to notify: a provider

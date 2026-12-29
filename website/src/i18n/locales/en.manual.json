@@ -9382,7 +9382,7 @@
         "auto_update_notify_only_on_this_install": "This install cannot apply updates itself, so it only notifies.",
         "auto_update_notify_manual_apply": "Not installed automatically here. Use Update when one is ready.",
         "remind_me_about_updates": "Remind me about updates",
-        "remind_me_about_updates_hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+        "remind_me_about_updates_hint": "When off, updates wait in Settings → About and don't show in the top bar. A required update is always shown.",
         "update_reminders_setting_unavailable": "Couldn't load the update reminders setting. Until it loads, the switch shows the default: on.",
         "update_reminders_save_failed": "Couldn't save the update reminders setting.",
         "gateway_auto_update_unknown_hint": "Whether this switch applies here is known after the first update check, shortly after startup.",

@@ -2688,8 +2688,8 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
-  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
-  About show Restart now only where that IPC would accept the window:
+  `quitAndInstall` honors its relaunch flag. Settings → About shows
+  Restart now only where that IPC would accept the window:
   `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
   `assertLocalDashboard` check and answers a boolean, like
   `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and
