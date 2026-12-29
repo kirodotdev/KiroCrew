@@ -233,6 +233,9 @@ Var KiroScope
 Var KiroAnimationsEnabled
 Var KiroWindowVisible
 Var KiroVisibleUpdate
+; What the app is told when this installer starts it after a plain quit: nobody waits for it,
+; so it opens behind the other windows (opened-behind.js). "" when it opens in front.
+Var KiroBehind
 ; The app executable's filename, carried as a VARIABLE rather than referenced as
 ; ${APP_EXECUTABLE_FILENAME} where it is used. That define comes from the
 ; template's common.nsh, which is included AFTER this file, so a Function body --
@@ -599,9 +602,10 @@ FunctionEnd
 ; Add callbacks around the stock MUI finish page without replacing its controls,
 ; localization, run-after-finish behavior, or automatic progress handoff.
 ;
-; StartApp DELIBERATELY DIVERGES from electron-builder's template in exactly one
-; expression, and the packaging contract asserts that divergence instead of
-; equality so a dependency upgrade still cannot change it silently. Upstream
+; StartApp DELIBERATELY DIVERGES from electron-builder's template in exactly two
+; expressions, and the packaging contract asserts them instead of
+; equality so a dependency upgrade still cannot change it silently. One is what
+; the app is told after a plain quit ($KiroBehind). The other is the target. Upstream
 ; launches "$launchLink", which installSection.nsh resolves to $newStartMenuLink
 ; whenever that shortcut exists and only falls back to the installed executable
 ; when it does not. A shortcut is a POINTER, and on an update it is not
@@ -626,7 +630,7 @@ FunctionEnd
   !ifndef HIDE_RUN_AFTER_FINISH
     Function StartApp
       ${if} ${isUpdated}
-        StrCpy $1 "--updated"
+        StrCpy $1 "--updated$KiroBehind"
       ${else}
         StrCpy $1 ""
       ${endif}
@@ -763,6 +767,9 @@ FunctionEnd
 
   ${If} $KiroVisibleUpdate == 1
     SetErrorLevel 0
+    ${If} $KiroBehind != ""
+      StrCpy $KiroReopen 1 ; also asked for without --force-run: only when the update goes in
+    ${EndIf}
     Call KiroEndUpdate
   ${EndIf}
   Call KiroSweep
@@ -803,6 +810,11 @@ FunctionEnd
   StrCpy $KiroReopen 0
   ${If} ${isForceRun}
     StrCpy $KiroReopen 1
+  ${EndIf}
+  StrCpy $KiroBehind ""
+  ${StdUtils.TestParameter} $0 "open-behind"
+  ${If} $0 == "true"
+    StrCpy $KiroBehind " --open-behind"
   ${EndIf}
   StrCpy $KiroNew ""
   ${If} $KiroVisibleUpdate == 1

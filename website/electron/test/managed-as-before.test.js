@@ -8,6 +8,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const cp = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
 const { EventEmitter } = require("node:events");
 
 const { initAutoUpdate } = require("../auto-update");
@@ -155,3 +157,17 @@ for (const osPlatform of ["darwin", "win32"]) {
     }
   });
 }
+
+test("managed: as before: win32: only the app's own runs of the installer can open the app behind, and they change nothing there", () => {
+  const wizard = fs.readFileSync(path.join(__dirname, "..", "build", "installer.nsh"), "utf8").replace(/\r\n/g, "\n");
+  // The owner's run of Setup is no update of ours ($KiroVisibleUpdate): it ends as it did.
+  const end = wizard.slice(wizard.indexOf("!macro customInstall\n"), wizard.indexOf("!macro customInit\n"));
+  const ours = end.indexOf("${If} $KiroVisibleUpdate == 1\n    SetErrorLevel 0\n");
+  assert.ok(ours !== -1 && end.indexOf("$KiroBehind") > ours && end.indexOf("$KiroBehind") < end.indexOf("Call KiroEndUpdate"));
+  assert.ok(end.indexOf("Call KiroEndUpdate") < end.indexOf("Call KiroSweep"), "and only ours starts the app");
+  // One of ours with the marker beside the app quits before it has looked for anything.
+  const settle = wizard.slice(wizard.indexOf("Function KiroSettleInstallDir"));
+  assert.match(settle, /\$\{If\} \$KiroVisibleUpdate == 1\n +\$\{AndIf\} \$\{FileExists\} "\$KiroInstallDir\\\$\{KIRO_MANAGED_MARKER\}"\n[^]*?Quit\n/);
+  const init = wizard.slice(wizard.indexOf("!macro customInit\n"));
+  assert.ok(init.indexOf("Call KiroSettleInstallDir") < init.indexOf('"open-behind"'));
+});

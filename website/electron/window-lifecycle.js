@@ -546,7 +546,7 @@ function createWindowLifecycle(options) {
     // Maximized has no constructor option; the bounds above stay its restore frame.
     if (hidden || back) {
       const win = mainWindow;
-      if (back) showBehind(win, { maximized: state.maximized, osPlatform: platform });
+      if (back) showBehind(win, { maximized: state.maximized, osPlatform: platform, BaseWindow });
       win.once(back ? "focus" : "show", () => {
         if (win.isDestroyed()) return;
         if (win === mainWindow) mainWindowShown = true;
