@@ -725,11 +725,7 @@ async def close_target(
         )
     # Deferred for the same import cycle `stop_target` documents.
     from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_slot
-
-    # A background job of the target ends with its session (KAS stops it as
-    # ``session_close``); the reply names how many ran when the close passed its
-    # point of no return, so a conductor closing a worker learns what that cost.
-    running_jobs = [0]
+    from kiro_crew.dashboard.closed_chat_jobs import JobsAtClose
 
     def _reassert_closeable() -> None:
         # Re-run the SAME target gate at close_slot's point of no return —
@@ -780,11 +776,10 @@ async def close_target(
                 code="target_replaced",
                 status=409,
             )
-        from kiro_crew.agent_sdk.background_tasks import STORE as _jobs
-        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        running_jobs[0] = _jobs.running_for_key(effective_session_key(slot))
-
+    # A background job of the target ends with its session; the reply names how many ran
+    # at the point of no return, so a conductor closing a worker learns what that cost.
+    jobs = JobsAtClose(slot, _reassert_closeable)
     try:
         # ``closed_by_self`` comes from the caller the gate above already resolved,
         # never from the request: it records that the close ended the caller's own
@@ -793,7 +788,7 @@ async def close_target(
             state,
             slot,
             slot_key,
-            pre_pop_check=_reassert_closeable,
+            pre_pop_check=jobs,
             closed_by_self=slot_key == caller_key,
         )
     except SlotCloseError as exc:
@@ -818,6 +813,4 @@ async def close_target(
         slot_key=slot_key,
         outcome="allowed",
     )
-    if running_jobs[0]:
-        return {"ok": True, "target": slot_key, "background_jobs_running": running_jobs[0]}
-    return {"ok": True, "target": slot_key}
+    return {"ok": True, "target": slot_key, **jobs.reply()}
