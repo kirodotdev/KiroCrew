@@ -1186,8 +1186,14 @@ async def _mask_removed_check_ins(out: dict[str, Any], state: Any) -> None:
     crons = getattr(state, "crons", None)
     if crons is None:
         return
-    jobs = await goal_reminder.reminder_jobs(crons, str(out["slug"]))
-    live = {goal_reminder.cadence_of(j) for j in jobs}
+    live = await goal_reminder.live_cadences(crons, str(out["slug"]))
+    try:
+        # An unreadable store lists no jobs; that is not every check-in removed.
+        crons.raise_if_store_unreadable()
+    except ValueError:
+        raise catalog.CardCatalogError(
+            "schedules_unreadable", "this Bot's check-in schedules cannot be read"
+        ) from None
     sched = out["schedules"]
     for c in member_goals.CADENCES:
         if sched.get(c) and c not in live:

@@ -121,15 +121,10 @@ def _unreadable() -> web.Response:
 
 
 async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
-    crons = getattr(request.app.get("state"), "crons", None)
-    return set() if crons is None else await _live_cadences(crons, slug)
-
-
-async def _live_cadences(crons: Any, slug: str) -> set[str]:
     from kiro_crew.dashboard import goal_reminder
 
-    jobs = await goal_reminder.reminder_jobs(crons, slug)
-    return {c for c in (goal_reminder.cadence_of(j) for j in jobs) if c}
+    crons = getattr(request.app.get("state"), "crons", None)
+    return set() if crons is None else await goal_reminder.live_cadences(crons, slug)
 
 
 def _read_public_view(slug: str, member: str) -> dict[str, Any]:
@@ -662,7 +657,9 @@ async def _turn_off_gone(
     crons = getattr(state, "crons", None)
     if crons is None:
         return {}
-    live = await _live_cadences(crons, slug)
+    from kiro_crew.dashboard import goal_reminder
+
+    live = await goal_reminder.live_cadences(crons, slug)
     # An unreadable store loads as no jobs; refuse rather than clear every switch.
     crons.raise_if_store_unreadable()
     gone = {

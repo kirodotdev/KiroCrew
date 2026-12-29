@@ -163,6 +163,11 @@ async def reminder_jobs(crons: Any, slug: str, cadence: str | None = None) -> li
     return [j for j in await crons.list_jobs_async(include_disabled=True) if j.managed_by in keys]
 
 
+async def live_cadences(crons: Any, slug: str) -> set[str]:
+    """The check-ins of *slug* that have a job. An unreadable store reads as none."""
+    return {c for c in (cadence_of(j) for j in await reminder_jobs(crons, slug)) if c}
+
+
 _NAMES = {
     member_goals.CADENCE_DAILY: "Daily goal reminder",
     member_goals.CADENCE_WEEKLY: "Weekly report",

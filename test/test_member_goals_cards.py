@@ -405,6 +405,29 @@ def test_a_check_ins_card_turns_back_on_a_heartbeat_whose_job_was_removed(
     assert len(_schedules(state, slug, "weekly")) == 1
 
 
+def test_a_check_ins_card_refuses_an_unreadable_cron_store(
+    tmp_path: Path, _card_owner, monkeypatch
+) -> None:
+    """No jobs listed from an unreadable store is not every check-in removed."""
+    from kiro_crew.dashboard import change_cards as cards
+
+    _seed()
+    slug = _slug(ORDINARY)
+    state = _CardState(tmp_path)
+    member_goals.set_goal(slug, ORDINARY, "Ship", by="user")
+    member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+
+    def unreadable() -> None:
+        raise ValueError("crons.json is unreadable")
+
+    monkeypatch.setattr(state.crons.svc, "raise_if_store_unreadable", unreadable)
+    kind = catalog.KIND_CREWMATE_CHECK_INS
+    p = catalog.validate_params(kind, {"member": ORDINARY, "heartbeat": False})
+    with pytest.raises(catalog.CardCatalogError) as err:
+        asyncio.run(cards.read_state(kind, p, [], state=state, app=None))
+    assert err.value.code == "schedules_unreadable"
+
+
 def test_a_heartbeat_card_turns_it_on_at_its_interval_and_undo_turns_it_off(
     tmp_path: Path, _card_owner
 ) -> None:
