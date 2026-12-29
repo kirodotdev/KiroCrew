@@ -86,6 +86,10 @@ export interface SearchableSelectProps {
   'aria-label'?: string
   /** Set on the trigger, so a note about the current value is read with the field. */
   'aria-describedby'?: string
+  /** Pass `combobox` for a form field: the trigger then reads its value beside its
+   *  label, which a labelled button does not, and may be marked invalid. */
+  role?: 'combobox'
+  'aria-invalid'?: boolean
   /**
    * Pass true when this selector renders INSIDE a Radix modal dialog (e.g. the
    * crew-capabilities editor). The popup then mounts its own react-remove-scroll
@@ -128,6 +132,8 @@ export default function SearchableSelect({
   style,
   'aria-label': ariaLabel,
   'aria-describedby': ariaDescribedBy,
+  role,
+  'aria-invalid': ariaInvalid,
   modal: modalProp = false,
 }: SearchableSelectProps) {
   // The shared Popover is modal only inside a Radix dialog, so focus handling
@@ -165,6 +171,8 @@ export default function SearchableSelect({
     if (opt.disabled) return
     onChange(opt.value)
     setOpen(false)
+    // Closing here skips onOpenChange, which clears the filter on every other close.
+    setFilter('')
   }, [onChange])
 
   const { onListKeyDown } = useListboxKeyboard({
@@ -212,6 +220,8 @@ export default function SearchableSelect({
         disabled={disabled}
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
+        role={role}
+        aria-invalid={ariaInvalid}
         aria-haspopup="listbox"
         className={cn(
           'flex items-center justify-between w-full px-3 py-2 rounded-md text-sm border border-border bg-bg-elevated text-text',

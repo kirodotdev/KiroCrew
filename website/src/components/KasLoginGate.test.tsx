@@ -67,6 +67,13 @@ function loopbackShape() {
   })
 }
 
+/** Type *region* into the Company SSO form's Region list and take the row for it. */
+function chooseSsoRegion(region: string) {
+  fireEvent.click(screen.getByRole('combobox', { name: 'AWS Region (optional)' }))
+  fireEvent.change(screen.getByPlaceholderText('Search or type a Region'), { target: { value: region } })
+  fireEvent.keyDown(screen.getByPlaceholderText('Search or type a Region'), { key: 'Enter' })
+}
+
 describe('KasLoginGate', () => {
   let openSpy: ReturnType<typeof vi.spyOn>
   beforeEach(() => {
@@ -568,9 +575,7 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: 'https://acme.awsapps.com/start' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     // Cancel collapses the form without beginning anything and restores the button.
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
@@ -582,15 +587,24 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: 'https://acme.awsapps.com/start' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', {
       start_url: 'https://acme.awsapps.com/start',
       region: 'eu-west-1',
     })
+  })
+
+  it('company SSO shows the Region its URL names and still sends the sign-in without one', async () => {
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
+    const start_url = 'https://ssoins-0123456789abcdef.portal.us-west-2.app.aws'
+    fireEvent.change(await screen.findByLabelText('Company sign-in URL'), { target: { value: start_url } })
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('us-west-2')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', { start_url })
   })
 
   it('company SSO form remembers the URL and region of a sign-in that succeeded', async () => {
@@ -603,9 +617,7 @@ describe('KasLoginGate', () => {
     fireEvent.change(screen.getByLabelText('Company sign-in URL'), {
       target: { value: ' https://acme.awsapps.com/start ' },
     })
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), {
-      target: { value: 'eu-west-1' },
-    })
+    chooseSsoRegion('eu-west-1')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(localStorage.getItem(COMPANY_SIGN_IN_URL_KEY)).toBe('https://acme.awsapps.com/start'))
     first.unmount()
@@ -616,7 +628,7 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
     await screen.findByTestId('kas-login-sso-form')
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://acme.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('eu-west-1')
     expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
   })
@@ -634,7 +646,7 @@ describe('KasLoginGate', () => {
     await screen.findByTestId('kas-login-sso-form')
     const input = screen.getByLabelText('Company sign-in URL')
     expect(input).toHaveValue('https://default-org.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('us-east-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('us-east-1')
     // The form says where the URL came from, tied to the field.
     const note = screen.getByTestId('kas-login-sso-prefilled')
     expect(note).toHaveTextContent("Filled in from your organization's settings.")
@@ -747,7 +759,7 @@ describe('KasLoginGate', () => {
 
     await openSsoForm()
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue(ORG_DEFAULT.start_url)
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue(ORG_DEFAULT.region)
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent(ORG_DEFAULT.region)
     expect(screen.getByTestId('kas-login-sso-prefilled')).toBeInTheDocument()
   })
 
@@ -758,14 +770,14 @@ describe('KasLoginGate', () => {
     )
     withOrgDefault()
     const first = await openSsoForm()
-    fireEvent.change(screen.getByLabelText('AWS Region (optional)'), { target: { value: 'eu-north-9' } })
+    chooseSsoRegion('eu-north-9')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await screen.findByRole('alert')
     first.unmount()
 
     await openSsoForm()
     expect(screen.getByLabelText('Company sign-in URL')).toHaveValue('https://mine.awsapps.com/start')
-    expect(screen.getByLabelText('AWS Region (optional)')).toHaveValue('eu-west-1')
+    expect(screen.getByLabelText('AWS Region (optional)')).toHaveTextContent('eu-west-1')
     expect(screen.queryByTestId('kas-login-sso-prefilled')).toBeNull()
   })
 

@@ -552,7 +552,12 @@ instance-named portal (`https://ssoins-<id>.<region>.portal.amazonaws.com`,
 hosts are sent with no path. With no Region typed, the sign-in uses the one the host
 names: such a portal, or `start.<region>.us-gov-home.awsapps.com`.
 `start.us-gov-home.awsapps.com` names none and starts in `us-gov-west-1`, and any
-other host in `us-east-1`. A path the user typed is kept. A URL it cannot
+other host in `us-east-1`. The company SSO form's Region is a list that also takes a
+typed name. While no Region is chosen it shows the one the host names
+(`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
+against both), with a line saying it came from the URL, or, for
+`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
 before AWS is called; the message says what is wrong in plain words ("That does not

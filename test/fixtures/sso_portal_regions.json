@@ -1,0 +1,13 @@
+[
+  {"url": "ssoins-0123456789abcdef.us-gov-west-1.portal.amazonaws.com", "region": "us-gov-west-1", "guessed": false},
+  {"url": "https://ssoins-0123456789abcdef.portal.us-gov-east-1.app.aws/", "region": "us-gov-east-1", "guessed": false},
+  {"url": " https://SSOINS-0123456789abcdef.portal.eu-west-1.app.aws/#/home ", "region": "eu-west-1", "guessed": false},
+  {"url": "https://ssoins-0123456789abcdef.ap-southeast-2.portal.amazonaws.com", "region": "ap-southeast-2", "guessed": false},
+  {"url": "https://start.us-gov-east-1.us-gov-home.awsapps.com/directory/x", "region": "us-gov-east-1", "guessed": false},
+  {"url": "https://start.us-gov-home.awsapps.com/directory/x", "region": "us-gov-west-1", "guessed": true},
+  {"url": "start.us-gov-home.awsapps.com", "region": "us-gov-west-1", "guessed": true},
+  {"url": "https://acme.awsapps.com/start", "region": "", "guessed": false},
+  {"url": "https://ssoins-0123456789abcdef.nowhere.portal.amazonaws.com", "region": "", "guessed": false},
+  {"url": "https://us-gov-west-1.portal.amazonaws.com.example.com", "region": "", "guessed": false},
+  {"url": "https://example.com/start.us-gov-home.awsapps.com", "region": "", "guessed": false}
+]

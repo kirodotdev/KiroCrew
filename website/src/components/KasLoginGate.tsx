@@ -34,6 +34,7 @@ import { Btn } from './ui'
 import { initialCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 import ErrorNotice from './ErrorNotice'
 import KasProfileChoice from './KasProfileChoice'
+import KasSsoRegionField from './KasSsoRegionField'
 import { lazyRetry } from './lazyRetry'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
@@ -677,26 +678,12 @@ function Chooser({
             <p className="mt-1 text-[12px] leading-relaxed text-muted">
               {i18nT('components.kasLogin.sso_helper')}
             </p>
-            <label
-              className="mt-3 block text-[12px] font-medium text-text-strong"
-              htmlFor="kas-sso-region"
-            >
-              {i18nT('components.kasLogin.sso_region_label')}
-              <input
-                id="kas-sso-region"
-                type="text"
-                aria-label={i18nT('components.kasLogin.sso_region_label')}
-                aria-invalid={regionBad || undefined}
-                aria-describedby={regionBad ? SSO_ERROR_ID : undefined}
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                placeholder="us-east-1"
-                className="focus-ring mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] font-normal text-text-strong placeholder:text-muted aria-invalid:border-danger"
-              />
-            </label>
-            <p className="mt-1 text-[12px] leading-relaxed text-muted">
-              {i18nT('components.kasLogin.org_region_hint')}
-            </p>
+            <KasSsoRegionField
+              startUrl={startUrl}
+              region={region}
+              onRegion={setRegion}
+              errorId={regionBad ? SSO_ERROR_ID : undefined}
+            />
             <div className="mt-3 flex items-center gap-2">
               <Btn type="submit" primary disabled={!startUrlReady || busy}>
                 {i18nT('components.kasLogin.sso_continue')}
