@@ -75,10 +75,12 @@ def _discord_live_state(port: int | None) -> dict[str, object] | None:
         return None
     # In-function: a family binds no project module at module scope (the facade rule).
     # ``loopback_urlopen`` ignores any configured proxy, which would otherwise get it.
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.loopback_http import loopback_url_host, loopback_urlopen
 
     try:
-        with loopback_urlopen(f"http://127.0.0.1:{port}/api/discord/config", timeout=2) as resp:
+        with loopback_urlopen(
+            f"http://{loopback_url_host(port)}:{port}/api/discord/config", timeout=2
+        ) as resp:
             data = json.loads(resp.read())
     except Exception:
         return None

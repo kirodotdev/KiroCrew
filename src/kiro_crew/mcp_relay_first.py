@@ -43,10 +43,9 @@ PICKUP_ENV = "KIROCREW_IPC_PICKUP"
 #: ``platform.tree_liveness``'s marker and lock names (same test).
 TREE_MARKER = ".kirocrew-tree"
 LIVENESS_LOCK = ".kirocrew-live.lock"
-#: The loopback address asked, and the two bind addresses that cover it
-#: (``instances.run_marker._LOOPBACK_FAMILY_BINDS["v4"]``, same test).
-DIAL_HOST = "127.0.0.1"
-_V4_BINDS = ("127.0.0.1", "0.0.0.0")
+#: Each loopback address :func:`dial_host` can ask, and the two bind addresses that
+#: cover it (``instances.run_marker._LOOPBACK_FAMILY_BINDS``, same test).
+_FAMILY_BINDS = {"127.0.0.1": ("127.0.0.1", "0.0.0.0"), "::1": ("::1", "::")}
 _HEADER = b"Content-Length: "
 
 
@@ -122,20 +121,21 @@ def _fetch(command: str) -> tuple[dict, list, float] | None:
     if _stderr_is(home / "gateway.log"):
         return None  # detached: the full CLI owns that shape
     started = time.perf_counter()
-    secret = local_secret(port, str(home))
+    host = dial_host(port)
+    secret = local_secret(port, str(home), host)
     code, place = relay.code_stamp(), relay.place_stamp()
     if not secret or not code or not place:
         return None
     query = urllib.parse.urlencode(
         {relay.LISTING_PARAM: command, relay.CODE_PARAM: code, relay.PLACE_PARAM: place}
     )
-    conn = http.client.HTTPConnection(DIAL_HOST, port, timeout=relay.RELAY_FETCH_TIMEOUT_SECS)
+    conn = http.client.HTTPConnection(host, port, timeout=relay.RELAY_FETCH_TIMEOUT_SECS)
     # The address as bytes: ``getaddrinfo`` encodes a str host with the ``idna``
     # codec, whose import (``stringprep``) costs each server about 0.2 MB.
     # ``_create_connection`` is the hook ``HTTPConnection.connect`` dials through;
     # typeshed omits it, and types the host as str though ``getaddrinfo`` takes bytes.
     conn._create_connection = lambda address, *a, **kw: socket.create_connection(  # type: ignore[attr-defined]
-        (DIAL_HOST.encode("ascii"), address[1]), *a, **kw  # type: ignore[arg-type]
+        (host.encode("ascii"), address[1]), *a, **kw  # type: ignore[arg-type]
     )
     try:
         conn.request(
@@ -199,20 +199,41 @@ def _stderr_is(path: os.PathLike[str] | str) -> bool:
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def local_secret(port: int, home: str) -> str:
-    """``config.loader_locations.read_local_secret(port, dial_host="127.0.0.1")``.
+def dial_host(port: int) -> str:
+    """``loopback_http.loopback_dial_host(port)``, repeated: that module imports
+    ``urllib.request``, which this start path does not load (same test).
+
+    ``::1`` when the gateway exported ``KIROCREW_BOUND_HOST=::1`` with *port* as its
+    ``KIROCREW_BOUND_PORT``, else ``127.0.0.1``.
+    """
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "").strip()
+    if (
+        os.environ.get("KIROCREW_BOUND_HOST", "").strip() == "::1"
+        and bound_port.isdigit()
+        and int(bound_port) == int(port)
+    ):
+        return "::1"
+    return "127.0.0.1"
+
+
+def local_secret(port: int, home: str, host: str) -> str:
+    """``config.loader_locations.read_local_secret(port, dial_host=host)``.
 
     The same files in the same order, read the way that function reads them on Linux:
-    a ``127.0.0.1`` or ``0.0.0.0`` listener entry first; none at all when another
-    listener's entry exists on this port, or ``run/`` cannot be listed; then the
-    port's entry, then the data home's ``.local_secret``. ``test_mcp_relay_first``
-    holds the two equal over each case.
+    a listener entry of *host*'s family (``127.0.0.1`` / ``0.0.0.0``, or ``::1`` /
+    ``::``) first; none at all when another listener's entry exists on this port, or
+    ``run/`` cannot be listed; then the port's entry, then the data home's
+    ``.local_secret``. ``test_mcp_relay_first`` holds the two equal over each case.
     """
     run_dir = os.path.join(home, "run")
     listeners = {
         secret
-        for bind in _V4_BINDS
-        if (secret := _read(os.path.join(run_dir, f"gateway-{port}-{bind}.secret")))
+        for bind in _FAMILY_BINDS[host]
+        if (
+            secret := _read(
+                os.path.join(run_dir, f"gateway-{port}-{bind.replace(':', '_')}.secret")
+            )
+        )
     }
     if listeners:
         return sorted(listeners)[0]

@@ -8,6 +8,7 @@ trigger, cron scripts and MCP-core's TCP fallback must dial ``[::1]`` then, and 
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import io
 import json
@@ -177,6 +178,24 @@ def test_no_client_builds_an_ipv4_literal_url():
     import kiro_crew.mcp_core_parts.gateway
     import kiro_crew.memory_provider.conformance
 
+    # #61498: the rest of the gateway's local clients.
+    names_61498 = (
+        "kiro_crew.cli_resource_subs",
+        "kiro_crew.computer_use.screencast",
+        "kiro_crew.cron_script_child_env",
+        "kiro_crew.dashboard.handlers.hooks_webhooks",
+        "kiro_crew.doctor_checks.channels",
+        "kiro_crew.doctor_checks.services",
+        "kiro_crew.kas_connection_bridge",
+        "kiro_crew.mcp_cron_list_render",
+        "kiro_crew.mcp_listing_relay",
+        "kiro_crew.mcp_relay_first",
+        "kiro_crew.mcp_secrets",
+        "kiro_crew.mcp_shared_policy",
+    )
+    for name in names_61498:
+        importlib.import_module(name)
+
     names = (
         "kiro_crew.cli_chat_headless",
         "kiro_crew.cli_commands_gateway_api",
@@ -191,8 +210,10 @@ def test_no_client_builds_an_ipv4_literal_url():
         "kiro_crew.memory_provider.conformance",
         "kiro_crew.cli_server",
         *kiro_crew.cli_server._OWNERS,
+        *names_61498,
     )
     for name in names:
         src = inspect.getsource(sys.modules[name])
         assert "http://127.0.0.1:{" not in src, name
         assert 'dial_host="127.0.0.1"' not in src, name
+        assert 'read_local_secret(port, "127.0.0.1")' not in src, name

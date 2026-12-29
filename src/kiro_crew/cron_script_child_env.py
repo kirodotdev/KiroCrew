@@ -241,10 +241,14 @@ def _resolve_internal_secret(port: int) -> str:
     env_secret = os.environ.get("KIROCREW_INTERNAL_SECRET", "")
     if env_secret:
         return env_secret
-    # v4 loopback LITERAL, matching the http://127.0.0.1 dial: a single-family
-    # gateway (v4-only or wildcard/container) still authenticates, where the
-    # ambiguous ``localhost`` would demand both families and refuse it.
-    return read_local_secret(port, dial_host="127.0.0.1")
+    # The loopback LITERAL the child dials (``loopback_dial_host``: ``::1`` on a
+    # gateway that holds only ``::1``, else ``127.0.0.1``): a single-family gateway
+    # still authenticates, where the ambiguous ``localhost`` would demand both
+    # families and refuse it. In-function: a top-level import would bind the name
+    # on the cron-script facade.
+    from kiro_crew.loopback_http import loopback_dial_host
+
+    return read_local_secret(port, dial_host=loopback_dial_host(port))
 
 
 def _child_internal_secret(

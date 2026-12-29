@@ -68,7 +68,7 @@ from typing import Any, Iterator
 
 from kiro_crew.computer_use import live_source
 from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX, OBS_SCREENSHOT, Snapshot
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import loopback_dial_host, loopback_url_host, loopback_urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +345,7 @@ def _post_frame(payload: dict[str, Any]) -> None:
     screenshot must not care.
     """
     try:
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the host is the literal 127.0.0.1 and the path is the module-level FRAME_INGRESS_PATH constant; only the PORT varies, and it comes from local config via parse_dashboard_url. Nothing agent- or request-controlled reaches urlopen. Same trust profile as the mcp_core / mcp_computer loopback posts.  # noqa: E501
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the host is the loopback literal loopback_url_host() names and the path is the module-level FRAME_INGRESS_PATH constant; only the PORT varies, and it comes from local config via parse_dashboard_url. Nothing agent- or request-controlled reaches urlopen. Same trust profile as the mcp_core / mcp_computer loopback posts.  # noqa: E501
         request = urllib.request.Request(
             _ingress_url(),
             data=json.dumps(payload).encode("utf-8"),
@@ -374,7 +374,8 @@ def _ingress_url() -> str:
     """
     from kiro_crew.port_resolution import resolve_serving_port
 
-    return f"http://127.0.0.1:{resolve_serving_port()}{FRAME_INGRESS_PATH}"
+    port = resolve_serving_port()
+    return f"http://{loopback_url_host(port)}:{port}{FRAME_INGRESS_PATH}"
 
 
 def _headers() -> dict[str, str]:
@@ -405,7 +406,8 @@ def _headers() -> dict[str, str]:
     try:
         # The SAME resolution _ingress_url uses, so the credential is always read
         # for the port this module actually POSTs to -- the two cannot diverge.
-        secret = read_local_secret(resolve_serving_port(), dial_host="127.0.0.1")
+        port = resolve_serving_port()
+        secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     except Exception:
         return headers
     if secret:

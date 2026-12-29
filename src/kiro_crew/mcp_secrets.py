@@ -42,7 +42,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard.urls import dashboard_socket_path
-from kiro_crew.loopback_http import tcp_verified_urlopen, unix_socket_urlopen
+from kiro_crew.loopback_http import loopback_url_host, tcp_verified_urlopen, unix_socket_urlopen
 from kiro_crew.mcp_caller import current_caller, current_tool_call_id, resolve_own_identity
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 from kiro_crew.mcp_shared import (
@@ -225,12 +225,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # this user's run-marker), so the claim, the socket and the run-marker
         # check below all name the gateway that holds the grant.
         port, _source = resolve_client_port_src(None)
-        # Pin the IPv4 loopback literal, never the name ``localhost``: the gateway
-        # listens on 127.0.0.1, but ``localhost`` can resolve to ``::1`` first,
-        # where another local account could bind the same port and receive the
-        # X-Internal-Secret + session key this request carries. A literal address
-        # cannot be redirected by a hosts-file or resolver entry.
-        api_base = f"http://127.0.0.1:{port}"
+        # Pin the loopback literal the gateway holds (``loopback_url_host``:
+        # ``[::1]`` on a gateway that exported ``KIROCREW_BOUND_HOST=::1``, else
+        # ``127.0.0.1``), never the name ``localhost``: ``localhost`` can resolve
+        # to the other family first, where another local account could bind the
+        # same port and receive the X-Internal-Secret + session key this request
+        # carries. A literal address cannot be redirected by a hosts-file or
+        # resolver entry.
+        api_base = f"http://{loopback_url_host(port)}:{port}"
         secret = ""
         try:
             secret = read_local_secret(port)
