@@ -6,6 +6,7 @@ does either.
 """
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +30,9 @@ from .test_app_events import (  # noqa: F401 -- fixtures registered by name
     rec,
     spec,
 )
+
+#: The drain is POSIX only in v1 (``app_events.start``): on Windows it never runs.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the app-event drain is POSIX only")
 
 APP = "experiment-loop"
 
@@ -98,7 +102,7 @@ def test_an_identity_that_turns_unknown_mid_file_puts_the_rest_back(
     def refresh_between(*args):  # the refresh lands after this hold, before the next
         counted = count(*args)
         if unknown == "record unread":
-            monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}))
+            monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}, frozenset({APP})))
             monkeypatch.setattr(fu, "_unread_app_ids", frozenset({APP}))
         else:
             gate = frozenset({APP})
@@ -259,7 +263,7 @@ def test_an_identity_that_turns_unknown_before_the_wipe_keeps_the_files(
 
     def then_unread(app):  # the pass reads it known; a refresh lands right after
         answer = known(app)
-        monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}))
+        monkeypatch.setattr(fu, "_public_app_ids", PublicAppIds({}, {}, frozenset({APP})))
         monkeypatch.setattr(fu, "_unread_app_ids", frozenset({APP}))
         monkeypatch.setattr(fu, "app_identity_known", known)
         return answer
@@ -267,37 +271,6 @@ def test_an_identity_that_turns_unknown_before_the_wipe_keeps_the_files(
     monkeypatch.setattr(fu, "app_identity_known", then_unread)
     assert ae.drain_app(APP, tmp_path, spec) == 0
     assert queued.exists()
-
-
-def _restart(consent, outbound, personal, **kw):
-    app_consent.reset_for_testing()
-    app_consent.persist(owner=True)
-    app_consent.note_built(consent, outbound, personal, **kw)
-    app_consent.refresh()
-
-
-@pytest.mark.parametrize(
-    ("before", "after"),
-    [
-        (("", None), ("builtin@kiro", False)),  # the built-in destination starts exporting
-        (("a@collector-a", True), ("b@collector-b", True)),  # the fleet swaps the collector
-    ],
-    ids=["built-in-turns-on", "collector-swapped"],
-)
-def test_where_export_goes_moving_starts_a_new_epoch(tmp_path, before, after):
-    app_consent.note_built(True, before[1], False, exports=before[0])
-    app_consent.refresh()
-    old = app_consent.current()[0]
-    _restart(True, after[1], False, exports=after[0])  # same config files
-    assert app_consent.current()[0] != old
-
-
-def test_an_unchanged_export_keeps_the_epoch_over_a_restart(tmp_path):
-    app_consent.note_built(True, False, False, exports="builtin@kiro")
-    app_consent.refresh()
-    old = app_consent.current()[0]
-    _restart(True, False, False, exports="builtin@kiro")
-    assert app_consent.current()[0] == old
 
 
 def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, monkeypatch):
@@ -321,34 +294,12 @@ def test_a_build_that_failed_carries_the_snapshot_a_good_one_would(tmp_path, mon
     assert built.personal_ids is True  # a recovery then compares the same snapshot
 
 
-def test_removing_an_older_config_overlay_starts_a_new_epoch(tmp_path):
-    import os
-    import time
-
-    from kiro_crew.config.loader_locations import config_local_path, config_path
-
-    settled = time.time_ns() - int((app_consent.CONFIG_SETTLED_SECS + 5) * 1e9)
-    for path, at in ((config_local_path(), settled - 10**9), (config_path(), settled)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("{}")
-        os.utime(path, ns=(at, at))
-    app_consent.note_built(True, True, False, exports="a@collector-a")
-    app_consent.refresh()
-    app_consent.refresh()  # vouched, with both files
-    old = app_consent.current()[0]
-    config_local_path().unlink()  # while no gateway ran
-    _restart(True, True, False, exports="a@collector-a")
-    assert app_consent.current()[0] != old
-
-
 def test_no_app_name_is_kept_while_recording_is_off(tmp_path):
-    app_consent.note_built(False, None, False)
+    app_consent.note_built(False, None)
     app_consent.refresh()
     with app_consent.publishing() as named:
         named({"some-app"}, lambda app: app)
-    app_consent.persist(owner=True)
-    saved = json.loads(app_consent._path().read_text())
-    assert saved.get("named", {}) == {} and saved.get("moves", {}) == {}
+    assert app_consent._named == {} and app_consent._moves == {}
 
 
 @pytest.mark.usefixtures("public")
@@ -459,6 +410,19 @@ def test_a_stopped_app_keeps_its_inbox_under_the_queue_cap(
     assert _told(data) == {"v": 2, "recording": False}
 
 
+def test_a_self_managed_app_is_told_false_and_counts_nothing(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    """v1 drains no self-managed app (``lifecycle: app``): it bumps its own version with no
+    new install record, so it is told ``false`` and its files are never counted."""
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    manager._read_installed(APP).lifecycle = "app"
+    _publish(data, _line("el.run_started"))
+    monkeypatch.setattr(ae, "drain_app", lambda *a, **k: pytest.fail("a self-managed app drained"))
+    assert ae.drain_once() == 0
+    assert rec.counters == [] and _told(data) == {"v": 2, "recording": False}
+
+
 @pytest.mark.usefixtures("public")
 def test_an_unread_manifest_holds_the_files_never_the_listings_copy(
     tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
@@ -469,21 +433,6 @@ def test_an_unread_manifest_holds_the_files_never_the_listings_copy(
     assert ae.drain_once() == 0
     assert rec.counters == [] and queued.exists()
     assert not (data / ae.TELEMETRY_DIR / ae.CONSENT).exists()
-
-
-@pytest.mark.usefixtures("public")
-def test_a_failed_personal_id_read_does_not_hold_a_public_app(
-    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
-):
-    """A public app's name never depends on the personal ids, so their read failing leaves
-    its rows counted; a personal app's identity stays unknown."""
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)  # the read failed
-    assert fu.app_identity_known(APP) is True
-    assert fu.app_identity_known("someone-else") is False
-    ae.drain_app(APP, tmp_path, spec)
-    _publish(tmp_path, _line("el.run_started"))
-    assert ae.drain_app(APP, tmp_path, spec) == 1
 
 
 @pytest.mark.usefixtures("public")
@@ -575,8 +524,6 @@ def test_an_app_every_listing_of_which_declares_nothing_is_not_read_again(tmp_pa
 
 def test_an_identity_answer_reads_one_published_map(monkeypatch):
     """A refresh that publishes between two reads cannot mix two scans in one answer."""
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
     monkeypatch.setattr(fu, "_public_app_ids", {APP: "0.47.0"})
 
     def record_read(app, ids=None):
@@ -588,44 +535,12 @@ def test_an_identity_answer_reads_one_published_map(monkeypatch):
     assert fu.app_identity_known(APP) is True
 
 
-def test_an_identity_answer_takes_unread_and_failure_from_the_scan_it_reads(monkeypatch):
-    """The scan's unread apps and its personal-scan outcome travel with its map, so a
-    newer scan published meanwhile cannot lend its sets to an answer about the older one."""
+def test_an_identity_answer_takes_unread_from_the_scan_it_reads(monkeypatch):
+    """The scan's unread apps travel with its map, so a newer scan published meanwhile
+    cannot lend its set to an answer about the older one."""
     from kiro_crew.apps.store_origin import PublicAppIds
 
-    older = PublicAppIds({}, {})
-    older.scan_unread, older.personal_failed = frozenset({APP}), True
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # the newer scan's sets
-    monkeypatch.setattr(fu, "_personal_scan_failed", False)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
+    older = PublicAppIds({}, {}, frozenset({APP}))
+    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # the newer scan's set
     assert fu._record_read_in(APP, older) is False
-    assert fu._record_read_in("other-app", older) is False  # no public id, personal failed
-
-
-def test_every_identity_read_takes_the_scans_sets_from_its_map(monkeypatch):
-    """The name a move is counted under and the public id read the scan's unread set and
-    personal outcome from the map they read, never a newer scan's globals."""
-    from kiro_crew.apps.store_origin import PublicAppIds
-
-    older = PublicAppIds({}, {})
-    older.scan_unread, older.personal_failed = frozenset({APP}), False
-    monkeypatch.setattr(fu, "_public_app_ids", older)
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset())  # a newer scan's set
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids", {APP: "personal.0123456789abcdef"})
-    assert fu.app_public_id(APP) == fu.APP_PRIVATE  # unread in its scan: no kept id
-    assert fu._moved_name(APP) is None  # unknown in its scan: no move
-
-
-def test_turning_personal_ids_off_ends_the_published_scans_failure(monkeypatch):
-    """Read at answer time, so the published map is never written after it is published."""
-    from kiro_crew.apps.store_origin import PublicAppIds
-
-    scan = PublicAppIds({}, {})
-    scan.scan_unread, scan.personal_failed = frozenset(), True
-    monkeypatch.setattr(fu, "_public_app_ids", scan)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_scan_failed", True)
-    fu.set_personal_ids_wanted(False)
-    assert fu._scan_failed(fu._public_app_ids) is False
-    assert scan.personal_failed is True  # untouched: what that scan saw
+    assert fu._record_read_in("other-app", older) is True  # read: no public id, private

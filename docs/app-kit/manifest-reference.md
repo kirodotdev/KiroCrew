@@ -2749,20 +2749,19 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
 - The gateway reads the inbox about once a minute, lowest sequence first, and deletes
   each file it counts: a line is counted at most once. A gateway that stops while it counts
   a file loses that file's lines not counted yet; none is ever counted twice. It counts
-  only lines whose `epoch` is
-  the current one. When the person changes anything about usage data (turns it off,
-  lets it leave the machine, lets personal apps be named), the epoch changes, and lines
-  written under the old one are deleted unread. The epoch also changes when an app the
-  gateway already named loses or changes its public name (dev mode, an uninstall), and
-  when your app is updated or reinstalled (a self-managed app's own `version` bump
-  included) or its `telemetry` block changes: lines queued before that are deleted unread,
+  only lines whose `epoch` is the current one. When the person changes anything about
+  usage data (turns it off, lets it leave the machine), the epoch changes, and lines
+  written under the old one are deleted unread. Each gateway start issues a new epoch
+  too, so lines queued before a restart are deleted unread. The epoch also changes when
+  an app the gateway already named loses or changes its public name (dev mode, an
+  uninstall), and when your app is updated or reinstalled or its `telemetry` block
+  changes: lines queued before that are deleted unread,
   never counted under the new version: re-read `consent.json` before every publish. A
   store app may read `recording: false` until the gateway has read its update (its inbox is
   kept meanwhile); stop writing until you read a new epoch. While
   usage data is off, or while your app has no id it may be counted under, the file reads
-  `recording: false` and the gateway deletes the inbox unread. Dev mode removes your
-  app's registry name only: while the person lets personal apps be named, a dev install
-  is counted under its `personal.<id>` like any personal app, so it still records.
+  `recording: false` and the gateway deletes the inbox unread. A dev install has no
+  public id, so it records nothing.
 - Per app per pass the gateway reads at most 256 files and 5,000 lines: files past the
   file or line cap wait for the next pass (a file that would cross the line cap waits
   whole, unless it is the first file of the pass). It counts at most 500 distinct
@@ -2776,15 +2775,17 @@ any process your app runs (its backend, its MCP server, a worker it spawned):
   again on later passes, up to 30. The gateway log names what each cap dropped once
   per app per pass. A value you did not declare is counted as `other`, an attribute you
   declared but did not send is `other` too, and one you did not declare is dropped.
-- Only an app with a public id (a store or registry install, or a personal app's
-  `personal.<id>` while the build sends those) is counted, and only a destination that
-  may see that id gets its counts: one that may not gets none, rather than counts
-  labelled `private` or, past a destination's daily cap of personal ids, `personal.other`. Never put content in a value:
+- Only an app with a public id (a store or registry install) is counted, and only a
+  destination that may see that id gets its counts: one that may not gets none, rather
+  than counts labelled `private`. Never put content in a value:
   no prompt, code, path, file name, task name, model output or email. Map an error to a
   class you declared, never its message.
 - Your declared lists are a schema the people reading the data build on: only add to
   them. Removing or renaming a value or attribute breaks their charts.
 - Say in your app's store text that it sends usage counts, and under which switch.
+- Not counted in this version: apps on Windows (no drain runs there), personal
+  (local-install) apps, and self-managed apps (`lifecycle: app`), which are told
+  `recording: false`.
 
 ## Notification channels
 

@@ -90,11 +90,6 @@ class PublicAppIds(dict[str, str]):
         self.unread = unread
         self.event_private = event_private
         self.event_unknown = event_unknown
-        #: Set by ``feature_usage.refresh_public_app_ids`` before it publishes this map: the
-        #: scan's unread apps (personal ones included) and whether its personal scan failed,
-        #: so an answer about this scan reads them from it, not from a newer one.
-        self.scan_unread: "frozenset[str] | None" = None
-        self.personal_failed: "bool | None" = None
 
 
 @dataclass(frozen=True)

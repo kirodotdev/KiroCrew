@@ -30,29 +30,24 @@ manifest's lists are the app's own schema: they follow the same only-grows rule 
 
 **A private app counts nothing.** The ``app`` label is
 :func:`feature_usage.app_public_id`, with the store-event catalog gate from
-:mod:`kiro_crew.apps.store_origin`; unknown targets wait. An app sent as ``private`` has no
-name a reader could group its events under, so it is told ``recording: false`` and its
-inbox is deleted unread. Each app is told its own token (:func:`_app_epoch`): the consent
-epoch bound to the app's exported name and to how often that name moved
-(``app_consent.publishing``, kept in the epoch file with the last names, so a move while no
-gateway ran is seen too; a token is told, and lines counted under it, only once that file
-holds the move, ``app_consent.written_moves``). A move (dev mode and back, an uninstall,
-another registry, a new personal id) voids that app's queued lines alone, so nothing queued under one name is
-counted under another and every other app keeps its own. The token is bound to the app's
-version and install time too (:func:`_install_of`): lines queued before an update or a
-reinstall are dropped as ``old_epoch``, never counted under the new version. An app whose install record did
-not read this scan keeps its last name and is left alone until a scan reads it. While personal ids are on and no read of the install records has
-succeeded since (a failed one too), a pass leaves an app with no name alone: it may be a
-personal one, so its files wait.
-A personal app (``personal.<id>``) is recorded, and a destination that does not see
-personal ids drops these two metrics' points for it (``destination_filter``), since
-its event names would otherwise describe an app nobody can name.
+:mod:`kiro_crew.apps.store_origin`; unknown targets wait. An app with no public id (dev
+mode, a personal local install) is private: it has no name a reader could group its events
+under, so it is told ``recording: false`` and its inbox is deleted unread. A self-managed
+app (``lifecycle: app``) is told ``false`` too in v1. Each app is told its own token
+(:func:`_app_epoch`): the consent epoch bound to the app's exported name and to how often
+that name moved under this epoch (``app_consent.publishing``). A move (dev mode and back,
+an uninstall, another registry) voids that app's queued lines alone, so nothing queued
+under one name is counted under another and every other app keeps its own. The token is
+bound to the app's version and install time too (:func:`_install_of`): lines queued before
+an update or a reinstall are dropped as ``old_epoch``, never counted under the new version.
+An app whose install record did not read this scan keeps its last name and is left alone
+until a scan reads it.
 
 **Counted only under the consent it was written under.** Each pass writes
 ``telemetry/consent.json`` into the app's data folder: ``{"v": 2, "recording": true,
 "epoch": "<token>"}`` while recording is on, ``{"v": 2, "recording": false}`` while it is
 off. Every line carries the epoch its writer read (:mod:`kiro_crew.metrics.app_consent`):
-a token for one consent snapshot (recording, export, personal app ids) that any change
+a token for one consent snapshot (recording, export) that any change
 of them, however brief, replaces. A pass counts only lines of the current epoch and
 deletes the others unread, so a line written while recording was off, while it could
 not be exported, or while its app was sent as ``private``, is never counted under a
@@ -60,15 +55,16 @@ later consent. The check and the counter writes run under the epoch's lock, whic
 provider takes to install or detach a recorder, so no withdrawal lands between them; a
 hold covers at most :data:`ROWS_PER_HOLD` rows, and rows a moved epoch stopped go back.
 While recording is off a pass deletes the whole inbox unread. While the recorder is
-being rebuilt, or a new epoch is not yet written, a pass changes nothing.
+being rebuilt, or before a new epoch is issued, a pass changes nothing. The epoch is kept
+in memory only: each gateway start issues a new one, so lines queued before a restart are
+dropped as ``old_epoch`` (counted in the cap log).
 
 **Only through the folder it checked.** The drain opens the app folder, its data
 folder and the telemetry folder one inside the other, refusing a link or a
-junction at each name, and holds them open for the pass. On POSIX every read,
-write, rename and delete is relative to the telemetry folder's descriptor, so a
-folder swapped for a link after the check cannot point any of them elsewhere. On
-Windows the held handles stop the folders from being renamed or deleted, so their
-paths stay the ones checked.
+junction at each name, and holds them open for the pass. Every read, write, rename
+and delete is relative to the telemetry folder's descriptor, so a folder swapped for a
+link after the check cannot point any of them elsewhere. The drain runs on POSIX only:
+on Windows no app event is counted in v1 (:func:`start`).
 
 **Caps are counted.** What a cap drops (lines past a pass's allowance, bytes past a
 file's size cap, over-long lines, series past the pass's bound, amounts past the pass's
@@ -77,9 +73,8 @@ total, lines of an old epoch, files that could not be read in
 warning naming each cap and how much it dropped.
 
 **Once only.** A file is renamed to a taken name (:data:`TAKEN_PREFIX`) before its lines
-are recorded, and deleted after: one that cannot be taken (Windows: another process holds
-it) is kept and counted by a later pass, so no line is counted twice, and a taken file a
-pass left behind is never counted. Any read or take error keeps the file for the next
+are recorded, and deleted after: one that cannot be taken is kept and counted by a later
+pass, so no line is counted twice, and a taken file a pass left behind is never counted. Any read or take error keeps the file for the next
 pass, up to :data:`MAX_FILE_ATTEMPTS` passes, then it is skipped (kept) until a restart; a link, a FIFO or a device at a published
 name is removed at once, and any other name once a second pass sees it. A file that would cross the pass's line cap waits for the next
 pass whole, unless it is the pass's first. Nothing here reads a file's time: order is
@@ -199,18 +194,16 @@ def _spec_of(block: Any) -> Any:
     return _SPECS[key]
 
 
-def _app_epoch(
-    epoch: str, label: str, moves: int, install: tuple[str, str, str, str], spec: Any
-) -> str:
+def _app_epoch(epoch: str, label: str, moves: int, install: tuple[str, str, str], spec: Any) -> str:
     """The epoch an app is told and its lines must carry: the consent epoch bound to the
     name its points go out under, to how often that name moved (``app_consent``), to the
     install that is told it (*install*, :func:`_install_of`) and to the declaration its rows
     are read against (*spec*). A move (dev mode and back, an uninstall, another registry, a
-    new personal id), an update, a reinstall or a changed ``telemetry`` block (a same-version
+    an update, a reinstall or a changed ``telemetry`` block (a same-version
     update, an edit of ``app.json``) changes this app's token alone, so only its queued
     lines stop counting (``old_epoch``) and every other app's still do."""
-    exported, version, installed_at, own = install
-    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}\0{own}"
+    exported, version, installed_at = install
+    text = f"{epoch}\0{label}\0{moves}\0{exported}\0{version}\0{installed_at}"
     return hashlib.sha256(f"{text}\0{_spec_key(spec)}".encode()).hexdigest()[:16]
 
 
@@ -231,19 +224,17 @@ def _spec_key(spec: Any) -> str:
 #: What :func:`_install_of` returns for an app updated on disk whose new version no scan has
 #: published yet (compared by identity): it is told ``recording: false`` meanwhile, so the
 #: new install queues nothing under a token the next scan voids.
-_UPDATING: tuple[str, str, str, str] = ("", "", "", "")
+_UPDATING: tuple[str, str, str] = ("", "", "")
 
 
-def _install_of(app: str) -> tuple[str, str, str, str] | None:
+def _install_of(app: str) -> tuple[str, str, str] | None:
     """Which install a token is told to: *app*'s exported version (the label its rows are
-    counted under), its installed version as recorded (a personal or pre-release app's
-    update moves it too), its ``installedAt`` and, for a self-managed app, the version its
-    own ``app.json`` says (it bumps that with no new record, as ``list_apps`` shows). Reads
-    the record from disk, without the consent check. ``None`` while a record is there and
-    does not read, is disabled, or a self-managed app's manifest does not: which install it is cannot be
-    told, so the caller leaves the files and the last token alone. With no record at all
-    the recorded parts are empty."""
-    from kiro_crew.apps.manager import _read_installed, get_app_manifest
+    counted under), its installed version as recorded (a pre-release app's update moves it
+    too) and its ``installedAt``. Reads the record from disk, without the consent check.
+    ``None`` while a record is there and does not read, or is disabled: which install it is
+    cannot be told, so the caller leaves the files and the last token alone. With no record
+    at all the recorded parts are empty."""
+    from kiro_crew.apps.manager import _read_installed
 
     # Read at the start of each pass and again once each file is taken (:func:`_drain_file`):
     # an update, a reinstall or a disable since the token was told stops that file's rows.
@@ -264,13 +255,7 @@ def _install_of(app: str) -> tuple[str, str, str, str] | None:
             # Updated on disk since the last scan published its version: the new install
             # would be told a token its rows count under the old label. It waits a scan.
             return _UPDATING
-        own = ""
-        if getattr(meta, "lifecycle", None) == "app":
-            manifest = get_app_manifest(app)
-            if manifest is None:
-                return None
-            own = manifest.version if isinstance(manifest.version, str) else ""
-        return (exported, version, installed_at if isinstance(installed_at, str) else "", own)
+        return (exported, version, installed_at if isinstance(installed_at, str) else "")
     except Exception:
         logger.debug("app telemetry: install of %s not read", app, exc_info=True)
         return None
@@ -309,15 +294,12 @@ def _label(app: object) -> str | None:
     if not isinstance(app, str):
         return None
     ids = feature_usage._public_app_ids  # one map for every read: a refresh swaps it whole
-    if app in getattr(ids, "event_private", ()):  # the store catalog gate of that same scan
-        return None
-    label = feature_usage.app_public_id(app, ids)
-    if app in ids:
-        # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
-        # metrics that is no clash: a private app or a non-string one records no point, so
-        # an ``Entity`` of ``private`` or ``other`` there is always the store app so named.
-        return label
-    return None if label == feature_usage.APP_PRIVATE else label
+    if app not in ids or app in getattr(ids, "event_private", ()):  # no public id, or gated
+        return None  # a personal (local-install) app included: not counted in v1
+    # A public id by lookup, even one spelled ``private`` or ``other``. On the drain's two
+    # metrics that is no clash: a private app or a non-string one records no point, so an
+    # ``Entity`` of ``private`` or ``other`` there is always the store app so named.
+    return feature_usage.app_public_id(app, ids)
 
 
 def _folded(declared: Mapping[str, frozenset[str]], attrs: object) -> dict[str, str]:
@@ -417,12 +399,9 @@ def record_app_amount(
 
 
 class _Folder:
-    """A folder of the app, reached only through the pin :func:`_opened` holds.
-
-    POSIX: every call is relative to the pinned descriptor, so a name re-resolved after
-    the check cannot lead elsewhere. Windows has no descriptor-relative calls; the pin
-    (and the pins above it) stop the folders being renamed or deleted, so the path is
-    the folder checked. ``platform_compat.PinnedDirectory`` makes the same split.
+    """A folder of the app, reached only through the pin :func:`_opened` holds. Every call
+    is relative to the pinned descriptor, so a name re-resolved after the check cannot lead
+    elsewhere. POSIX only: the drain does not run on Windows in v1 (:func:`start`).
     """
 
     def __init__(self, pin: Any) -> None:
@@ -430,24 +409,13 @@ class _Folder:
         #: The folder's path, for messages; never opened by.
         self.key = str(pin.path)
 
-    def _posix(self) -> bool:
-        from kiro_crew.platform_compat import IS_POSIX
-
-        return bool(IS_POSIX)
-
-    def _at(self, name: str) -> str:
-        return os.path.join(self.pin.path, name)
-
     def lstat(self, name: str) -> os.stat_result:
-        if self._posix():
-            return os.stat(name, dir_fd=self.pin.fileno(), follow_symlinks=False)
-        return os.lstat(self._at(name))
+        return os.stat(name, dir_fd=self.pin.fileno(), follow_symlinks=False)
 
     def iter_names(self) -> Generator[tuple[str, bool], None, None]:
         """Each name in the folder, as listed, unsorted, and whether it is a folder (the
         listing's own type, no extra call per name)."""
-        where: Any = self.pin.fileno() if self._posix() else self.pin.path
-        with os.scandir(where) as entries:
+        with os.scandir(self.pin.fileno()) as entries:
             for e in entries:
                 yield e.name, e.is_dir(follow_symlinks=False)
 
@@ -455,38 +423,24 @@ class _Folder:
         self.pin.unlink(name)
 
     def rename(self, src: str, dst: str) -> None:
-        if self._posix():
-            fd = self.pin.fileno()
-            os.rename(src, dst, src_dir_fd=fd, dst_dir_fd=fd)
-            return
-        from kiro_crew.atomic_write import rename_with_retry
-
-        rename_with_retry(self._at(src), self._at(dst))
+        fd = self.pin.fileno()
+        os.rename(src, dst, src_dir_fd=fd, dst_dir_fd=fd)
 
     def open_read(self, name: str) -> int:
         """A read descriptor for *name*, refusing a link at it; non-blocking, so a FIFO
         the app put there cannot hold the drain thread."""
-        if self._posix():
-            flags = (
-                os.O_RDONLY
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_NONBLOCK", 0)
-                | getattr(os, "O_CLOEXEC", 0)
-            )
-            return os.open(name, flags, dir_fd=self.pin.fileno())
-        from kiro_crew.platform_compat import open_file_no_reparse
-
-        return open_file_no_reparse(self._at(name), nonblocking=True)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        return os.open(name, flags, dir_fd=self.pin.fileno())
 
     def write_text(self, name: str, text: str | bytes) -> None:
-        if self._posix():
-            from kiro_crew.atomic_write import atomic_write_at
+        from kiro_crew.atomic_write import atomic_write_at
 
-            atomic_write_at(self.pin.fileno(), name, text, mode=0o600)
-            return
-        from kiro_crew.atomic_write import atomic_write
-
-        atomic_write(self._at(name), text)
+        atomic_write_at(self.pin.fileno(), name, text, mode=0o600)
 
 
 class _Pass:
@@ -664,8 +618,8 @@ def _published(inbox: _Folder, run: _Pass) -> list[str]:
 
 
 def _wipe(inbox: _Folder) -> None:
-    """Delete every file in the inbox, unread. What a writer still holds (Windows) waits:
-    its lines carry an epoch that is not current, so a later pass deletes it unread too."""
+    """Delete every file in the inbox, unread. A file that cannot be deleted waits: its
+    lines carry an epoch that is not current, so a later pass deletes it unread too."""
     try:
         for name, is_dir in itertools.islice(inbox.iter_names(), MAX_NAMES_SCANNED):
             if is_dir:
@@ -735,7 +689,7 @@ def _recording_off() -> bool:
 def _recording_state() -> tuple[bool, str, int, Any] | None:
     """Whether recording is on, the epoch, the generation of the live recorder and that
     recorder: a pass records into it alone. ``None`` while the epoch is stale, unknown or
-    not yet written, or no recorder is live: a pass then changes nothing. Consent on with
+    not yet issued, or no recorder is live: a pass then changes nothing. Consent on with
     a build that cannot record (rebuilding, no SDK, a failed start) is ``None`` too: it is
     not a withdrawal, so the files wait (bounded by the queue cap) instead of going."""
     from kiro_crew.metrics import app_consent, provider
@@ -772,7 +726,7 @@ def _drain_file(
     run: _Pass,
     state: tuple[bool, str, int, Any],
     named: tuple[str, int],
-    install: tuple[str, str, str, str],
+    install: tuple[str, str, str],
     token: str,
 ) -> int:
     """Count the rows of one published file under *state*'s epoch, *app*'s name and move
@@ -781,7 +735,7 @@ def _drain_file(
     lands meanwhile stops the file, so no row is counted under the new version.
 
     The file is renamed to a taken name first, so it is counted once: a file that cannot be
-    taken (Windows: another process holds it) is kept and not counted. Its rows are then
+    taken is kept and not counted. Its rows are then
     recorded under the epoch lock, with no file I/O inside, so no consent change lands
     between the check and the counter writes and a waiting withdrawal waits only for them.
     When the epoch moved, the file goes back for the next pass."""
@@ -837,7 +791,7 @@ def _drain_file(
                 not current
                 or not same_install
                 or not feature_usage.app_identity_known(app)  # unknown since the pass began
-                or (_label(app), app_consent.written_moves_held(app)) != named
+                or (_label(app), app_consent.name_moves_held(app)) != named
                 or feature_usage.app_public_version(app) != install[0]
             ):
                 break
@@ -851,16 +805,15 @@ def _drain_file(
                     logger.debug("app telemetry row skipped", exc_info=True)
         done += ROWS_PER_HOLD
     if done < len(rows):
-        # While the app's move is not written yet, a restart may read its old count: keep.
         # A name that cannot be told now has not moved: its rows wait for a read that can.
-        written = app_consent.written_moves(app)
+        moves = app_consent.name_moves(app)
         still = (
             app_consent.may_count(epoch)
             and (same_install or unknown)
             and (
                 not feature_usage.app_identity_known(app)
                 or (
-                    (written is None or (_label(app), written) == named)
+                    (_label(app), moves) == named
                     and feature_usage.app_public_version(app) == install[0]
                 )
             )
@@ -1015,13 +968,8 @@ def _opened(
 
 
 def _mkdir(pin: Any, name: str) -> None:
-    from kiro_crew.platform_compat import IS_POSIX
-
     try:
-        if IS_POSIX:
-            os.mkdir(name, 0o700, dir_fd=pin.fileno())
-        else:
-            os.mkdir(os.path.join(pin.path, name), 0o700)
+        os.mkdir(name, 0o700, dir_fd=pin.fileno())
     except FileExistsError:
         pass
 
@@ -1058,27 +1006,22 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
     """:func:`drain_app` once the telemetry folder and its inbox are held open."""
     state = _recording_state()
     if state is None:
-        # Rebuilding, unknown, or a new epoch not yet written: nothing counted or told. A
+        # Rebuilding, unknown, or no epoch issued yet: nothing counted or told. A
         # change meanwhile made the epoch stale, so it is not lost. The queue cap still
         # holds, however long this lasts.
         _published(inbox, run)
         return 0
-    if (
-        state[0]
-        and not feature_usage.app_identity_known(app)
-        and (_label(app) is None or not feature_usage.app_record_read(app))
-    ):
+    if state[0] and not feature_usage.app_identity_known(app):
         # The app's name is unknown, not private: its install record (or its registry's
-        # index) did not read this scan, whatever name it had before, or it has no name and
-        # personal ids are on and none were read since (the recorder this pass built, or the
-        # read failed). Its files wait, bounded by the queue cap.
+        # index) did not read this scan, whatever name it had before. Its files wait,
+        # bounded by the queue cap.
         _published(inbox, run)
         return 0
     if not state[0] or _label(app) is None:
         if state[0] and not feature_usage.app_identity_known(app):
             _published(inbox, run)  # turned unknown since the check above (a refresh): wait
             return 0
-        # Off, or a private app (dev mode, a personal app no destination names): it is told
+        # Off, or a private app (dev mode, a personal app, no public id): it is told
         # ``false``, so it queues nothing that a later public name could carry out.
         _write_consent_quietly(telemetry, None)
         _wipe(inbox)  # after the write, so a writer that missed it is caught next pass
@@ -1088,12 +1031,7 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
 
     label = _label(app)
     assert label is not None
-    moves = app_consent.written_moves(app)
-    if moves is None:
-        # Its name moved and the epoch file does not say so yet: nothing is told or counted,
-        # and its files wait (bounded by the queue cap) until the write lands.
-        _published(inbox, run)
-        return 0
+    moves = app_consent.name_moves(app)
     install = _install_of(app)
     if install is _UPDATING:
         # A new install no scan has named yet: it is told ``false`` until one does, and what
@@ -1296,8 +1234,8 @@ def _forget_removed(app_root: Callable[[str], Path]) -> None:
             continue
         if forgettable:
             gone.append(app)
-    if gone and app_consent.forget(gone, gone_now):
-        app_consent.persist()
+    if gone:
+        app_consent.forget(gone, gone_now)
 
 
 def _admitted(name: str, manifest: Any) -> bool | None:
@@ -1428,7 +1366,10 @@ def drain_once() -> int:
         listed.add(key)
         spec = _spec_of(block)
         enabled = getattr(meta, "enabled", False) is True
-        admitted = spec is not None and enabled and _admitted(name, manifest)
+        # shortcut: a self-managed app (``lifecycle: app``) is told ``false`` in v1: it bumps
+        # its version with no new install record, so its token cannot follow an update.
+        self_managed = getattr(meta, "lifecycle", None) == "app"
+        admitted = spec is not None and enabled and not self_managed and _admitted(name, manifest)
         if admitted is None:
             drained.add(key)  # its retry and stray marks stay
             _hold(root / "data", root)  # the fleet policy did not read: the files wait, capped
@@ -1466,12 +1407,6 @@ def inbox_key(data_dir: Path) -> str:
 
 async def run_drain() -> None:
     """Run :func:`drain_once` after the first delay, then every interval, until cancelled."""
-    from kiro_crew.metrics import app_consent
-
-    # Before apps act on the consent file the last run left: the epoch file says stale
-    # until this process's first pass vouches for it, so a run that stops before then
-    # cannot hand the old epoch to the next one.
-    await asyncio.to_thread(app_consent.persist, owner=True)
     await asyncio.sleep(FIRST_DRAIN_DELAY_SECS)
     while True:
         try:
@@ -1484,8 +1419,15 @@ async def run_drain() -> None:
 def start() -> None:
     """Start the drain task on the running loop; never raises. The gateway calls it past
     KIROCREW_READY (no-new-work-on-gateway-boot-path), so a launch pays neither the import
-    nor the task before it serves. The first drain waits 30 s, then once a minute."""
+    nor the task before it serves. The first drain waits 30 s, then once a minute.
+
+    shortcut: POSIX only. On Windows no drain runs, so apps there count no event; port
+    :class:`_Folder` to handle-relative calls before turning it on there."""
     global _TASK
+    from kiro_crew.platform_compat import IS_POSIX
+
+    if not IS_POSIX:
+        return
     try:
         _TASK = asyncio.get_running_loop().create_task(run_drain(), name="app-telemetry-drain")
     except Exception:

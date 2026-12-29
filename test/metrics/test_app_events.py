@@ -14,7 +14,6 @@ import itertools
 import json
 import math
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,6 +34,9 @@ from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
 from kiro_crew.metrics.temporality import delta_preference
 from kiro_crew.platform.interfaces import OtlpDestination
 from kiro_crew.testing.links import make_dir_link
+
+#: The drain is POSIX only in v1 (``app_events.start``): on Windows it never runs.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the app-event drain is POSIX only")
 
 #: Free text an app must never be able to export: a prompt, a path, an email, an
 #: exception message, a long id.
@@ -77,17 +79,16 @@ def rec():
 
 @contextlib.contextmanager
 def _live(recorder: "_Rec", consent: bool | None):
-    """The provider's live recorder, installed with *consent* (export permitted, personal
-    apps named): what the drain reads (``get_recorder()``, ``_recorder``, the epoch)."""
+    """The provider's live recorder, installed with *consent* (export permitted): what the
+    drain reads (``get_recorder()``, ``_recorder``, the epoch)."""
     from kiro_crew.metrics import provider
 
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch("kiro_crew.metrics.provider.get_recorder", return_value=recorder))
         stack.enter_context(patch("kiro_crew.metrics.provider._recorder", recorder))
         stack.enter_context(patch("kiro_crew.metrics.provider._built_consent", consent))
-        stack.enter_context(patch.object(fu, "_personal_ids_decided", True))
         with provider._lock:
-            app_consent.note_built(consent, True, True)
+            app_consent.note_built(consent, True)
         yield
 
 
@@ -489,8 +490,8 @@ def test_off_and_on_again_between_two_passes_deletes_what_was_queued(tmp_path, s
 @pytest.mark.usefixtures("public")
 @pytest.mark.parametrize(
     "moved",
-    [(True, False, True), (True, True, False)],
-    ids=["export-opt-in", "personal-ids-turned-on"],
+    [(True, False)],
+    ids=["export-opt-in"],
 )
 def test_lines_written_before_a_consent_widened_are_never_counted_under_it(
     tmp_path, spec, rec, moved
@@ -502,7 +503,7 @@ def test_lines_written_before_a_consent_widened_are_never_counted_under_it(
         ae.drain_app("experiment-loop", tmp_path, spec)
         _publish(tmp_path, _line("el.run_started"))
         with provider._lock:
-            app_consent.note_built(True, True, True)  # the wider consent's recorder
+            app_consent.note_built(True, True)  # the wider consent's recorder
         assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
     assert rec.counters == []
     assert _inbox(tmp_path) == []
@@ -521,104 +522,20 @@ def test_a_rebuild_under_the_same_consent_keeps_the_epoch_and_the_lines(tmp_path
 
 
 @pytest.mark.usefixtures("public")
-def test_a_restart_keeps_the_epoch_so_queued_lines_count_once(tmp_path, spec, rec):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    _publish(tmp_path, _line("el.run_started"))
-    app_consent.reset_for_testing()  # a new process: the epoch file stays
-    app_consent.persist(owner=True)  # the drain's start: not vouched for yet
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-
-
-def _config_written(seconds_ago: float) -> None:
-    from kiro_crew.config.loader_locations import config_path
-
-    config = config_path()
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text('{"apps": {}}')
-    at = time.time_ns() - int(seconds_ago * 1e9)
-    os.utime(config, ns=(at, at))
-
-
-@pytest.mark.usefixtures("public")
-def test_a_config_write_a_pass_vouched_for_keeps_the_epoch_over_a_restart(tmp_path, spec, rec):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    _config_written(app_consent.CONFIG_SETTLED_SECS + 1)  # a key no consent reads
-    ae.drain_app("experiment-loop", tmp_path, spec)  # vouches for it
-    _publish(tmp_path, _line("el.run_started"))
-    app_consent.reset_for_testing()
-    app_consent.persist(owner=True)
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-
-
-@pytest.mark.usefixtures("public")
-def test_a_restart_soon_after_a_config_write_starts_a_new_epoch(tmp_path, spec, rec):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    old = _told(tmp_path)["epoch"]
-    _config_written(1)  # not yet surely applied by the watcher
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    _publish(tmp_path, _line("el.run_started"))
-    app_consent.reset_for_testing()
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path)["epoch"] != old
-
-
-@pytest.mark.usefixtures("public")
-def test_a_run_that_stops_before_its_first_pass_does_not_hand_on_the_epoch(tmp_path, spec, rec):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    old = _told(tmp_path)["epoch"]
-    app_consent.reset_for_testing()  # a run with recording pinned off by the environment
-    app_consent.persist(owner=True)  # its drain started, and it stopped before the first pass
-    with _off(_Rec(enabled=False)):
-        _publish(tmp_path, _line("el.run_started"))  # the app still read the old file
-    app_consent.reset_for_testing()  # recording on again
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path)["epoch"] != old
-    assert rec.counters == [] and _inbox(tmp_path) == []
-
-
-@pytest.mark.usefixtures("public")
-def test_a_change_marked_before_a_restart_starts_a_new_epoch_after_it(tmp_path, spec, rec):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    old = _told(tmp_path)["epoch"]
-    _publish(tmp_path, _line("el.run_started"))
-    app_consent.note_config_write()  # off and on again, then the gateway stops
-    app_consent.persist()
-    app_consent.reset_for_testing()
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path)["epoch"] != old
-    assert rec.counters == [] and _inbox(tmp_path) == []
-
-
-@pytest.mark.usefixtures("public")
-def test_a_torn_epoch_file_starts_a_new_epoch(tmp_path, spec, rec):
-    from kiro_crew.config.paths import data_home
-
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    old = _told(tmp_path)["epoch"]
-    _publish(tmp_path, _line("el.run_started"))
-    (data_home() / app_consent.EPOCH_FILE).write_text("{torn")
-    app_consent.reset_for_testing()
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path)["epoch"] != old
-
-
-@pytest.mark.usefixtures("public")
-def test_an_epoch_that_cannot_be_written_is_not_told_or_counted_under(
-    tmp_path, spec, rec, monkeypatch
+def test_a_restart_starts_a_new_epoch_and_drops_the_lines_queued_before_it(
+    tmp_path, spec, rec, caplog
 ):
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", full)
-    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert not (tmp_path / ae.TELEMETRY_DIR / ae.CONSENT).exists()
-    assert app_consent.current() is None
+    """The epoch is kept in memory only (v1): a new gateway start issues a new one, and
+    what an app queued under the old one is dropped and counted in the cap log."""
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    old = _told(tmp_path)["epoch"]
+    _publish(tmp_path, _line("el.run_started"))
+    app_consent.reset_for_testing()  # a new process: nothing of the last run is kept
+    with _live(rec, True), caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert _told(tmp_path)["epoch"] != old
+    assert rec.counters == [] and _inbox(tmp_path) == []
+    assert any("old_epoch=1" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.usefixtures("public")
@@ -659,7 +576,7 @@ def test_the_counter_writes_run_under_the_epoch_lock(tmp_path, spec, rec, monkey
 @pytest.mark.usefixtures("public")
 @pytest.mark.parametrize("code", [errno.EMFILE, errno.EIO, errno.EACCES])
 def test_any_read_error_keeps_the_file_for_the_next_pass(tmp_path, spec, rec, monkeypatch, code):
-    """A Windows sharing violation (a scanner holding the file) is EACCES."""
+    """A file another process holds (a scanner) reads as EACCES."""
     ae.drain_app("experiment-loop", tmp_path, spec)
     _publish(tmp_path, _line("el.run_started"))
     real = ae._read
@@ -703,7 +620,7 @@ def test_a_file_that_never_reads_is_skipped_not_deleted_after_the_bound(
 def test_a_file_that_cannot_be_taken_is_kept_and_counted_once_later(
     tmp_path, spec, rec, monkeypatch
 ):
-    """Windows: another process holds it, so it cannot be renamed to its taken name."""
+    """Another process holds it, so it cannot be renamed to its taken name."""
     ae.drain_app("experiment-loop", tmp_path, spec)
     _publish(tmp_path, _line("el.run_started"))
     real = ae._Folder.rename
@@ -798,7 +715,7 @@ def test_a_file_a_rebuild_stopped_while_it_was_taken_goes_back_whole(
     def rebuild_meanwhile(*args, **kwargs):
         with provider._lock:  # the same consent: the epoch stays, the recorder moves
             app_consent.note_detached()
-            app_consent.note_built(True, True, True)
+            app_consent.note_built(True, True)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(ae, "_parse_lines", rebuild_meanwhile)
@@ -856,9 +773,8 @@ def test_a_rebuild_for_a_harness_keeps_the_epoch_and_one_for_endpoints_moves_it(
         provider, "_endpoints_key", lambda t: "new" if what == "endpoints" else "old"
     )
     monkeypatch.setattr(provider, "_build_recorder", lambda: (_ for _ in ()).throw(RuntimeError))
-    monkeypatch.setattr(app_consent, "persist", lambda: None)
     with provider._lock:
-        app_consent.note_built(True, True, True)  # the recorder being replaced
+        app_consent.note_built(True, True)  # the recorder being replaced
     if after_detach:
         monkeypatch.setattr(provider, "_built_consent", None)  # a watcher detach cleared it
     with pytest.raises(RuntimeError):  # the rebuild itself is not this test's business
@@ -890,27 +806,6 @@ def test_only_a_config_write_that_can_move_consent_makes_the_epoch_stale(changed
     )
     app_consent.note_config_write(change)
     assert app_consent._stale is stale
-
-
-@pytest.mark.usefixtures("public")
-def test_an_epoch_that_cannot_be_written_is_warned_about_once(
-    tmp_path, spec, rec, monkeypatch, caplog
-):
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", full)
-    with caplog.at_level("WARNING", logger=app_consent.logger.name):
-        for _ in range(3):
-            ae.drain_app("experiment-loop", tmp_path, spec)
-    assert (
-        sum(
-            r.name == app_consent.logger.name
-            and "could not be read or written in the data home" in r.getMessage()
-            for r in caplog.records
-        )
-        == 1
-    )
 
 
 @pytest.mark.usefixtures("public")
@@ -950,7 +845,7 @@ def test_a_rebuild_mid_file_puts_back_the_rows_not_yet_recorded(tmp_path, spec, 
         if len(holds) == 2:  # another thread replaces the recorder between two holds
             with provider._lock:
                 app_consent.note_detached()
-                app_consent.note_built(True, True, True)  # the same snapshot: the epoch stays
+                app_consent.note_built(True, True)  # the same snapshot: the epoch stays
         return real(epoch, generation)
 
     monkeypatch.setattr(app_consent, "held", rebuild_before_the_second_hold)
@@ -959,25 +854,6 @@ def test_a_rebuild_mid_file_puts_back_the_rows_not_yet_recorded(tmp_path, spec, 
     monkeypatch.setattr(app_consent, "held", real)
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 3
     assert len(rec.counters) == 5 and _inbox(tmp_path) == []
-
-
-@pytest.mark.usefixtures("public")
-def test_a_config_write_made_while_no_gateway_ran_starts_a_new_epoch(tmp_path, spec, rec):
-    from kiro_crew.config.loader_locations import config_path
-
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    old = _told(tmp_path)["epoch"]
-    _publish(tmp_path, _line("el.run_started"))
-    config = config_path()
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text('{"telemetry": {"enabled": true}}')  # off and on again meanwhile
-    old_at = time.time_ns() - int(10 * app_consent.CONFIG_SETTLED_SECS * 1e9)
-    os.utime(config, ns=(old_at, old_at))  # long settled: only the time differs
-    app_consent.reset_for_testing()  # a new process
-    with _live(rec, True):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path)["epoch"] != old
-    assert rec.counters == []
 
 
 @pytest.mark.usefixtures("public")
@@ -993,7 +869,7 @@ def test_rows_that_cannot_be_put_back_are_counted_as_dropped(
     def rebuild_meanwhile(*args, **kwargs):
         with provider._lock:  # a rebuild under the same consent: the rows could still count
             app_consent.note_detached()
-            app_consent.note_built(True, True, True)
+            app_consent.note_built(True, True)
         return real_parse(*args, **kwargs)
 
     def no_way_back(self, src, dst):
@@ -1028,84 +904,12 @@ def test_rows_a_moved_epoch_stopped_go_as_old_epoch_not_back(
     assert rec.counters == []
 
 
-@pytest.mark.usefixtures("public")
-def test_an_off_reaches_the_apps_even_when_no_epoch_can_be_written(
-    tmp_path, spec, rec, monkeypatch
-):
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    _publish(tmp_path, _line("el.run_started"))
-
-    import kiro_crew.atomic_write as aw
-
-    real = aw.atomic_write
-
-    def full(path, *args, **kwargs):
-        # Only the epoch file fails: on Windows the consent file goes through atomic_write too.
-        if Path(path).name == app_consent.EPOCH_FILE:
-            raise OSError(errno.ENOSPC, "No space left on device")
-        return real(path, *args, **kwargs)
-
-    monkeypatch.setattr(aw, "atomic_write", full)
-    off = _Rec(enabled=False)
-    with _off(off):
-        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert _told(tmp_path) == {"v": 2, "recording": False}
-    assert _inbox(tmp_path) == []
-
-
-@pytest.mark.usefixtures("public")
-def test_an_unreadable_epoch_file_is_warned_about_once(tmp_path, spec, rec, caplog):
-    from kiro_crew.config.paths import data_home
-
-    (data_home() / app_consent.EPOCH_FILE).mkdir(parents=True)  # a folder at the name
-    with caplog.at_level("WARNING", logger=app_consent.logger.name):
-        for _ in range(3):
-            assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert (
-        sum(
-            r.name == app_consent.logger.name and "could not be read or written" in r.getMessage()
-            for r in caplog.records
-        )
-        == 1
-    )
-
-
-def test_a_stale_mark_that_cannot_be_written_is_warned_about(monkeypatch, caplog):
-    def full(*args, **kwargs):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", full)
-    monkeypatch.setattr(app_consent, "_owner", True)  # the gateway, which drains
-    app_consent.note_config_write()
-    with caplog.at_level("WARNING", logger=app_consent.logger.name):
-        app_consent.persist()
-    assert any("could not be written" in r.getMessage() for r in caplog.records)
-
-
-def test_a_stale_mark_over_an_unreadable_epoch_file_is_warned_about(monkeypatch, caplog):
-    def unreadable(self):
-        raise PermissionError(errno.EACCES, "Permission denied")
-
-    monkeypatch.setattr(app_consent, "_owner", True)
-    monkeypatch.setattr(type(app_consent._path()), "read_bytes", unreadable)
-    app_consent.note_config_write()
-    with caplog.at_level("WARNING", logger=app_consent.logger.name):
-        app_consent.persist()
-    assert any("could not be read or written" in r.getMessage() for r in caplog.records)
-
-
-def test_a_process_that_does_not_drain_never_writes_the_epoch_file():
-    app_consent.note_config_write()  # the MCP daemon's consent worker saw a change
-    app_consent.persist()
-    assert not app_consent._path().exists()
-
-
 def test_a_data_folder_linked_outside_the_app_is_left_alone(tmp_path, spec, rec):
     outside = tmp_path / "outside"
     _publish(outside, _line("el.run_started"), epoch="0" * 16)
     root = tmp_path / "app"
     root.mkdir()
-    make_dir_link(root / "data", outside)  # a junction on Windows
+    make_dir_link(root / "data", outside)
     assert ae.drain_app("experiment-loop", root / "data", spec, app_root=root) == 0
     assert len(_inbox(outside)) == 1
     assert not (outside / ae.TELEMETRY_DIR / ae.CONSENT).exists()
@@ -1119,7 +923,7 @@ def test_a_link_at_the_telemetry_folder_or_inbox_is_left_alone(tmp_path, spec, r
     (outside / "1-ab.jsonl").write_text("keep me")
     data = tmp_path / "app" / "data"
     (data / at).parent.mkdir(parents=True, exist_ok=True)
-    make_dir_link(data / at, outside)  # a junction on Windows
+    make_dir_link(data / at, outside)
     root = tmp_path / "app"
     assert ae.drain_app("experiment-loop", data, spec, app_root=root) == 0
     assert sorted(p.name for p in outside.iterdir()) == ["1-ab.jsonl"]
@@ -1192,7 +996,7 @@ def test_a_folder_swapped_for_a_link_mid_pass_gets_every_write_in_the_checked_fo
         if len(holds) == 2:  # the second row goes back through inbox.write_text
             with provider._lock:
                 app_consent.note_detached()
-                app_consent.note_built(True, True, True)
+                app_consent.note_built(True, True)
         return real_held(epoch, generation)
 
     monkeypatch.setattr(ae, "_recording_state", swap_then_state)
@@ -1313,56 +1117,6 @@ def test_the_queue_cap_reaches_files_listed_past_the_scan_window(
     assert sorted(int(n.split("-")[0]) for n in _inbox(tmp_path)) == left
 
 
-def test_a_failed_personal_id_read_keeps_the_apps_files(tmp_path, spec, rec, monkeypatch, caplog):
-    """A restart with lines queued for a personal app, then a personal scan that fails:
-    the app's identity is unknown, not private, so its files wait for a scan that reads."""
-    from kiro_crew.metrics import personal_app_ids
-
-    named = {"experiment-loop": "personal.0123456789abcdef"}
-    monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: {})
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
-    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
-    ae.drain_app("experiment-loop", tmp_path, spec)
-    told = _told(tmp_path)
-    _publish(tmp_path, _line("el.run_started"))
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)  # a restart: nothing read yet
-    monkeypatch.setattr(fu, "_personal_app_ids", {})
-
-    def unreadable(_public):
-        raise OSError("apps folder not listed")
-
-    monkeypatch.setattr(personal_app_ids, "personal_installs", unreadable)
-    with caplog.at_level("WARNING", logger=fu.logger.name):
-        fu.refresh_public_app_ids()
-        fu.refresh_public_app_ids()  # the same streak: one warning
-    assert fu.personal_app_ids_known() is False
-    held = [
-        r
-        for r in caplog.records
-        if r.name == fu.logger.name and "install records could not be read" in r.getMessage()
-    ]
-    assert len(held) == 1
-    monkeypatch.setattr(fu, "_personal_ids_wanted", False)  # turned off, then on: a new streak
-    fu.refresh_public_app_ids()
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    with caplog.at_level("WARNING", logger=fu.logger.name):
-        fu.refresh_public_app_ids()
-    held = [
-        r
-        for r in caplog.records
-        if r.name == fu.logger.name and "install records could not be read" in r.getMessage()
-    ]
-    assert len(held) == 2
-    assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
-    monkeypatch.setattr(personal_app_ids, "personal_installs", lambda _public: {"x": "t"})
-    monkeypatch.setattr(personal_app_ids, "ids_for", lambda _installs: dict(named))
-    fu.refresh_public_app_ids()  # the scan reads again
-    assert fu.personal_app_ids_known() is True
-    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-
-
 def _scan(monkeypatch, ids: dict) -> None:
     """The install records name *ids* now (app -> version), as ``refresh_public_app_ids`` reads."""
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", lambda: dict(ids))
@@ -1404,49 +1158,6 @@ def test_a_name_moved_and_back_voids_only_that_apps_lines(tmp_path, spec, rec, m
     assert ae.drain_app("app-b", b, spec) == 1
 
 
-def test_an_apps_name_moves_are_kept_across_a_restart(tmp_path, spec, rec, monkeypatch):
-    _scan(monkeypatch, {"app-a": "1.0.0"})
-    app_consent.refresh()
-    _scan(monkeypatch, {})
-    _scan(monkeypatch, {"app-a": "1.0.0"})
-    assert app_consent.name_moves("app-a") == 2
-    app_consent.persist(owner=True)
-    app_consent.reset_for_testing()  # a restart: the epoch file stays
-    assert app_consent._load() and app_consent.name_moves("app-a") == 2
-
-
-def test_a_move_the_epoch_file_does_not_hold_yet_tells_no_token(tmp_path, spec, rec, monkeypatch):
-    """While the epoch file cannot be written, an app whose name moves is told no token from
-    the count in memory and its rows wait; a restart then reads the file as it was, and the
-    row the app wrote under the token it was told counts once."""
-    import kiro_crew.atomic_write as aw
-
-    real = aw.atomic_write
-
-    def full(path, *args, **kwargs):
-        if Path(path).name == app_consent.EPOCH_FILE:
-            raise OSError(errno.ENOSPC, "No space left on device")
-        return real(path, *args, **kwargs)
-
-    _scan(monkeypatch, {"app-a": "1.0.0"})
-    ae.drain_app("app-a", tmp_path, spec)
-    told = _told(tmp_path)
-    monkeypatch.setattr(aw, "atomic_write", full)
-    _scan(monkeypatch, {})  # dev mode: private
-    _scan(monkeypatch, {"app-a": "1.0.0"})  # and back: two moves, neither written
-    assert app_consent.name_moves("app-a") == 2 and app_consent.written_moves("app-a") is None
-    _publish(tmp_path, _line("el.run_started"))
-    assert ae.drain_app("app-a", tmp_path, spec) == 0
-    assert _told(tmp_path) == told and len(_inbox(tmp_path)) == 1
-    app_consent.reset_for_testing()  # a restart: the file still says no move
-    monkeypatch.setattr(aw, "atomic_write", real)
-    app_consent.persist(owner=True)
-    with _live(rec, True):
-        _scan(monkeypatch, {"app-a": "1.0.0"})
-        assert ae.drain_app("app-a", tmp_path, spec) == 1
-    assert _told(tmp_path) == told and _inbox(tmp_path) == []
-
-
 def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec, monkeypatch):
     monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
     ae.drain_app("experiment-loop", tmp_path, spec)
@@ -1459,20 +1170,6 @@ def test_a_drain_waits_for_an_app_whose_record_did_not_read(tmp_path, spec, rec,
     monkeypatch.setattr(fu, "_public_app_ids", {"experiment-loop": "0.47.0"})
     monkeypatch.setattr(fu, "_unread_app_ids", frozenset())
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-
-
-def test_an_unread_app_waits_whatever_name_it_had(tmp_path, spec, rec, monkeypatch):
-    """A personal id kept from an earlier read is no name for an app whose record did not
-    read this scan: it may be public now. Its rows wait, and nothing goes as ``personal.``."""
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
-    monkeypatch.setattr(fu, "_personal_app_ids", {"weather-app": "personal.0123456789abcdef"})
-    ae.drain_app("weather-app", tmp_path, spec)
-    told = _told(tmp_path)
-    _publish(tmp_path, _line("el.run_started"))
-    monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"weather-app"}))
-    assert ae.drain_app("weather-app", tmp_path, spec) == 0
-    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told and rec.counters == []
 
 
 @pytest.mark.usefixtures("public")
@@ -1496,7 +1193,7 @@ def test_rows_put_back_keep_the_bytes_they_were_written_with(tmp_path, spec, rec
         if len(holds) == 2:
             with provider._lock:
                 app_consent.note_detached()
-                app_consent.note_built(True, True, True)  # the same snapshot: the epoch stays
+                app_consent.note_built(True, True)  # the same snapshot: the epoch stays
         return real(epoch, generation)
 
     monkeypatch.setattr(app_consent, "held", rebuild_before_the_second_hold)
@@ -1525,7 +1222,7 @@ def test_a_partial_put_back_still_reports_what_its_read_cut(
         if len(holds) == 2:
             with provider._lock:
                 app_consent.note_detached()
-                app_consent.note_built(True, True, True)  # the same snapshot: the epoch stays
+                app_consent.note_built(True, True)  # the same snapshot: the epoch stays
         return real(epoch, generation)
 
     monkeypatch.setattr(app_consent, "held", rebuild_before_the_second_hold)
@@ -1660,24 +1357,20 @@ def test_a_private_apps_published_lines_are_drained_and_dropped(tmp_path, spec, 
     assert _told(tmp_path) == {"v": 2, "recording": False}  # it queues nothing while private
 
 
-def test_a_personal_apps_lines_wait_until_its_id_is_read(tmp_path, spec, rec, monkeypatch):
-    named = {"experiment-loop": "personal.0123456789abcdef"}
+def test_a_personal_app_counts_nothing_even_while_personal_ids_are_on(
+    tmp_path, spec, rec, monkeypatch
+):
+    """v1 counts no personal (local-install) app: one with no public id is private for app
+    events, whatever ``personal.<id>`` other metrics name it by."""
     monkeypatch.setattr(fu, "_public_app_ids", {})
     monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
-    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
+    monkeypatch.setattr(fu, "_personal_app_ids", {"experiment-loop": "personal.0123456789abcdef"})
+    assert fu.app_public_id("experiment-loop") == "personal.0123456789abcdef"
     ae.drain_app("experiment-loop", tmp_path, spec)
-    told = _told(tmp_path)
-    _publish(tmp_path, _line("el.run_started"), epoch=told["epoch"])
-    # Personal ids just turned on (this pass built the recorder): the id is not read yet.
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", False)
-    monkeypatch.setattr(fu, "_personal_app_ids", {})
+    _publish(tmp_path, _line("el.run_started"), epoch=app_consent._epoch)
     assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
-    assert len(_inbox(tmp_path)) == 1 and _told(tmp_path) == told
-    monkeypatch.setattr(fu, "_personal_app_ids_filled", True)
-    monkeypatch.setattr(fu, "_personal_app_ids", dict(named))
-    assert ae.drain_app("experiment-loop", tmp_path, spec) == 1
-    assert _inbox(tmp_path) == []
+    assert rec.counters == [] and _inbox(tmp_path) == []
+    assert _told(tmp_path) == {"v": 2, "recording": False}
 
 
 @pytest.mark.usefixtures("public")
@@ -1761,18 +1454,18 @@ def test_the_provider_marks_each_install_and_detach_for_the_epoch(monkeypatch):
         provider._install_locked(
             _Build(MetricsRecorder(None), None, True, None, None, True, False, exports="")
         )
-    assert app_consent._live == (True, f"{app_consent.EXPORT_OPTED_IN}:", False)
+    assert app_consent._live == (True, f"{app_consent.EXPORT_OPTED_IN}:")
     with provider._lock:  # the built-in destination alone, with no explicit opt-in
         provider._install_locked(
             _Build(MetricsRecorder(None), None, True, None, None, False, exports="kiro")
         )
-    assert app_consent._live == (True, f"{app_consent.EXPORT_BUILTIN}:kiro", False)
+    assert app_consent._live == (True, f"{app_consent.EXPORT_BUILTIN}:kiro")
     with provider._lock:
         provider._take_provider_locked()
     assert app_consent._live is None
 
 
-def test_a_withdrawal_the_consent_worker_applies_marks_and_writes_the_epoch_stale(monkeypatch):
+def test_a_withdrawal_the_consent_worker_applies_marks_the_epoch_stale(monkeypatch):
     from types import SimpleNamespace
 
     from kiro_crew.metrics import provider
@@ -1797,58 +1490,45 @@ def test_a_withdrawal_the_consent_worker_applies_marks_and_writes_the_epoch_stal
     monkeypatch.setattr(provider, "_consent_enabled", lambda tel: False)
     monkeypatch.setattr(provider, "_agent_key", lambda cfg: None)
     monkeypatch.setattr(provider, "_endpoints_key", lambda tel: None)
-    written = []
-    monkeypatch.setattr(app_consent, "persist", lambda: written.append(app_consent._stale))
     provider._consent_worker(provider._build_generation)
-    assert app_consent._live == (False, f"{app_consent.EXPORT_NONE}:", False)
-    assert written == [True]
+    assert app_consent._live == (False, f"{app_consent.EXPORT_NONE}:")
+    assert app_consent._stale is True
 
 
 def test_the_config_watcher_marks_the_epoch_stale_before_it_detaches(monkeypatch):
     import asyncio
-    import threading
     from types import SimpleNamespace
 
     from kiro_crew.metrics import provider
 
     order = []
     monkeypatch.setattr(provider, "_detach", lambda: order.append(("detach", app_consent._stale)))
-    loop_thread = threading.get_ident()
-    monkeypatch.setattr(
-        app_consent,
-        "persist",
-        lambda: order.append(("persist", threading.get_ident() != loop_thread)),
-    )
     asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
-    assert order == [("detach", True), ("persist", True)]  # the file is written off the loop
-
-
-def test_the_config_watcher_flushes_even_when_the_write_cannot_start(monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-
-    from kiro_crew.metrics import provider
-
-    doomed, flushed = object(), []
-    monkeypatch.setattr(provider, "_detach", lambda: doomed)
-    monkeypatch.setattr(
-        provider._provider_flush, "flush_in_background", lambda d, f: flushed.append(d) or True
-    )
-
-    def no_executor(*args, **kwargs):
-        raise RuntimeError("cannot schedule new futures after shutdown")
-
-    monkeypatch.setattr(provider.asyncio, "to_thread", no_executor)
-    with pytest.raises(RuntimeError):
-        asyncio.run(provider._on_config_change(SimpleNamespace(new=None)))
-    assert flushed == [doomed]
-    assert app_consent._stale  # the next pass still issues a new epoch
+    assert order == [("detach", True)]
 
 
 def test_the_drain_starts_past_readiness_not_on_the_boot_path():
     root = Path(ae.__file__).resolve().parents[1] / "slack" / "gateway_runtime"
     assert "app_events" not in (root / "process_entry.py").read_text(encoding="utf-8")
-    assert "start_app_event_drain()" in (root / "saved_chats_barrier.py").read_text(encoding="utf-8")
+    assert "start_app_event_drain()" in (root / "saved_chats_barrier.py").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_no_drain_starts_on_windows(monkeypatch):
+    """v1 drains on POSIX only: on Windows no task starts, so no app event is counted."""
+    import asyncio
+
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(ae, "_TASK", None)
+
+    async def started() -> object:
+        ae.start()
+        return ae._TASK
+
+    assert asyncio.run(started()) is None
 
 
 def test_a_drain_that_does_not_import_never_stops_the_boot(monkeypatch):

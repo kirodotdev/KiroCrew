@@ -1,8 +1,8 @@
 """What the app-event drain and the app-identity refresh keep between passes.
 
 The names and move counts the consent epoch keeps are bounded by the apps there are, two
-refreshes publish in the order they read, a failed personal-app scan leaves each kept
-personal id unknown, and the per-test reset forgets the drain's recorded series.
+refreshes publish in the order they read, and the per-test reset forgets the drain's
+recorded series.
 """
 
 from __future__ import annotations
@@ -19,21 +19,21 @@ from kiro_crew.apps.store_origin import PublicAppIds
 from kiro_crew.metrics import app_consent
 from kiro_crew.metrics import app_events as ae
 from kiro_crew.metrics import feature_usage as fu
-from kiro_crew.metrics.personal_app_ids import PersonalInstalls
 from kiro_crew.testing.links import make_dir_link
+
+#: The drain is POSIX only in v1 (``app_events.start``): on Windows it never runs.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the app-event drain is POSIX only")
 
 
 @pytest.fixture(autouse=True)
 def _no_public_ids(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Start with no public ids, and put back what was there: a refresh here writes the map
-    the per-test reset does not clear (the personal ids and the unread set it does)."""
+    the per-test reset does not clear (the unread set it does)."""
     _floor_monkeypatch.setattr(fu, "_public_app_ids", {})
 
 
 def _scan(monkeypatch, ids: dict, names: dict | None = None) -> None:
-    """The install records name *ids* now (app -> version), as the gateway's refresh reads.
-    A recorder build has said whether personal apps are named (off here)."""
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
+    """The install records name *ids* now (app -> version), as the gateway's refresh reads."""
     monkeypatch.setattr(
         "kiro_crew.apps.store_origin.public_app_ids", lambda: PublicAppIds(dict(ids), names or {})
     )
@@ -45,21 +45,15 @@ def _live_epoch() -> None:
     from kiro_crew.metrics import provider
 
     with provider._lock:
-        app_consent.note_built(True, True, True)
+        app_consent.note_built(True, True)
     app_consent.refresh()
-
-
-def _saved_names() -> dict:
-    from kiro_crew.config.paths import data_home
-
-    return json.loads((data_home() / app_consent.EPOCH_FILE).read_text())["named"]
 
 
 def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, monkeypatch):
     _live_epoch()
     _scan(monkeypatch, {"app-a": "1.0.0"})
     _scan(monkeypatch, {})  # uninstalled, its data kept: its name moved to private
-    assert "app-a" in _saved_names() and app_consent.name_moves("app-a") == 1
+    assert "app-a" in app_consent._named and app_consent.name_moves("app-a") == 1
     tdir = tmp_path / "app-a" / "data" / ae.TELEMETRY_DIR
     (tdir / ae.INBOX).mkdir(parents=True)
     (tdir / ae.INBOX / "1-ab12.jsonl").write_text("{}\n")
@@ -73,7 +67,6 @@ def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, 
     (tdir / ae.INBOX / "1-ab12.jsonl").unlink()
     ae._forget_removed(app_root)
     assert "app-a" not in app_consent._named and app_consent.name_moves("app-a") == 0
-    assert "app-a" not in _saved_names()  # a restart reads it forgotten too
     # The kept data folder now says recording false, so a later install there writes nothing
     # under the old token and is told its own first.
     assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
@@ -135,7 +128,7 @@ def test_a_removed_app_whose_identity_is_unknown_does_not_make_each_pass_scan(
     _scan(monkeypatch, {"app-a": "1.0.0"})
     _scan(monkeypatch, {})  # removed: no folder here
     # The published scan could not read it (its sets travel with its map).
-    monkeypatch.setattr(fu._public_app_ids, "scan_unread", frozenset({"app-a"}))
+    monkeypatch.setattr(fu._public_app_ids, "unread", frozenset({"app-a"}))
     monkeypatch.setattr(fu, "_unread_app_ids", frozenset({"app-a"}))
     scans = []
     monkeypatch.setattr(fu, "refresh_public_app_ids", lambda: scans.append(1))
@@ -162,118 +155,12 @@ def test_the_install_records_are_read_under_the_publish_lock(monkeypatch):
     held = []
 
     def public_app_ids():
-        held.append(fu._personal_app_ids_refresh_lock.locked())
+        held.append(fu._public_app_ids_refresh_lock.locked())
         return PublicAppIds({"app-a": "1.0.0"}, {"app-a": "acme.app-a"})
 
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
     monkeypatch.setattr("kiro_crew.apps.store_origin.public_app_ids", public_app_ids)
     fu.refresh_public_app_ids()
     assert held == [True] and fu.app_public_id("app-a") == "acme.app-a"
-
-
-def test_a_failed_personal_scan_leaves_each_kept_personal_id_unknown(monkeypatch):
-    """A kept personal id may be another install's now (a reinstall under the same name):
-    that app is told no token and counted under no id until a scan reads it."""
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    when = "2026-12-01T00:00:00Z"
-    monkeypatch.setattr(
-        "kiro_crew.metrics.personal_app_ids.personal_installs",
-        lambda public: PersonalInstalls({"notes": when, "moved": when}),
-    )
-    monkeypatch.setattr(
-        "kiro_crew.metrics.personal_app_ids.ids_for",
-        lambda installs: {
-            "notes": "personal.0123456789abcdef",
-            "moved": "personal.fedcba9876543210",
-        },
-    )
-    _scan(monkeypatch, {"weather": "1.0.0"})
-    assert fu.app_identity_known("notes") and ae._label("notes") == "personal.0123456789abcdef"
-
-    def unlisted(public):
-        raise OSError(errno.EIO, "apps folder not listed")
-
-    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
-    _scan(monkeypatch, {"weather": "1.0.0", "moved": "1.0.0"})  # moved: now a store install
-    assert not fu.app_identity_known("notes") and not fu.app_record_read("notes")
-    assert fu.app_public_id("notes") == "private"  # every metric, not only the drain's
-    assert fu.app_record_read("moved") and ae._label("moved") == "moved"  # this scan says so
-    # A public id the scan confirmed still names its app, so the drain still counts it.
-    assert fu.app_record_read("weather") and ae._label("weather") == "weather"
-
-
-def test_a_failed_personal_scan_leaves_an_app_an_earlier_scan_did_not_read_unknown(monkeypatch):
-    """An app whose record did not read has no kept id in the map (``ids_for`` keeps it on
-    disk only). When its record reads again but the personal scan fails, it is unknown, not
-    private: a private app's inbox is deleted unread."""
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(
-        "kiro_crew.metrics.personal_app_ids.personal_installs",
-        lambda public: PersonalInstalls({}, frozenset({"notes"})),
-    )
-    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.ids_for", lambda installs: {})
-    monkeypatch.setattr(
-        "kiro_crew.apps.store_origin.public_app_ids",
-        lambda: PublicAppIds({"weather": "1.0.0"}, {}, frozenset({"notes"})),
-    )
-    fu.refresh_public_app_ids()
-    assert not fu.app_identity_known("notes")
-
-    def unlisted(public):
-        raise OSError(errno.EIO, "apps folder not listed")
-
-    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
-    _scan(monkeypatch, {"weather": "1.0.0"})  # its record reads now; the personal scan fails
-    assert not fu.app_identity_known("notes") and not fu.app_record_read("notes")
-    assert fu.app_public_id("notes") == "private" and ae._label("notes") is None
-    assert fu.app_identity_known("weather") and ae._label("weather") == "weather"
-
-
-def test_turning_personal_ids_off_ends_a_failed_scans_unknown(monkeypatch):
-    """Off, a personal app is plainly private again: an old failure says nothing of it."""
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    monkeypatch.setattr(fu, "_personal_scan_failed", True)
-    assert not fu.app_record_read("notes")
-    fu.set_personal_ids_wanted(False)
-    assert fu.app_record_read("notes") and fu.app_identity_known("notes")
-
-
-def test_personal_ids_turned_on_mid_refresh_are_no_failed_scan(monkeypatch):
-    """The flag is the scan's own outcome: a scan that skipped personal ids (they were off
-    when it read) has not failed, though they are on by the time it publishes."""
-    real = fu._read_personal_app_ids
-
-    def then_turned_on(public):
-        read = real(public)
-        monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-        return read
-
-    monkeypatch.setattr(fu, "_read_personal_app_ids", then_turned_on)
-    _scan(monkeypatch, {"weather": "1.0.0"})
-    assert not fu._personal_scan_failed
-
-
-def test_personal_ids_turned_off_after_a_failed_read_are_no_failed_scan(monkeypatch):
-    """Off by the time the failed scan publishes: no personal id is wanted, so nothing waits."""
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", True)
-    real = fu._read_personal_app_ids
-
-    def then_turned_off(public):
-        read = real(public)
-        fu.set_personal_ids_wanted(False)
-        return read
-
-    def unlisted(public):
-        raise OSError(errno.EIO, "apps folder not listed")
-
-    monkeypatch.setattr("kiro_crew.metrics.personal_app_ids.personal_installs", unlisted)
-    monkeypatch.setattr(fu, "_read_personal_app_ids", then_turned_off)
-    _scan(monkeypatch, {"weather": "1.0.0"})
-    assert not fu._personal_scan_failed and fu.app_record_read("notes")
 
 
 def _stat_fails_at(monkeypatch, target) -> None:
@@ -311,7 +198,6 @@ def test_a_folder_that_cannot_be_told_keeps_its_apps_name(tmp_path, monkeypatch,
 
 
 def test_an_install_that_cannot_be_told_is_not_taken_for_removed(tmp_path, monkeypatch):
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
     root = tmp_path / "app-a"
     root.mkdir()
     _stat_fails_at(monkeypatch, root / "app.json")
@@ -530,15 +416,15 @@ def test_a_build_that_resolved_no_destinations_keeps_the_epoch():
     from kiro_crew.metrics import provider
 
     with provider._lock:
-        app_consent.note_built(True, True, False, exports="abc")
+        app_consent.note_built(True, True, exports="abc")
     app_consent.refresh()
     epoch = app_consent.current()[0]
     with provider._lock:
-        app_consent.note_built(True, None, False, exports=None)
+        app_consent.note_built(True, None, exports=None)
     app_consent.refresh()
     assert app_consent.current() is None and app_consent.may_count(epoch)
     with provider._lock:
-        app_consent.note_built(True, True, False, exports="abc")
+        app_consent.note_built(True, True, exports="abc")
     app_consent.refresh()
     assert app_consent.current()[0] == epoch
 
@@ -565,7 +451,7 @@ def test_a_rebuild_after_a_detach_with_the_same_endpoints_keeps_the_epoch(monkey
     ):
         monkeypatch.setattr(provider, name, getattr(provider, name))
     with provider._lock:
-        app_consent.note_built(True, True, False, exports="abc")
+        app_consent.note_built(True, True, exports="abc")
     app_consent.refresh()
     epoch = app_consent.current()[0]
     # What a detach leaves: the built keys cleared, then a no-op recorder served.
@@ -580,7 +466,6 @@ def test_a_rebuild_after_a_detach_with_the_same_endpoints_keeps_the_epoch(monkey
     monkeypatch.setattr(provider, "_endpoints_key", lambda tel: ("same",))
     built = _Build(MetricsRecorder(None), None, True, None, ("same",), True, False, "abc")
     monkeypatch.setattr(provider, "_build_recorder", lambda: built)
-    monkeypatch.setattr(app_consent, "persist", lambda **_: None)
     monkeypatch.setattr(fu, "set_personal_ids_wanted", lambda wanted: None)
     provider._consent_worker(provider._build_generation)
     app_consent.refresh()

@@ -326,28 +326,16 @@ _personal_ids_wanted = False
 #: Whether this process has ever labelled personal apps with ``personal.<id>``.
 _personal_ids_ever_wanted = False
 
-#: Whether a recorder build has said yet whether personal apps are named: until then a
-#: personal app's name is unknown, not ``private``.
-_personal_ids_decided = False
-
-#: Whether :data:`_personal_app_ids` was read from the install records since personal ids
-#: were last turned on; until then a personal app reads ``private`` though it is not.
-_personal_app_ids_filled = False
+#: Serializes the personal-install scan, record update, and in-memory publication.
+_personal_app_ids_refresh_lock = threading.Lock()
 
 #: Apps the last scan could not read the install record of (``PublicAppIds.unread``):
 #: whether they have a public id is unknown until a scan reads them.
 _unread_app_ids: frozenset[str] = frozenset()
 
-#: The last refresh wanted personal ids and could not read them: each app with no public
-#: id is unknown, not private, until a personal scan reads again (a kept id may be another
-#: install's by now, and an app an earlier scan did not read has no kept id in the map).
-_personal_scan_failed = False
-
-#: The last read of the install records failed and said so (one warning per streak).
-_personal_read_warned = False
-
-#: Serializes the personal-install scan, record update, and in-memory publication.
-_personal_app_ids_refresh_lock = threading.Lock()
+#: Serializes the public-id scan and its publication, so an older scan never lands after a
+#: newer one (each app's app-event lines are bound to its published name).
+_public_app_ids_refresh_lock = threading.Lock()
 
 
 def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
@@ -360,13 +348,7 @@ def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
     starts.
     """
     global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
-    global _personal_app_ids_filled, _personal_ids_decided, _personal_scan_failed
-    _personal_ids_decided = True
     was_wanted = _personal_ids_wanted
-    if bool(wanted) != was_wanted:
-        _personal_scan_failed = False  # an old failure says nothing of the new setting
-    if wanted and not was_wanted:
-        _personal_app_ids_filled = False  # before the flag: a refresh that sees it fills
     _personal_ids_wanted = bool(wanted)
     if not _personal_ids_wanted:
         if _personal_app_ids:
@@ -387,51 +369,28 @@ def personal_ids_wanted() -> bool:
     return _personal_ids_wanted
 
 
-def personal_app_ids_known() -> bool:
-    """Whether :func:`app_public_id` names each personal app as it will: a recorder build
-    said whether they are named, and they are off, or a read of the install records
-    succeeded since they were turned on. A failed read leaves it unknown, so an app with no
-    name yet keeps its files (the inbox cap bounds them) instead of losing them as private."""
-    return _personal_ids_decided and (not _personal_ids_wanted or _personal_app_ids_filled)
-
-
 def app_record_read(app: str) -> bool:
-    """Whether the last scan read *app*'s install record, and its registry's index if any;
-    false too for an app with no public id while the last personal scan failed."""
+    """Whether the last scan read *app*'s install record, and its registry's index if any."""
     return _record_read_in(app, _public_app_ids)
 
 
 def _scan_unread(ids: "dict[str, str]") -> "frozenset[str]":
-    """The unread apps of the scan that published *ids* (the globals for a plain map), so
-    one answer never pairs one scan's map with another's sets."""
-    unread = getattr(ids, "scan_unread", None)
-    return _unread_app_ids if unread is None else unread
-
-
-def _scan_failed(ids: "dict[str, str]") -> bool:
-    """Whether the personal scan of the scan that published *ids* failed (as above), while
-    personal ids are still wanted: a failure says nothing once they are turned off, so the
-    published map is never written after it is published."""
-    failed = getattr(ids, "personal_failed", None)
-    return (_personal_scan_failed if failed is None else failed) and _personal_ids_wanted
+    """The unread apps of the scan that published *ids* (the global for a plain map), so one
+    answer never pairs one scan's map with another's set."""
+    unread = getattr(ids, "unread", None)
+    return _unread_app_ids if unread is None else frozenset(unread)
 
 
 def _record_read_in(app: str, ids: "dict[str, str]") -> bool:
     """:func:`app_record_read` against *ids*, one published map: the store-catalog gate
     sets travel with its scan."""
-    return (
-        app not in _scan_unread(ids)
-        and app not in getattr(ids, "event_unknown", ())
-        and not (_scan_failed(ids) and app not in ids)
-    )
+    return app not in _scan_unread(ids) and app not in getattr(ids, "event_unknown", ())
 
 
 def app_identity_known(app: str) -> bool:
-    """Whether :func:`app_public_id` names *app* as it will: its install record was read
-    by the last scan and, for an app with no public id (whose name the personal ids decide),
-    personal ids, when wanted, were read (:func:`personal_app_ids_known`)."""
-    ids = _public_app_ids  # one map for the whole answer: a refresh may publish meanwhile
-    return _record_read_in(app, ids) and (app in ids or personal_app_ids_known())
+    """Whether the app-event name of *app* is known: the last scan read its install record
+    (and its registry's index). An app with no public id is private for app events."""
+    return _record_read_in(app, _public_app_ids)
 
 
 def personal_ids_ever_wanted() -> bool:
@@ -439,36 +398,21 @@ def personal_ids_ever_wanted() -> bool:
     return _personal_ids_ever_wanted
 
 
-def _read_personal_app_ids(
-    public: dict[str, str],
-) -> tuple[dict[str, str] | None, frozenset[str], bool]:
-    """The personal app ids from the install records (``None`` while they are not wanted or
-    when the read fails: unknown, never an empty map), the apps whose record did not read
-    (unknown too; their stored ids are kept) and whether the read failed. Call under the
-    refresh lock, off the loop."""
-    global _personal_read_warned
-    if not _personal_ids_wanted:
-        _personal_read_warned = False  # a later streak after turning them on warns again
-        return None, frozenset(), False
-    try:
-        from kiro_crew.metrics import personal_app_ids
+def _refresh_personal_app_ids(public: dict[str, str]) -> None:
+    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
+    global _personal_app_ids
+    with _personal_app_ids_refresh_lock:
+        if not _personal_ids_wanted:
+            # Rebound only when filled: a refresh with ids off leaves the module as it was.
+            if _personal_app_ids:
+                _personal_app_ids = {}
+            return
+        try:
+            from kiro_crew.metrics import personal_app_ids
 
-        installs = personal_app_ids.personal_installs(public)
-        ids = personal_app_ids.ids_for(installs)
-    except Exception:
-        if not _personal_read_warned:
-            _personal_read_warned = True
-            logger.warning(
-                "personal app ids: the install records could not be read; app usage events "
-                "of apps with no public name wait until they can",
-                exc_info=True,
-            )
-        return None, frozenset(), True
-    _personal_read_warned = False
-    # An app the read named but no id came back for (its id not saved: a failed write) is
-    # unknown too, never private: private deletes its inbox unread.
-    unread = frozenset(getattr(installs, "unread", frozenset())) | (set(installs) - set(ids))
-    return ids, frozenset(unread), False
+            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        except Exception:
+            logger.debug("personal app ids refresh failed", exc_info=True)
 
 
 def refresh_public_app_ids() -> dict[str, str] | None:
@@ -484,74 +428,42 @@ def refresh_public_app_ids() -> dict[str, str] | None:
     shortcut: only a gateway process fills the set, so a CLI process labels every
     app ``private``; fill it there too once a CLI path records an app metric.
     """
-    global _public_app_ids, _personal_app_ids, _personal_app_ids_filled, _unread_app_ids
-    global _personal_scan_failed
+    global _public_app_ids, _unread_app_ids
     from kiro_crew.metrics import app_consent
 
     # The scan is read under the lock it is published under: a refresh that read before an
     # app moved cannot publish after one that saw the move, and count a move back.
-    with _personal_app_ids_refresh_lock:
+    with _public_app_ids_refresh_lock:
         try:
-            from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
+            from kiro_crew.apps.store_origin import public_app_ids
 
             ids = public_app_ids()
         except Exception:
             logger.debug("public app ids refresh failed", exc_info=True)
             return None
-        unread = frozenset(getattr(ids, "unread", frozenset()))
-        personal, personal_unread, failed = _read_personal_app_ids(ids)
-        if isinstance(ids, PublicAppIds):  # the scan's own sets travel with its map
-            ids.scan_unread = unread | personal_unread
-            ids.personal_failed = failed and _personal_ids_wanted
         # Published under the app-event epoch lock, so a drain's hold sees one name per app
-        # (each app's lines are bound to its name: app_events._app_epoch).
+        # (each app's lines are bound to its name: app_events._app_epoch). Each app's known
+        # name, so a move (to or from private too) voids only that app's queued lines; an
+        # app whose identity is unknown just now has not moved.
         with app_consent.publishing() as named:
             _public_app_ids = ids
-            # The personal scan failed: each app with no public id stays unknown until a
-            # scan reads it (app_record_read), kept id or not. The public names this scan
-            # confirmed stay known, so their moves still count.
-            # This scan's own outcome, and only while personal ids are still wanted now.
-            _personal_scan_failed = failed and _personal_ids_wanted
-            if personal is not None:
-                _personal_app_ids = personal
-                _personal_app_ids_filled = True
-            elif not _personal_ids_wanted and _personal_app_ids:
-                _personal_app_ids = {}
-            _unread_app_ids = unread | personal_unread
-            # A failed read keeps the last ids, read or not: an unread app stays unknown.
-            # Each app's known name, so a move (to or from private too) voids only that
-            # app's queued lines; an app whose identity is unknown just now has not moved.
-            changed = named(set(_public_app_ids) | set(_personal_app_ids), _moved_name)
-    if changed:
-        app_consent.persist()  # never raises; writes only in the process that drains
+            _unread_app_ids = frozenset(getattr(ids, "unread", frozenset()))
+            named(set(ids), _moved_name)
+    _refresh_personal_app_ids(ids)
     return ids
 
 
 def _moved_name(app: str) -> str | None:
-    """*app*'s exported name as its move count reads it, ``None`` while unknown. A store app
-    named ``private`` is kept apart from the private sentinel (no label holds ``:``), so its
-    move to private or back counts, as every other app's does."""
+    """*app*'s app-event name as its move count reads it, ``None`` while unknown. A store
+    app named ``private`` is kept apart from the private sentinel (no label holds ``:``),
+    so its move to private or back counts, as every other app's does."""
     if not app_identity_known(app):
-        # Personal ids undecided (no recorder built since a restart, or their scan failed):
-        # a read app that holds no public name now has still left its own, so that counts
-        # whatever it is named next. shortcut: a namespaced name is not matched; match it
-        # too if an edition-registry app must keep this in that window.
-        from kiro_crew.metrics import app_consent
-
-        ids = _public_app_ids
-        if (
-            (app not in ids or app in getattr(ids, "event_private", ()))
-            and app not in _scan_unread(ids)
-            and app not in getattr(ids, "event_unknown", ())
-            and app_consent.last_named_as_itself(app)
-        ):
-            return APP_PRIVATE
         return None
     ids = _public_app_ids
-    if app in getattr(ids, "event_private", ()):
+    if app not in ids or app in getattr(ids, "event_private", ()):
         return APP_PRIVATE
     label = app_public_id(app, ids)
-    return "store:" + label if label == APP_PRIVATE and app in ids else label
+    return "store:" + label if label == APP_PRIVATE else label
 
 
 def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
@@ -569,9 +481,6 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
-        if app in _scan_unread(known) or _scan_failed(known):
-            # Not read this scan: a kept personal id may be another install's by now.
-            return APP_PRIVATE
         # A personal app's random id, while a destination asks for them; only a
         # destination that lists ``personal`` is sent it (``destination_filter``).
         return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE

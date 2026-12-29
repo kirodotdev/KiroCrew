@@ -172,15 +172,13 @@ def _stat_fails_at(monkeypatch, target: Path) -> None:
 
 
 @pytest.mark.parametrize("at", ["folder", "record"])
-@pytest.mark.parametrize("scan", ["public", "personal"])
-def test_an_app_the_scan_cannot_stat_is_unread_not_gone(tmp_path, labels, monkeypatch, at, scan):
+def test_an_app_the_scan_cannot_stat_is_unread_not_gone(tmp_path, labels, monkeypatch, at):
     """A stat that fails says nothing: the app is read on, or named unread, never left out
     (left out, it reads private, and a private app's inbox is deleted unread)."""
     from kiro_crew.apps.manager import INSTALLED_META_FILENAME
-    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
-    from kiro_crew.metrics.personal_app_ids import personal_installs
+    from kiro_crew.apps.store_origin import public_app_ids
 
-    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    _install(tmp_path, "weather-app", registry_id="")
     folder = manager.app_dir("weather-app")
     if at == "record":
         real = manager._read_installed
@@ -190,7 +188,7 @@ def test_an_app_the_scan_cannot_stat_is_unread_not_gone(tmp_path, labels, monkey
             lambda name, **kw: None if name == "weather-app" else real(name, **kw),
         )
     _stat_fails_at(monkeypatch, folder if at == "folder" else folder / INSTALLED_META_FILENAME)
-    ids = public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
+    ids = public_app_ids()
     assert "weather-app" in ids or "weather-app" in ids.unread
 
 
@@ -224,13 +222,11 @@ def test_a_dangling_link_at_a_records_name_is_no_record(tmp_path):
     assert _record_there(tmp_path / "installed.json")
 
 
-@pytest.mark.parametrize("scan", ["public", "personal"])
-def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, monkeypatch, scan):
+def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, monkeypatch):
     """Not an empty scan: every app would read private. A failed scan keeps the last names."""
-    from kiro_crew.apps.store_origin import PublicAppIds, public_app_ids
-    from kiro_crew.metrics.personal_app_ids import personal_installs
+    from kiro_crew.apps.store_origin import public_app_ids
 
-    _install(tmp_path, "weather-app", registry_id="" if scan == "public" else None)
+    _install(tmp_path, "weather-app", registry_id="")
     root = manager.apps_dir()
     # Python 3.13+: Path.is_dir answers false for any error, so a return to it must fail here.
     monkeypatch.setattr(type(root), "is_dir", lambda self: False if self == root else True)
@@ -244,7 +240,7 @@ def test_an_apps_folder_the_scan_cannot_stat_fails_the_scan(tmp_path, labels, mo
     monkeypatch.setattr(type(root), "iterdir", unlisted)
     _stat_fails_at(monkeypatch, root)
     with pytest.raises(OSError):
-        public_app_ids() if scan == "public" else personal_installs(PublicAppIds({}, {}))
+        public_app_ids()
 
 
 def test_an_uninstalled_store_app_drops_out(tmp_path, labels):
@@ -801,13 +797,13 @@ def test_a_repo_only_row_names_its_apps(tmp_path, labels):
     assert fu.app_public_id("weather-app") == "acme.weather-app"
 
 
-@pytest.mark.parametrize("personal", [False, True], ids=["personal ids off", "personal ids on"])
+@pytest.mark.skipif(os.name == "nt", reason="the app-event drain is POSIX only")
 @pytest.mark.parametrize("broken", ["index missing", "edition raises", "rows raise"])
 def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
-    tmp_path, labels, monkeypatch, broken, personal
+    tmp_path, labels, monkeypatch, broken
 ):
     """A missing index cache is not an index that lists nothing, and rows that raise are not
-    rows that name nothing: the app's name is unknown, not private and not personal, so the
+    rows that name nothing: the app's name is unknown, not private, so the
     drain leaves its queued rows alone and counts them once the registry reads again."""
     from unittest.mock import patch
 
@@ -832,8 +828,6 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
     block = {"events": {"el.run_started": {}}}
     spec, errors = telemetry_block.parse(block)
     assert errors == [] and spec is not None
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
-    monkeypatch.setattr(fu, "_personal_ids_wanted", personal)
     _edition([_row()])
     _install(tmp_path, "weather-app", registry_id="acme-index", telemetry=block)
     meta = manager._read_installed("weather-app", check_consent=False)
@@ -848,7 +842,7 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
         patch.object(provider, "_built_consent", True),
     ):
         with provider._lock:
-            app_consent.note_built(True, True, True)
+            app_consent.note_built(True, True)
         ae.drain_app("weather-app", data, spec, app_root=data.parent)
         told = json.loads((data / ae.TELEMETRY_DIR / ae.CONSENT).read_text())
         inbox = data / ae.TELEMETRY_DIR / ae.INBOX
@@ -868,7 +862,7 @@ def test_a_named_registry_that_did_not_read_leaves_its_apps_unknown(
                 )
             ids = labels()
             assert ids is not None and ids.unread == {"weather-app"}
-            assert fu.app_public_id("weather-app") == "private"  # no personal id either
+            assert fu.app_public_id("weather-app") == "private"
             assert not fu.app_identity_known("weather-app")
             assert ae.drain_app("weather-app", data, spec, app_root=data.parent) == 0
             assert [p.name for p in inbox.iterdir()] == ["1-ab12.jsonl"]

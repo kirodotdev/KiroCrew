@@ -1575,7 +1575,7 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
-    app_consent.note_built(built.consent, built.outbound, built.personal_ids, exports=built.exports)
+    app_consent.note_built(built.consent, built.outbound, exports=built.exports)
     from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
 
     set_personal_ids_wanted(built.personal_ids)
@@ -1669,7 +1669,6 @@ def _consent_worker(generation: int) -> None:
             app_consent.note_built(consent, export_moved=outbound_moved or endpoints_moved)
             rebuild_generation = _build_generation
 
-        app_consent.persist()  # outside the lock, before a restart can lose the change
         # Outside the lock: a provider shutdown joins its reader threads.
         if doomed is not None:
             _flush_detached_provider(doomed)
@@ -1976,7 +1975,6 @@ async def _on_config_change(change: object) -> None:
     doomed = None
     try:
         doomed = _detach()
-        await asyncio.to_thread(app_consent.persist)  # writes a file: never on the loop
     finally:
         if doomed is not None and not _provider_flush.flush_in_background(
             doomed, _flush_detached_provider

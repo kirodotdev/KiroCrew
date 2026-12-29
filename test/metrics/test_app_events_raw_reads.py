@@ -23,7 +23,6 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "kiro_crew"
 MODULES = (
     "metrics/app_events.py",
     "metrics/app_consent.py",
-    "metrics/personal_app_ids.py",
     "apps/telemetry_block.py",
     "apps/store_origin.py",
 )

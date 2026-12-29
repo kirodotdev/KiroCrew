@@ -1,6 +1,7 @@
 """App-event identity is checked against its own record and the public catalog."""
 
 import json
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -24,6 +25,9 @@ from .test_app_events import (  # noqa: F401 -- fixtures registered by name
     rec,
     spec,
 )
+
+#: The drain is POSIX only in v1 (``app_events.start``): on Windows it never runs.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the app-event drain is POSIX only")
 
 
 def test_a_second_record_naming_an_app_cannot_stop_its_drain(
@@ -261,10 +265,9 @@ def test_a_failed_seed_read_leaves_non_catalog_rows_unknown(
     assert (data / ae.TELEMETRY_DIR / ae.CONSENT).read_bytes() == told
 
 
-@pytest.mark.parametrize("undecided", [False, True], ids=["decided", "no-recorder-yet"])
 @pytest.mark.parametrize("gate", ["delisted", "dev"])
 def test_leaving_the_public_name_and_back_voids_rows_written_away(
-    store_app, spec, rec, monkeypatch, gate, undecided  # noqa: F811 -- imported fixtures
+    store_app, spec, rec, monkeypatch, gate  # noqa: F811 -- imported fixtures
 ):
     data, url, seed, _ = store_app
     seed.append({"name": "weather-app", "repo": url})
@@ -282,12 +285,9 @@ def test_leaving_the_public_name_and_back_voids_rows_written_away(
             manager._write_installed("weather-app", meta)
         fu.refresh_public_app_ids()
 
-    if undecided:  # a restart before the first recorder build: personal ids undecided
-        monkeypatch.setattr(fu, "_personal_ids_decided", False)
     away(True)
     queued = _publish(data, _line("el.run_started"), epoch=token)
     away(False)
-    monkeypatch.setattr(fu, "_personal_ids_decided", True)
     fu.refresh_public_app_ids()
     assert app_consent.name_moves("weather-app") == before + 2
     assert ae.drain_app("weather-app", data, spec) == 0

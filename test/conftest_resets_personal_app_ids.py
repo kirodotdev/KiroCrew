@@ -19,8 +19,7 @@ def _reset_personal_app_ids():
     ``metrics.feature_usage`` keeps whether the recorder labels personal apps, whether
     this process has ever done so, and the ``personal.<id>`` map it filled. A test that
     installs a recorder or refreshes the app ids would otherwise leave that state set
-    for the next test on the worker. ``metrics.personal_app_ids`` keeps whether it has
-    warned that its record was not written, which would silence the next test's warning.
+    for the next test on the worker.
     """
 
     def clear():
@@ -28,15 +27,7 @@ def _reset_personal_app_ids():
         if module is not None:
             module._personal_ids_wanted = False
             module._personal_ids_ever_wanted = False
-            module._personal_app_ids_filled = False
-            module._personal_ids_decided = False
-            module._personal_read_warned = False
-            module._unread_app_ids = frozenset()
-            module._personal_scan_failed = False
             module._personal_app_ids = {}
-        record = sys.modules.get("kiro_crew.metrics.personal_app_ids")
-        if record is not None:
-            record._write_warned = False
 
     clear()
     try:

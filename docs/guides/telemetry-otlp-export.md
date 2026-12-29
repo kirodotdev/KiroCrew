@@ -581,12 +581,13 @@ else it sends is recorded as `other`; an attribute it declared but did not send 
 that differ from app to app: `schema_manifest.json` pins only the keys Kiro Crew
 sets (`Feature`, `Activity`, `Entity`, `entity_version`, `unit`), and each app's
 declared lists are that app's own schema, which it only ever adds to. An app with no
-public id (`private`) records neither metric, and a destination that may not see
-an app's name (a `personal.<id>`, or a `<namespace>.<name>` it does not list) receives
+public id (`private`: a dev or personal local install) records neither metric, nor
+does a self-managed app or any app on Windows in this version, and a destination
+that may not see an app's name (a `<namespace>.<name>` it does not list) receives
 no point of either for it, rather than one labelled `private`. Nothing is recorded while recording is off: the gateway then
 deletes what an app published to its inbox without reading it. Each line carries the
 consent epoch the app was told, and a line written under an earlier consent (before
-recording, export or personal app names changed) is deleted unread too.
+recording or export changed, or before the gateway last started) is deleted unread too.
 
 `kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
 It counts each first-run step a person finished: `Feature` = `onboarding`,
