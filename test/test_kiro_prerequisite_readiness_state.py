@@ -22,7 +22,7 @@ from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
 from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 
-from kiro_crew import history_patience
+from kiro_crew import history_listing_store, history_patience
 from kiro_crew import kiro_prerequisite as prerequisite_module
 from kiro_crew.dashboard.kiro_readiness import kiro_session_ready
 from kiro_crew.kiro_prerequisite import (
@@ -650,6 +650,7 @@ class TestKiroPrerequisiteWorkflowReadinessLatch:
         (sessions / ".msg-count" / f"{chat.name}.json").write_text(
             '{"size": 46, "mtime_ns": 0, "count": 0}', encoding="utf-8"
         )
+        assert history_listing_store.save(sessions, lambda: [])
 
         restarted = KiroPrerequisiteService(
             platform_name="linux",

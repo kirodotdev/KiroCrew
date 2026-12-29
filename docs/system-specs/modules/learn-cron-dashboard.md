@@ -8137,7 +8137,9 @@ Two layers close that window:
   so tests need not sleep it.
 - **First-run completion is known without probing** — derived from the data home
   at construction (`initial_setup_complete`) and echoed by the probe-failure
-  backstop, so a failed probe cannot demote a returning user to first-run. The SPA
+  backstop, so a failed probe cannot demote a returning user to first-run. A
+  gateway start alone never completes it: under `sessions` only a transcript that
+  holds a message counts, and the indexes in `sessions/.index` are skipped. The SPA
   also remembers completion locally (`kirocrew:kiro-setup-complete`) so a COLD
   load with an empty query cache can still tell a returning user from a genuine
   first run. That memory only ever suppresses first-run chrome — it never grants
