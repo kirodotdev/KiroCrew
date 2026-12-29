@@ -21,6 +21,10 @@ const OWNERS_ENDS: ReadonlySet<unknown> = new Set(['duplex_off', 'duplex_provide
 /** The session reached its longest time: an end, and no failure. */
 const LONGEST = 'duplex_max_duration'
 
+/** Why a provider did not start, where the page has words for it. Each names what to do, so the
+ *  next conversation asks the same provider again. */
+const START_CODES: ReadonlySet<unknown> = new Set(['duplex_not_ready', 'duplex_no_permission', 'duplex_no_answer'])
+
 /** The gateway's own close, once it relayed the last words. */
 const CLEAN_CLOSE = 1000
 
@@ -234,11 +238,11 @@ class DuplexSocket {
         this.settle(frame.reason === 'done' ? 'done' : frame.reason === 'interrupted' ? 'cut' : 'tts')
         return
       case 'error':
-        if (!OWNERS_ENDS.has(frame.code)) this.skip()
+        if (!OWNERS_ENDS.has(frame.code) && !START_CODES.has(frame.code)) this.skip()
         if (this.phase === 'open' && (frame.code === LONGEST || OWNERS_ENDS.has(frame.code))) {
           this.phase = 'over'
           enders.forEach(tell => tell(frame.code === LONGEST))
-        } else this.failed()
+        } else this.failed(START_CODES.has(frame.code) ? String(frame.code) : undefined)
         this.close()
         return
       case 'ready':
@@ -252,8 +256,8 @@ class DuplexSocket {
   /** The provider went by itself: the capture hears it as a failure of its recognizer, so it
    *  lets the microphone go and drops the sound not sent. After its stop, that the last words
    *  may be missing. The ones it has stay in the field. */
-  private failed(): void {
-    const code = this.phase === 'settling' ? 'stt_session_failed' : 'duplex_failed'
+  private failed(why = 'duplex_failed'): void {
+    const code = this.phase === 'settling' ? 'stt_session_failed' : why
     this.phase = 'over'
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'error', code }) }))
   }

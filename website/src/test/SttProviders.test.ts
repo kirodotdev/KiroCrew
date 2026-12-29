@@ -218,10 +218,13 @@ describe('a streaming session that failed', () => {
     // `stt/engine.py`, plus `stt_model_missing`, which the socket also sends and which
     // needs different words below the composer than in the settings panel, and
     // `stt_consent_required`, the AWS consent gate's refusal of a Transcribe stream.
-    // `duplex_failed` comes from `lib/duplexVoice.ts`, for the desktop agent panel alone.
+    // `duplex_failed` and the codes of a start refused come from `lib/duplexVoice.ts`, for the desktop agent panel alone.
     // An omission renders the backend's English sentence.
     expect(Object.keys(STREAM_ERROR_CODE_KEY).sort()).toEqual([
       'duplex_failed',
+      'duplex_no_answer',
+      'duplex_no_permission',
+      'duplex_not_ready',
       'stt_aws_access_denied',
       'stt_consent_required',
       'stt_decode_failed',

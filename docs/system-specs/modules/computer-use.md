@@ -11966,10 +11966,11 @@ way, begun while the voice played or in the tail.
 
 ### A duplex voice provider
 
-One backend may hear the person and speak in one session. Core ships none: an edition
-registers it through the optional `SpeechProviderRegistry.duplex_providers()`
-(`platform-context.md`), read once at boot and kept for the life of the process
-(`speech_providers.duplex_providers`), and with none registered nothing is offered. The agent stays
+One backend may hear the person and speak in one session. Core has one, Amazon Nova Sonic
+(below), and an edition adds its own through the optional
+`SpeechProviderRegistry.duplex_providers()` (`platform-context.md`), read once at boot and kept
+for the life of the process. `speech_providers.duplex_providers` lists core's first. None is on
+until the owner picks it. The agent stays
 the one that thinks: it writes every word that is spoken, and who an utterance is for is
 decided as above.
 
@@ -11991,7 +11992,7 @@ stands. One press at a time looks at that, writes and ends the sessions. **Turn 
 whose text is damaged, nobody is picked, and the owner picks again; one that can not be
 read is an error, 503 `duplex_choice_unread`. When the row's read
 fails, it shows an error with **Retry** and no button, also over what it showed before. The setup card's **Live conversation** row
-(`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is registered and
+(`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is listed and
 none is recorded. Each provider has its name, a line that says when it hears the person,
 how that ends and that it speaks the replies with **Speak replies** on, its own sentence, and one button: **Use** and
 its name. The one in use has a check mark and reads "Acme Live is on", beside **Turn off**,
@@ -12010,7 +12011,10 @@ the other desktop agent routes, then 503 `duplex_busy` past two sessions. What e
 needs is told in an `error` frame, since a page reads no status off a refused handshake:
 `duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
 `stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
-provider the conversation opened with, is not the owner's choice now. The start and the
+provider the conversation opened with, is not the owner's choice now. A
+provider that does not start answers one of three words the page has a sentence for
+(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`); any other answer is
+`duplex_failed`, and its text reaches nobody. The start and the
 end are audited, with no words. Its module loads with the first request.
 
 | The page sends | It gets |
@@ -12059,6 +12063,7 @@ is opened in its place.
 | Computer Use, by the owner | `duplex_off` at once | `duplex_off` at the handshake |
 | Computer Use by policy, the preview, voice input | `duplex_off` within 2 s | the same |
 | The choice: another provider, or none | `duplex_provider_changed` at once by the row, within 2 s by hand | the named provider is refused, another is never put in its place |
+| The owner's AWS confirmation (Amazon Nova Sonic), withdrawn or replaced | `duplex_provider_changed` at once by the row, within 2 s by hand | the next start reads the new one; with none, `duplex_not_ready` |
 | The panel | its socket closes, and the session with it, a start still under way included | nothing is open |
 | The gateway | its socket closes, which is a failure | the grant is read from the record again |
 
@@ -12073,13 +12078,95 @@ ends the conversation as at `duplex_off` and closes the socket at once, with the
 draft keeps the same words. A record that can not be written ends nothing, and the owner's press answers 500.
 
 **A normal stop.** `stop` makes the gateway call `end_audio()` and relay the last
-transcripts until the provider ends its events, for 3 s at most, then close. A provider
+transcripts until the provider ends its events, for 5 s at most, then close. A provider
 that raises there, is not done in time, or sends `Ended` with a code other than `done` ends
 with `duplex_failed`. A grant that goes at any moment of it ends it with that grant's own
 code (audited `revoked`), so the page does not take the provider for a failed one. A gateway that stops meanwhile closes with 1001. At that frame, or at a close
 with another code than 1000, the page keeps the words it has, shows the capture's error once
 and opens nothing new. No audio, no word and no provider message is stored or logged.
 Pinned by `test_duplex_voice.py` and `test_spoken_match.py`, whose table holds what two public models said in 420 turns.
+
+**Amazon Nova Sonic** (`duplex_nova.py`) is core's own provider: Amazon Nova 2 Sonic in Amazon
+Bedrock, in the person's AWS account.
+
+- **Its settings are the owner's AWS confirmation** (`aws_consent.SERVICE_BEDROCK_VOICE`), which
+  holds the profile, the region and the account, in a file the agent cannot write. No config key
+  names any of them. The row takes both from its form, as `bedrock-kb` does, starts from the
+  Amazon Transcribe profile. **Confirm and enable** there records the confirmation and picks the
+  provider, in one press; when the pick fails, the row shows the error and **Use**. While it is on,
+  the row shows the confirmed account, profile and region and only **Turn off**; after that, **Use**
+  and **Withdraw confirmation**. A choice made after the press stands over it, also when another confirmation is on its way by then.
+  Under the profile field a line says what to type and what to run without a profile, and links the
+  guide's section on getting one. While the field is empty, **Confirm and enable** shows disabled
+  with the reason beside it, and AWS is asked nothing. A picked provider
+  whose confirmation was withdrawn elsewhere is not "on": the row asks for it again. While AWS does not say whose keys they are, for example after a
+  sign-in ran out, the row says so, that a new sign-in helps when it is that, with **Retry**, which asks AWS again (`fresh=1`), before and
+  after the confirmation. The route
+  refuses a confirmation without a profile name, and one for a region without the model
+  (`duplex_nova.REGIONS`): such a region answers nothing at all.
+- **Each start** reads the confirmation, takes the profile's keys once, and asks AWS which account
+  these very keys are (`_checked_keys`). Another account, which also takes the confirmation away,
+  one that can not be read, or a confirmation changed meanwhile is `duplex_not_ready`. The same keys
+  then sign the stream. It opens
+  `InvokeModelWithBidirectionalStream`, whose IAM action is `bedrock:InvokeModel`, and waits for
+  the service's answer, which comes only once sound goes in. A 403 that names that action is
+  `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. The
+  account may take 7.5 s, since a profile can get its keys from a program that signs in and takes a
+  role (`credential_process`); slower than that is `duplex_no_answer` too. Such a program can not
+  be stopped from here, so only one lookup of a profile runs at a time. The
+  service's text holds the caller's ARN and is never shown or logged. The keys are kept in memory
+  alone. A session stands only on the very record it was let in with
+  (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.
+- **The stream** is HTTP/2 with signed events, over `awscrt` and the event classes of
+  `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. Without the
+  extra or the AWS CLI the row says what to install, with this gateway's own Python where its pip
+  works, else the packages alone.
+- **The agent stays the one that thinks.** The model has one tool, which stays in the module: it
+  passes the person's words on. A sentence goes back as that tool's answer while it waits, else as
+  a message, and both say "read this". What it says else is not the sentence, so it is not played.
+- **It ends the turn** (`ends_utterances`), 1.1 to 1.5 s after the last word. A long turn comes in
+  parts of a few seconds while the person still speaks, each a final transcript, and only then ends:
+  the turn is over when the model goes on with it (the call of its tool, or words it
+  says), but never while the person still speaks. After speech over a reply it can call no tool and
+  only go on with the reply.
+- **It has no word for a stop.** So sound is told apart by the words that came before it (`spoken_match.says`), and what
+  comes for no open sentence has no `say_id`. Words asked for twice are read in that order: the
+  first reading is the stopped sentence's, and the new one falls back if no second comes.
+- **At the microphone's end** quiet goes on, so that the service ends the turn a person was in, and
+  after 0.8 s of it, once no turn is open, comes one short text to read. The service takes its input
+  in order: when it begins to read that text, it has told every word of the sound before it, and the
+  session ends cleanly. Nobody hears it. A turn in between can leave it unread, so it is asked again
+  after 1.5 s. All else is a failure, so the page says that last words may be missing: core's limit of
+  5 s, quiet the service does not take, an end by the service. Neither silence nor what this computer
+  heard would do as a sign: the service can be silent for 1.9 s in an open turn and late with its
+  first word, and a pause in a sentence looks here like two. Measured on 2026-12-28 in 96 sessions,
+  half of them with the sound in one burst, as after a stall: no word came after that text was begun,
+  and with sound in real time it was begun 0.35 to 0.65 s after it was sent. Asked to end the stream
+  instead, the service drops a turn that is not over. Pinned by `test_duplex_nova_last_words.py`,
+  over many conversations in simulated time.
+- The service ends a stream after 8 minutes. The page starts a new capture after 4, and core stops
+  at 5, so nothing renews one.
+
+Measured on 2026-12-28 with recordings of people (the FLEURS test set), against the local
+recognizer with its default model on the same files. Wrong characters in 20 Chinese sentences:
+12.4% against 18.2%; in 10 of them with a noisy room added at 10 dB, 13.1% against 30.3%. Wrong
+words in 20 English ones: 5.0% against 7.3%, and with noise 5.5% against 14.1%. It wrote 25 of 25
+Chinese sentences as given. Amazon does not list Chinese, and the row says so.
+
+Known limit: a person who changes language with no reply in between. English right after Chinese was
+not heard in 8 of 20 pairs, and in none of 20 with a reply between them, nor from English to Chinese.
+After one English sentence of six that were tried, Chinese came back in English.
+
+Known limit: the agent's name. The service writes "Kiro" at the start of a sentence as "hero" or
+"hiro", so `leadingAddress` does not take it, and without a decision model the sentence is held for
+one press of **Send**, as for every recognizer: the icon pulses, and the row with **Send** shows
+while the pointer is on it, for 8 s. Measured on 2026-12-28 with system voices, by that rule: "Kiro, ..." was
+taken in 8 of 60 English sentences and "Hey Kiro, ..." in 46 of 60 (the local recognizer with its
+default model, on the same files: 5 of 30 and 5 of 30), and none of 30 Chinese ones, whichever way
+they began. The name in the system text changes nothing, since the transcript does not follow that
+text. The model's own judgement by sound, with a first word close to the name, took 40 of 60, but
+also 12 to 17 of 108 sentences for somebody else, so it is not used: words that were not meant for
+the agent must not go out. Pinned by `test_duplex_nova.py`.
 
 **In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
 provider picked as it opens. While one is picked and Computer Use is on, listening needs
@@ -12106,7 +12193,8 @@ on (`live_voice_failed`, by the code in `sttProviders.ts`). At its longest time 
 closes the same way with a status line and no failure (`live_voice_stopped`). In both cases the next
 conversations use speech-to-text until the choice changes or the page is loaded again
 (`skipped`), so a service that is down need not be turned off first. Computer Use off and on
-again is no change of choice. An end the owner made
+again is no change of choice. A start refused with one of the three words of its own is not
+skipped: the voice error names what to do, and the next conversation asks the same provider. An end the owner made
 (`duplex_off`, `duplex_provider_changed`) reads "Listening stopped", the page reads the
 `State` again, and the next start uses what is picked then. A sentence heard in part is not read again; the later ones go to
 text-to-speech. Pinned by the `*duplex*` tests under `website/src`.
@@ -12819,6 +12907,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for |
 | `computer_use/desktop_agent/voice_choice.py` | The duplex voice provider the owner picked |
 | `dashboard/duplex_voice.py` | One duplex voice session: the frames and the two rules |
+| `duplex_nova.py` | Core's own duplex voice provider, Amazon Nova Sonic: the signed stream, the session, what the row says |
 | `dashboard/handlers/desktop_agent_voice.py` | The duplex voice socket and the choice routes |
 | `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
 | `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |

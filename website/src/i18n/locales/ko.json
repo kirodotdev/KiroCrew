@@ -6149,6 +6149,7 @@
       "confirm_failed": "확인이 기록되지 않았습니다.",
       "withdraw_failed": "확인이 취소되지 않았습니다.",
       "retry": "다시 시도",
+      "sign_in_again": "AWS에 다시 로그인한 다음 ‘{{retry}}’를 누르세요.",
       "badge_confirmed": "확인됨",
       "badge_not_enabled": "사용 안 함",
       "confirmed_on": "{{date}}에 확인됨",
@@ -23162,7 +23163,10 @@
       "context_selection": "선택한 텍스트",
       "context_selection_cut": "선택한 텍스트의 시작 부분",
       "context_selection_too_long": "선택 영역 제외: 텍스트가 너무 많음",
-      "context_leave_out": "{{name}} 제외"
+      "context_leave_out": "{{name}} 제외",
+      "live_voice_not_ready": "실시간 대화가 설정되지 않았습니다. 설정 → 컴퓨터 사용에서 부족한 항목을 확인하세요.",
+      "live_voice_no_permission": "이 AWS 프로필은 Amazon Nova Sonic을 사용하도록 허용되지 않았습니다. bedrock:InvokeModel 권한을 추가하세요.",
+      "live_voice_no_answer": "‘다시 시도’를 누르거나 설정 → 컴퓨터 사용에서 실시간 대화를 끄세요."
     },
     "step": {
       "an_app": "앱",
@@ -23222,7 +23226,13 @@
       "live_voice_turn_off": "{{provider}} 끄기",
       "live_voice_unread": "실시간 대화를 불러오지 못했습니다",
       "live_voice_use": "{{provider}} 사용",
-      "state_failed": "아래 스위치를 불러오지 못했습니다"
+      "state_failed": "아래 스위치를 불러오지 못했습니다",
+      "nova_sonic_about": "내 음성과 답변은 내 AWS 계정의 Amazon Bedrock으로 전송되며, 대화가 많은 1분에 약 1센트(미국)가 청구됩니다. {{productName}}은(는) 소리를 저장하지 않습니다.",
+      "nova_sonic_languages": "Amazon이 안내하는 언어는 독일어, 스페인어, 영어, 이탈리아어, 포르투갈어, 프랑스어, 힌디어입니다. 중국어는 자체 테스트에서 작동했습니다.",
+      "nova_sonic_profile_first": "먼저 AWS 프로필을 입력하세요",
+      "nova_sonic_profile_guide": "프로필을 만드는 방법",
+      "nova_sonic_profile_hint": "aws --profile에 쓰는 이름입니다. 아직 프로필이 없나요? 터미널에서 aws configure를 실행하세요. default라는 이름으로 만들어집니다.",
+      "nova_sonic_withdraw": "꺼져 있으며 요금이 들지 않습니다. 철회하면 {{productName}}에서 이 AWS 계정 정보가 지워지며, 사용하려면 다시 확인해야 합니다."
     },
     "permissions": {
       "title": "권한",

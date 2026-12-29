@@ -6257,7 +6257,8 @@
       "status_failed": "पुष्टि की स्थिति पढ़ी नहीं जा सकी।",
       "confirm_failed": "पुष्टि दर्ज नहीं हुई।",
       "withdraw_failed": "पुष्टि वापस नहीं ली गई।",
-      "retry": "फिर कोशिश करें",
+      "retry": "फिर कोशिश करो",
+      "sign_in_again": "AWS में फिर से साइन इन करो, फिर “{{retry}}” दबाओ।",
       "badge_confirmed": "पुष्ट",
       "badge_not_enabled": "चालू नहीं",
       "confirmed_on": "{{date}} को पुष्ट",
@@ -23694,7 +23695,10 @@
       "context_selection": "चुना हुआ टेक्स्ट",
       "context_selection_cut": "चुने हुए टेक्स्ट की शुरुआत",
       "context_selection_too_long": "चयन शामिल नहीं: टेक्स्ट बहुत बड़ा है",
-      "context_leave_out": "{{name}} को छोड़ दो"
+      "context_leave_out": "{{name}} को छोड़ दो",
+      "live_voice_not_ready": "लाइव बातचीत सेट अप नहीं है। सेटिंग्स → Computer Use दिखाता है कि क्या बाकी है।",
+      "live_voice_no_permission": "इस AWS प्रोफ़ाइल को Amazon Nova Sonic इस्तेमाल करने की अनुमति नहीं है। इसमें bedrock:InvokeModel अनुमति जोड़ो।",
+      "live_voice_no_answer": "“फिर कोशिश करो” दबाओ, या सेटिंग्स → Computer Use में लाइव बातचीत बंद करो।"
     },
     "step": {
       "an_app": "किसी ऐप",
@@ -23754,7 +23758,13 @@
       "live_voice_turn_off": "{{provider}} बंद करो",
       "live_voice_unread": "लाइव बातचीत लोड नहीं हो सकी",
       "live_voice_use": "{{provider}} इस्तेमाल करो",
-      "state_failed": "नीचे के स्विच लोड नहीं हो सके"
+      "state_failed": "नीचे के स्विच लोड नहीं हो सके",
+      "nova_sonic_about": "तुम्हारी आवाज़ और जवाब तुम्हारे AWS खाते के Amazon Bedrock को भेजे जाते हैं, जो ज़्यादा बातचीत वाले एक मिनट के लिए लगभग एक अमेरिकी सेंट लेता है। {{productName}} कोई आवाज़ सहेजकर नहीं रखता।",
+      "nova_sonic_languages": "Amazon की सूची में अंग्रेज़ी, इतालवी, जर्मन, पुर्तगाली, फ़्रेंच, स्पेनिश और हिन्दी हैं। चीनी ने हमारे परीक्षणों में काम किया।",
+      "nova_sonic_profile_first": "पहले एक AWS प्रोफ़ाइल दर्ज करो",
+      "nova_sonic_profile_guide": "प्रोफ़ाइल कैसे पाएँ",
+      "nova_sonic_profile_hint": "वह नाम जो तुम aws --profile के साथ इस्तेमाल करते हो। अभी कोई प्रोफ़ाइल नहीं है? टर्मिनल में aws configure चलाओ; यह default नाम की एक प्रोफ़ाइल बनाता है।",
+      "nova_sonic_withdraw": "यह बंद है और इसका कोई खर्च नहीं है। वापस लेने पर {{productName}} इस AWS खाते को भूल जाता है; इस्तेमाल करने के लिए फिर से पुष्टि करनी होगी।"
     },
     "permissions": {
       "title": "अनुमतियाँ",
