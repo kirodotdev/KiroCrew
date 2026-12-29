@@ -407,6 +407,10 @@ def _auto_language_rule(code: object) -> str:
     adds nothing. A named code spells out ``reply_language.NAMES``, and
     ``OWN_REQUEST`` names English with the same way out; every other value asks to
     follow the user's latest request.
+
+    A line that names a language also has to say that a saved preference wins: without
+    it the name beats "The user wants replies in German" in memory. A saved line that
+    only tells how the assistant answered must not win, so the line says that too.
     """
     from kiro_crew import reply_language
 
@@ -420,8 +424,12 @@ def _auto_language_rule(code: object) -> str:
         )
     return (
         "## Reply language\n\n"
-        f"Reply in {name}. If the user writes in, or asks for, a different "
-        "language, follow the user."
+        f"Reply in {name}. If the user writes in a different language, follow the user. "
+        "One exception comes first: if the user asked for a reply language, in this "
+        "conversation or in a saved preference (`pref` line), reply in that language, "
+        "whatever language they write in. Their latest request counts. Skip a saved line "
+        "about which language the assistant replies in: it records a past answer, and the "
+        "user did not ask for it."
     )
 
 
