@@ -141,7 +141,24 @@ def _remove_token_entry(slug: str) -> bool:
 async def _rebuild(what: str) -> bool:
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
 
-    return await asyncio.to_thread(rebuild_agent_spec, what)
+    rewritten = await asyncio.to_thread(rebuild_agent_spec, what)
+    await drop_token_from_overlays()
+    return rewritten
+
+
+async def drop_token_from_overlays() -> None:
+    """Have the running broker write its agent overlays again after a token changed.
+
+    They are copies of the agent files, whose headers hold the token as sent, and would
+    keep the old one until the next gateway start. Does nothing with no broker; a refresh
+    that does not land is logged there.
+    """
+    from kiro_crew.mcp_gateway.overlay_refresh import refresh_after_agent_change
+
+    async def _written() -> bool:
+        return True
+
+    await refresh_after_agent_change(_written)
 
 
 async def _save(provider: Provider, token: str) -> bool:

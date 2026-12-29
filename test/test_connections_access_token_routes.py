@@ -23,6 +23,7 @@ from connections_card_helpers import (
 from kiro_crew.connections import access_token as tokens
 from kiro_crew.connections import mint
 from kiro_crew.dashboard.handlers import connections_access_token as routes
+from kiro_crew.mcp_gateway.overlay_refresh import set_overlay_refresher
 
 _ = card_home
 
@@ -349,3 +350,28 @@ def test_the_secrets_panel_lists_the_token_and_does_not_edit_it():
     assert refused is not None and refused.status == 409
     assert json.loads(refused.text or "")["code"] == "managed_by_connections"
     assert secrets._connections_client_secret_owned("MY_OWN_TOKEN") is None
+
+
+@pytest.mark.asyncio
+async def test_the_broker_writes_its_overlays_again_when_the_token_changes(card_home: CardHome):
+    """The overlays hold the header as sent, so they keep a token until the next pass."""
+    client = await card_client()
+    seen: list[str | None] = []
+
+    async def refresh(register) -> dict:
+        assert await register()
+        seen.append(_stored())
+        return {"applied": True}
+
+    set_overlay_refresher(refresh)
+    try:
+        assert (await client.post(PATH, json={"token": TOKEN})).status == 200
+        assert (await client.post(PATH, json={"token": "another_token"})).status == 200
+        assert (await client.delete(PATH)).status == 200
+        assert (await client.post(PATH, json={"token": TOKEN})).status == 200
+        resp = await client.post("/api/connections/disconnect", json={"slug": "github"})
+        assert resp.status == 200
+    finally:
+        set_overlay_refresher(None)
+        await client.close()
+    assert seen == [TOKEN, "another_token", None, TOKEN, None]

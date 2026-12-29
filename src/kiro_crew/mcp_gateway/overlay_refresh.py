@@ -15,7 +15,9 @@ capabilities save and the worker-kit add (``save_and_refresh_overlays`` in
 ``dashboard/handlers/agent_capabilities.py``), which ask for a rewrite only when
 the write gave a Bot that owns its file a gateway-routed server; that change
 card, or the Add abilities pane, says a restart is needed unless the refresh
-applied and its ``serving_stub_servers`` holds every such server. With no
+applied and its ``serving_stub_servers`` holds every such server. A connection's
+access token that was changed or removed asks for a rewrite too, since the overlays
+hold the header as sent. With no
 broker running nothing is registered and the call does nothing: there is no
 overlay to keep current, and the next broker start builds it from scratch.
 """

@@ -2234,7 +2234,11 @@ card, and rebuilds the agent spec; a failed entry write puts the vault back as i
 `DELETE` removes the token, and the entry while it still refers to the token, and marks
 the open chats that take a change at their next message; repeating it is fine. Neither
 goes while `mcp.json` cannot be read or the entry could not be removed from it, since the
-entry could still need the token. It does not ask the governance rule, so a card can always be taken down.
+entry could still need the token. A save, a `DELETE` and the card's Disconnect then have the
+running broker write its agent overlays again (`drop_token_from_overlays`), because they
+(`mcp-gateway/agents/`) hold the header as sent and would keep the old token until the next
+start. shortcut: a chat that is open keeps its own launch file (`kas-mcp-launch/`), old token
+included, until it ends, because its engine may still read it. It does not ask the governance rule, so a card can always be taken down.
 
 | `code` | Status | When |
 |---|---|---|
