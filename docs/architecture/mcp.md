@@ -23,7 +23,8 @@ own gate model is [computer-use](../system-specs/modules/computer-use.md).
 > `kirocrew-core` / `kirocrew-cron` ever appear in a provider global, that is
 > leftover state from an older install: clean it from the dashboard MCP panel,
 > or run `kirocrew setup`, whose setup path calls the narrowly scoped
-> `mcp_cleanup.clean_stale_managed_mcp()` helper.
+> `mcp_cleanup.clean_stale_managed_mcp()` helper. One key there is not left over:
+> the `disabledTools` that `POST /api/mcp/toggle-tool` writes. Setup keeps it.
 
 ## Config file hierarchy
 

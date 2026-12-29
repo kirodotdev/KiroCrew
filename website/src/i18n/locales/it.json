@@ -21495,7 +21495,7 @@
       "fresh_start": "Ricomincia da capo",
       "fresh_start_failed": "Non è stato possibile ricominciare da capo. La conversazione è rimasta.",
       "fresh_start_confirm_title": "Far ricominciare questo Bot da capo?",
-      "fresh_start_confirm_body": "Quello che sta facendo si ferma e dimentica questa conversazione. I messaggi restano qui, ripiegati.",
+      "fresh_start_confirm_body": "La risposta in corso e i suoi processi in background si fermano, e dimentica questa conversazione. I worker che ha avviato continuano. I messaggi restano qui, ripiegati.",
       "fresh_start_confirm_action": "Ricomincia da capo",
       "fresh_start_failed_queued": "Ci sono ancora messaggi in coda. Aspetta che finiscano, poi riprova Ricomincia da capo.",
       "fresh_start_failed_busy": "Il Bot sta ancora lavorando e non si è fermato. Fermalo prima, poi riprova.",

@@ -635,7 +635,13 @@ names a NEW alias, one kiro-cli has not loaded, so `set_mode` never activates a
 copy still carrying the old credential, and two launch contexts with different
 credentials never share an alias. The env keys and the source spec's path are in
 the digest too, so two agent files differing only in env values never share an
-alias. A launcher nonce under a
+alias. A source path that is not valid UTF-8 (a file name the OS hands back with
+surrogates) is spelled with `\xNN` escapes in the digest and the alias's record,
+so that one file never makes the projection raise for every agent (#57911). A
+spec with no `name` in such a file is named by that undecodable stem, which
+kiro-cli cannot be sent: that one agent gets no view and a refusal naming the
+cause, and every other agent keeps its own.
+A launcher nonce under a
 key the set does not know shows up as one view per launch; `kirocrew doctor`
 names each `<server>.<KEY>` whose value differs across one agent's views
 (`census_churning_env_keys`), so the operator can declare it volatile.
@@ -7591,11 +7597,14 @@ The rewrite is kept only when its sha256 is the pinned result and `node --check`
 accepts it; a pair is pinned only after a full parse shows every such character in a
 regex literal. Any other file, and any failure, leaves the file as shipped and the
 install goes on. Then it publishes the
-version with one rename under `<data home>/engines/kas/<version>/`. Before it
+version with one rename under `<data home>/engines/kas/<version>/`, with the size of
+`acp-server.js` in its install record: a copy whose file has another size (cut off by a
+power loss or a full disk) reads as not installed, and the gateway's start and a KAS spawn
+then replace it; `kirocrew kas install` refuses it and names `--force`. A record without the size is not checked. Before it
 stages, an install removes every `.staging-<version>-*` tree there with nothing in
 it newer than an hour (`sweep_stale_staging`), and `kirocrew kas install` (every
-update's refresh included) runs the same sweep when the version is already there
-and no install runs: an install ended from outside (the refresh's hard-stop
+update's refresh included) and the gateway's start run the same sweep when the
+version is already there and no install runs: an install ended from outside (the refresh's hard-stop
 `os._exit`, the update's 900 s kill) runs no cleanup and left it. A younger tree,
 a link or junction at a listed name, and a `.staging-retired-*` or
 `.staging-lipo-*` tree are kept, and a sweep failure is logged, never fatal. `kirocrew kas
