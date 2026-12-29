@@ -283,31 +283,17 @@ async def test_a_clean_checkout_does_not_hide_another_checkouts_line(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_probe_past_its_timeout_still_says_the_known_loss(project, monkeypatch):
-    import threading
+    real_read = guards._line_read
 
-    release = threading.Event()
+    async def read(fn, *args):  # type: ignore[no-untyped-def]
+        # The probe's read runs past its timeout; every other read is real, at its own.
+        if fn is guards._way_forward:
+            raise asyncio.TimeoutError
+        return await real_read(fn, *args)
 
-    def parked(*_args):  # type: ignore[no-untyped-def]
-        assert release.wait(30)
-        return None, guards.PLACE_SETTINGS
-
-    monkeypatch.setattr(guards, "_way_forward", parked)
-    monkeypatch.setattr(
-        guards,
-        "LINE_READ_TIMEOUT_S",
-        0.2,  # flake-ok: the probe stays parked until release, so this always expires first
-    )
+    monkeypatch.setattr(guards, "_line_read", read)
     lines: list[str] = []
-    try:
-        await _step_lines(project, "wf:r:0", lines)
-    finally:
-        release.set()
-        await async_wait_until(
-            lambda: not any(
-                t.name == "checkout-line" and t.is_alive() for t in threading.enumerate()
-            ),
-            describe=lambda: [t.name for t in threading.enumerate()],
-        )
+    await _step_lines(project, "wf:r:0", lines)
     # Said without the harness to switch to, which the probe never answered.
     assert len(lines) == 1 and "Switch in" not in lines[0]
     assert not any(value in lines[0] for value in _VALUES)
