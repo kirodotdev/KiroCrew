@@ -56,6 +56,10 @@ _STANDALONE: dict[str, tuple[int, str]] = {
         6,
         "a stdlib-only script copied to the remote guest",
     ),
+    "sandbox_launcher_parts/mask_stages.py": (
+        1,
+        "part of the launcher program, which runs before the package can be imported",
+    ),
 }
 
 #: Reads of an HTTP response body, with the sites each file holds.

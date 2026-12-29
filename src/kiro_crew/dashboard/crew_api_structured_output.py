@@ -26,6 +26,7 @@ always checked.
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import math
 import re
@@ -39,6 +40,7 @@ from typing import Any, Final
 from kiro_crew.dashboard.crew_api_response_records import MAX_REPLY_BYTES
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.mcp_tools.catalog.result import RESULT_TOOL, descriptor
+from kiro_crew.permission_floor import ApprovalWithdrawn
 from kiro_crew.validation import (
     _JSON_SCHEMA_TYPES,
     _MCP_ARGS_MAX_STRING,
@@ -102,6 +104,10 @@ class ResultTurn:
     #: Held while :attr:`result` or :attr:`stopped` is written: two calls can be checked
     #: at once, and one while a Stop is pressed.
     lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    #: What the request came in on: its ``crew_api_grant_turn.GrantTurn``, the credential
+    #: of an ``owner_remote`` grant, or ``None`` for the owner's own. The turn's result
+    #: call is approved only while that lets it run (:func:`approve_result_call`).
+    grant: Any = None
 
 
 _Turns = weakref.WeakKeyDictionary[Any, ResultTurn]
@@ -542,6 +548,20 @@ def instruction(result_format: ResultFormat) -> str:
     )
 
 
+_INSTRUCTION_END_RE: Final = re.compile(
+    r"\n\n"
+    + re.escape(instruction(ResultFormat("NAME", {}, {}))).replace("NAME", _NAME_RE.pattern)
+    + r"\Z"
+)
+
+
+def without_instruction(prompt: str) -> str:
+    """*prompt*, a kept row's text, without the :func:`instruction` that ends it.
+
+    A regenerated turn is not given the tool that line names."""
+    return _INSTRUCTION_END_RE.sub("", prompt)
+
+
 #: The prompt of the one more turn a turn that ended without a result is given.
 NUDGE: Final = (
     f"You ended the turn without calling {RESULT_TOOL}. The app needs the answer as "
@@ -550,9 +570,10 @@ NUDGE: Final = (
 )
 
 
-def attach(slot: Any, result_format: ResultFormat) -> ResultTurn:
-    """Keep *result_format* on the turn's *slot*, before the turn starts."""
-    turn = _TURNS[slot] = ResultTurn(result_format)
+def attach(slot: Any, result_format: ResultFormat, grant: Any = None) -> ResultTurn:
+    """Keep *result_format* on the turn's *slot*, before the turn starts. *grant* is
+    :attr:`ResultTurn.grant`."""
+    turn = _TURNS[slot] = ResultTurn(result_format, grant=grant)
     return turn
 
 
@@ -761,6 +782,44 @@ def _is_result_call(slot: Any, event: Any) -> bool:
     )
 
 
+def _standing(grant: Any) -> Callable[[], bool] | None:
+    """``None`` when *grant* (:attr:`ResultTurn.grant`) does not let its turn run now, else
+    a check that answers from memory alone whether it still does. Blocking; raises when
+    that cannot be read."""
+    from kiro_crew.dashboard import crew_api_grant_turn, crew_api_owner_remote
+    from kiro_crew.dashboard import local_authorization as la
+
+    if isinstance(grant, crew_api_grant_turn.GrantTurn):
+        return crew_api_grant_turn.standing(grant)
+    return crew_api_owner_remote.turn_standing(grant, la.gateway_local_authorization())
+
+
+async def _withdraw_if(slot: Any, result_turn: ResultTurn) -> Callable[[], bool] | None:
+    """What takes back an approval of *result_turn*'s result call (:func:`_standing`, asked
+    off the loop now), or ``None`` when nothing may approve it now. For a turn of a grant."""
+    import asyncio
+
+    try:
+        stands = await asyncio.to_thread(_standing, result_turn.grant)
+    except Exception:  # noqa: BLE001 - a grant that cannot be read approves nothing
+        return None
+    if stands is None or turn_of(slot) is not result_turn:
+        return None
+
+    def withdrawn() -> bool:
+        try:
+            return turn_of(slot) is not result_turn or not stands()
+        except Exception:  # noqa: BLE001 - what cannot be judged goes to the owner
+            return True
+
+    return withdrawn
+
+
+#: How often a grant's approval is sent: once more after a write to the grant or the App
+#: took it back, when the grant, read again, still lets the turn run.
+_APPROVAL_TRIES: Final = 2
+
+
 async def approve_result_call(turn: Any, event: Any, person_needed: bool, waivers: Any) -> str:
     """Approve *event* when it is the call that hands *turn*'s result to the gateway.
 
@@ -770,24 +829,40 @@ async def approve_result_call(turn: Any, event: Any, person_needed: bool, waiver
     turn waits for the owner, ``crew_api_app_turn``). It is the one tool this
     approves, on the one session its turn was given it; a call only a person may
     approve (*person_needed*, an operator confirm pattern, an ask rule) still asks.
+    A grant that stops letting the turn run before the approval is written takes it back:
+    it is read before the audit row, again after it, and once more from memory as the
+    approval is written (``withdraw_if``, :func:`_standing`).
     ``"approved"`` or ``"refused"`` when this answered the request, ``""`` to leave
     it to the rungs after it.
     """
     if person_needed or not _is_result_call(turn.slot, event):
         return ""
+    result_turn = turn_of(turn.slot)
     # The gate judged this call with no card behind it (``gate_fails_closed``), so a
     # governance check it could not run refused the call rather than passing it.
     if getattr(turn, "_gate_failed_closed", False) is not True:
         return ""
+    import asyncio
+
     from kiro_crew import person_ask
     from kiro_crew.dashboard import chat_runner
 
-    if chat_runner._operator_confirms_call(turn.state, event):
+    # Off the loop: after a degraded config load it reads the config files on every call.
+    if await asyncio.to_thread(chat_runner._operator_confirms_call, turn.state, event):
         return ""
     if await person_ask.needs_person(event, soft_confirm=True):
         return ""
-    import asyncio
-
+    checks = dict(waivers)
+    granted = result_turn if result_turn is not None and result_turn.grant is not None else None
+    if granted is not None:
+        # A transport that cannot take an approval back leaves the call to the owner.
+        if "withdraw_if" not in inspect.signature(turn.client.approve_tool).parameters:
+            return ""
+        # Asked here too, so a call nothing may approve writes no approval row.
+        if await _withdraw_if(turn.slot, granted) is None:
+            return ""
+    if turn_of(turn.slot) is not result_turn:  # the request was answered meanwhile
+        return ""
     from kiro_crew.sel import sel
 
     row = {
@@ -825,20 +900,39 @@ async def approve_result_call(turn: Any, event: Any, person_needed: bool, waiver
         raise
     except Exception:  # noqa: BLE001 - an approval that cannot be recorded asks the owner
         return ""
+    if turn_of(turn.slot) is not result_turn:  # answered while the row was written
+        await asyncio.shield(_declined(row, {**meta, "withdrawn": True}))
+        return ""
+    sent, answered = None, False
     try:
-        sent = await turn.client.approve_tool(event.request_id, **waivers)
+        for _ in range(_APPROVAL_TRIES if granted is not None else 1):
+            if granted is not None:
+                # After the row: writing it can take as long as the disk does.
+                withdraw = await _withdraw_if(turn.slot, granted)
+                if withdraw is None:
+                    break
+                checks["withdraw_if"] = withdraw
+            try:
+                sent = await turn.client.approve_tool(event.request_id, **checks)
+                answered = True
+                break
+            except ApprovalWithdrawn:
+                continue
     except BaseException:
         # A stop or an error between the row and the answer: the row must not stand
         # alone as the record of an approval that was never sent.
         await asyncio.shield(_declined(row, meta))
         raise
+    if not answered:
+        await asyncio.shield(_declined(row, {**meta, "withdrawn": True}))
+        return ""
     if sent is not False:
         return "approved"
     await _declined(row, meta)
     return "refused"
 
 
-async def _declined(row: dict[str, Any], meta: dict[str, str]) -> None:
+async def _declined(row: dict[str, Any], meta: dict[str, Any]) -> None:
     """The audit row of a result-call approval that was not sent. Never raises."""
     import asyncio
 

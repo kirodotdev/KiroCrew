@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import reducer, { appendMessage, confirmOptimisticSend, selectContinuable, selectTurnInterrupted } from '../store/chatSlice'
+import reducer, { appendMessage, confirmOptimisticSend, selectContinuable, selectResumeInterrupted, selectTurnInterrupted } from '../store/chatSlice'
 import { slotIsRemoteBound } from '../store/dashboardSlice'
 import type { ChatMessage } from '../types'
 
@@ -662,6 +662,53 @@ describe('selectTurnInterrupted on a model the backend refused', () => {
     ['another kind', msg('error', '❌ limit', { kind: 'usage_limit' })],
   ])('keeps Resume on %s', (_label, row) => {
     expect(selectTurnInterrupted(state({ messages: [msg('user'), row] }))).toBe(true)
+  })
+})
+
+describe('selectResumeInterrupted below wake-ups', () => {
+  // The rows of `test/test_cut_turn.py`: the two readings must agree.
+  const cut = [
+    msg('user', 'count the files'),
+    msg('assistant', 'I start'),
+    msg('error', 'The gateway restarted', { kind: 'gateway_restart_interruption' }),
+  ]
+  const reminder = [msg('user', 'note RED', { inboxDeliveryId: 'sch_a_1' }), msg('assistant', 'RED')]
+  const offered = (messages: ChatMessage[], interrupted?: boolean) =>
+    selectResumeInterrupted(state({ messages }, [{ key: 'slot-1', running: false, ...(interrupted === undefined ? {} : { interrupted }) } as never]))
+
+  it.each([
+    ['a reminder', reminder],
+    ['reminders in one turn', [msg('user', 'wake', { inboxDeliveryId: ['sch_a_1', 'schq_b_1'] }), msg('assistant')]],
+    ['a webhook message', [msg('inject', 'build failed', { injectKind: 'webhook' }), msg('assistant')]],
+    ['a cron report', [msg('inject', 'report', { injectKind: 'cron' }), msg('assistant')]],
+    ['a Resume that failed and a reminder', [msg('inject', 'continue', { injectKind: 'recovery' }), msg('assistant', 'The fi'), msg('error', 'throttled'), ...reminder]],
+    ['a reminder that was retried', [reminder[0], msg('inject', 'go on', { injectKind: 'recovery', recoveryTurnId: 't1' }), reminder[1]]],
+    ['a reminder that a second restart cut', [reminder[0], cut[2], ...reminder]],
+    ['a reminder that the gateway resumed', [reminder[0], cut[2], msg('inject', 'continue', { injectKind: 'recovery' }), reminder[1]]],
+    ['a Resume that a second restart cut', [...reminder, msg('inject', 'continue', { injectKind: 'recovery', cutTurn: 'm1' }), cut[2], ...reminder]],
+  ])('keeps the offer after %s', (_name, wake) => {
+    expect(selectTurnInterrupted(state({ messages: [...cut, ...wake] }))).toBe(false)
+    expect(offered([...cut, ...wake], true)).toBe(true)
+  })
+
+  it.each([
+    ['a message', [msg('user', 'never mind'), msg('assistant')]],
+    ['a message from a chat app', [msg('user', 'hi', { inboxDeliveryId: 'C1:171.2' }), msg('assistant')]],
+    ['a Resume', [msg('inject', 'continue', { injectKind: 'recovery', cutTurn: 'm1' }), msg('assistant')]],
+    ['a retry of the Resume', [msg('inject', 'continue', { injectKind: 'recovery', cutTurn: 'm1' }), msg('inject', 'go on', { injectKind: 'recovery', recoveryTurnId: 't1', cutTurn: 'm1' }), msg('assistant')]],
+    ['a loop cycle', [msg('nudge', 'cycle 2'), msg('assistant')]],
+    ['a sub-agent report', [msg('subagent', 'report'), msg('assistant')]],
+  ])('ends the offer after %s', (_name, later) => {
+    expect(offered([...cut, ...reminder, ...later, ...reminder])).toBe(false)
+  })
+
+  it('offers nothing without a cut turn, or when the gateway says the turn finished', () => {
+    expect(offered([msg('user'), msg('assistant'), ...reminder])).toBe(false)
+    expect(offered([...cut, ...reminder], false)).toBe(false)
+  })
+
+  it('lets Resume past a restored queue', () => {
+    expect(selectContinuable(state({ messages: [...cut, ...reminder, msg('queued', 'next', { restored: true })] }))).toBe(true)
   })
 })
 

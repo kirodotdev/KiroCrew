@@ -487,17 +487,19 @@ export function forkMayOpen(state: Pick<RootState, 'chat'>, origin: ForkOrigin):
 export const forkSlot = createAsyncThunk(
   'chat/forkSlot',
   async (
-    { slot, atIndex, messageId, prompt, mode, direction, memoryMode }: { slot: string; atIndex?: number; messageId?: string; prompt?: string; mode?: string; direction?: 'head' | 'tail'; memoryMode?: PrivateForkMemoryMode },
+    { slot, atIndex, messageId, prompt, mode, direction, memoryMode, worktree }: { slot: string; atIndex?: number; messageId?: string; prompt?: string; mode?: string; direction?: 'head' | 'tail'; memoryMode?: PrivateForkMemoryMode; worktree?: boolean },
     { dispatch, rejectWithValue },
   ) => {
     let d
     try {
-      // A more private mode for the child rides last; without one each call keeps its shape.
-      d = memoryMode
-        ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode)
-        : messageId
-          ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId)
-          : await api.forkChatSlot(slot, atIndex, prompt, mode, direction)
+      // A more private mode, then a separate copy, ride last; without them each call keeps its shape.
+      d = worktree
+        ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode, true)
+        : memoryMode
+          ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId, memoryMode)
+          : messageId
+            ? await api.forkChatSlot(slot, atIndex, prompt, mode, direction, messageId)
+            : await api.forkChatSlot(slot, atIndex, prompt, mode, direction)
     } catch (e) {
       // `miniSerializeError` at the thunk boundary drops the backend `code`, so
       // reject with it as a value. The check is STRUCTURAL (duck-typed on

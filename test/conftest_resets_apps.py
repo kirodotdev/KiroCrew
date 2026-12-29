@@ -55,6 +55,45 @@ def _forget_hook_load_backoff():
 
 
 @per_test_guard
+def _forget_connection_call_state():
+    """Give every test a Connection call path with no cached tool list or call in flight.
+
+    ``apps.connection_calls`` keeps each Connection's tool list in ``_tools_cache``
+    and each app's running calls in ``_in_flight``. A test that leaves either set
+    would hand a later test on the same worker another server's tools, or refuse
+    its calls as too many. Cleared before and after, so a test that never imported
+    the module pays one dict lookup.
+    """
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+    yield
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.clear()
+        calls._in_flight.clear()
+
+
+@per_test_guard
+def _reopen_sign_in_renewals():
+    """Give every test a gateway that admits sign-in renewals.
+
+    ``connections.renewal_tasks`` stops admitting them when a restart or an exit drains,
+    and a test that drives either ends no process: left closed, every later renewal and
+    Disconnect on the worker would be refused. Cleared before and after, so a test that
+    never imported the module pays one dict lookup.
+    """
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
+    yield
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals._closed_by.clear()
+
+
+@per_test_guard
 def _forget_app_start():
     """Give every test a process that is starting no apps and has paused no boot group.
 
@@ -164,7 +203,8 @@ def _forget_crew_api_stops_in_memory():
     """Give every test no installed-grant stop or App record write held in memory.
 
     ``local_authorization._WORKING`` (the grants that work in each record's last read or
-    write, and those a write in progress stops), its ``_RENEWED``, the owner's revokes that
+    write, and those a write in progress stops), its ``_RENEWED``, what each grant gives
+    (``local_authorization_given.GIVEN``), the owner's revokes that
     are not stored yet (``local_authorization_revoke_asked``) with what still runs for one
     (``_marking``, ``_STILL_STOPPING``), and ``crew_api_grant._RECORD_WRITES`` and
     ``_RECORD_WRITERS`` (each App's record writes, and the writers holding its lock now)
@@ -178,6 +218,7 @@ def _forget_crew_api_stops_in_memory():
         for name, attr in (
             ("kiro_crew.dashboard.local_authorization", "_WORKING"),
             ("kiro_crew.dashboard.local_authorization", "_RENEWED"),
+            ("kiro_crew.dashboard.local_authorization_given", "GIVEN"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_ASKED"),
             ("kiro_crew.dashboard.local_authorization_revoke_asked", "_UNSETTLED"),
             ("kiro_crew.dashboard.local_authorization_streams", "_marking"),

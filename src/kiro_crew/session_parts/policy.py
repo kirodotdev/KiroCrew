@@ -94,6 +94,7 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_stateless",
         "bypass_member",
         "bypass_desktop_agent",
+        "bypass_one_turn",
         "bypass_app_launch",
         "bypass_restricted_context",
         "bypass_member_context",

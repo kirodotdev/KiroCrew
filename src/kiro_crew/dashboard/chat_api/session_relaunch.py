@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         LLMProvider,
         _app_cancel_denied,
         _append_session_switch_notice,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _configured_backend_for_slot,
@@ -551,6 +552,10 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # The reset below would stop a background job of this chat (the agent switch's check).
+        jobs_409 = _background_jobs_response(pre_provider, "change the workspace")
+        if jobs_409 is not None:
+            return jobs_409
         prior_workspace = slot.workspace
         prior_project = slot.project
         # Commit as identity tokens (the agent handler's _CommitToken
@@ -890,6 +895,14 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         denied = _app_cancel_denied(request, slot, "chat.slot_project", session_key)
         if denied is not None:
             return denied
+        if project != slot.project:
+            # The next message restarts the agent in the new folder, which would stop a
+            # background job of this chat (the agent switch's check).
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "change the folder"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         if not project:
             try:
                 await state.sessions.aprepare_cwd_clear()

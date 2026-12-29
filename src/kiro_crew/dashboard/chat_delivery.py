@@ -95,15 +95,13 @@ logger = logging.getLogger(__name__)
 
 # Outcomes of :func:`steer_into_running_turn`.
 #
-# The two middle values split the case where the optimistic registration
-# vanished during the steer RPC. Both mean "do NOT queue it again", but they are
-# opposite answers to "did the message survive": the turn's teardown REQUEUED it
-# (it is in the slot's queue and will run). A hard stop clears both the queue and
-# the pending-steer list, so a discarded message has no outcome to report -- the
-# refusals that cover that case raise directly rather than returning a code.
+# REQUEUED: teardown moved the text to the queue; it will run. DISCARDED: the
+# registration vanished mid-RPC with nothing running it (a Force Stop, or the user
+# cancelled its requeued card); a person stopped it, so an unattended caller drops it.
 STEER_STEERED = "steered"
 STEER_REQUEUED = "requeued"
 STEER_UNAVAILABLE = "unavailable"
+STEER_DISCARDED = "discarded"
 
 # Lifecycle of a mid-turn steer as recorded on the persisted transcript row, in
 # `meta["steerState"]`. These are three DIFFERENT facts and the row must not
@@ -419,6 +417,7 @@ async def steer_into_running_turn(
     delivery_id: str | None = None,
     responsive: bool = False,
     nudge_meta: dict | None = None,
+    loop_wake: bool | None = None,
     automation_origin: bool = False,
     banner: str = "",
     relay_meta: dict | None = None,
@@ -542,7 +541,7 @@ async def steer_into_running_turn(
     implies ``user_origin=False``. A requeue stamps it on the queue entry
     (``AUTOMATION_STEER_META``), so the drained row is a ``nudge`` row too and
     never merges into a person's queued text. Absent for every other caller,
-    which keeps their rows unchanged.
+    which keeps their rows unchanged; ``loop_wake=False`` still ends the chat mode.
 
     ``automation_origin`` is a sound-only fact established by the server. A peer
     session's ``session_send`` passes it explicitly; ``nudge_meta`` implies it. An app actor alone says who routed the steer, not
@@ -797,6 +796,8 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+    elif not channel_origin:
+        slot._turn_person_asked = True
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
     senders_undo = None
     if not owner_origin:
@@ -809,13 +810,19 @@ async def steer_into_running_turn(
         senders_undo = turn_sender.steer_reached(
             slot, teammate_origin, keeps_rights=teammate_steer_keeps_rights(slot, teammate_origin)
         )
+        # An explicit ``loop_wake=False`` is a steered resource wake: a server's text,
+        # outside text as its queued wake is, so it ends the turn's chat mode.
+        foreign_wake = loop_wake is False
+        loop_wake = nudge_meta is not None if loop_wake is None else loop_wake
         in_session = bool(teammate_origin) and is_teammate_session(slot)
-        out = bool(app_actor) or another_persons(
-            user_origin, owner_origin, channel_origin, in_session
+        out = (
+            bool(app_actor)
+            or foreign_wake
+            or another_persons(user_origin, owner_origin, channel_origin, in_session)
         )
         note_steer(
             slot,
-            loop_wake=nudge_meta is not None,
+            loop_wake=loop_wake,
             state=state,
             creator_sent=vouched,
             keeps_turn_rights=in_session,
@@ -1097,11 +1104,11 @@ async def steer_into_running_turn(
         # It did not run -- either a hard kill discarded the turn it was written
         # into, or it was requeued and the user cancelled its card. Persisting
         # here would write a transcript row for text that never executed and
-        # tell the caller it landed. Resending is safe precisely because neither
-        # path ran it.
+        # tell the caller it landed. Resending is safe because neither path ran
+        # it, but a person discarded it, so an unattended caller must not.
         if stopped:
             _log_stop_race(slot, stop_gen, preserved=False)
-        return STEER_UNAVAILABLE
+        return STEER_DISCARDED
     if stopped:
         # Consumed, then stopped: the text is already delivered and its side
         # effects may be complete, so this must never tell the caller to resend.

@@ -660,6 +660,11 @@ describe('needsMeCard model', () => {
     expect(asks[0]).toMatchObject({ kind: 'approval', requestId: 'mine' })
   })
 
+  it('shows the command of a card whose exact command cannot be granted', () => {
+    const [ask] = collectAsks([permission({ full_command: undefined, shown_command: './build.sh', tool_input: '{"command":"./build.sh"}' })], undefined)
+    expect(ask).toMatchObject({ kind: 'approval', command: './build.sh' })
+  })
+
   it('never parses the display title for the tool name', () => {
     const [ask] = collectAsks([{ role: 'permission', content: '🔧 [cron] Looks like a tool', cls: '', meta: { approval_id: 'r', mid: 'm', full_command: 'ls' } } as ChatMessage], undefined)
     expect(ask).toMatchObject({ kind: 'approval', tool: '' })
