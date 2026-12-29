@@ -22239,6 +22239,7 @@
       "staged_many": "{{count}} modifications non appliquées",
       "staged_other": "{{count}} modifications non appliquées",
       "saved_not_in_chats": "Enregistré. Les nouveaux chats l’ont. Un chat ouvert devra peut-être redémarrer pour l’avoir.",
+      "change_restarts_chats": "Ajouter, retirer, activer ou désactiver un serveur peut redémarrer tes chats ouverts. Un chat en train de répondre redémarre à la fin de sa réponse, mais ses appels en cours aux serveurs partagés peuvent échouer.",
       "later": "Plus tard",
       "restart_hint": "Tu as modifié un fichier de config ? Redémarre les chats ouverts pour l’appliquer.",
       "remove_title": "Retirer {{name}} ?",

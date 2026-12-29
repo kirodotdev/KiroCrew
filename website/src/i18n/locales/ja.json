@@ -21213,6 +21213,7 @@
       "in_connections_other": "<names/> は<connectionsLink>接続</connectionsLink>にあります。",
       "staged_other": "未適用の変更が {{count}} 件",
       "saved_not_in_chats": "保存しました。新しいチャットで使えます。開いているチャットでは再起動が必要な場合があります。",
+      "change_restarts_chats": "サーバーを追加、削除、オン、オフにすると、開いているチャットが再起動することがあります。応答中のチャットは応答が終わってから再起動しますが、共有サーバーへの実行中の呼び出しは失敗することがあります。",
       "later": "後で",
       "restart_hint": "設定ファイルを自分で変更した場合は、開いているチャットを再起動すると反映されます。",
       "remove_title": "{{name}} を削除しますか？",

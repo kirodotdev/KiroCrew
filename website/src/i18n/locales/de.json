@@ -21726,6 +21726,7 @@
       "staged_one": "{{count}} Änderung noch nicht angewendet",
       "staged_other": "{{count}} Änderungen noch nicht angewendet",
       "saved_not_in_chats": "Gespeichert. Neue Chats haben ihn. Ein offener Chat braucht dafür vielleicht einen Neustart.",
+      "change_restarts_chats": "Wenn du einen Server hinzufügst, entfernst, ein- oder ausschaltest, können deine offenen Chats neu starten. Ein Chat, der gerade antwortet, startet nach seiner Antwort neu, aber seine laufenden Aufrufe an geteilte Server können fehlschlagen.",
       "later": "Später",
       "restart_hint": "Selbst eine Konfigurationsdatei geändert? Starte offene Chats neu, um sie zu nutzen.",
       "remove_title": "{{name}} entfernen?",

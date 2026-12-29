@@ -5209,6 +5209,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",

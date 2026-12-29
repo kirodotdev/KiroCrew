@@ -22239,6 +22239,7 @@
       "staged_many": "{{count}} cambios sin aplicar",
       "staged_other": "{{count}} cambios sin aplicar",
       "saved_not_in_chats": "Guardado. Los chats nuevos lo tienen. Un chat abierto puede necesitar un reinicio para tenerlo.",
+      "change_restarts_chats": "Añadir, quitar, activar o desactivar un servidor puede reiniciar tus chats abiertos. Un chat que está respondiendo se reinicia cuando termina su respuesta, pero sus llamadas en curso a servidores compartidos pueden fallar.",
       "later": "Más tarde",
       "restart_hint": "¿Cambiaste tú un archivo de configuración? Reinicia los chats abiertos para usarlo.",
       "remove_title": "¿Quitar {{name}}?",
