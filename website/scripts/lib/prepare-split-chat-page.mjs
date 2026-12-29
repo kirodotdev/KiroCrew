@@ -1,3 +1,5 @@
+import { sendSlotList, shortList } from './short-list.mjs'
+
 /**
  * Shared page wiring for the split-pane chat capture harnesses: route every
  * /api/** call to the harness's FIXTURES map with the pane-detail fallback,
@@ -20,7 +22,7 @@
  */
 export async function prepareSplitChatPage(context, { base, fixtures, detailA, detailB, splitLayouts, json, pre = null, theme = 'dark' }) {
   const page = await context.newPage()
-  await page.routeWebSocket(/\/api\/ws/, () => {})
+  await page.routeWebSocket(/\/api\/ws/, ws => sendSlotList(ws, fixtures['/api/chat/slots']))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
     if (pre && (await pre(path, route))) return
@@ -79,6 +81,7 @@ export const jsonResponder = (route, body, status = 200) =>
 export function splitPaneFixtures(slots) {
   return {
     '/api/chat/slots': slots,
+    '/api/chat/short-list': shortList(slots),
     '/api/kiro-prerequisite': {
       platform: 'linux', installed: true, authenticated: true, ready: true,
       initial_setup_complete: true, can_auto_install: false, can_login: false,

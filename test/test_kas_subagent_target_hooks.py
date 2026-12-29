@@ -619,7 +619,7 @@ async def test_the_shared_hook_stops_a_registered_targets_call(
     from kiro_crew.hooks import HookManager, HooksConfig
 
     seen: list[tuple[str, dict]] = []
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda *_a, **_k: None)
     monkeypatch.setattr(
         cli_chat, "sel", lambda: types.SimpleNamespace(log_tool_invocation=lambda **kw: None)
     )
@@ -993,3 +993,47 @@ async def test_the_shipped_helper_is_never_read_as_a_target_file(agents_dir, ded
         live = SimpleNamespace(_client=live, **fields)
 
     assert await _stale(live) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("project_hooks", [False, True])
+async def test_the_parents_cover_reads_checkout_hook_files_only_where_its_turn_does(
+    agents_dir, monkeypatch, tmp_path, project_hooks
+):
+    from kiro_crew.acp import kas_subagent_targets as targets
+    from kiro_crew.acp import kas_target_hooks as kth
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
+    _write(agents_dir, _agent("reviewer", hooks=_HOOK))
+    asked: list = []
+    for module, name in (
+        (targets, "session_cover"),
+        (targets, "session_hooks"),
+        (kth, "session_cover"),
+    ):
+        real = getattr(module, name)
+
+        def spy(agent, key, checkout=None, _real=real, _name=name):
+            asked.append((_name, checkout))
+            return _real(agent, key, checkout)
+
+        monkeypatch.setattr(module, name, spy)
+    for module in (targets, kth):
+        real = module.declared_hooks
+
+        def read(*a, checkout=None, _real=real, **k):
+            asked.append(("declared_hooks", checkout))
+            return _real(*a, checkout=checkout, **k)
+
+        monkeypatch.setattr(module, "declared_hooks", read)
+    monkeypatch.setattr(kas_harness, "session_projects_folder_hooks", lambda _k: project_hooks)
+    monkeypatch.setattr(kth, "_folder_hooks_projected", lambda *_a: project_hooks)
+    (work := tmp_path / "repo").mkdir()
+    extras = await KasHarness().session_extras("delegator", work_dir=str(work))
+    live = _live(extras)
+    live.cwd = str(work)
+    await _stale(live)
+    want = str(work) if project_hooks else None
+    assert {n for n, _ in asked} == {"session_cover", "session_hooks", "declared_hooks"}
+    assert [c for _, c in asked] == [want] * len(asked) and len(asked) >= 3

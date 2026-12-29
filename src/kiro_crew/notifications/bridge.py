@@ -196,7 +196,9 @@ class BridgeDispatcher:
         """The transports *note* routes to, after the local sink applied the user's settings."""
         # A quiet keyed replacement updates a note already shown: it plays no sound,
         # shows no banner and skips Web Push, so it posts no new chat message either.
-        if note.get("silenced") or note.get("quiet"):
+        # A note a learned Later rule held waits for the owner in the bell, as a
+        # silenced one does.
+        if note.get("silenced") or note.get("quiet") or note.get("held"):
             return ()
         # A note the inbox rule held waits on nobody: it posts nothing, even on a
         # route whose floor admits passive notes.

@@ -616,6 +616,7 @@ class TestGatewayContract:
 
         from kiro_crew.dashboard.handlers import prompts
         from kiro_crew.mcp_tools import skills as skill_tool
+        from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 
         root = tmp_path / "skills"
         text = _skill(root, _KEY, _body_over(40_000)).read_text(encoding="utf-8")
@@ -643,6 +644,8 @@ class TestGatewayContract:
             )
             return json.loads((await prompts.api_skills(request)).body)
 
+        if provider == "kas":
+            monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
         capacity = skill_tool._read_capacity(_KEY, 0)
         first = await post(key=_KEY, capacity=capacity)
         assert bool(first["matches"]) is whole
@@ -650,6 +653,10 @@ class TestGatewayContract:
             assert first["matches"][0]["content"] == text
             return
         assert first["refusal"]["reason"] == "over_capacity"
+        # A line that a caller with no call in flight counts as readable there is.
+        for key in (_KEY, "k" * 200):
+            kept = kas_read_capacity(key, SKILL_READ_CAPACITY)
+            assert kept <= skill_tool._read_capacity(key, 0)
         pages: list[str] = []
         offset: int | None = 0
         while offset is not None:

@@ -312,7 +312,7 @@ function connectDeps(overrides = {}) {
     revealForUserDecision: () => { seen.push("reveal-for-decision"); },
     leaveImmersiveModes: () => {},
     waitForBackend: async () => {},
-    mintLocalToken: async () => "token",
+    mintLocalTokenAtBoot: async () => "token",
     fetchRemoteToken: async () => ({ token: "" }),
     fadeLoadingScreen: async () => {},
     loadDashboardWithToken: async () => { seen.push("dashboard"); },
@@ -401,7 +401,7 @@ describe("main.js on a launch for the Ask app", () => {
   it("a Dock click or a reopen shows the hidden window during the boot, not only after it", () => {
     const built = MAIN.indexOf("windows.createMainWindow({ show: !askLaunch })");
     const early = MAIN.indexOf('if (askLaunch) app.on("activate", () => windows.activateMainWindow());');
-    const boot = MAIN.indexOf("await gateway.start();", built);
+    const boot = MAIN.indexOf("await gatewayStart;", built);
     assert.ok(built !== -1 && early !== -1 && boot !== -1);
     assert.ok(built < early && early < boot, "registered once the window exists, before the boot awaits");
     assert.match(

@@ -1578,21 +1578,3 @@ def forget_sdk(app_name: str) -> None:
 def registered_apps() -> list[str]:
     with _SDKS_LOCK:
         return sorted(_SDKS)
-
-
-def reconcile_all() -> int:
-    """Reconcile every registered app's runs. Call once, after startup.
-
-    Placed after the enable loop deliberately: before it, a kind with no runner
-    is indistinguishable from an app that has not loaded yet, so an early pass
-    would blame the app for the gateway's own boot order.
-    """
-    with _SDKS_LOCK:
-        sdks = list(_SDKS.values())
-    total = 0
-    for sdk in sdks:
-        try:
-            total += sdk.reconcile()
-        except Exception:  # noqa: BLE001 - one app's bad store must not stop the rest
-            logger.exception("job reconciliation failed for app %s", sdk.app_name)
-    return total

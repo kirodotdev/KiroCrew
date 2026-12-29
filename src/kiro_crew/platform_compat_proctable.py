@@ -41,12 +41,13 @@ _DARWIN_PROC_VNODEPATHINFO_SIZE = 2 * _DARWIN_VNODE_INFO_PATH_SIZE
 
 # ``proc_pidinfo(PROC_PIDTBSDINFO)`` fills a ``proc_bsdinfo`` struct whose
 # parent pid and start-time pair live at fixed offsets. ``pbi_ppid`` is the
-# fifth uint32 (16), followed later by ``pbi_start_tvsec`` and
-# ``pbi_start_tvusec`` as two uint64s (120 / 128, struct size 136). The total
-# size doubles as the layout check.
+# fifth uint32 (16), ``pbi_pgid`` the uint32 after ``pbi_nfiles`` (100), followed
+# later by ``pbi_start_tvsec`` and ``pbi_start_tvusec`` as two uint64s
+# (120 / 128, struct size 136). The total size doubles as the layout check.
 _DARWIN_PROC_PIDTBSDINFO = 3
 _DARWIN_PROC_BSDINFO_SIZE = 136
 _DARWIN_PBI_PPID_OFFSET = 16
+_DARWIN_PBI_PGID_OFFSET = 100
 _DARWIN_PBI_START_TVSEC_OFFSET = 120
 _DARWIN_PBI_START_TVUSEC_OFFSET = 128
 
@@ -554,10 +555,13 @@ class DarwinProcessFacts(NamedTuple):
     ``start_secs`` is the absolute wall-clock start instant (``pbi_start_tvsec``
     + ``pbi_start_tvusec``), i.e. the same clock ``time.time()`` reads — the pair
     a caller compares to date a process against an event it stamped itself.
+    ``pgid`` is the process group (``pbi_pgid``), 0 where a caller built the
+    facts without one.
     """
 
     zombie: bool
     start_secs: float
+    pgid: int = 0
 
 
 _darwin_libproc_tree_bound = False
@@ -633,9 +637,12 @@ def darwin_process_facts(pid: int) -> DarwinProcessFacts | None:
         status = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_STATUS_OFFSET)[0]
         sec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVSEC_OFFSET)[0]
         usec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVUSEC_OFFSET)[0]
+        pgid = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_PGID_OFFSET)[0]
         if sec <= 0:
             return None
-        return DarwinProcessFacts(zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000)
+        return DarwinProcessFacts(
+            zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000, pgid=pgid
+        )
     except Exception:
         return None
 

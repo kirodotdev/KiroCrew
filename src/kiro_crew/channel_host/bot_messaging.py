@@ -335,10 +335,9 @@ def bots_of(cfg: Any) -> dict[str, str]:
 def bot_spec(slug: str, session: str) -> BotSpec:
     """The host's entry for Bot *slug*; *session* is the Bot's own chat.
 
-    Events are routed per channel, so *session* receives none: it is the identity the
-    posting gates judge (``capabilities.messaging`` and the ``channels`` member), the
-    surface every channel session of the Bot shares. There is no sender list:
-    membership is the gate.
+    Events are routed per channel, so *session* receives none: it is the identity a
+    Bot must have to use the tools (``bot_messaging_boot.bot_posts_permitted``). There
+    is no sender list: membership is the gate.
     """
     return BotSpec(slug, session, ())
 

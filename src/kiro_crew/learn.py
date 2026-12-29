@@ -1078,11 +1078,17 @@ class LessonStore:
             else:
                 unclassified.append(lesson)
 
+        from kiro_crew.vector_memory_runtime.lessons import _LESSON_NEGATIVE_SEP
+
         def entries(rows: list[Lesson]) -> list[tuple[object, str]]:
             return [
                 (
                     lesson,
-                    f"{lesson.rule} — {lesson.negative}" if lesson.negative else lesson.rule,
+                    (
+                        f"{lesson.rule}{_LESSON_NEGATIVE_SEP}{lesson.negative}"
+                        if lesson.negative
+                        else lesson.rule
+                    ),
                 )
                 for lesson in rows
             ]

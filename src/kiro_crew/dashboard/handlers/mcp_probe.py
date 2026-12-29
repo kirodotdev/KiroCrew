@@ -416,7 +416,7 @@ def _read_global_mcps() -> Any:
 
     try:
         raw = read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
-        data = loads_mcp_config(raw, jsonc=True)
+        data = loads_mcp_config(raw, jsonc=True, blank_ok=True)
         return data.get("mcpServers", {})
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
@@ -455,6 +455,10 @@ def _stamp_config_state(
     the Kiro-global one; ``None`` otherwise, including a disable only the
     aggregate flag reports (a provider global), which the table words as "the
     shared MCP config".
+
+    ``disabledToolsShared`` lists the tools the Kiro-global file switches off. They are
+    in ``disabledTools`` too, whatever the store lists: a session adds the two together,
+    so no edit of the store turns one of them on.
 
     ``switchedOffWhileOn`` marks a ``"kirocrew"`` row named in *switched_off*
     (:func:`_kirocrew_switched_off_names`): one All on may switch back on.
@@ -504,6 +508,17 @@ def _stamp_config_state(
     # the app whose removal is the one that removes the server.
     if app_owned and (app := app_owned.get(name)):
         d["app"] = app
+    # A raw key's list is another server's when the store holds the row's name itself.
+    listing = global_mcps.get(name) if name in kirocrew_mcps else spec
+    tools_off = listing.get("disabledTools") if isinstance(listing, dict) else None
+    shared_tools = (
+        [t for t in tools_off if isinstance(t, str)] if isinstance(tools_off, list) else []
+    )
+    d["disabledToolsShared"] = shared_tools
+    if shared_tools:
+        have = d.get("disabledTools")
+        have = [t for t in have if isinstance(t, str)] if isinstance(have, list) else []
+        d["disabledTools"] = list(dict.fromkeys([*have, *shared_tools]))
     shared_off = mcp_entry_is_muted(spec)
     store_off = mcp_entry_is_muted(kc_spec)
     is_disabled = shared_off or store_off or d.get("disabled") is True
@@ -607,8 +622,14 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         # which shares state with this module, so importing it at module top
         # would cycle. Kept in-function like the other function-local mcp_discovery
         # imports in this module; noqa: F811 for their same-named imports.
+        # Local import: a module-level name would be served by this module's facade.
+        from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
         from kiro_crew.mcp_discovery import probe_all  # noqa: F811
 
+        await wait_for_starting_app_servers()
+        if process_shutdown_requested(state.sessions if state is not None else None):
+            # A stop ends that wait too: a server started now would outlive the gateway.
+            return
         global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
         kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
         switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)
@@ -626,10 +647,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         result: list[dict[str, Any]] = []
         for s in probed:
             d = s.to_dict()
-            spec = global_mcps.get(s.name, {})
             _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
-            if isinstance(spec, dict) and spec.get("disabledTools"):
-                d["disabledTools"] = spec["disabledTools"]
             result.append(d)
         if result:
             if not overlapped_shutdown:
@@ -994,10 +1012,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     result: list[dict[str, Any]] = []
     for s in servers:
         d = s.to_dict()
-        spec = global_mcps.get(s.name, {})
         _stamp_config_state(d, global_mcps, kirocrew_mcps, builtin, app_owned, switched_off)
-        if isinstance(spec, dict) and spec.get("disabledTools"):
-            d["disabledTools"] = spec["disabledTools"]
         result.append(d)
     if result:
         if not overlapped_shutdown:
@@ -1388,15 +1403,21 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             continue
         if slug not in configured:
             configured[slug] = _oauth_client_configured(provider)
+        entry = crew_oauth.discovered_entry(
+            url, row.get("headers"), runs_helper=row.get("runsHeadersHelper")
+        )
+        # An entry that signs in by itself (a credential header, a helper the chat
+        # backend runs) needs no Crew sign-in; one with such a helper needs no app.
+        own = crew_oauth.signs_in_itself(entry)
+        # Whether the chat backend runs the helper, whatever headers ride along.
+        helper_own = crew_oauth.signs_in_itself({**entry, "headers": {}})
         if not configured[slug]:
             row["connectionUnconfigured"] = True
-            headers = row.get("headers")
-            entry = {"url": url, "headers": headers if isinstance(headers, dict) else {}}
-            if not row.get("clientId") or crew_oauth.routed_slug(name, entry, provider_for_server):
+            if not helper_own and (
+                not row.get("clientId") or crew_oauth.routed_slug(name, entry, provider_for_server)
+            ):
                 row["connectionNeedsApp"] = True
-        elif not crew_oauth.has_credential_header(row.get("headers")) and (
-            slug in _crew_sign_in_off_slugs([provider])
-        ):
+        elif not own and slug in _crew_sign_in_off_slugs([provider]):
             row["connectionNeedsCrewSignIn"] = True
 
 
@@ -1507,12 +1528,14 @@ async def _annotate_harness_sign_in(rows: list[dict], servers: list[McpServerInf
     types = {s.name: s.declared_type for s in servers}
 
     def _entry(row: dict) -> dict[str, Any]:
-        headers = row.get("headers")
-        return {
-            "url": row["url"],
-            "headers": headers if isinstance(headers, dict) else {},
-            "type": types.get(row["name"], ""),
-        }
+        from kiro_crew.connections.crew_oauth import discovered_entry
+
+        return discovered_entry(
+            row["url"],
+            row.get("headers"),
+            types.get(row["name"], ""),
+            runs_helper=row.get("runsHeadersHelper"),
+        )
 
     flags = await asyncio.to_thread(
         lambda: [bridge_serves_entry(r["name"], _entry(r), provider_for_server) for r in candidates]

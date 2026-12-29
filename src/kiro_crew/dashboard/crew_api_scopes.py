@@ -164,6 +164,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     # No scope yet: the machine owner alone closes a chat and opens a closed one again.
     ("POST", crew_api_chat_names.CLOSE_PATH): _pub(),
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
+    # No scope yet: the machine owner alone stops a chat's turn.
+    ("POST", crew_api_chat_names.CANCEL_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
@@ -277,6 +279,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("DELETE", "/v1/crew/owner/bots/{slug}"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/avatar"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/wake"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/bots/{slug}/health"): _own("bots:manage"),
     ("GET", "/v1/crew/owner/bots/{slug}/goals"): _own("bots:manage"),
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}"): _own("bots:manage"),

@@ -47,6 +47,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
@@ -135,6 +136,7 @@ Endpoints for the owner of this Kiro Crew, never for an app. Every path starts w
 | [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/wake`](owner-bots.md#post-v1crewownerbotsslugwake) | Wake a Bot in its own chat (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/bots/{slug}/health`](owner-bots.md#get-v1crewownerbotsslughealth) | Whether a Bot's own chat is moving (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |

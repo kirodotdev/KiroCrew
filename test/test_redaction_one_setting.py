@@ -1347,6 +1347,11 @@ class TestEveryOutputSiteIsListed:
             "runs the log line's shape pass on an update command's whole output before the "
             "logged excerpt is cut; its Bearer pass runs whatever the setting"
         ),
+        "slack/thread_jobs.py": (
+            "slack_display: the !jobs reply inside the Slack handler's CHANNELS seam follows the "
+            "setting; a background job's stop notice reaches it outside any seam and keeps "
+            "redacting"
+        ),
     }
 
     def test_the_tables_cover_the_seams(self):

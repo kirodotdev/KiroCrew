@@ -140,7 +140,7 @@ describe('CrewDynamicDashboard', () => {
     const member = vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
     const session = vi.spyOn(api, 'sessionDashboard').mockResolvedValue(page())
     renderWithProviders(<CrewDynamicDashboard target={{ kind: 'session', slot: 'chat-7' }} displayName="Root" />)
-    await waitFor(() => expect(session).toHaveBeenCalledWith('chat-7', expect.any(String), false))
+    await waitFor(() => expect(session).toHaveBeenCalledWith('chat-7', expect.any(String), false, expect.any(AbortSignal)))
     expect(member).not.toHaveBeenCalled()
     expect(await screen.findByTestId('crew-dashboard-iframe')).toHaveAttribute('sandbox', 'allow-scripts')
   })
@@ -148,7 +148,7 @@ describe('CrewDynamicDashboard', () => {
   it('reads a root session\'s STAGED page when asked for the preview', async () => {
     const session = vi.spyOn(api, 'sessionDashboard').mockResolvedValue(page())
     renderWithProviders(<CrewDynamicDashboard target={{ kind: 'session', slot: 'chat-7' }} displayName="Root" preview />)
-    await waitFor(() => expect(session).toHaveBeenCalledWith('chat-7', expect.any(String), true))
+    await waitFor(() => expect(session).toHaveBeenCalledWith('chat-7', expect.any(String), true, expect.any(AbortSignal)))
   })
 
   it('asks the session route for preview=1, and for nothing extra on a live read', async () => {

@@ -336,8 +336,11 @@ def _gateway_spawned_app_backend(pid: int) -> str | None:
 
     ``None`` when no spawned backend owns the process, and when the backend
     registry cannot be imported at all: an unanswerable question is a refusal of
-    this leg, never an admission.
+    this leg, never an admission. While nothing has loaded the registry this gateway
+    has started no backend, and it is not loaded only to say so.
     """
+    if "kiro_crew.apps.backend" not in sys.modules:
+        return None
     try:
         from kiro_crew.apps.backend import spawned_backend_owner
     except Exception:

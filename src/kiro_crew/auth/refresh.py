@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import os
 import threading
@@ -128,11 +129,25 @@ class RefreshBlocked(RefreshError):
 # The issuer statuses that mean "this grant is refused" rather than "try later".
 _REJECTED_STATUSES = frozenset({400, 401, 403})
 
+# OAuth error codes an issuer sends with a 400 that mean "try later", not "refused"
+# (RFC 8628 3.5 ``slow_down``, RFC 6749 4.1.2.1 ``temporarily_unavailable``).
+_TRANSIENT_ERROR_CODES = frozenset({"slow_down", "temporarily_unavailable"})
+
+
+def _oauth_error_code(body: str) -> str:
+    """The ``error`` field of a JSON error body, or ``""``."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return ""
+    code = parsed.get("error") if isinstance(parsed, dict) else None
+    return code if isinstance(code, str) else ""
+
 
 def _http_failure(what: str, status: int, body: str) -> RefreshError:
     """Build the right RefreshError subclass for a non-200 issuer answer."""
     message = f"{what} refresh failed: HTTP {status} {body}"
-    if status in _REJECTED_STATUSES:
+    if status in _REJECTED_STATUSES and _oauth_error_code(body) not in _TRANSIENT_ERROR_CODES:
         return RefreshRejected(message)
     return RefreshError(message)
 

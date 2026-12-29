@@ -52,6 +52,7 @@ const { createUpdateReporter } = require("./runtime/update/state-reporter");
 const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
 const { createFeedLane } = require("./runtime/update/feed-lane");
+const { createWinPrepare } = require("./runtime/update/win-prepare");
 const { windowsSystemRoot } = require("./find-bin");
 
 // The Linux package formats this app ships. A format is BOTH the feed
@@ -1013,6 +1014,9 @@ function classifyError(err) {
   if (code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || /Cannot find channel/i.test(raw)) {
     return { code: "no-release", detail };
   }
+  if (code === "ENOSPC") {
+    return { code: "disk-space", detail };
+  }
   if (code === "ERR_UPDATER_NO_CHECKSUM" || code === "ERR_KIROCREW_UPDATE_UNVERIFIED" || /sha512|checksum/i.test(raw)) {
     return { code: "integrity", detail };
   }
@@ -1150,6 +1154,8 @@ function initAutoUpdate(deps) {
     // caller (ipc-registrar.js) to a variable the renderer updates via
     // update:notify-policy-governed once the gateway status is known.
     isPolicyGoverned = () => false,
+    // win32 only: unpacks a downloaded update beside the install (win-prepare.js).
+    winPrepare = osPlatform === "win32" ? createWinPrepare({ log }) : null,
     // The managed lane's armed-update record (runtime/update/update-arm.js), the
     // client for the gateway's own record (gateway-arm.js) and a start-time
     // apply failure to show once. All optional: absent, the lane arms in memory
@@ -1371,6 +1377,7 @@ function initAutoUpdate(deps) {
     isPolicyGoverned,
     ...(onInstallStarting ? { onInstallStarting } : {}),
     ...(showInstallWindow ? { showInstallWindow } : {}),
+    winPrepare,
   });
 }
 

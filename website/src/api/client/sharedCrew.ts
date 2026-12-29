@@ -37,6 +37,13 @@ export type CancelWorkResult =
   | { ok: true; work: AcceptedWork | null }
   | { ok: false; conflict: true; current: AcceptedWork | null; code: string }
 
+/** A Start now answer. A refusal the button explains keeps its code; any other failure throws. */
+export type StartNowResult =
+  | { ok: true }
+  | { ok: false; code: 'start_now_limit' | 'memory_floor' | 'not_queued' }
+
+const START_NOW_REFUSALS: Record<string, number> = { not_queued: 409, start_now_limit: 429, memory_floor: 503 }
+
 export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewPreview }: ClientTransport) {
   const read = async <T,>(url: string): Promise<Maybe<T>> => {
     const r = await get(url)
@@ -161,6 +168,16 @@ export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewP
       const body = await j(r) as Partial<AcceptedWork> & { work?: AcceptedWork }
       const work = isAcceptedWork(body) ? body : isAcceptedWork(body.work) ? body.work : null
       return { ok: true, work }
+    },
+    /** Start the turn the tab shows as queued ahead of fair admission. Owner only. */
+    chatSlotStartNow: async (slotKey: string, workId: string): Promise<StartNowResult> => {
+      const r = await post('/api/chat/slots/' + encodeURIComponent(slotKey) + '/start-now', { work_id: workId })
+      if (Object.values(START_NOW_REFUSALS).includes(r.status)) {
+        const code = (await r.clone().json().catch(() => ({})) as { code?: unknown }).code
+        if (typeof code === 'string' && START_NOW_REFUSALS[code] === r.status) return { ok: false, code: code as 'start_now_limit' | 'memory_floor' | 'not_queued' }
+      }
+      await j(r)
+      return { ok: true }
     },
   }
   return { requests }

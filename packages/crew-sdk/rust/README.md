@@ -7,16 +7,15 @@ to list a Kiro Crew's models, run turns on it and read its events.
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the native-callable operations
-the gateway serves today. Once a maintainer has published it to crates.io, it
-is a pre-release there, which Cargo picks only when it is named exactly:
+the gateway serves today. It is a pre-release on crates.io, which Cargo picks
+only when it is named exactly:
 
 ```toml
 [dependencies]
-kiro-crew = "=1.0.0-preview.0"
+kiro-crew = "=1.0.0-preview.1"
 ```
 
-Until that version is on crates.io, or to use changes that are not released,
-depend on this repository instead:
+To use changes that are not released, depend on this repository instead:
 `kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.
 
 Rust 1.85 or newer, on a tokio runtime.
@@ -48,6 +47,12 @@ operation's type from `types`, or an `Error`. `Error::Api` holds a
 `Retry-After`; the set of codes is open, so fall back on the status.
 
 Approvals are answered by the machine owner with `api::decide_owner_approval`.
+
+With the machine owner's credential, `api::create_chat_message` sends a message
+to an existing dashboard chat, `crew.stream_chat` follows its turn and
+`api::cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+stop a turn when `features.chat_cancel` is `true` in the answer of
+`api::get_capabilities`.
 
 `Crew::builder().token_source(...)` takes a function that returns the current
 credential, for a token that expires. The credential is never logged or put in

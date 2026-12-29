@@ -266,14 +266,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             # jobs must not hold its turn on its own command. A session without jobs
             # is shown the ``until_pid`` recipe by ``config/prompt.md``.
             "description": (
-                "Pause 60-1800s in this turn, keeping full session context, for an outside "
-                "system such as CI, a review or a deployment; check it yourself afterwards. "
-                "Not for a background job of your own or a sub-agent: each one's result "
-                "reaches you by itself, so go on working or end your turn. It can end early "
-                "(the user's End-wait button, a steer, a queued message or one of your jobs "
-                "ending): read the returned end reason, and do not re-issue a wait that was "
-                "ended deliberately. until_pid ends it within 5s of that process exiting; "
-                "read its log."
+                "Pause 60-1800s in this turn for an outside system (CI, a review, a deployment), "
+                "then check it yourself. Not for a check the user wants at a time or after a "
+                "delay ('in 3 minutes'): any message of theirs ends the wait; use `schedule` if "
+                "you have it. Not for a background job of your own or a sub-agent: its result "
+                "reaches you by itself. It can end early (End-wait button, steer, queued message, "
+                "a job ending): read the end reason; never re-issue a wait ended deliberately. "
+                "until_pid ends it when that process exits; read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -646,6 +645,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "Other pull requests (github_pull_request only) this watch also "
                         "waits on. "
                     ),
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            '"events": no monitor loop; each change of a GitHub pull '
+                            "request wakes this chat once, with wake_instructions as the "
+                            "text, when MCP event subscriptions are on. objective is not "
+                            "used; budgets, wake_on_terminal and also_wake_on are refused."
+                        ),
+                    },
                 },
                 "required": ["kind", "target", "objective"],
             },

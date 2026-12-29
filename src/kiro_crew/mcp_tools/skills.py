@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_reply_limit import limited, page_limit
 from kiro_crew.mcp_tools.catalog.skills import (  # noqa: F401
     schemas,
 )
@@ -290,7 +291,8 @@ def _read_capacity(key: str, offset: int) -> int:
     lines to the cut while the next offset already counted them as delivered.
     So the page is sized for the wrapped response: the framing is rendered with
     an empty body and the widest numbers a page can carry, and its length comes
-    off ``SKILL_READ_CAPACITY``, which remains the ceiling. The framing repeats
+    off ``SKILL_READ_CAPACITY``, which remains the ceiling, or off the calling engine's
+    smaller one (``mcp_reply_limit``). The framing repeats
     the key, so a longer key leaves a smaller page; the delivered-bytes figure is
     the one number an empty rendering understates, and its widest form is added.
     The description is not known until the read returns, so the frame carries
@@ -314,7 +316,8 @@ def _read_capacity(key: str, offset: int) -> int:
         },
         offset,
     )
-    return max(1, SKILL_READ_CAPACITY - len(frame) - len(f"{SKILL_READ_CAPACITY:,}"))
+    ceiling = page_limit() if limited() else SKILL_READ_CAPACITY
+    return max(1, ceiling - len(frame) - len(f"{ceiling:,}"))
 
 
 def _refused_read(key: str, refusal: dict[str, Any] | None, offset: int) -> str:

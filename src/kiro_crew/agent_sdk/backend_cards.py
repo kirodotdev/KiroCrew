@@ -865,6 +865,10 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "nothing; a wrong membership either charges a throttled turn or retries a span "
         "without end, which is a defect"
     ),
+    "ACP_BACKENDS_BILL_CREDITS": (
+        "whether an API caller may cap a turn in credits. The person choosing a "
+        "harness sets no such cap, and the caller is told by a refusal before anything runs"
+    ),
     "ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL": (
         "whether a kindless permission frame takes its tool_call's kind so the "
         "gate's kind-keyed tiers see the harness's classification. Both states are "

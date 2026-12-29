@@ -50,7 +50,6 @@ from kiro_crew.platform.governance_profiles import (
     vet_and_audit,
 )
 from kiro_crew.platform_compat import IS_POSIX
-from kiro_crew.sandbox import scrub_env
 from kiro_crew.shared_crew.preview import preview_enabled
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -248,6 +247,8 @@ def _cli_env() -> dict[str, str]:
     VPN the user had quit. Tailscale documents ``TAILSCALE_BE_CLI=1`` as the way
     to force CLI mode.
     """
+    from kiro_crew.sandbox import scrub_env  # deferred: every request reads this module
+
     return {**scrub_env(), _CLI_MODE_ENV_KEY: _CLI_MODE_ENV_VALUE}
 
 

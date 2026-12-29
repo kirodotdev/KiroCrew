@@ -775,11 +775,13 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
         )
         if global_store is not None:
             handles["default"] = global_store
-        pending = remaining = deferred = 0
-        for name in names:
+        pending = remaining = 0
+        deferred: list[str] = []
+        for name in sorted(names):
             store = handles.get(name)
             if store is None:
-                deferred += int(not _unopened_store_rebuilt(name, generation, cfg))
+                if not _unopened_store_rebuilt(name, generation, cfg):
+                    deferred.append(name)
                 continue
             try:
                 require_memory_store(name, config=cfg)
@@ -787,10 +789,13 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
                 pending += int(needs_invalidation)
                 remaining += nulls
             except Exception:
-                deferred += 1
+                deferred.append(name)
                 result["unknown_scope"] = True
         result.update(
-            pending_invalidation=pending, pending_vectors=remaining, deferred_stores=deferred
+            pending_invalidation=pending,
+            pending_vectors=remaining,
+            deferred_stores=len(deferred),
+            deferred_names=deferred,
         )
     except Exception:
         result["unknown_scope"] = True
@@ -800,6 +805,7 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
 async def api_memory_embedding_status(request: web.Request) -> web.Response:
     """GET /api/memory/embedding-status — embedding system status + setup progress."""
     from kiro_crew import embedding_source_governance as _source_gov
+    from kiro_crew.dashboard.owner_identity import is_owner_dashboard_request
 
     embedder = get_shared_embedder()
     mgr = model_download_manager()
@@ -856,6 +862,12 @@ async def api_memory_embedding_status(request: web.Request) -> web.Response:
     repair = await asyncio.to_thread(
         _embedding_repair_status, getattr(request, "app", {}).get("state"), generation
     )
+    # Names go only where ``GET /api/memory/stores`` shows them too: to the owner, a Shared Crew
+    # teammate, and an app that asks on the owner's session (``ctx.pods.api``). They also learn
+    # which stores wait, by choice: they may read each one's memory. Others get the number.
+    waiting = repair.pop("deferred_names", None)
+    if waiting and is_owner_dashboard_request(request):
+        repair["deferred_names"] = waiting
     inherited = bool(
         custom is not None and legacy_embedding_ids(memory_config.get("embed_model_legacy_ids"))
     )

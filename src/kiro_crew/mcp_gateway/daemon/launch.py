@@ -30,7 +30,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES
 from kiro_crew.mcp_gateway import agent_socket
 from kiro_crew.mcp_gateway import backend as _backend
-from kiro_crew.mcp_gateway import launch_approval
+from kiro_crew.mcp_gateway import launch_approval, owned_targets
 from kiro_crew.mcp_gateway.admission import (
     QUEUED_KEEPALIVE_SECS,
     Admission,
@@ -849,6 +849,25 @@ CHAT_IDENTITY_ENV: tuple[str, ...] = (
 )
 
 
+def _owned_target(pool_key: PoolKey) -> tuple[str, list[str], dict[str, str], str]:
+    """The spawn tuple of a server the gateway owns (``owned_targets``).
+
+    Its launch is a code constant, so there is no operator launch to approve. The env is
+    the daemon's, scrubbed as for any backend and with no chat's identity, plus what
+    ``owned_targets.owned_env`` adds for this server alone (the validated ``gh``
+    handoff). The daemon's Python settings are kept, as for Kiro Crew's own servers: the
+    server is Kiro Crew's code and must import the same build as the gateway.
+    """
+    command, args = owned_targets.owned_launch(pool_key.server_name)
+    env = _scrub_sensitive_env(dict(os.environ))
+    env.pop(BACKEND_WORK_DIR_ENV, None)
+    for key in CHAT_IDENTITY_ENV:
+        env.pop(key, None)
+    env = owned_targets.owned_env(pool_key.server_name, env)
+    work_dir = _backend_work_dir() or os.getcwd()
+    return command, args, env, work_dir
+
+
 def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
     spawn tuple, or ``None`` if no mapping is set or its launch is not approved.
@@ -862,6 +881,8 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
     :func:`kiro_crew.mcp_gateway.manager._scrub_sensitive_env` so even if
     the gateway process somehow inherited credential vars, backends won't.
     """
+    if owned_targets.is_owned_pool_key(pool_key):
+        return _owned_target(pool_key)
     spec = _target_spec(pool_key)
     if not spec:
         return None
@@ -937,7 +958,7 @@ def _resolve_once_home() -> str:
     the store agree on where it lives.
     """
     home = os.environ.get("KIROCREW_HOME")
-    return str(Path(home) if home else facade._config_dir())
+    return str(Path(home).expanduser() if home else facade._config_dir())
 
 
 def resolve_once_resolver(inner: TargetResolver) -> TargetResolver:

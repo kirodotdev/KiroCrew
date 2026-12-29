@@ -565,6 +565,27 @@ def bridgeable(entry: Mapping[str, Any]) -> bool:
     return not refuses_plain_http_headers()
 
 
+def _helper_argv(value: Any) -> list[str] | None:
+    """A ``headersHelper`` as the argv the bridge runs, or ``None``: the one parser
+    the holder uses too (:func:`kiro_crew.mcp_gateway.remote_sign_in.helper_argv`),
+    so the engine and the holder agree on which entries sign in through a helper."""
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    argv = helper_argv(value)
+    return None if argv is None else list(argv)
+
+
+def relayable_headers(original_headers: Any) -> dict[str, str]:
+    """The headers of a remote entry the snapshot can take: a map's scalar values."""
+    if not isinstance(original_headers, dict):
+        return {}
+    return {
+        k: str(v)
+        for k, v in original_headers.items()
+        if isinstance(k, str) and k and isinstance(v, (str, int, float))
+    }
+
+
 def relay_withheld_headers(
     projected: dict[str, Any],
     original_headers: Any,
@@ -572,9 +593,15 @@ def relay_withheld_headers(
     session_key: str,
     agent_id: str,
     server: str,
+    headers_helper: Any = None,
 ) -> tuple[dict[str, Any], bool]:
     """``(entry, relayed)``: a remote *projected* entry with withheld headers,
     rewritten to start the launcher as a local stdio bridge, else unchanged.
+
+    A ``headersHelper`` (*headers_helper*, an argv list) is bridged too: the
+    bridge runs it on this machine for its headers, before the first request and
+    once more after a 401 (:mod:`kiro_crew.kas_http_bridge`). A helper that cannot
+    run here (a string on Windows) is not bridged and stays withheld.
 
     The snapshot holds the url and the header values; the engine gets the same
     launcher reference a stdio server does, so the values never cross the wire.
@@ -583,24 +610,28 @@ def relay_withheld_headers(
     so the server reports why it did not start instead of connecting without its
     headers and falling into a sign-in it never needs.
     """
-    if not session_key or not isinstance(original_headers, dict) or not bridgeable(projected):
+    helper = _helper_argv(headers_helper)
+    if not session_key or not bridgeable(projected):
         return projected, False
-    headers = {
-        k: str(v)
-        for k, v in original_headers.items()
-        if isinstance(k, str) and k and isinstance(v, (str, int, float))
-    }
-    if not headers:
+    headers = relayable_headers(original_headers)
+    if not headers and helper is None:
         return projected, False
     from kiro_crew.mcp_gateway.rewriter_env import _expand_env_map
 
-    stdio = {k: v for k, v in projected.items() if k not in ("url", "type", "headers", "env")}
+    stdio = {
+        k: v
+        for k, v in projected.items()
+        if k not in ("url", "type", "headers", "env", "headersHelper")
+    }
+    snapshot: dict[str, Any] = {
+        "url": bridge_url(projected["url"]),
+        "headers": dict(_expand_env_map(headers, server=server)),
+    }
+    if helper is not None:
+        snapshot["headers_helper"] = helper
     try:
         version = _write_snapshot(
-            {
-                "url": bridge_url(projected["url"]),
-                "headers": dict(_expand_env_map(headers, server=server)),
-            },
+            snapshot,
             session_key=SHARED_SESSION,
             agent_id=agent_id,
             server=server,
@@ -866,6 +897,59 @@ def is_crew_bridge_launch(element: Any) -> bool:
     return server == element.get("name") and crew_oauth_proxy.bridge_matches(
         version, session, server
     )
+
+
+def launched_from(entry: Any) -> dict[str, Any] | None:
+    """The ``command``, ``args`` and ``env`` an entry that starts through the launcher
+    runs, read from the snapshot its reference names, or ``None`` for any other entry.
+
+    The entry must be exactly what :func:`_shim_entry` writes for this gateway (the
+    launcher's executable, its arguments and nothing else, this data home), and the
+    snapshot an owner-only regular file for that same reference. Blocking."""
+    from kiro_crew.config.loosening_provenance import read_regular_with_retry
+
+    args = entry.get("args") if isinstance(entry, dict) else None
+    if not isinstance(args, list) or SHIM_MODULE not in args:
+        return None
+    ref = [_flag(args, f) for f in ("--session", "--agent", "--server", "--version")]
+    if not all(ref):
+        return None
+    home = str(snapshot_dir().parent)
+    shim = _shim_entry({"env": {}}, ref[0], ref[1], ref[2], ref[3])
+    raw_env = entry.get("env")
+    # A map in a block entry; ``[{"name", "value"}]`` pairs once hoisted to the array.
+    env = (
+        raw_env
+        if isinstance(raw_env, dict)
+        else {
+            str(p["name"]): p.get("value")
+            for p in (raw_env if isinstance(raw_env, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+    )
+    if (
+        entry.get("command") != shim["command"]
+        or args != shim["args"]
+        or env.get("KIROCREW_HOME") != home
+    ):
+        return None
+    path = snapshot_dir() / snapshot_name(*ref)
+    try:
+        info = path.lstat()
+        if os.name == "posix" and (
+            info.st_uid != platform_compat.effective_uid() or info.st_mode & 0o077
+        ):
+            return None
+        doc = json.loads(read_regular_with_retry(path))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if [doc.get("session"), doc.get("agent"), doc.get("server"), doc.get("version")] != ref:
+        return None
+    launch_env = doc.get("env")
+    merged = {**env, **(launch_env if isinstance(launch_env, dict) else {})}
+    return {"command": doc.get("command"), "args": doc.get("args"), "env": merged}
 
 
 def batch_snapshot_names(custom_agents: Any) -> list[str]:

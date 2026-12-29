@@ -382,7 +382,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_clear_local_turn_marker",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int') -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int',"
+            " turn: \"'_ChatTurn | None'\" = None) -> 'None'",
         ),
         ("_gateway_shutdown_requested", "function", "(state: 'DashboardState') -> 'bool'"),
         ("_local_turn_generation_for", "function", "(slot: '_ChatSlot') -> 'int'"),
@@ -618,7 +619,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_route_history_source",
             "function",
-            "(state: 'DashboardState', session_key: 'str') -> \"'Callable[[], list[dict]]'\"",
+            "(state: 'DashboardState', session_key: 'str', skip_newest: 'int' = 0)"
+            " -> \"'Callable[[], list[dict]]'\"",
         ),
         ("_JEV_ROUTE_AUTO_MODELS", "value", "tuple"),
         ("_jev_route_armed", "function", "(slot: 'Any') -> 'bool'"),

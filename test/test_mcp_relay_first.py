@@ -700,9 +700,8 @@ def test_it_reads_only_a_plain_request_or_notification(message: Any, method: str
 
 
 def test_the_package_runs_it_right_after_the_light_wait() -> None:
-    """``kiro_crew/__init__``: the light wait first, this path next, ``asyncio`` later."""
+    """``kiro_crew/__init__``: the light wait first, this path next, the package later."""
     text = Path(mcp_relay_first.__file__).with_name("__init__.py").read_text(encoding="utf-8")
-    wait, first, aio = (
-        text.index(s) for s in ("_wait_light()", "_relay_first()", "\nimport asyncio")
-    )
-    assert wait < first < aio
+    wait, first, body = (text.index(s) for s in ("_wait_light()", "_relay_first()", "\nimport re "))
+    assert wait < first < body
+    assert "\nimport asyncio" not in text

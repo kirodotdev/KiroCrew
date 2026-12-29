@@ -868,8 +868,9 @@ def test_a_failed_slots_push_fails_only_its_own_slot(tmp_path, dispatched, monke
     state = _make_state(tmp_path)
     _interrupted(state.get_or_create_slot("a"))
     _interrupted(state.get_or_create_slot("b"))
+    # The first push fails; every later one, the failed slot's own row push included, lands.
     monkeypatch.setattr(
-        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None])
+        state, "push_slots_update", MagicMock(side_effect=[RuntimeError("ws"), None, None])
     )
 
     out = _run(state)

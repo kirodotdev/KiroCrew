@@ -274,6 +274,14 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "SSE stream or an HTTP request the owner does not alone read receives is redacted "
             "in full"
         ),
+        "dashboard/short_list.py": (
+            "_save and _body: the saved short session rows outlive the owner's setting on "
+            "disk, and one answer serves the owner and a Shared Crew teammate alike"
+        ),
+        "dashboard/short_list_boot.py": (
+            "_held_against_transcripts: a row made from a transcript's first line is shown "
+            "to the same readers as the saved ones, so it is redacted the same way"
+        ),
         "dashboard/slot_list_pass.py": (
             "_serialize: a shared slot list pass for any audience whose redaction does not "
             "stand down runs in full, since a trailing pass runs in its first caller's "

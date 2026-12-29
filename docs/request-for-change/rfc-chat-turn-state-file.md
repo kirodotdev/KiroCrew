@@ -1,12 +1,12 @@
 ---
 title: Chat turn state file -- what changes on every turn leaves the transcript's first line, so an ordinary turn only appends
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-26
 last-audited: 2026-12-26
 audited-at: aabdf93f9d8
 doc-pr: 60524
-implementation-prs: []
+implementation-prs: [60617]
 tracking-issues: [57490]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,11 @@ superseded-by: []
 
 # RFC: Chat turn state file
 
-**Status:** `draft`. Proposed; no maintainer has accepted it and nothing is on main. It
+**Status:** `accepted` by maintainer bolichen97 on 2026-12-27, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/60617#issuecomment-8125034285. The same maintainer
+accepted the sentences on a turn that starts in an empty chat (sections 3 and 6) on 2026-12-28, in
+https://github.com/kirodotdev/KiroCrew/pull/60617#issuecomment-8141724839. Step 1 of section 10
+ships in [#60617](https://github.com/kirodotdev/KiroCrew/pull/60617). It
 answers [#57490](https://github.com/kirodotdev/KiroCrew/issues/57490), which found the
 cost, measured five layouts and recommended one, called a3. This RFC proposes a3 with two
 differences (section 6). Claims about main were checked at `aabdf93f9d8`.
@@ -85,8 +89,9 @@ Each numbered rule is a sentence to accept or reject.
   engine is called.
 - **Turn end:** append the reply, whose last row is marked `turn_end`, then clear the
   small file.
-- **Turn end without that mark** (a cancel, an error): first write into the small file "this
-  turn is over once row X is saved", then append the rows, then clear it.
+- **Turn end without that mark** (a cancel, an error), **or of a turn that started in an empty
+  chat**: first write into the small file "this turn is over once row X is saved", then append
+  the rows, then clear it.
 
 A write that names a running turn is synced to disk. A write of times alone is not.
 
@@ -134,8 +139,9 @@ clear come from #57490. There are two differences.
 1. a3 keeps a copy of the opening prompt in the small file. Here the prompt goes to the
    transcript first, so no second copy of what a person wrote exists.
 2. a3's conditional clear names a byte range and its checksum. Here it names a row id, and
-   it is written only when the last row does not already say `turn_end`. An ordinary turn
-   therefore needs no extra write, and a whole rewrite of the file does not break it.
+   it is written only when the last row does not already say `turn_end`, or when the turn
+   started in an empty chat. An ordinary turn therefore needs no extra write, and a whole
+   rewrite of the file does not break it.
 
 | The process dies | a3, as #57490 reports | This proposal |
 |---|---|---|
@@ -242,5 +248,7 @@ file on each periodic save) does not depend on this RFC.
 
 1. Is rule 5 the right limit on what a loss may cost: a missing or extra notice, a cut turn
    that waits for a person after a restart, or an older place in a list, and never a message?
+   **Answer:** yes.
 2. Does this count as large? A revert fully undoes the format (section 8), but
    `CONTRIBUTING.md` lists new persisted files. This RFC assumes that it does.
+   **Answer:** yes, this counts as large.

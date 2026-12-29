@@ -304,7 +304,7 @@ describe('desktop agent route: the feature preview', () => {
     const field = await screen.findByTestId('desktop-agent-field')
     expect(field).toHaveValue('add milk to my list')
     fireEvent.keyDown(field, { key: 'Enter', code: 'Enter' })
-    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(true, expect.any(String)))
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledExactlyOnceWith(true, expect.any(String), undefined))
   })
 
   it('turned off during a run: Stop stays', async () => {

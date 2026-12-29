@@ -526,6 +526,12 @@ def hold_if_slack_down(orch: GatewayOrchestrator, session_key: str) -> bool:
     return True
 
 
+def held_while_slack_down(session_key: str) -> bool:
+    """Whether *session_key*'s queue waits for Slack to come back."""
+    held = [key for keys in _held_while_slack_down.values() for key in keys]
+    return canonical_key(session_key) in map(canonical_key, held)
+
+
 def resume_held_slack_drains(orch: GatewayOrchestrator) -> None:
     """Start every queue drain held while Slack was down. Call with a client published."""
     for session_key in sorted(_held_while_slack_down.pop(orch, set())):

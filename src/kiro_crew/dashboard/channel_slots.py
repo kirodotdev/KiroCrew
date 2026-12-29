@@ -60,7 +60,7 @@ import weakref
 from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew.chat_names import ClearedName
-from kiro_crew.dashboard import restored_rows
+from kiro_crew.dashboard import owed_tabs, restored_rows
 from kiro_crew.dashboard.channel_close_rules import _close_stands, _close_time  # noqa: F401
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
@@ -95,6 +95,7 @@ from kiro_crew.dashboard.transcript_binding import (
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
 from kiro_crew.history_projection import METADATA_LINE_CORRUPT
+from kiro_crew.history_schema import TURN_ANCHOR_KEY
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.messaging.upload_gate import live_dashboard_slot
@@ -660,7 +661,11 @@ def surface_channel_session(
     )
 
     _reconcile_local_turn_marker(
-        slot, _local_turn_generation(meta), _local_turn_prompt(meta), persisted=messages
+        slot,
+        _local_turn_generation(meta),
+        _local_turn_prompt(meta),
+        persisted=messages,
+        anchor=meta.get(TURN_ANCHOR_KEY),
     )
     # The window corresponds to the file as of this listing, so the refresh pass
     # has nothing to do until the channel writes again.
@@ -887,6 +892,7 @@ def note_slot_closed(state: "DashboardState", slot_name: str) -> float:
     cutoff = now - _CLOSE_TOMBSTONE_TTL_SECS
     for stale in [k for k, v in closes.items() if v < cutoff]:
         del closes[stale]
+    owed_tabs.let_go(state, slot_name)
     return now
 
 
@@ -1938,8 +1944,6 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
     """Run one lifetime-reconciler pass and report whether its snapshot was complete."""
     try:
         _surfaced, complete = await _reconcile_with_status(state, window_minutes)
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.warning("channel slot reconciler pass failed", exc_info=True)
         return False

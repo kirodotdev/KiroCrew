@@ -37,6 +37,10 @@ export interface InstallStreamResult {
    * proof (`updateApp(name, 'registry:' + name, trustRepository)`).
    */
   trustRepository?: string
+  /** What the new version gains at once (`updateAsk.ts`), when the update waits for a yes to it. */
+  version?: string
+  added?: unknown
+  consent?: string
   /** On a `git_unavailable` refusal: git's download page for the gateway host's OS. */
   downloadUrl?: string
   needsClientInstall?: boolean
@@ -135,7 +139,7 @@ export interface AppBrowserSites {
 export type AppBrowserSiteAction = 'add' | 'remove' | 'disable'
 
 /** The surfaces a contributed file-menu row can appear on. */
-export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row'
+export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row' | 'file-change-row'
 
 /**
  * What core POSTs to a row's endpoint when it is activated.
@@ -228,9 +232,10 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     // `trustRepository` is the consent proof from an `app_trust_local_only`
     // refusal, sent with `source: registry:<name>` to switch the app's local-only
     // grant to that repository for this update (the server puts it back on failure).
-    updateApp: (name: string, source?: string, trustRepository?: string) => post(
+    // `permissionsConsent` is the yes to what the new version adds (`updateAsk.ts`).
+    updateApp: (name: string, source?: string, trustRepository?: string, permissionsConsent?: string) => post(
       '/api/apps/' + encodeURIComponent(name) + '/update',
-      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}) },
+      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) },
     ).then(j),
     migrateCleanup: (name: string) => del('/api/apps/' + encodeURIComponent(name) + '/migrate-cleanup').then(j),
     // apps is intentionally `any[]`: each page (AppsPage/MigrationPage/AppDetailPage)
@@ -262,12 +267,13 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       agentToolsConsent?: string[],
       // The `pods`, `api`, `hosts` and `ownerActions` entries the same card listed (`listedGrantsConsent`).
       grantsConsent?: Record<string, string[]>,
+      permissionsConsent?: string,
     ): Promise<InstallStreamResult> => {
       const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)
       const res = await fetch('/api/apps/registry/install-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ..._sk },
-        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}) }),
+        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) }),
         signal,
       })
       if (!res.ok) {

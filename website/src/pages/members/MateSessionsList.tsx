@@ -114,7 +114,7 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
   useCrewWorkersPush(root, true)
   const listed = useQuery({
     queryKey: crewWorkersQueryKey(root),
-    queryFn: () => readCrewWorkers(root),
+    queryFn: ({ signal }) => readCrewWorkers(root, signal),
     enabled: !!root,
     refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
@@ -247,7 +247,7 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   const { t } = useTranslation()
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, worker),
-    queryFn: () => api.crewWorkerRecap(root, worker),
+    queryFn: ({ signal }) => api.crewWorkerRecap(root, worker, signal),
     // A 404 is final (the session left this mate's tree): stop asking. A 404 that
     // names the mate as no root yet (its thread still restoring) keeps polling.
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),

@@ -855,8 +855,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "OWN session's memory (its size, process and MCP server counts, its "
                 "sub-agents' shared runtime, the runs you started; numbers only, never "
                 "other sessions) and free space and inodes in /tmp and $TMPDIR (a full temp "
-                "directory fails tests with ENOSPC whatever memory is free). On tight or "
-                "critical take a lighter path (targeted tests, fewer sub-agents, a "
+                "directory fails tests with ENOSPC whatever memory is free). If Guidance says "
+                "so, take a lighter path (targeted tests, fewer sub-agents, a "
                 "deferred build) or wait for memory to free. Read-only and advisory: it "
                 "reserves and enforces nothing, and headroom can change before you act."
             ),

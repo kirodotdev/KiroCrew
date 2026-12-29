@@ -30,7 +30,6 @@ compatibility.
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import logging
 import threading
@@ -39,6 +38,7 @@ from typing import Any, Iterable
 from kiro_crew.apps.builtin_host_grants import config_top_keys as _builtin_config_top_keys
 from kiro_crew.config import schema_check
 from kiro_crew.config.fields import _coerce_bool
+from kiro_crew.user_json import copy_json_document
 
 # Top-level config.json sections an app owns and reads from the file directly,
 # with no modelled field in this core. Installed apps and companion plugins add
@@ -79,7 +79,7 @@ _APP_OWNED_TOP_KEYS: frozenset = _builtin_config_top_keys()
 #     (``cfg.raw.get("voice_reply")``), and also by
 #     telegram/transport_dispatch.py (``raw.get("voice_reply")``). No
 #     SCHEMA_REGISTRY entry.
-#   * connections -- the Connections block. The Settings → Connections OAuth app form
+#   * connections -- the Connections block. The Settings → Connections & MCP OAuth app form
 #     writes ``connections.oauth_clients.<slug>.client_id``
 #     (dashboard/handlers/connections.py::_write_oauth_client), read back by
 #     connections/oauth_clients.py::_config_client_id; the
@@ -531,7 +531,7 @@ class ConfigCache:
         """
         with self._lock:
             if self._entry is not None and self._entry[0] == fingerprint:
-                return copy.deepcopy(self._entry[1])
+                return copy_json_document(self._entry[1])
         return None
 
     def get_with_sidecar(self, fingerprint: tuple) -> tuple[dict, dict, str | None] | None:
@@ -559,8 +559,8 @@ class ConfigCache:
         with self._lock:
             if self._entry is not None and self._entry[0] == fingerprint:
                 return (
-                    copy.deepcopy(self._entry[1]),
-                    copy.deepcopy(self._entry[2]),
+                    copy_json_document(self._entry[1]),
+                    copy_json_document(self._entry[2]),
                     self._entry[3],
                 )
         return None
@@ -597,8 +597,8 @@ class ConfigCache:
                 return False
             self._entry = (
                 fingerprint,
-                copy.deepcopy(data),
-                copy.deepcopy(sidecar or {}),
+                copy_json_document(data),
+                copy_json_document(sidecar or {}),
                 content_digest,
             )
             return True

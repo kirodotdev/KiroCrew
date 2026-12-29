@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.config.loader import TelemetryConfig
     from kiro_crew.diagnostics import BundleResult
+    from kiro_crew.mcp_gateway.remote_sign_in import SignInProvider
 
 
 # ── runtime-service / frontend extension points ──
@@ -525,6 +526,23 @@ class AcceptanceCheckProvider(Protocol):
         WIRED: the ``acceptance-check`` branch of ``kiro_crew.cli.main``. Exit codes
         and report: platform-context.md, "Acceptance check command". v1 addition
         (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+class RemoteSignInProvider(Protocol):
+    """The sign-in the gateway presents to a remote (``url``) MCP server."""
+
+    def provider_for(self, url: str) -> "Optional[SignInProvider]":
+        """The provider that mints a bearer for *url*'s exact endpoint, or ``None``.
+
+        WIRED: ``kiro_crew.mcp_gateway.remote_sign_in.provider_for``, read by the
+        remote resource holder for every connect. Match on
+        :func:`kiro_crew.mcp_gateway.remote_sign_in.url_key` (scheme and host
+        case-folded, port, path and query exact). The public Default returns
+        ``None``: the holder then presents the entry's own ``headersHelper``
+        bearer, and refuses a server with neither. v1 addition (no
+        ``CONTRACT_VERSION`` bump).
         """
         ...
 
@@ -1265,7 +1283,13 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the whole application answers, so its work delays every start.
+        Every enabled app is still owed its start here (``apps.boot_start``), and none
+        starts before this has returned: a wait for an app here that has no bound would
+        stop the start for good. Do that in a task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:

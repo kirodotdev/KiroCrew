@@ -1271,6 +1271,7 @@ async def test_start_task_plan_definition_delegates_to_taskrunner_without_python
                 selection_kind="template",
                 template_id="kirocrew",
             ),
+            "before_start": None,
         }
     ]
 

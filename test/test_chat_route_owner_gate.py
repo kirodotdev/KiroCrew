@@ -3,7 +3,8 @@
 The per-slot checkpoint (``slot_ownership.slot_route_denial``) decides a dashboard
 session on every ``/api/chat/slots/{slot}/...`` route and on the routes in
 ``PERSON_CHECKPOINT_ROUTES``: chat send, a completion, a Bot chat's reply threads, the
-bulk chat writes, the session-edit reads and the chat pins. The owner and an admitted
+bulk chat writes, the session-edit reads, the Git tab's repository list and the chat
+pins. The owner and an admitted
 Shared Crew teammate pass; any other dashboard session (a messaging-allowlist link) is
 refused 403 ``owner_only``; an internal caller keeps its own controls. HEAD is decided
 as its GET.
@@ -138,6 +139,7 @@ async def test_a_head_request_takes_the_checkpoint_like_its_get(
 OWNER_CHAT_ROUTES = [
     ("GET", "/api/project/session-files"),
     ("GET", "/api/project/session-file-diff"),
+    ("GET", "/api/project/git/repos"),
     ("GET", "/api/chat/pins"),
     ("POST", "/api/chat/pins"),
     ("DELETE", "/api/chat/pins/by-query"),
@@ -155,6 +157,8 @@ OWNER_CHAT_REQUESTS = [
     # 404 ``not_edited``: the chat recorded no change to that file.
     ("GET", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
     ("HEAD", f"/api/project/session-file-diff?slot=main&path={_EDITED}", None, 404),
+    ("GET", "/api/project/git/repos?slot=main", None, 200),
+    ("HEAD", "/api/project/git/repos?slot=main", None, 200),
     ("GET", "/api/chat/pins?slot=main", None, 200),
     ("HEAD", "/api/chat/pins?slot=main", None, 200),
     ("POST", "/api/chat/pins", {"slot_key": "main", "mid": "m9", "preview": "hi"}, 201),
@@ -169,10 +173,12 @@ def _owner_chat_client(tmp_path, monkeypatch, first=_identity) -> Any:
     from dashboard_chat_pins_helpers import _make_state, _pin
 
     from kiro_crew.dashboard import session_files
+    from kiro_crew.dashboard.handlers import files
     from kiro_crew.dashboard.routes import sessions, taskrunner
     from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
 
     monkeypatch.setattr(session_files, "session_runs_remotely", lambda _key: False)
+    monkeypatch.setattr(files, "session_runs_remotely", lambda _key: False)
     state = _make_state(tmp_path)
     state.owner_id = OWNER
     state.get_or_create_slot("main")
@@ -248,7 +254,9 @@ async def test_the_session_edits_and_pins_of_a_chat_are_the_owners(
         ("former owner", 401, "stale_session_reauth"),
     ],
 )
-@pytest.mark.parametrize("path", ["/api/chat/pins", "/api/project/session-files"])
+@pytest.mark.parametrize(
+    "path", ["/api/chat/pins", "/api/project/session-files", "/api/project/git/repos"]
+)
 async def test_a_link_on_the_session_edits_and_pins(
     path: str, label: str, status: int, code: str | None, tmp_path, monkeypatch
 ) -> None:

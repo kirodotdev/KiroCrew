@@ -496,11 +496,11 @@ class ConfinementPlan:
     exec_cwd: str = ""
     #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
     config_file_display: str = ""
-    #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
-    #: ``network-outbound`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.denied_socket_patterns` plus, on ``strict`` with no ssh forward,
+    #: :data:`LAUNCHD_SSH_AGENT`: Seatbelt ``network-outbound`` denies. Empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
-    #: :attr:`PlanHost.sealed_socket_patterns`, which Seatbelt renders as
-    #: ``file-write*`` and ``file-link`` denies. Always empty on the namespace plan.
+    #: :attr:`PlanHost.sealed_socket_patterns` plus the same entry: Seatbelt ``file-write*``
+    #: and ``file-link`` denies. Always empty on the namespace plan.
     sealed_socket_patterns: tuple[str, ...] = ()
     #: The operator's read-only directories (:func:`operator_readonly_layer`). Both
     #: renderers apply this layer BEFORE every crew rule, so a crew mask, seal or
@@ -641,6 +641,8 @@ MCS_SOCKETS_BUT_SSH_AGENT = (
     r"^/(private/)?tmp/mcs-([^a/][^/]*|a([^g/][^/]*)?|ag([^e/][^/]*)?"
     r"|age([^n/][^/]*)?|agen([^t/][^/]*)?|agent[^/]+)?\.sock$"
 )
+#: The launchd ssh agent's socket and its folder: denied and sealed on ``strict`` with no forward.
+LAUNCHD_SSH_AGENT = r"^/(private/)?(tmp|var/run)/com\.apple\.launchd\.[^/]*(/Listeners)?$"
 _TUNNEL_SIDECAR_SOCKET_LEAF = r"/tunnel-sidecar-[^/]*\.sock$"
 _ERE_SPECIALS = frozenset(".[]()*+?{}|^$\\")
 
@@ -1765,6 +1767,7 @@ def _seatbelt_plan(
             Mask(path=target, origin="caller", exposed=carved, exposed_ancestors=carved_ancestors)
         )
     hide_ssh = tier == "strict"
+    launchd = (LAUNCHD_SSH_AGENT,) if hide_ssh and not request.forward_ssh_auth_sock else ()
     ssh_dir = os.path.join(home, ".ssh")
     runtime_parents = list(host.voice_runtime_parents)
     # A caller mask is a path rule here, so renaming a directory above it would reach the
@@ -1864,8 +1867,8 @@ def _seatbelt_plan(
         refusals=tuple(
             window_refusals + caller_window_refusals + carveout_refusals + operator_refusals
         ),
-        denied_socket_patterns=host.denied_socket_patterns,
-        sealed_socket_patterns=host.sealed_socket_patterns,
+        denied_socket_patterns=host.denied_socket_patterns + launchd,
+        sealed_socket_patterns=host.sealed_socket_patterns + launchd,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
         app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),

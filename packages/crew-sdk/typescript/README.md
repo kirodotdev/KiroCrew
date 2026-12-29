@@ -11,7 +11,7 @@ The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the operations
 the gateway serves today. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -309,5 +309,9 @@ codes are an open set: when you do not know a code, act on the status.
 - `crew.streamEvents()` follows `GET /v1/crew/events`, for one conversation with
   `{ conversation }` or, for the machine owner, one dashboard chat with `{ chat }`;
   `crew.resumeResponse()` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `createChatMessage` sends a message to an
+  existing dashboard chat, `crew.streamChat()` follows its turn and
+  `cancelChatTurn` stops that turn by its `response_id`. The gateway can stop a
+  turn when `features.chat_cancel` is `true` in the answer of `getCapabilities`.
 - The source, the OpenAPI it is generated from and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/crew-sdk).

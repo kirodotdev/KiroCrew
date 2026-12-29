@@ -1,4 +1,4 @@
-"""Background flush of a detached meter provider.
+"""Background flush of a detached meter provider, and the telemetry threads tests wait for.
 
 The config watcher's telemetry applier detaches the live provider and normally
 returns at once: a dashboard settings write waits for that applier, and a
@@ -8,6 +8,7 @@ daemon thread here. If starting it fails, the caller must arrange an off-thread
 fallback. Started threads are tracked only so the test suite can wait for them
 (:func:`join_all`); production never joins them, so an exit while one runs loses
 that provider's last export, the cost ``_flush_detached_provider`` already accepts.
+The recorder's first build (``recorder_peek``) is tracked here for the same reason.
 """
 
 from __future__ import annotations
@@ -28,7 +29,13 @@ def flush_in_background(doomed: Any, flush: "Callable[[Any], None]") -> bool:
     """
     if doomed is None:
         return True
-    thread = Thread(target=flush, args=(doomed,), name="kirocrew-telemetry-flush", daemon=True)
+    return start_tracked(
+        Thread(target=flush, args=(doomed,), name="kirocrew-telemetry-flush", daemon=True)
+    )
+
+
+def start_tracked(thread: Thread) -> bool:
+    """Start *thread* and track it for :func:`join_all`; False when it cannot start."""
     try:
         thread.start()
     except RuntimeError:
@@ -40,7 +47,7 @@ def flush_in_background(doomed: Any, flush: "Callable[[Any], None]") -> bool:
 
 
 def join_all(timeout: float) -> bool:
-    """Wait up to *timeout* seconds for every flush started here; True when none is left."""
+    """Wait up to *timeout* seconds for every thread started here; True when none is left."""
     deadline = time.monotonic() + timeout
     with _lock:
         pending = list(_threads)

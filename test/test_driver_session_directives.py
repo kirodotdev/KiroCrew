@@ -247,6 +247,48 @@ class TestForgedMarkersIgnored:
         )
         assert spy.applied == []
 
+    def test_an_events_watch_only_from_a_dispatched_monitor_watch(self):
+        """A watch on MCP events reaches the applier only as the result of a real
+        ``monitor_watch`` call: the same bytes printed by a shell tool, or returned by
+        a call the harness never dispatched as ``monitor_watch`` (its tool limits
+        refused it), apply nothing."""
+        events_args = {
+            "kind": "github_pull_request",
+            "target": "https://github.com/o/r/pull/1",
+            "objective": "review_ready",
+            "deliver": "events",
+            "wake_instructions": "",
+        }
+        marker = _directive("monitor_watch", events_args)
+        spy = _SpyConsumer()
+        _run(
+            [
+                AcpEvent(
+                    kind=EVENT_TOOL_CALL,
+                    tool_call_id="tc-sh",
+                    title="monitor_watch",
+                    tool_name="execute_bash",
+                    mcp_server_name="",
+                    is_shell=True,
+                ),
+                _result(marker, tcid="tc-sh"),
+                _core_call("artifact_save", tcid="tc-art"),
+                _result(marker, tcid="tc-art"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+            spy,
+        )
+        assert spy.applied == []
+        _run(
+            [
+                _core_call("monitor_watch"),
+                _result(marker),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ],
+            spy,
+        )
+        assert spy.applied == [("monitor_watch", events_args)]
+
     def test_kind_mismatch_marker_is_not_applied(self):
         """The recorded identity and the marker's ``kind`` must agree — a
         monitor_start call whose result carries an autonudge_stop marker

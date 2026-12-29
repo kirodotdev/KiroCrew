@@ -43,6 +43,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import _audit_restart_denied  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _busy_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _cron_claims_now  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _home_policy_refusal  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _quiescence_of  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_force_flag  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_update_request  # noqa: F401
@@ -178,6 +179,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_verdict import _feed_requires_update  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _set_update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _shape_effect  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_verdict import _unchecked_update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import get_update_info  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_verdict import record_auto_update_effect  # noqa: F401
@@ -223,6 +225,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard import interrupted_job_turns  # noqa: F401
     from kiro_crew.dashboard import kept_wake_marks  # noqa: F401
     from kiro_crew.dashboard import restart_resume  # noqa: F401
+    from kiro_crew.dashboard import tab_restore  # noqa: F401
     from kiro_crew.dashboard.app_credential_cutoff import app_credential_issued_at  # noqa: F401
     from kiro_crew.dashboard.chat_utils import run_config_write  # noqa: F401
     from kiro_crew.dashboard.handlers import _update_image  # noqa: F401

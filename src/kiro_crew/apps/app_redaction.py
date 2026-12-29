@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
@@ -20,6 +21,8 @@ from functools import wraps
 from pathlib import PurePath
 from types import GetSetDescriptorType, MemberDescriptorType
 from typing import Any, ParamSpec, TypeVar
+
+from kiro_crew.user_json import strip_utf8_bom
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,31 @@ def redacted_for_app(text: str) -> str:
     # An app is never the owner alone, so no owner view may stand the pass down.
     with always_scan():
         return redact_via_context(text)
+
+
+def snapshot_config_for_app(text: str) -> tuple[str, int]:
+    """Omit the owner's favorites from the app's copy of the base or overlay config."""
+    needs_rewrite = False
+
+    def keep_last(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal needs_rewrite
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            # The loader keeps the last value. Earlier values still live in the original bytes.
+            needs_rewrite = True
+        return obj
+
+    config = json.loads(strip_utf8_bom(text), object_pairs_hook=keep_last)
+    if not isinstance(config, dict):
+        raise ValueError("expected a config object")
+    dashboard = config.get("dashboard")
+    if isinstance(dashboard, dict) and "session_favorites" in dashboard:
+        del dashboard["session_favorites"]
+        needs_rewrite = True
+    if not needs_rewrite:
+        return text, 0
+    clean = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    return clean.encode("utf-8", "backslashreplace").decode("utf-8"), 1
 
 
 async def redacted_for_app_off_loop(text: str) -> str:

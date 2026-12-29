@@ -34,12 +34,12 @@ on:
       # The container contract spans three source files: the bind override
       # (origin.py), the probe Host-barrier exemption in both server chains
       # (server.py), and the liveness payload the HEALTHCHECK consumes
-      # (handlers/core.py). A regression in ANY of them must fire this gate.
+      # (liveness.py). A regression in ANY of them must fire this gate.
       - "src/kiro_crew/dashboard/origin.py"
       - "src/kiro_crew/dashboard/server.py"
       - "src/kiro_crew/dashboard/server_*.py"
       - "src/kiro_crew/dashboard/server_runtime/**"
-      - "src/kiro_crew/dashboard/handlers/core.py"
+      - "src/kiro_crew/dashboard/liveness.py"
   workflow_dispatch:
 
 permissions:

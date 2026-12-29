@@ -134,7 +134,8 @@ def test_the_record_is_bounded(monkeypatch):
     assert list(held._HELD) == ["s1", "s2"]
     for n in range(3):
         held.note_held("s2", f"n{n}")
-    assert list(held._HELD["s2"]) == ["n1", "n2"]
+    # A new one past the limit takes the place of none the turn has not read yet.
+    assert list(held._HELD["s2"]) == ["n", "n0"]
 
 
 def test_the_record_keeps_what_the_job_store_keeps():
@@ -171,7 +172,7 @@ def test_a_dropped_notice_is_counted_and_said(monkeypatch, caplog):
     assert said[0].endswith("and one a failed turn lost is not told")
     assert held._DROPPED == {"session": 5, "notice": 1, "text": 0, "id": 2}
     assert list(held._HELD) == ["s5"]
-    assert list(held._HELD["s5"]) == ["n2"]
+    assert list(held._HELD["s5"]) == ["n"]
 
 
 # ── from the frames ──

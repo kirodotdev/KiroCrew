@@ -257,7 +257,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "session_handle_model_selection",
     ),
-    "_match_mcp_sign_in_ask": ("function", False, "b60c5fea256e", "session_handle_mcp"),
+    "_match_mcp_sign_in_ask": ("function", False, "b60c5fea256e", "session_handle_mcp_ask"),
     "_mcp_attribution_launches": ("function", False, "146e34524e76", "session_handle_mcp"),
     "_no_tool_in_flight": ("function", False, "a6632a57e602", "session_handle_updates"),
     "_normalize_models": ("staticmethod", False, "0587318c8e24", "session_handle_model_selection"),
@@ -271,7 +271,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_note_status_rejected": ("function", False, "a9ff3d5a4447", "session_handle_updates"),
     "_note_steering_denial": ("function", False, "b60c5fea256e", "session_handle_steering"),
     "_observed_turn_boundary": ("function", False, "6f26cc24d90f", "session_handle_kas"),
-    "_offer_mcp_sign_in": ("function", False, "b60c5fea256e", "session_handle_mcp"),
+    "_offer_mcp_sign_in": ("function", False, "b60c5fea256e", "session_handle_mcp_ask"),
     "_owns_mcp_frame": ("function", False, "50405edf7b6a", "session_handle_mcp"),
     "_park_baseline": ("function", False, "382bb660b58b", "session_handle_tool_silence"),
     "_persist_advertised_models_if_changed": (
@@ -506,7 +506,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "wait_mcp_ready": ("function", True, "893413045ac2", "session_handle_mcp"),
     "wait_mounted_mcp": ("function", True, "8a1f54daaf86", "session_handle_mcp"),
     "wait_turn_done": ("function", True, "0ae71757d428", "session_handle_turn"),
-    "want_mcp_sign_in_named": ("function", False, "ce7410240196", "session_handle_mcp"),
+    "want_mcp_sign_in_named": ("function", False, "ce7410240196", "session_handle_mcp_ask"),
     "zero_tool_ban_notice": ("function", False, "bb418bb7ece8", "session_handle_permissions"),
 }
 
@@ -521,6 +521,7 @@ _OWNERS = (
     "kiro_crew.acp.session_handle_runtime_contract",
     "kiro_crew.acp.session_handle_watchdog",
     "kiro_crew.acp.session_handle_tool_silence",
+    "kiro_crew.acp.session_handle_mcp_ask",
     "kiro_crew.acp.session_handle_mcp",
     "kiro_crew.acp.session_handle_kas",
     "kiro_crew.acp.session_handle_native_children",

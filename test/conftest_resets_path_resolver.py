@@ -61,6 +61,9 @@ def _forget() -> None:
     launcher = sys.modules.get("kiro_crew.sandbox_windows_launcher")
     if hasattr(launcher, "_OWN_HOSTS"):
         launcher._OWN_HOSTS = ()
+    roots = sys.modules.get("kiro_crew.sandbox_roots_answer")
+    if hasattr(roots, "_STALLED_PREFIXES"):
+        roots._STALLED_PREFIXES.clear()
 
 
 def _forget_wsl_listing() -> None:
@@ -84,7 +87,9 @@ def _forget_path_gate_caches():
     ``socket.gethostname`` or the address readers are patched would otherwise cache
     the set those patches give for every later test on the worker. A test that runs
     the launcher's ``fold_own_hosts`` would leave its plan's hosts in ``_OWN_HOSTS``,
-    so that is emptied.
+    so that is emptied. ``sandbox_roots_answer._STALLED_PREFIXES`` holds the spawn roots'
+    own stalls, which would refuse a later test's spawn under the same prefix, so it is
+    emptied too.
 
     ``paths_wsl_profiles._wsl_listed`` answers the decisions in the 0.1 s after a listing
     finished, so a later test in that time would read the profiles or the mount table an

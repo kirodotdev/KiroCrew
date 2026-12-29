@@ -6,8 +6,9 @@ The position table of ``test_spawn_backend_guards.py``, in its own module.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 from typing import Any
+
+import source_corpus
 
 #: The primitives that decide a backend or obtain a session.
 _PRIMITIVES = frozenset(
@@ -219,15 +220,14 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
 
 
 def _call_sites() -> set[tuple[str, str, str]]:
-    import kiro_crew
-
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.src_root()
     sites: set[tuple[str, str, str]] = set()
-    for path in sorted(root.rglob("*.py")):
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(_PRIMITIVES), skip_syntax_errors=False
+    ):
         rel = path.relative_to(root).as_posix()
         if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
         stack: list[str] = []
 
         class _Visit(ast.NodeVisitor):

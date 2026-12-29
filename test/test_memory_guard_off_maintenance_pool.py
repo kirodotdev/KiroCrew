@@ -30,7 +30,11 @@ from kiro_crew.testing.wait import default_timeout
 
 @pytest.fixture(name="busy_maintenance_pool")
 def busy_maintenance_pool_fixture():
-    """Every maintenance worker blocked, as during a long cleanup pass."""
+    """Every maintenance worker blocked, as during a long cleanup pass.
+
+    Yields the release event: a test sets it in its own ``finally``, since the teardown's
+    pool join runs before this fixture's ``finally`` and would wait out its bound.
+    """
     ex.shutdown_maintenance_executor()
     release = threading.Event()
     started = threading.Barrier(ex._MAX_MAINT_WORKERS + 1)
@@ -43,7 +47,7 @@ def busy_maintenance_pool_fixture():
     held = [pool.submit(hold) for _ in range(ex._MAX_MAINT_WORKERS)]
     started.wait(timeout=default_timeout())
     try:
-        yield
+        yield release
     finally:
         release.set()
         for future in held:
@@ -70,14 +74,17 @@ async def test_a_critical_pass_stops_a_tree_while_the_maintenance_pool_is_busy(
     monkeypatch.setattr(session_memory_guard, "stop", fake_stop)
     manager = FakeManager({"chat-a": 100})
 
-    reclaim = asyncio.ensure_future(
-        session_memory_guard.pressure_reclaim(manager, _status(), 23.5, "critical")
-    )
-    done, _pending = await asyncio.wait({reclaim}, timeout=default_timeout())
-    if not done:
-        reclaim.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await reclaim
+    try:
+        reclaim = asyncio.ensure_future(
+            session_memory_guard.pressure_reclaim(manager, _status(), 23.5, "critical")
+        )
+        done, _pending = await asyncio.wait({reclaim}, timeout=default_timeout())
+        if not done:
+            reclaim.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reclaim
+    finally:
+        busy_maintenance_pool.set()
     # An assertion, not wait_for's TimeoutError: a pass queued behind the held
     # workers is the bug, and it must fail as a judgement, not an error mid-call.
     assert done, f"the pass did not finish while the maintenance pool was busy: {stopped=}"

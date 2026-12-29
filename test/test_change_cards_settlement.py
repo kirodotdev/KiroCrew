@@ -42,6 +42,7 @@ from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
 from kiro_crew.dashboard.change_cards import CardError, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
+from kiro_crew.dashboard.handlers import request_server_page
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
@@ -603,7 +604,9 @@ def test_card_params_carrying_a_credential_or_exfil_link_are_refused():
         assert (exc.value.status, exc.value.code) == (400, "invalid_text")
 
 
-def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path):
+def test_propose_refuses_a_card_whose_params_carry_a_credential(world, tmp_path, monkeypatch):
+    # The command the entry names need not be on the host.
+    monkeypatch.setattr(request_server_page, "missing_command", lambda entry, server=None: "")
     store = CardStore(tmp_path / "c.json")
 
     async def go(c):

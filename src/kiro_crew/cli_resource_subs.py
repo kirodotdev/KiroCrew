@@ -65,9 +65,13 @@ def _store() -> Any:
 
 
 def _rows() -> list[dict[str, Any]]:
+    from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
 
-    return rows_for(_store().load())
+    # This process holds no dispatcher, so the budget comes from the saved config:
+    # the one the gateway enforces unless the key was edited since it started.
+    wakes_per_day = KiroCrewConfig.load().mcp_gateway.resource_subscriptions.wakes_per_day
+    return rows_for(_store().load(), max(0, int(wakes_per_day)))
 
 
 def _print_rows(rows: list[dict[str, Any]]) -> None:

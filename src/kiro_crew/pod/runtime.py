@@ -1454,6 +1454,8 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     # pod's tab and its transfers would claim to be that gateway.
     if isinstance(data.get("dashboard"), dict):
         data["dashboard"].pop("instance_label", None)
+        # Favorites belong to the seed's owner and can name projects on their host.
+        data["dashboard"].pop("session_favorites", None)
     return data
 
 

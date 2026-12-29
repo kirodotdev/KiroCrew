@@ -911,6 +911,13 @@ class DefaultAcceptanceCheckProvider:
         return 2
 
 
+class DefaultRemoteSignInProvider:
+    """No edition sign-in: the gateway presents no bearer to a remote MCP server."""
+
+    def provider_for(self, url: str) -> None:
+        return None
+
+
 class DefaultBrowserCredentialProvider:
     """No edition credentials: Kiro's Chromium starts with an empty profile.
 

@@ -128,7 +128,7 @@ def _runtime_display_name(session_key: str, runtime_source: str | None = None) -
 
 # Slug → prompt-ready description maps for the [USER PROFILE] block. Slugs are
 # the values enforced by the dashboard.user_role / dashboard.user_technical_level
-# enums in handlers/core_config_schema.py _EDITABLE_CONFIG; keep the three places in sync.
+# enums in dashboard/core_config_schema.py _EDITABLE_CONFIG; keep the three places in sync.
 # "" role and "" level contribute nothing — the block only names what the user
 # actually told us. "other" has no entry here on purpose: it routes to the
 # free-text dashboard.user_role_other instead (see _role_description).
@@ -147,7 +147,7 @@ _TECHNICAL_LEVEL_DESCRIPTIONS: dict[str, str] = {
 }
 
 #: Longest free-text role rendered into the prompt. Mirrors the ``max_len`` on
-#: ``dashboard.user_role_other`` in handlers/core_config_schema.py, re-applied here because the
+#: ``dashboard.user_role_other`` in dashboard/core_config_schema.py, re-applied here because the
 #: writer's validation is not the only way a value reaches this field — a
 #: hand-edited config.json bypasses the PATCH allowlist entirely.
 _ROLE_OTHER_MAX_LEN = 60
@@ -404,14 +404,15 @@ def _auto_language_rule(code: object) -> str:
     """The rule for a chat under Auto, from its stored language (``reply_language``).
 
     ``""`` (no value passed, e.g. a fixed setting or a caller that tracks no chat)
-    adds nothing. A named code spells out ``reply_language.NAMES``; every other value
-    asks to follow the user's latest request.
+    adds nothing. A named code spells out ``reply_language.NAMES``, and
+    ``OWN_REQUEST`` names English with the same way out; every other value asks to
+    follow the user's latest request.
     """
     from kiro_crew import reply_language
 
     if not isinstance(code, str) or not code:
         return ""
-    name = reply_language.NAMES.get(code)
+    name = "English" if code == reply_language.OWN_REQUEST else reply_language.NAMES.get(code)
     if not name:
         return (
             "## Reply language\n\nReply in the language of the user's latest request, "
@@ -1080,8 +1081,8 @@ def person_chat_section(prompt: str, session_key: str) -> str:
 # (``background_job_contract.contract_jobs_mode``): there a long command belongs in a job,
 # whose end reaches the agent by itself, between two tool calls or as a new turn, and a
 # ``wait`` only holds the turn. A person's chat and a run that waits for its own jobs (a
-# cron run, a ``spawn_run`` sub-agent) are told in their own words. Every other session
-# keeps them word for word. KAS's own job tools carry their own usage text.
+# cron run, a ``spawn_run`` sub-agent) are told in their own words. Every session without
+# jobs keeps them word for word. KAS's own job tools carry their own usage text.
 RUNTIME_PROCESS_RULE = (
     "- **A process you start ends with your runtime.** Anything you launch from the shell, "
     "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
@@ -1114,7 +1115,7 @@ _JOBS_FLAG = (
     "`start_in_background: true`, although the shell tool's own text keeps that flag for "
     "servers. Never start one with `&`, `nohup`, `setsid` or `disown`: that makes no job, "
     "so nothing tells you when it ends, and it stops without notice when your runtime is "
-    "recycled"
+    "recycled. The one exception is a daemon the task itself asks you to detach"
 )
 _JOBS_RULE_HEAD = (
     "- **Run long commands as background jobs and keep working.** Start a command likely "
@@ -1131,13 +1132,22 @@ _JOBS_RULE_HEAD = (
     "or end your turn: the second job's end brings you the line. For the next such line, "
     "start it again from the line after"
 )
+# What Kiro Crew itself does to a running job, which no notice from KAS says: KAS names
+# every stop a client asks for ``user``, and gives a kill signal no reason. The hours are
+# ``dashboard.background_job_limits.MAX_RUN_SECS``.
+_JOBS_STOP_RULE = (
+    "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
+    '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory or '
+    "because the YOLO that approved it ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
+    "here sent was probably stopped to free memory: check free memory before you run it again."
+)
 JOBS_RUNTIME_PROCESS_RULE = (
     f"{_JOBS_RULE_HEAD}. When you start a job, say so in one line. When nothing is left to "
     "do without a result, end your turn: tell the user what still runs and that you will "
     "report its result. While a job runs, this chat is kept busy and is not recycled. A "
     "gateway restart still ends it: the job is then `outcome_unknown`, so check its work "
-    "before you call it done. Work that must survive a gateway restart belongs outside "
-    "Kiro Crew: give the user the command to start there."
+    f"before you call it done. {_JOBS_STOP_RULE} Work that must survive a gateway restart or "
+    "run longer belongs outside Kiro Crew: give the user the command to start there."
 )
 # A cron run and a ``spawn_run`` sub-agent wait for their own jobs and read each end as a
 # turn of theirs, and their result is every turn's text in order
@@ -1151,7 +1161,7 @@ JOBS_RUN_RUNTIME_PROCESS_RULE = (
     "when it printed nothing for minutes: end that one without text. The text of all your "
     "turns is joined into the run's one result, so write the full report once, when no "
     "job runs any more. A job still running when this run reaches its time, turn or "
-    "credit limit is stopped, and the run's result names it."
+    f"credit limit is stopped, and the run's result names it. {_JOBS_STOP_RULE}"
 )
 # The same rule on native Windows, which refuses a ``command`` cron at create
 # (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
@@ -1182,15 +1192,21 @@ JOBS_RUN_AGENT_READER_WAIT_SENTENCE = (
 
 
 def background_jobs_section(prompt: str, *, run: bool = False) -> str:
-    """*prompt* with its process-lifetime rule and ``wait`` advice for jobs.
+    """*prompt* with the background-jobs rule and the ``wait`` advice for jobs.
 
     *run* words them for a run that waits for its own jobs (``CONTRACT_JOBS_RUN``),
-    which also gets its own line on waiting for an outside system. Each is replaced
-    once where it appears word for word; a prompt without them (a custom agent, an
-    edited ``prompt.md``) is returned unchanged.
+    which also gets its own line on waiting for an outside system. The rule takes the
+    place of the process-lifetime rule. Only ``config/prompt.md`` holds that one, so a
+    prompt without it (a conductor, a worker, a custom agent, an edited ``prompt.md``,
+    no prompt at all) gets the rule at its end: a session with jobs that is not told
+    how to start one detaches it with ``nohup … &``, and nothing wakes it. The ``wait``
+    lines are replaced once where they appear word for word.
     """
     rule = JOBS_RUN_RUNTIME_PROCESS_RULE if run else JOBS_RUNTIME_PROCESS_RULE
-    prompt = prompt.replace(RUNTIME_PROCESS_RULE, rule, 1)
+    if RUNTIME_PROCESS_RULE in prompt:
+        prompt = prompt.replace(RUNTIME_PROCESS_RULE, rule, 1)
+    else:
+        prompt = f"{prompt}\n\n{rule}" if prompt else rule
     if run:
         prompt = prompt.replace(AGENT_READER_WAIT_SENTENCE, JOBS_RUN_AGENT_READER_WAIT_SENTENCE, 1)
     return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
@@ -1224,14 +1240,6 @@ def background_jobs_role_rule(kind: str) -> str:
     from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
 
     return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
-
-
-def names_background_jobs_rules(prompt: str) -> bool:
-    """Whether *prompt* holds a text :func:`background_jobs_section` replaces."""
-    return any(
-        text in prompt
-        for text in (RUNTIME_PROCESS_RULE, WAIT_UNTIL_PID_SENTENCE, AGENT_READER_WAIT_SENTENCE)
-    )
 
 
 def windows_cron_section(prompt: str) -> str:

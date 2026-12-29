@@ -662,10 +662,8 @@ def _doctor_remote_access_hint(port: int) -> None:
     if server is None and (mh := cli_doctor.machine_hostname()):
         print(f"     (this machine calls itself {mh})")
     if not is_ssh:
-        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
-
         print(
-            f"     or Session Manager: {_PORT_FORWARD_DOC} "
+            f"     or Session Manager: {urls.SSM_PORT_FORWARD_DOC} "
             f"(localPortNumber={port}, portNumber={port})"
         )
     print("     Then run: kirocrew token")

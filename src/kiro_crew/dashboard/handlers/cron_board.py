@@ -48,6 +48,9 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 #: job dialog reads the whole text from ``GET /api/crons/{id}``.
 _LIST_TEXT_PREVIEW = 1000
 
+#: How long the list waits for a store another program holds before it answers busy.
+_LIST_WAIT_SECS = 5.0
+
 
 def _job_snapshot(job: Any) -> Any:
     """A copy of ``job`` the list build can read off the loop.
@@ -141,7 +144,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # process (CLI / MCP) shows up immediately, without ever blocking the event
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
-    jobs = await state.crons.list_jobs_async(include_disabled=True)
+    jobs = await state.crons.list_jobs_async(include_disabled=True, wait_secs=_LIST_WAIT_SECS)
     # An unreadable store loads as an empty list; answer the write routes'
     # refusal so the page says so instead of showing no jobs. A missing
     # file is not unreadable and still lists as empty.
@@ -569,9 +572,9 @@ async def create_or_adopt_cron_folder(state: DashboardState, name: str) -> tuple
 def wire_app_cron_folder_creator(state: DashboardState) -> None:
     """Let the app cron bridge create missing folders through this dashboard.
 
-    Call only after ``state.load_cron_folders()`` (before it the in-memory list is
-    empty, and a create would save over the folders on disk), and only after the
-    socket binds, so the startup registration pass adds no write to the boot path.
+    Call only after ``state.load_cron_folders()``: before it the in-memory list is
+    empty, and a create would save over the folders on disk. The gateway's own start
+    never asks for one (``register_app_crons_with_service(create_folders=False)``).
     """
 
     async def _create(name: str) -> tuple[str, str | None]:

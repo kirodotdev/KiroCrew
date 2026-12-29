@@ -1,4 +1,4 @@
-"""The error shape of the two chat ``POST`` routes when a layer in front refuses."""
+"""The error shape of the three chat ``POST`` routes when a layer in front refuses."""
 
 from __future__ import annotations
 
@@ -18,6 +18,9 @@ CREATE = "/v1/crew/chats"
 SEND = "/v1/crew/chats/chat_1/messages"
 CLOSE = "/v1/crew/chats/chat_1/close"
 REOPEN = "/v1/crew/chats/chat_1/reopen"
+CANCEL = "/v1/crew/chats/chat_1/cancel"
+#: A route beside them that this layer leaves alone.
+OTHER = "/v1/crew/chats/chat_1/other"
 #: A well-formed relayed-Crew ``sid``, which the relay router serves itself.
 _SID = (min(_SID_CHARS) * _SID_LENGTH).upper()
 
@@ -43,7 +46,7 @@ RAISED = {
 def _app(answer: Any) -> web.Application:
     app = web.Application(middlewares=[contract_refusals_middleware])
     app.router.add_post(CREATE, answer)
-    for action in ("messages", "close", "reopen", "cancel"):
+    for action in ("messages", "close", "reopen", "cancel", "other"):
         app.router.add_post(f"/v1/crew/chats/{{chat_id}}/{action}", answer)
     app.router.add_get(CREATE, answer)
     return app
@@ -69,7 +72,7 @@ def _refusing(status: int, body: Any, how: str) -> Any:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", [CREATE, SEND, CLOSE, REOPEN])
+@pytest.mark.parametrize("path", [CREATE, SEND, CANCEL, CLOSE, REOPEN])
 @pytest.mark.parametrize("how", ["returned", "raised"])
 @pytest.mark.parametrize("layer", LAYERS)
 async def test_a_refusal_keeps_its_status_code_and_headers(path, how, layer) -> None:
@@ -92,8 +95,8 @@ async def test_another_route_and_another_web_origin_keep_their_answer() -> None:
     async with TestClient(TestServer(_app(_refusing(403, body, "returned")))) as client:
         for other in (
             await client.get(CREATE),
-            await client.post("/v1/crew/chats/chat_1/cancel"),
-            await client.post("/v1/crew/chats/a%2Fmessages/cancel"),
+            await client.post(OTHER),
+            await client.post("/v1/crew/chats/a%2Fmessages/other"),
             await client.post(CREATE, headers={"Host": "demo.apps.localhost:7777"}),
             await client.post(CREATE, headers={"Host": "kcr-1.localhost:7777"}),
             await client.post(CREATE, headers={"Host": f"KCR-{_SID}.LOCALHOST.:7777"}),
@@ -139,7 +142,7 @@ async def test_a_path_or_a_method_with_no_covered_route_keeps_its_answer() -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", [CREATE, SEND])
+@pytest.mark.parametrize("path", [CREATE, SEND, CANCEL])
 async def test_a_success_and_a_contract_error_go_on_as_they_are(path) -> None:
     made = web.json_response({"id": "chat_1"}, status=201)
     error = {"error": {"type": "conflict_error", "code": "chat_busy", "final": "x"}}
@@ -158,7 +161,7 @@ async def test_a_success_and_a_contract_error_go_on_as_they_are(path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", [CREATE, SEND])
+@pytest.mark.parametrize("path", [CREATE, SEND, CANCEL])
 async def test_an_error_nothing_caught_is_the_contracts_500(path) -> None:
     async def _answer(request: web.Request) -> web.StreamResponse:
         raise RuntimeError("secret path")

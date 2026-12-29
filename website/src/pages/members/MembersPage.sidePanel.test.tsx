@@ -620,7 +620,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       expect(screen.getByTestId('bot-sessions-panel')).toHaveTextContent('Fix login bug')
       expect(screen.queryByTestId('bot-session-view')).toBeNull()
       expect(screen.getAllByTestId('chat-pane-stub').map((p) => p.firstChild?.textContent)).toEqual(['member-oncall'])
-      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other')
+      expect(api.crewWorkerRecap).toHaveBeenCalledWith('member-oncall', 'chat-other', expect.any(AbortSignal))
     })
 
     it("a link in one Bot's thread to another Bot's session opens it on that Bot's Sessions tab, in place", async () => {

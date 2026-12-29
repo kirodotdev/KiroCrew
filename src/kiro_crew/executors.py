@@ -71,6 +71,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, TypeVar
 
+from kiro_crew.config.paths import data_home, run_with_data_home
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.subprocess_pool import SubprocessPoolExecutor
 
@@ -722,7 +723,12 @@ def submit_crew_stream(work: Callable[[], _T]) -> Future[_T]:
 
     The gateway's start builds the pool (:func:`warm_crew_executors`). One missing all the
     same is built on a :func:`subprocess_executor` worker, because the constructor starts
-    threads; if it cannot be built, the future holds the error and *work* never runs."""
+    threads; if it cannot be built, the future holds the error and *work* never runs.
+
+    *work* runs on the data home resolved here, on the caller's thread: it runs when a
+    thread of the pool is free, and a caller that is cancelled or does not wait leaves it
+    queued, so read on that thread the home could already be another one."""
+    work = functools.partial(run_with_data_home, data_home(), work)
     if (pool := _crew_stream_pool) is not None:
         return pool.submit(work)
     asked: Future[_T] = Future()

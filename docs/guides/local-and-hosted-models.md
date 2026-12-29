@@ -167,7 +167,9 @@ its server settings
 ### Through Pi
 
 1. Add LM Studio as a compatible endpoint in `~/.pi/agent/models.json` (Pi's
-   agent directory; `PI_CODING_AGENT_DIR` moves it):
+   agent directory; `PI_CODING_AGENT_DIR` moves it). Edit this file yourself:
+   Kiro Crew refuses an agent's file-edit tools on it, since Pi calls the
+   endpoints and runs the commands it names.
 
    ```json
    {

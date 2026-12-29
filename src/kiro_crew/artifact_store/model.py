@@ -350,7 +350,8 @@ class Artifact:
     #: ``source_path`` producers (``/materialize``, ``/relocate``, a direct
     #: ``store.create``) keep the live pointer; only the copy verdict sets it.
     source_copy_only: bool = False
-    #: The file's ``mtime_ns:size`` stamp when a save found ``source_path`` held
+    #: The file's ``mtime_ns:size`` stamp (then ``#`` and the sha256 of its bytes, when
+    #: read) when a save found ``source_path`` held
     #: open by another program: reads serve ``current.html`` and the next save
     #: or read retries the mirror. ``""`` when nothing is pending, and omitted.
     source_mirror_pending: str = ""

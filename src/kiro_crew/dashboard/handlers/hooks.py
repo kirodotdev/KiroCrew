@@ -332,6 +332,8 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
             installed_agents = await asyncio.to_thread(_installed_agent_names)
         except Exception:
             logger.warning("webhook destination-agent discovery failed", exc_info=True)
+            # Transient and before any run: the sender's unchanged retry is not a replay.
+            webhooks.forget_signature(admitted.signature)
             _sel().log_api_access(
                 caller=source,
                 operation="hooks.agent",
@@ -378,7 +380,11 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
     # and let both callers proceed to a task — the very race this guards. The
     # claim is unwound on every path below that does not spawn the runner; a
     # spawned runner releases it in its own finally.
+    # A refusal from here until the run starts started nothing, so it hands back the
+    # signature the admission checks recorded: the sender's unchanged retry, once
+    # the key or a slot is free, is then a first delivery rather than a replay.
     if session_key in _hook_inflight_sessions:
+        webhooks.forget_signature(admitted.signature)
         _sel().log_api_access(
             caller="webhook",
             operation="hooks.agent",
@@ -408,6 +414,7 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
     # From here the key is claimed; every non-spawning exit MUST release it.
     if _hook_semaphore.locked():
         _hook_inflight_sessions.discard(session_key)
+        webhooks.forget_signature(admitted.signature)
         _sel().log_api_access(
             caller="webhook",
             operation="hooks.agent",
@@ -439,6 +446,7 @@ async def api_hooks_agent(request: web.Request) -> web.Response:
             execution = await asyncio.to_thread(_load_hook_execution, session_key)
         except (OSError, ValueError):
             _hook_inflight_sessions.discard(session_key)
+            webhooks.forget_signature(admitted.signature)
             webhooks.count_request(webhooks.METRIC_OUTCOME_UNAVAILABLE)
             return web.json_response(
                 {"error": "hook execution identity is unavailable", "code": "memory_unavailable"},

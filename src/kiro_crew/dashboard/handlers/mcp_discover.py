@@ -31,7 +31,7 @@ from kiro_crew.dashboard.handlers.mcp import (
     _is_valid_mcp_name,
     _mcp_config_corrupt,
     _mcp_config_unreadable,
-    _offload_config_write,
+    _offload_named_write,
     _set_kirocrew_entry,
 )
 from kiro_crew.discovery_featured import featured_entries
@@ -787,7 +787,7 @@ async def _install_from_registry(
         if existing is None:
             # The store write can apply a Windows owner-only DACL —
             # blocking filesystem work kept off the event loop.
-            action = await _offload_config_write(
+            action = await _offload_named_write(
                 _set_kirocrew_entry, name, enabled=enable_now, spec=spec
             )
             if action in ("corrupt", "unreadable"):

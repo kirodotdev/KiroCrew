@@ -8,6 +8,7 @@ import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
+import { isGatewaySubagentCard } from '../../lib/subagentCompletion'
 import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
@@ -443,6 +444,7 @@ export const selectTurnInterrupted = (state: RootState, slot?: string | null): b
         if (meta?.kind === 'compaction' && !meta?.notice) sawCompactionResult = true
         continue
       }
+      if (isGatewaySubagentCard(m)) continue
       if (m.role !== 'user') return sawTrailingError
       // A user row still carrying `meta.optimistic` is the composer's own
       // bubble, minted at send time and cleared only by the send's receipt
@@ -535,6 +537,7 @@ export const selectTrailingSendUnconfirmed = (state: RootState): boolean => {
     if (CONTINUE_SCAN_SKIP.has(m.role)) continue
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       if (m.role === 'assistant' && isSystemNoticeKind((m.meta as { kind?: string } | undefined)?.kind)) continue
+      if (isGatewaySubagentCard(m)) continue
       return m.role === 'user' && !!m.meta?.deliveryUnconfirmed
     }
   }

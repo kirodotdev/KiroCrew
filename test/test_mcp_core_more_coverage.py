@@ -1129,7 +1129,11 @@ class TestResourceStatusTool:
 
         rstatus = SimpleNamespace(
             posture=posture,
+            under_pressure=posture in ("critical", "tight"),
+            available_gb=3.0,
+            critical_gb=2.0,
             memory_pressure_held=pressure_held,
+            memory_pressure_level=platform_compat.MEMORY_PRESSURE_WARN if pressure_held else None,
             summary_lines=lambda: list(lines or ["Memory: 19G free", "Load: 1.2"]),
         )
         # The gate's own figure, pinned so no case turns on the CI host's memory.

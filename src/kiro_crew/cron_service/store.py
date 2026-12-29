@@ -126,6 +126,17 @@ class CronStoreBusy(TimeoutError):
     """
 
 
+class CronStoreHeld(CronStoreBusy, CronStoreUnreadable):
+    """The latest read of the store found another program holding it open (GH-58955).
+
+    Raised by :meth:`CronService.raise_if_store_unreadable` from the first hold a sync's
+    read sees until a read confirms the cache or a load installs its jobs, so a reader
+    that refuses an unreadable store refuses this one too rather than act on the
+    cache. Busy as well: a caller that tests :class:`CronStoreBusy` first answers
+    retry, and the store itself is healthy.
+    """
+
+
 @contextmanager
 def cron_store_lock(
     store_dir: Path, *, timeout: float = _FILE_LOCK_TIMEOUT_SECS, poll: float = _FILE_LOCK_POLL_SECS

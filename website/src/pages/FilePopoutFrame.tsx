@@ -15,6 +15,7 @@ import { appSpacePath } from './AppPopoutFrame'
 import { HydratingFileTab } from './chat/SidePanel'
 import { i18nT } from '../i18n/t'
 import { closeSelf, forwardToMain } from '../utils/filePopout'
+import { commentsSaveFailed, forgetCommentsSaveFailure } from '../utils/commentDrafts'
 import type { PartialCause } from '../utils/fileReadQuery'
 
 /**
@@ -131,8 +132,10 @@ export default function FilePopoutFrame() {
   // guard does not see: typed and not yet added (kept in this window's
   // sessionStorage, which closes with it, and restored there after a reload
   // with no box open), the overall instruction and an open inline edit (this
-  // window's memory only), and a send still out.
-  const hasUnsentCommentText = () => (!!commentDraftKey && hasUnaddedCommentDraft(commentDraftKey)) || hasInstructionDraft(instructionKey)
+  // window's memory only), a send still out, and added comments a full
+  // localStorage could not store.
+  const hasUnsentCommentText = (panelAskedAboutComments = false) => (!panelAskedAboutComments && !!commentDraftKey && (hasUnaddedCommentDraft(commentDraftKey) || commentsSaveFailed(commentDraftKey)))
+    || hasInstructionDraft(instructionKey)
     || hasRowEditDraft(instructionKey) || sendsInFlight.current > 0
   const hasUnsentRef = useRef(hasUnsentCommentText)
   hasUnsentRef.current = hasUnsentCommentText
@@ -151,18 +154,22 @@ export default function FilePopoutFrame() {
     return () => window.removeEventListener('beforeunload', handler)
   }, [])
 
-  // The panel has asked about unsaved edits and an open comment box (whose
-  // discard clears its stored text) before it calls this; the rest of the
-  // comment text is the window's to ask about.
-  const closeWindow = async () => {
-    if (hasUnsentCommentText() && !(await confirm({
+  // The panel has already asked about its own edits before it calls this, and
+  // says whether it also asked about a comment. Its drafts stay stored until
+  // this final window guard agrees to close. When the panel did not ask (a
+  // stored image-box draft whose box is not on screen), the window's comment
+  // check still runs; when it did, only window-owned text needs a prompt.
+  const closeWindow = async (panelAskedAboutComments = false) => {
+    if (hasUnsentCommentText(panelAskedAboutComments) && !(await confirm({
       title: i18nT('components.markdownPanel.discard_unsaved_comment'),
       confirmLabel: i18nT('components.markdownPanel.discard_comment_button'),
       // The panel can be full screen when it closes.
       layer: 'top',
-    }))) return
+    }))) return false
+    if (commentDraftKey) forgetCommentsSaveFailure(commentDraftKey)
     closing.current = true
     closeSelf()
+    return true
   }
 
   // Name the file in the window/taskbar title so several pop-outs can be told
@@ -194,7 +201,7 @@ export default function FilePopoutFrame() {
               await writeFile(filePath, content, slot)
               setDoc(d => d && { ...d, saved: content })
             }}
-            onClose={() => { void closeWindow() }}
+            onClose={commentAsked => closeWindow(commentAsked)}
             onLastCopyChange={setLastCopy}
             commentStatus={<>
               {/* No hand-off: "Ask the agent" would navigate this window to /chat

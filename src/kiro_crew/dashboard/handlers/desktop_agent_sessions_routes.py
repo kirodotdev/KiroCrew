@@ -190,10 +190,11 @@ async def _push(request: web.Request, event: str, data: dict[str, Any]) -> int:
 
 
 async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Response:
-    """GET .../overview: ``{"ok", "say", "counts", "sessions", "more"}``."""
+    """GET .../overview?room=: ``{"ok", "say", "counts", "sessions", "more"}``, in at most
+    *room* characters when the tool names what its engine takes."""
     from kiro_crew.dashboard import desktop_agent_sessions_find as finder
 
-    slot, refused = await _desktop_caller(request, OP_OVERVIEW)
+    _slot, refused = await _desktop_caller(request, OP_OVERVIEW)
     if refused is not None:
         return refused
     roster, failed = await _roster(request)
@@ -215,11 +216,10 @@ async def api_desktop_agent_sessions_overview(request: web.Request) -> web.Respo
         )
     except RosterUnavailable as exc:
         return _refuse("roster_unavailable", 503, str(exc))
-    from kiro_crew.skills_body_reads import kas_read_budget
-
-    sessions = getattr(request.app["state"], "sessions", None)
-    budget = kas_read_budget(sessions, f"{DASHBOARD_PREFIX}{slot.key}").get("read_budget")
-    return web.json_response({"ok": True, **overview(whole, budget)})
+    room = request.query.get("room", "")
+    return web.json_response(
+        {"ok": True, **overview(whole, int(room) if room.isdecimal() else None)}
+    )
 
 
 async def api_desktop_agent_sessions_find(request: web.Request) -> web.Response:

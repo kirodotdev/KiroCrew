@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { JobApprovalLink, useJobApproval } from '../components/JobApproval'
 import { NextRunIn } from '../components/NextRunIn'
 import { useSecondClock } from '../hooks/useSecondClock'
 import { Badge } from '../components/ui'
@@ -84,6 +85,14 @@ export function JobWhenCell({ job: j, pillInRow, onOpenLog, children }: { job: C
   return <TableCell title={title}><div className="text-muted"><JobWhen job={j} pillInRow={pillInRow} onOpenLog={onOpenLog} />{children}</div></TableCell>
 }
 
+/** A run in flight. An open request stands beside it: the run may wait for the answer or go on. */
+function RunningPill({ jobId }: { jobId: string }) {
+  const request = useJobApproval(jobId, true)
+  const running = <Badge variant="ok"><span aria-hidden="true" className="inline-block w-1.5 h-1.5 shrink-0 rounded-full bg-ok motion-safe:animate-pulse" />{i18nT('pages.schedulePage.running')}</Badge>
+  if (!request) return running
+  return <span className="flex flex-wrap items-center gap-1.5">{running}<OneLinePill variant="warn" text={i18nT('pages.chat.backgroundTasks.waiting_for_approval')} /><JobApprovalLink to={request} /></span>
+}
+
 /** The state that stands in for the next run (Waiting, Running, Paused, Paused
  *  after N failures, Waiting for sign-in, Never runs) as its `Badge`, or null
  *  when the next run itself shows. */
@@ -91,12 +100,7 @@ export function jobStatePill(j: CronJob): ReactNode {
   if (runWaitingUntil(j) !== null) {
     return <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge>
   } else if (j.is_running) {
-    return (
-      <Badge variant="ok">
-        <span aria-hidden="true" className="inline-block w-1.5 h-1.5 shrink-0 rounded-full bg-ok motion-safe:animate-pulse" />
-        {i18nT('pages.schedulePage.running')}
-      </Badge>
-    )
+    return <RunningPill jobId={j.id} />
   } else if (!j.enabled) {
     return isAutoPaused(j)
       ? <OneLinePill variant="err" text={i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })} />

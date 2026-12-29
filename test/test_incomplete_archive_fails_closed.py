@@ -56,8 +56,7 @@ def _fixture(tmp_path: Path, key: str = "slot-a") -> tuple[Any, list[Path]]:
     stem = history_mod._safe_key(key) + history_mod.ARCHIVE_SEGMENT_DELIMITER
     a = _segment(adir, stem, "20260101-000000", [{"role": "user", "content": "old-1"}])
     b = _segment(adir, stem, "20260101-000100", [{"role": "user", "content": "old-2"}])
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     return proj, [a, b]
 
 
@@ -132,8 +131,7 @@ def test_a_damaged_header_raises_rather_than_dropping_its_rows(tmp_path: Path) -
     bad = adir / f"{stem}20260101-000100.jsonl"
     bad.write_text('{not json\n{"role": "user", "content": "old-2"}\n', encoding="utf-8")
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     with pytest.raises(OSError):
         _read(proj)
 
@@ -162,8 +160,7 @@ def test_a_damaged_row_raises_rather_than_dropping_it(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     with pytest.raises(OSError):
         _read(proj)
 
@@ -184,8 +181,7 @@ def test_a_non_rotate_archive_reason_is_still_a_plain_skip(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     assert [r["content"] for r in _read(proj)] == ["old-1"]
 
 
@@ -332,8 +328,7 @@ def test_the_mid_rotation_probe_raises_instead_of_answering_false(
         def _rebuild_tab_id_index(self) -> None:  # pragma: no cover - index is preset
             pass
 
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _ChainLog(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_ChainLog(tmp_path))  # type: ignore[arg-type]
     adir = tmp_path / "archive"
     adir.mkdir()
     real_listdir = os.listdir
@@ -360,8 +355,7 @@ def _proj_for(tmp_path: Path, key: str = "slot-a") -> tuple[Any, Path, str]:
     adir = Path(history_mod._archive_dir(Path(tmp_path)))
     adir.mkdir(parents=True, exist_ok=True)
     stem = history_mod._safe_key(key) + history_mod.ARCHIVE_SEGMENT_DELIMITER
-    proj = TranscriptReadProjection.__new__(TranscriptReadProjection)
-    proj._log = _Log(tmp_path)  # type: ignore[attr-defined]
+    proj = TranscriptReadProjection(_Log(tmp_path))  # type: ignore[arg-type]
     return proj, adir, stem
 
 

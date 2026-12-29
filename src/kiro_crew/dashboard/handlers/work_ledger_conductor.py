@@ -40,11 +40,7 @@ from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _refuse_non_internal,
     _refuse_unattested,
 )
-from kiro_crew.dashboard.handlers.work_ledger_read import (
-    _MAX_EVENT_TAIL,
-    _published_payload,
-    worker_holds_open_item,
-)
+from kiro_crew.dashboard.handlers.work_ledger_read import _MAX_EVENT_TAIL, _published_payload
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
     _WIDEST_COUNTER,
     _WIDEST_EVENT_TEXT,
@@ -83,7 +79,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics import work as work_metrics
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_RECORD_SCHEMA, ValidationError, validate_tool_args
-from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_ledger import WorkLedgerError, worker_holds_open_item
 from kiro_crew.work_vocab import (
     WORK_CONDUCTOR_FIELDS,
     WORK_MAX_ARTIFACT_VALUE_CHARS,

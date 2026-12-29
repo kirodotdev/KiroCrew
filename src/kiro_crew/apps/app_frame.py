@@ -882,6 +882,16 @@ async def handle_app_frame_fetch(request: web.Request) -> web.StreamResponse:
         return _unauthorized(name, "missing or invalid capability")
     key = _point_key(*bound)
     found = await asyncio.to_thread(_point_entry, name, *bound)
+    from kiro_crew.apps.boot_start import is_starting, start_or_refuse
+
+    if found is not None and is_starting(name, backend=found[1]):
+        # An app starts after a gateway start when it is first used. Resolved again after
+        # the wait: the app can be disabled, or the point's grant revoked, meanwhile.
+        starting = await start_or_refuse(name, backend=found[1])
+        if starting is not None:
+            request[_CORS_KEY] = True
+            return starting
+        found = await asyncio.to_thread(_point_entry, name, *bound)
     if found is None:
         return _unauthorized(name, "point not enabled or not granted", key)
     _audit("app_frame_fetch", "granted", name, point=key)

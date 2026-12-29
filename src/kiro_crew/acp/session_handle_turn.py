@@ -1119,8 +1119,8 @@ async def _run_turn(
         # An accepted start leaves the wanted set; the prompt built below is
         # told of it (see ``_tell_sign_in_started``).
         _wanted_before = self._mcp_sign_in_wanted & self._mcp_sign_in_needed
+        _asked_before = set(self._mcp_sign_in_asked)
         self._offer_mcp_sign_in()
-        _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
         # A server that failed for want of a credential, or lost its
         # connection, is connected again here, after the sign-in offer: the
         # offer takes the runtime's one consent-URL slot first, and a
@@ -1148,6 +1148,11 @@ async def _run_turn(
             req_id = AGENT_STARTED_REQUEST_ID
         else:
             _method, _params = await build_request()
+            # Read after the build: one put off for a re-attempt, or asked for by a
+            # probe or a saved sign-in's try, may have started since the offer above.
+            # No status is read meanwhile, so only a start leaves the wanted set.
+            _wanted_before |= self._mcp_sign_in_asked - _asked_before
+            _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
             _tell_sign_in_started(_method, _params, _sign_in_started)
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:

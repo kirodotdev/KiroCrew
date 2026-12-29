@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 # From the owners, not the ``kiro_crew.validation`` facade: the facade loads every
 # owner (cron schemas, croniter, pytz, dateutil), about 2.7 MB in mcp-dashboard.
+from kiro_crew.mcp_reply_limit import length, limited, page_limit, reply_limit
 from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 from kiro_crew.validation_parts.text_sanitizer import sanitize_string
 
@@ -40,8 +41,9 @@ def fit_read_reply(
     stays, cut short when it passes the cut by itself.
     """
     text = "\n".join([head, *rows, cursor_line(None)])
-    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+    if length(sanitize_string(text)) <= reply_limit():
         return text
+    limit = page_limit()
     # Each line is measured between newlines: sanitizing joins nothing across a
     # newline, so the sanitized reply is the sum of its sanitized lines.
     resumable = since_read and all(isinstance(index, int) for index in indexes)
@@ -55,7 +57,7 @@ def fit_read_reply(
     while hi - lo > 1:
         resume = indexes[hi - 1] if resumable else None
         cursor = cursor_line(resume + 1 if resume is not None else None)
-        if used + 1 + _sent_len(cursor) <= MAX_READ_REPLY_CHARS:
+        if used + 1 + _sent_len(cursor) <= limit:
             break
         if resumable:
             hi -= 1
@@ -66,8 +68,10 @@ def fit_read_reply(
     last = indexes[hi - 1] if resumable else None
     cursor = cursor_line(last + 1 if last is not None else None)
     kept = rows[lo:hi]
+    # One row past an engine's own limit goes out whole: the dispatcher saves it and says
+    # where, and the cursor passes it.
     room = MAX_READ_REPLY_CHARS - _sent_len(head) - _sent_len(cursor) - 2
-    if _sent_len(kept[0]) > room:
+    if not limited() and _sent_len(kept[0]) > room:
         # The one row left passes the cut alone (a crew row has no length cap). It
         # is cut as the sanitizer will send it, so a row sanitizing lengthens fits too.
         sent = sanitize_string(f".{kept[0]}.")[1:-1]
@@ -80,4 +84,4 @@ def _sent_len(line: str) -> int:
 
     The sentinels keep the edge trim, which runs once on the whole reply, off it.
     """
-    return len(sanitize_string(f".{line}.")) - 2
+    return length(sanitize_string(f".{line}.")) - 2

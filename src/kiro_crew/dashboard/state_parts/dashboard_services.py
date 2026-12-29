@@ -1152,9 +1152,13 @@ async def dismiss_notification(self: DashboardState, *, source: str, key: str) -
     return await _notifications_for(self).dismiss(self, source=source, key=key)
 
 
-async def ack_notification(self: DashboardState, ts: str) -> bool:
-    """Mark a notification as acknowledged and persist it."""
-    return await _notifications_for(self).set_acknowledged(self, ts, acknowledged=True)
+async def ack_notification(
+    self: DashboardState, ts: str, *, fields: dict[str, Any] | None = None
+) -> bool:
+    """Mark a notification as acknowledged and persist it, with *fields* set in the same write."""
+    return await _notifications_for(self).set_acknowledged(
+        self, ts, acknowledged=True, fields=fields
+    )
 
 
 async def unack_notification(self: DashboardState, ts: str) -> bool:
@@ -1194,6 +1198,11 @@ async def acknowledge_visible_notifications(
     """Persist, then acknowledge the unread notes *hidden* does not withhold: their stamps,
     or ``None`` when they could not be written."""
     return await _notifications_for(self).acknowledge_visible(self, hidden)
+
+
+async def set_notification_feedback(self: DashboardState, ts: str, answer: str) -> bool | None:
+    """Persist, then store *answer* on the note *ts*; ``None`` for no such note."""
+    return await _notifications_for(self).set_feedback(self, ts, answer)
 
 
 def ensure_context_snapshots_loaded(self: DashboardState) -> bool:

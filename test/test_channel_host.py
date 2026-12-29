@@ -179,8 +179,10 @@ class TestShim:
 
         assert not await s._take({"events": [_event(1)], "cursor": "1"})
         await s._answer_held_stops(Client())
+        # The queue is read once more, for a message the Stop was pressed for.
         assert asked == [
-            {"method": "events/poll", "name": shim.STOP_QUERY, "arguments": {}, "cursor": "0"}
+            {"method": "events/poll", "name": name, "arguments": {}, "cursor": "0"}
+            for name in (shim.STOP_QUERY, "message.received")
         ]
         assert seen == ["chat:bot-main:90"]
         assert s.cursor == "0"
@@ -213,6 +215,8 @@ class TestShim:
 
         class Client:
             async def request(self, method: str, args: dict[str, Any], timeout: float) -> Any:
+                if args["name"] != shim.STOP_QUERY:
+                    return {"events": [], "cursor": args["cursor"], "hasMore": False}
                 asked.append(args["cursor"])
                 evs, cur, more = pages[args["cursor"]]
                 return {"events": evs, "cursor": cur, "hasMore": more}
@@ -273,6 +277,33 @@ class TestShim:
             e["vouched"] and e["vouched"]() for e in out["events"] if isinstance(e, dict)
         )
         return got
+
+    @pytest.mark.asyncio
+    async def test_a_read_back_event_keeps_its_page_s_origin_proof(self, tmp_path: Path) -> None:
+        # Not live (no turn-wide Trust), yet a page the running server vouched for:
+        # the reply grant reads ``page_vouched`` (``boot.heard``).
+        proofs: list[bool] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            page = event["page_vouched"]
+            proofs.append(bool(page and page()))
+            return True
+
+        def fresh(name: str) -> Any:
+            return shim.EventsShim(
+                "chat", "momo", lambda: "", "k", shim.CursorStore(tmp_path / name), take
+            )
+
+        out = self._answer()
+        out["vouched"] = lambda: True
+        assert await fresh("c.json")._take(out)
+        assert proofs == [True, True]
+        # A page no running server vouched for proves nothing, for either event.
+        proofs.clear()
+        forged = self._answer()
+        forged["vouched"] = None
+        await fresh("d.json")._take(forged)
+        assert proofs == [False, False]
 
     @pytest.mark.asyncio
     async def test_live_and_workspace_come_from_a_vouched_page_never_from_an_event(
