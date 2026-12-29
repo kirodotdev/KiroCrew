@@ -113,7 +113,7 @@ MAX_SUBAGENTS_FIXED_FLOOR = 3
 
 # session.autocompact_pct — context-usage percentage at which the backend
 # autocompactor fires. SINGLE SOURCE OF TRUTH for the documented 5-90 range:
-# the dashboard config API (``dashboard/handlers/core_config_schema.py``) validates writes
+# the dashboard config API (``dashboard/core_config_schema.py``) validates writes
 # against these same constants, and the load read clamps a hand-edited
 # config.json value into them, so the two ranges cannot drift as separate
 # literals. The autocompactor is the backstop that keeps a session's context
@@ -650,7 +650,7 @@ class ResourceLimitsConfig:
             "that scope's own MemoryMax. A runtime that grows past it reclaims "
             "its own page cache and is throttled alone, before the shared "
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
-            "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
+            "uses the default (99); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
             max=100,
         ),

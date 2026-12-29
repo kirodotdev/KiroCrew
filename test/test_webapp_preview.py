@@ -290,7 +290,11 @@ class TestRound2Fixes:
 
         resp = await wp.api_artifact_app_preview(_req({"slug": "bare-app"}))
 
-        assert _body(resp) == {"available": False, "remote_framable": False}
+        assert _body(resp) == {
+            "available": False,
+            "remote_framable": False,
+            "remote_unrecorded": True,
+        }
         assert looked_up == []
 
     @pytest.mark.asyncio

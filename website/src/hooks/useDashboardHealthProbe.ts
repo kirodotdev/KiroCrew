@@ -32,6 +32,10 @@
  *       can paste a fresh `kirocrew token` URL without leaving the tab. Once
  *       they do, the page navigates to `?token=X`, gets a fresh cookie, and
  *       reloads — recovery complete.
+ *     - 403 with code `ssm_refused`: the owner removed this guest's invite
+ *       (`dashboard/ssm_gate.py`). No reconnect can succeed, so the page
+ *       reloads, and the gateway answers with its own "You can't open this
+ *       Crew" page.
  *     - Network error / non-403 4xx-5xx: gateway still down or in a bad
  *       state. Stay quiet, keep polling.
  *
@@ -50,6 +54,7 @@
 import { useEffect, useRef } from 'react'
 import { useConnected } from './useConnected'
 import { api } from '../api/client'
+import { apiErrorCode } from '../api/apiError'
 
 const INTERVAL_MS = 3000
 
@@ -93,7 +98,11 @@ export function useDashboardHealthProbe(forceReconnect: () => void): void {
         // tunnel) is not torn down: forceReconnect leaves a socket that began
         // its handshake less than 10s ago alone.
         if (!cancelled) forceReconnect()
-      } catch {
+      } catch (e) {
+        if (!cancelled && apiErrorCode(e) === 'ssm_refused') {
+          window.location.reload()
+          return
+        }
         // Failure path:
         //   - 403 with X-Auth-Required: api/client.ts checkSessionExpired
         //     has already shown the in-tab token banner. Nothing for us

@@ -303,8 +303,9 @@ def register_app(
     # every agent holding the previous spec (or none on a first install) until
     # something else happens to rewrite it. The ordering is the whole fix — both
     # steps individually looked correct.
+    declined: list[str] = []
     try:
-        result.mcp_servers = _register_mcp_servers(app_name, manifest)
+        result.mcp_servers = _register_mcp_servers(app_name, manifest, declined=declined)
     except Exception as exc:
         result.errors.append(f"MCP server registration failed: {exc}")
 
@@ -322,9 +323,16 @@ def register_app(
             prior_configs=prior_agent_configs,
             left_out=result.left_out,
             screened_root=screened_root,
+            declined=declined,
         )
     except Exception as exc:
         result.errors.append(f"agent registration failed: {exc}")
+    if declined:
+        # Beside the entries the manifest got wrong: enable and update show these.
+        result.left_out.append(
+            f"the tools and agents of {app_name!r} were not added: another Kiro Crew data home "
+            "owns the agents folder of this account, so chats here do not have them"
+        )
     if retry_agents:
         result.errors.append(
             "agent(s) could not be read, written or checked yet, retry registration: "
@@ -332,7 +340,7 @@ def register_app(
         )
 
     declared = len(manifest.agents or [])
-    if declared and not result.agents:
+    if declared and not result.agents and not declined:
         result.errors.append(
             f"registered 0 of {declared} declared agent(s) for {app_name!r} "
             "-- agent source missing or unreadable"

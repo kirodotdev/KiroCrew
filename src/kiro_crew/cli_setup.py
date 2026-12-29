@@ -405,8 +405,12 @@ def _setup_impl(
     whatsapp: bool = False,
     _progress: SetupProgress | None = None,
 ) -> None:
-    from kiro_crew.agent import install_agent  # circular import: agent imports cli
+    from kiro_crew.agent import (  # circular import: agent imports cli
+        CrewConfigUnreadable,
+        install_agent,
+    )
     from kiro_crew.cli import _project_dir_file  # circular import: cli -> cli_setup -> cli
+    from kiro_crew.unusable_agent_settings import unusable_settings_files
 
     if electron_only:
         print("── Desktop App ──\n")
@@ -452,7 +456,12 @@ def _setup_impl(
     progress.begin("agent config")
     print("Installing agent config...")
     wrote_out: list[bool] = []
-    agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    try:
+        agent_path = install_agent(clean=clean, _wrote_out=wrote_out)
+    except CrewConfigUnreadable as exc:
+        # No spec to keep: nothing is installed until the file is fixed.
+        print(f"  ❌ Agent config not installed: {exc}. Then run this command again.")
+        sys.exit(1)
     if wrote_out == [False]:
         # The rebuild left the spec as it was: this instance may not rewrite a
         # shared agent home, or the existing spec could not be read. The log
@@ -463,6 +472,10 @@ def _setup_impl(
         )
     else:
         print(f"  ✅ Agent installed: {agent_path}")
+    for problem in unusable_settings_files():
+        print(
+            f"  ⚠️  Some agents keep their last settings: {problem}. Then run this command again."
+        )
 
     # 2a. Ensure `kirocrew` is reachable on PATH (the packaged Electron app
     #     doesn't run install.sh) and purge stale predecessor MCP entries left

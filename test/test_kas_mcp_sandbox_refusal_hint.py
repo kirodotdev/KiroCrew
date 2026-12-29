@@ -57,10 +57,12 @@ async def _start_error(handle: AcpSessionHandle, *required: str) -> str:
 
 
 def _assert_explains(message: str, named: str) -> None:
-    assert message.startswith(f"{_PREFIX}{named}: failed ({_REFUSAL}) This is Kiro's")
-    assert "organization sandbox rule" in message
-    assert "every Kiro Crew tool server" in message
-    assert "Turning the named server off will not help" in message
+    assert message.startswith(f"{_PREFIX}{named}: failed ({_REFUSAL}) This is not a fault")
+    assert "starts no Kiro Crew tool server" in message
+    assert "turning it off will not help" in message
+    # A wrong key leaves the engine without the account's rules, and it then gives
+    # this same refusal, so the key comes before the organization.
+    assert message.index("API key") < message.index("organization's admin")
     assert "organization's admin" in message
 
 
@@ -84,7 +86,7 @@ async def test_several_refused_servers_explain_once_naming_the_first_required() 
     message = await _start_error(handle, "kirocrew-core", "kirocrew-cron", "kirocrew-mate")
 
     _assert_explains(message, "kirocrew-core")
-    assert message.count("This is Kiro's") == 1
+    assert message.count("This is not a fault") == 1
 
 
 @pytest.mark.asyncio

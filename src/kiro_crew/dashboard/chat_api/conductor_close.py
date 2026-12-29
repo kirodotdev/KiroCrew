@@ -202,23 +202,29 @@ async def close_as_person(
     *,
     pre_pop_check: Callable[[], None] | None = None,
     before_worker: Callable[[Any], None] | None = None,
+    by_agent: bool = False,
 ) -> "tuple[list[str], list[str]]":
     """Close live *slot* the way the person's tab ✕ does, and what it manages.
 
     Reads the conductor line while the slot is still live
     (:func:`_whole_conductor_line`), closes it with
     :func:`close_slot`, records the person's close for a cron tab set to start
-    fresh, then closes the sessions the slot still manages. Raises
-    ``SlotCloseError`` when the slot itself stays open. *before_worker* is called
-    with each worker just before it closes. Returns the
+    fresh and tells the conductor the slot worked for, then closes the sessions the slot
+    still manages. Raises ``SlotCloseError`` when the slot itself stays open.
+    *before_worker* is called with each worker just before it closes. *by_agent* is an
+    agent's close of its own chat, which no conductor is told of as a person's. Returns the
     ``(closed, failed)`` worker keys. Shared by ``DELETE /api/chat/slots/{slot}``
     and the folder cleanup's root close, so the two cannot close differently.
     """
+    from kiro_crew import worker_ended
     from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
+    from kiro_crew.undelivered_call_watch import tell_person_ended
 
     line = await _whole_conductor_line(state, name)
     await close_slot(state, slot, name, pre_pop_check=pre_pop_check)
     await note_cron_tab_closed_by_person(state, slot)
+    if not by_agent and state._slots.get(name) is None:  # else a new session took the key
+        tell_person_ended(name, worker_ended.note(name, worker_ended.CLOSED))
     return await _close_managed(state, name, line, before_worker) if line else ([], [])
 
 

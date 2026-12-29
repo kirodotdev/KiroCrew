@@ -31,10 +31,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk import background_job_moves
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +108,7 @@ CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "time_limit",
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_TIME_LIMIT = "time_limit"
 STOP_RUN_DEADLINE = "run_deadline"
+STOP_SESSION_CLOSE = "session_close"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -303,6 +307,8 @@ class BackgroundTask:
     #: the gateway's alone; None: no note). Neither is on the wire.
     under_timed_grant: bool = False
     timed_grant_holder: str | None = None
+    #: Trust approves its call with no card (``dashboard.background_grant_end``). Not on the wire.
+    trusted_call: bool = False
     #: The gateway-wide limits have judged it once (``first_running``); not on the wire.
     limits_seen: bool = False
     #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
@@ -389,6 +395,9 @@ class _Session:
     #: A job's wake turn runs in the engine now, whoever reads it (or nobody yet): from
     #: its ``turn_start`` to its ``turn_end``, the engine's exit or the session's end.
     wake_running: bool = False
+    #: Every job that may still run here comes from a turn the owner's own message opened
+    #: (:meth:`BackgroundTaskStore.note_opener`). A session no owner opened yet reads False.
+    owner_opened: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
 
@@ -465,8 +474,11 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
-        #: Call and job ids a person moved to the background (``background_job_moves``).
-        self.hand_moved: OrderedDict[str, None] = OrderedDict()
+        #: Call and job ids a person moved to the background, when each running call began,
+        #: and how many of those starts the bound dropped (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, background_job_moves.Move] = OrderedDict()
+        self.calls_running: OrderedDict[str, float] = OrderedDict()
+        self.calls_dropped = 0
 
     # ── writes, from adapters ──
 
@@ -614,10 +626,13 @@ class BackgroundTaskStore:
         task.updated_at = _now_iso()
         self._notify(session_id, self._records[session_id], task)
 
-    def mark_under_timed_grant(self, sid: str, task_id: str, holder: str | None = None) -> None:
+    def mark_under_timed_grant(
+        self, sid: str, task_id: str, holder: str | None = None, *, trusted: bool = False
+    ) -> None:
         task = self.get(sid, task_id)
         if task is not None:
             task.under_timed_grant = True
+            task.trusted_call = trusted
             task.timed_grant_holder = task.timed_grant_holder if holder is None else holder
 
     def under_timed_grant(self) -> list[tuple[str, BackgroundTask]]:
@@ -710,6 +725,27 @@ class BackgroundTaskStore:
             for sess in list(self._records.values())
             if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
+
+    def note_opener(self, session_key: str, *, owner: bool) -> None:
+        """A person's message opens a turn on *session_key*, or enters its running one.
+
+        Anyone but the owner (*owner* False) marks it: a job that turn starts is not the
+        owner's. The owner's message ends the mark only once no job is left whose turn is
+        still to come, since the jobs from then on are the owner's. As a dashboard chat's
+        ``end_outside_mark``. In memory: no job outlives the engine that runs it.
+        """
+        for sess in list(self._records.values()):
+            if sess.session_key != session_key:
+                continue
+            if not owner:
+                sess.owner_opened = False
+            elif not (sess.running() or _holds_wake(sess) or sess.pending.waiting):
+                sess.owner_opened = True
+
+    def owner_opened(self, session_id: str) -> bool:
+        """Whether every job that may still run on *session_id* is the owner's own turns'."""
+        sess = self._records.get(session_id)
+        return sess is not None and sess.owner_opened
 
     def holds_job_wake(self, session_id: str, frame: object) -> bool:
         """Whether *frame* is a job's wake :meth:`is_job_wake` has not taken yet."""
@@ -1326,8 +1362,7 @@ async def provider_job_call(
     if call is None or method not in JOB_CALL_METHODS:
         return None
     moving = method == METHOD_JOB_MOVE
-    if moving:
-        background_job_moves.asking(STORE, params.get("toolCallId"))
+    move = background_job_moves.asking(STORE, params.get("toolCallId")) if moving else None
     result: Any = None
     refused = False
     try:
@@ -1345,7 +1380,9 @@ async def provider_job_call(
         raise JobCallError(message, refused=refused) from exc
     finally:
         if moving:
-            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
+            background_job_moves.answered(
+                STORE, params.get("toolCallId"), move, result, refused=refused
+            )
     return result if isinstance(result, dict) else None
 
 
@@ -1676,6 +1713,7 @@ __all__ = [
     "STATUS_OUTCOME_UNKNOWN",
     "STATUS_RUNNING",
     "STOP_MEMORY_WATCHDOG",
+    "STOP_SESSION_CLOSE",
     "STOP_TIME_LIMIT",
     "STOP_TRUST_EXPIRED",
     "STORE",
