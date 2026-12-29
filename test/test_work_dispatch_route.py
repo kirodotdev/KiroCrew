@@ -19,7 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew import agent_scratch, mcp_work, validation, work_bar_path
+from kiro_crew import agent_scratch, mcp_work, validation
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader_locations import workspace_root
 from kiro_crew.dashboard.handlers import work_ledger as routes
@@ -100,6 +100,12 @@ async def test_a_dispatch_create_with_a_ledger_goes_through() -> None:
     assert item.item_id == body["item"]["item_id"]
 
 
+def _scratch_refusal(bar: dict[str, Any]) -> str:
+    from kiro_crew.work_bar_path import scratch_refusal
+
+    return scratch_refusal(bar)
+
+
 @pytest.mark.parametrize("sub", ["ab12cd34/report.md", "made-up-name/deep/report.md"])
 async def test_a_report_file_in_a_scratch_folder_is_refused_before_anything_is_made(sub) -> None:
     """No worker can write in its conductor's scratch folder, so that bar never passes."""
@@ -127,13 +133,13 @@ async def test_a_scratch_path_is_refused_however_it_is_spelled(
         for name in ("HOME", "USERPROFILE"):
             _floor_monkeypatch.setenv(name, str(tmp_path))
         path = os.path.join("~", os.path.relpath(path, tmp_path))
-    assert work_bar_path.scratch_refusal({"kind": "file", "path": path})
+    assert _scratch_refusal({"kind": "file", "path": path})
 
 
 async def test_a_bar_that_needs_no_file_there_is_not_refused() -> None:
     path = str(agent_scratch.scratch_root() / "ab12cd34" / "report.md")
-    assert not work_bar_path.scratch_refusal({"kind": "file", "path": path, "exists": False})
-    assert not work_bar_path.scratch_refusal({"kind": "git_commit", "repo": path, "path": path})
+    assert not _scratch_refusal({"kind": "file", "path": path, "exists": False})
+    assert not _scratch_refusal({"kind": "git_commit", "repo": path, "path": path})
 
 
 async def test_the_named_path_is_never_looked_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,9 +147,9 @@ async def test_the_named_path_is_never_looked_up(_floor_monkeypatch: pytest.Monk
     seen: list[str] = []
     real = os.path.realpath
     _floor_monkeypatch.setattr(
-        work_bar_path.os.path, "realpath", lambda p, **k: seen.append(str(p)) or real(p, **k)
+        os.path, "realpath", lambda p, **k: seen.append(str(p)) or real(p, **k)
     )
-    work_bar_path.scratch_refusal({"kind": "file", "path": "//host/share/report.md"})
+    _scratch_refusal({"kind": "file", "path": "//host/share/report.md"})
     assert not [p for p in seen if "share" in p]
 
 
