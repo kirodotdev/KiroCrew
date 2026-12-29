@@ -25,7 +25,12 @@ from typing import Any, NamedTuple
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
+from kiro_crew.agent_materialization import (
+    auto_approve,
+    managed_mcp,
+    mcp_aliases,
+    mcp_pin,
+)
 from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.build_reuse import once_while_apps_stand, reuse
 from kiro_crew.env import (
@@ -56,6 +61,7 @@ from kiro_crew.mcp_provenance import (
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
+    asked_by_mount,
     command_is_ours,
     is_missing_mute,
     is_withheld_mute,
@@ -337,31 +343,6 @@ _Pin = mcp_pin.Pin  # a moved PATH's pin with the new args/env
 _EDITION_INVOCATION_KEYS = ("command", "args")
 
 
-def _other_server(own: dict, entry: dict) -> str | None:
-    """The command or URL *own* starts when that is not the server *entry* runs.
-
-    *own* is the user's declaration under an edition server's name. Another
-    program (``mcp_discovery._commands_diverged``, which reads a resolved
-    ``/…/bin/srv`` as a bare ``srv``) or another ``url`` is another server. Same
-    program with other ``args`` is not: those only choose among the server's
-    tools, which the edition's ``args`` set. ``None`` when *own* starts nothing.
-    """
-    # Lazy, for the import cycle _merge_command_unit names.
-    from kiro_crew.mcp_discovery import _commands_diverged
-
-    command, url = own.get("command"), own.get("url")
-    if isinstance(command, str) and command:
-        running = entry.get("command")
-        if isinstance(running, str) and running and not _commands_diverged(command, running):
-            return None
-        return command
-    # A command on *entry* is the edition's program, even where a store ``url``
-    # was copied onto it.
-    if isinstance(url, str) and url and (entry.get("command") or url != entry.get("url")):
-        return url
-    return None
-
-
 def _merge_command_unit(existing: dict, spec: dict, name: str | None = None) -> dict | None:
     """Project *spec*'s ``command``/``args``/``env`` onto *existing* as one unit.
 
@@ -574,13 +555,12 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
     the discovery module's "same program" test (the rendering holds the resolved
     path, ``npx`` -> ``/opt/node/bin/npx``), ``args`` and ``env`` after the same
     home/login expansion and ``emit_env`` normalization. ``url``, ``headers`` and
-    ``type`` are written verbatim, so they compare as-is. ``env``, ``headers`` and
-    ``type`` count: the same program or endpoint with another environment,
-    credential or transport is another server. A spec declaring no server (:func:`_declares_server`) proves nothing.
+    ``type`` are written verbatim, so they compare as-is (``headersHelper`` too). ``env``,
+    ``headers``, ``headersHelper`` and ``type`` count: the same program or endpoint with another environment, credential or transport is another server. A spec declaring no server (:func:`_declares_server`) proves nothing.
     """
     if not _declares_server(spec):
         return False
-    if any(entry.get(k) != spec.get(k) for k in ("url", "headers", "type")):
+    if any(entry.get(k) != spec.get(k) for k in ("url", "headers", "headersHelper", "type")):
         return False
     source_cmd, entry_cmd = spec.get("command"), entry.get("command")
     if isinstance(source_cmd, str) and source_cmd:
@@ -694,7 +674,7 @@ def _adopt_stale_alias_rendering(
             # written in (the rendering holds the resolved command). ``disabled`` is
             # the shared-server sync's to set or lift from the scopes, so a mute on
             # one side says nothing about who wrote the list.
-            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "disabled")
+            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "headersHelper", "disabled")
             return {k: v for k, v in entry.items() if k not in launch}
 
         # No source claimed the alias this pass, so the store is the only source of
@@ -769,6 +749,8 @@ def merge_mcp_sources(config: dict) -> McpSources:
     Returns the scope maps as read, so the later passes resolve against the same
     reads.
     """
+    from kiro_crew import agent_spec_mcp_helpers as mcp_helpers  # lazy: mcp-core's import budget
+
     managed_names = set(agent_mod._MANAGED_MCP_SERVERS)
     # Edition-supplied names: a scope global still reconciles their ``timeout``
     # and ``disabled``, never their command/args/env, the edition's invocation.
@@ -936,11 +918,11 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in _stale:
                     _project_modifier_keys(mcps[name], spec)
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
-                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
+                    for key in mcp_helpers.STORE_LAUNCH_KEYS.difference(spec):
                         mcps[name].pop(key, None)
                 if name not in edition_names:  # no global url beside a store command, or back
                     adopt_copied_launch(mcps[name], spec)
-                mcps[name].update(own)  # a private copy (globals were copied in above)
+                mcp_helpers.update_from_store(mcps[name], own, name, edition_servers, edition_names)
                 # An edition-supplied name keeps the env keys the edition ships:
                 # the store's own env keys win, but a same-named store entry
                 # must not drop the keys the server needs to run as shipped.
@@ -1051,6 +1033,8 @@ def unused_own_entries(
     with a ``/`` runs under its alias, so its entry is read there, while the record
     stays under the source name the dropped-server records use.
     """
+    from kiro_crew import agent_spec_mcp_helpers as mcp_helpers  # lazy: mcp-core's import budget
+
     # Function-local: an owner keeps the dashboard package off its import path.
     from kiro_crew.dashboard.side_readonly_spec import _home_relative
 
@@ -1060,7 +1044,7 @@ def unused_own_entries(
     unused: dict[str, dict[str, str]] = {}
     for name, (file, own) in sources.edition_claims.items():
         entry = servers.get((mounted or {}).get(name, name))
-        other = _other_server(own, entry) if isinstance(entry, dict) else None
+        other = mcp_helpers.other_server(own, entry) if isinstance(entry, dict) else None
         if other is not None:
             unused[name] = {"file": _home_relative(Path(file)), "command": other}
     return unused
@@ -1704,7 +1688,8 @@ def sync_shared_server_refs(
     Withheld by governance, ``hooks.confirm_tools``, ``hooks.auto_deny_tools`` or a muted entry
     whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
     known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
-    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay. A
+    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay; with an
+    Ask list (``ASK_TOOLS_KEY``) each other known tool is granted, under a deny too. A
     placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
     Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
@@ -1741,6 +1726,7 @@ def sync_shared_server_refs(
     _shared_not_auto: list[str] = []
     _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
+    _asked = asked_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1898,8 +1884,7 @@ def sync_shared_server_refs(
             # through the gate, which applies the per-tool rule with the real
             # arguments. Without this the ceiling was un-enforceable for every
             # user-installed MCP server on the primary agent — the same bypass
-            # that was closed for app agents, at the second of the two places
-            # that write such a list. One predicate serves both.
+            # that was closed for app agents. One predicate serves both writers.
             may_auto_approve = auto_approve._may_auto_approve(ref) and not any(
                 _grant_ref_is_in_alias_family(ref, base) for base in _disabled_grant_families
             )
@@ -1940,18 +1925,20 @@ def sync_shared_server_refs(
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
                 # Withheld by the operator's deny alone: its other tools keep the
-                # grant they would have had. A mount-only server never had one.
+                # grant they would have had. A mount-only one had none, but for an Ask list.
                 if (
                     mcp_entry_installs_server(spec)
-                    and name not in mount_only
-                    and alias not in mount_only
+                    and (alias in _asked or (name not in mount_only and alias not in mount_only))
                     and not any(
                         _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
                     )
                 ):
                     _stand_in_refs.append(ref)
     # After every scope's strip, so a later placeholder cannot remove them again.
-    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
+    _split = [ref[1:] for ref in _shared_mount_only if ref[1:] in _asked]
+    _shared_stand_ins = add_sibling_grants(
+        config, _stand_in_refs, auto_approve._may_auto_approve, split=_split, asked=_asked
+    )
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1982,8 +1969,8 @@ def sync_shared_server_refs(
             outcome="ok",
             source="install_agent",
             resources=(
-                f"{', '.join(_shared_mount_only)} mounted without auto-approve "
-                f"(mount-only addition from a change card); calls go through the approval gate"
+                f"{', '.join(_shared_mount_only)} mounted without the whole-server grant "
+                f"(mount-only, or a tool set to Ask); a tool with no grant of its own asks"
             ),
         )
     if _shared_removed:

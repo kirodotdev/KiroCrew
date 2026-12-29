@@ -468,10 +468,41 @@ def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -
     return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
 
 
+def _call_level_hint(
+    exc: ValidationError, spec: FieldSpec, call_fields: set[str]
+) -> ValidationError:
+    """*exc*, or when it refuses an item's unknown field that the call itself
+    takes (``include_memory`` inside ``spawn_run.tasks[]``), *exc* saying so."""
+    name = exc.field.rsplit(".", 1)[-1]
+    item_fields = {s.name for s in spec.item_schema.fields} if spec.item_schema else set()
+    if (
+        spec.item_schema is None
+        or not exc.message.startswith("unknown field")
+        or name not in call_fields
+        or name in item_fields
+    ):
+        return exc
+    return ValidationError(
+        exc.field,
+        f"{exc.message}. `{name}` is a field of the call, not of one item: set it "
+        f"beside `{spec.name}`",
+    )
+
+
+#: The reserved purpose-note keys (``acp.types.TOOL_PURPOSE_KEYS``, spelled here so
+#: validation imports nothing from ``acp``; a test holds the two equal).
+_TOOL_PURPOSE_KEYS = frozenset({"__tool_use_purpose", "__toolUsePurpose"})
+
+
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
+
+    # The purpose note a harness asks the model to add to a tool call is not an
+    # argument of any tool, so it is dropped here rather than refused as unknown.
+    if not _TOOL_PURPOSE_KEYS.isdisjoint(args):
+        args = {k: v for k, v in args.items() if k not in _TOOL_PURPOSE_KEYS}
 
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
@@ -489,7 +520,10 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
         # Only process fields that are explicitly in args OR are required
         if spec.name in args:
             raw = args[spec.name]
-            cleaned[spec.name] = validate_field(raw, spec)
+            try:
+                cleaned[spec.name] = validate_field(raw, spec)
+            except ValidationError as exc:
+                raise _call_level_hint(exc, spec, known_fields) from exc
         elif spec.required:
             # Required field missing - validate_field will raise error
             cleaned[spec.name] = validate_field(None, spec)

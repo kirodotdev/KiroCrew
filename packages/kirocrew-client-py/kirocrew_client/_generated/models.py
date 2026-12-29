@@ -201,6 +201,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.
     """
+    chat_cancel: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's.
+    """
     chat_close: bool | None = None
     """
     Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
@@ -219,6 +223,10 @@ class Features(BaseModel):
     Whether POST /v1/files can be used (phase 2).
     """
     fork: bool | None = None
+    gateway_settings: bool | None = None
+    """
+    Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+    """
     inbound_webhooks: bool | None = None
     """
     Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
@@ -243,6 +251,40 @@ class Limits(BaseModel):
     rate_limit_per_minute: int | None = None
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
+
+
+class ChatCancel(BaseModel):
+    """
+    A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat whose turn was stopped.
+    """
+    object: Literal["chat.cancel"]
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The turn that was stopped.
+    """
+    status: Annotated[str, Field(examples=["cancelling"])]
+    """
+    An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended.
+    """
+
+
+class ChatCancelRequest(BaseModel):
+    """
+    The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
     """
 
 
@@ -558,7 +600,7 @@ class Format(BaseModel):
 
 class Format1(BaseModel):
     """
-    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.
+    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A turn that runs out of time is incomplete with reason turn_time_limit, and gives the last matching arguments when it handed any in. A schema outside the subset the gateway checks is 400 invalid_request.
     """
 
     description: str | None = None
@@ -1398,6 +1440,29 @@ class OwnerBotRemoved(BaseModel):
     ok: bool
 
 
+class OwnerBotRestart(BaseModel):
+    bot: str
+    """
+    The Bot's name.
+    """
+    object: str
+    """
+    Known values: bot.restart. Open set: a later server may send others.
+    """
+    queued: int
+    """
+    Messages waiting in the chat's queue; they run in order once the restart ends.
+    """
+    replaced: bool
+    """
+    Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200.
+    """
+    stopped: bool
+    """
+    Whether a running turn was stopped. A stopped turn is not sent again.
+    """
+
+
 class OwnerBotWake(BaseModel):
     bot: str
     """
@@ -1619,6 +1684,40 @@ class OwnerQuestionItem(BaseModel):
     """
 
 
+class OwnerSetting(BaseModel):
+    """
+    One gateway-wide setting.
+    """
+
+    restart_pending: bool
+    """
+    True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
+    """
+    saved: Any
+    """
+    What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text.
+    """
+    source: str
+    """
+    Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others.
+    """
+    value: str | int | None
+    """
+    The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+    """
+
+
+class OwnerSettings(BaseModel):
+    """
+    The gateway-wide settings the Owner API serves.
+    """
+
+    settings: dict[str, OwnerSetting]
+    """
+    One entry per setting on the list, by its key, such as agent.model.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -1710,7 +1809,7 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others.
     """
 
 
@@ -3354,7 +3453,7 @@ class Response(BaseModel):
     ]
     status: str
     """
-    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
+    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
     """
     usage: Usage | None = None
 

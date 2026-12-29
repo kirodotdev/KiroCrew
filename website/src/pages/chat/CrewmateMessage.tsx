@@ -25,6 +25,8 @@ export interface CrewmateIdentity {
   label?: string
   /** The prompts its empty chat offers as buttons (up to four, one line each). */
   starters?: string[]
+  /** The Bot is paused: a message to it waits for Resume. */
+  paused?: boolean
 }
 
 export default function CrewmateMessage({ pos, author, children }: { pos: CrewmateRunPosition; author?: string; children: ReactNode }) {

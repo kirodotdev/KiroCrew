@@ -52,7 +52,7 @@ import plistlib
 import threading
 import time
 from dataclasses import dataclass, replace
-from typing import Callable, NamedTuple
+from typing import Callable, Iterable, NamedTuple, TypeVar
 
 from kiro_crew.computer_use import enable_state, floors, macos_ffi, other_space_macos, policy
 
@@ -145,6 +145,8 @@ class AppIdentity:
         return bool(self.bundle_id or self.display_name)
 
 
+_T = TypeVar("_T")
+
 _identity_cache: dict[int, tuple[float, AppIdentity]] = {}
 _identity_lock = threading.Lock()
 
@@ -200,7 +202,7 @@ def listing() -> Listing:
     tree is empty. The agent cursor's own window is layer 0 too, and is never
     listed (see ``point_guard_macos.on_screen_windows``).
 
-    **One exception: an app-modal dialog** (:func:`_is_modal_panel`). While an app
+    **One exception: an app-modal dialog** (:func:`is_modal_panel`). While an app
     runs an alert or an open panel modally, that window sits on the modal-panel
     layer and the app's other windows take no input, so it is the app's window and
     is kept first, ahead of the titled ones. It counts only for a pid that also owns
@@ -250,7 +252,7 @@ def _unasked() -> _Unasked:
     by_pid: dict[int, list[AppRef]] = {}
     for info in windows:
         if info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL:
-            if not (info.pid in with_normal and _is_modal_panel(info)):
+            if not (info.pid in with_normal and is_modal_panel(info)):
                 continue
             modal_ids.add(info.window_id)
         if info.pid <= 0 or not info.owner_name:
@@ -305,7 +307,7 @@ def _asked(seen: _Unasked) -> Listing:
     apps, _, elsewhere, cfg, denied = seen
     silent: list[AppRef] = []
     refused = list(seen.refused)
-    answers = _answers([a for a in apps if a.other_space and _may_be_asked(a, cfg)], elsewhere)
+    answers = _answers([a for a in apps if a.other_space and may_be_asked(a, cfg)], elsewhere)
     kept: list[AppRef] = []
     for app in apps:
         if app.pid in answers:
@@ -347,7 +349,7 @@ def has_dock_icon(pid: int) -> bool:
     )
 
 
-def _is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
+def is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
     """True for a window on the modal-panel layer that a person can see and read.
 
     Drawn (an alpha read and above 0) and at least :data:`MIN_MODAL_PANEL_EDGE` on
@@ -380,12 +382,14 @@ def resolve_app(query: str) -> AppRef:
     rather than an app whose window title happens to contain the word.
 
     An app that runs without a window comes after those with one, but its full name comes
-    before a part of another app's. Reading one says that it has no window.
+    before a part of another app's. Reading one says that it has no window. The name of one
+    window of an app that runs (:mod:`window_name_macos`) comes between the two as well, and
+    is never a part of another app's name, so nothing stands in for a window that was closed.
     """
     needle = (query or "").strip().lower()
     if not needle:
         raise ComputerUseError(ERR_APP_NOT_FOUND.format(query=query, tool=TOOL_LIST_APPS))
-    from kiro_crew.computer_use import window_state_macos
+    from kiro_crew.computer_use import window_name_macos, window_state_macos
 
     window_state_macos.await_put_back()
     seen = _unasked()
@@ -396,19 +400,21 @@ def resolve_app(query: str) -> AppRef:
     parked = bare = window_state_macos.Found()
     if not matched:
         # A hidden app can take seconds to answer, so only one that can be meant is asked.
+        owner = window_name_macos.app_part(query)
+
         def meant(app: AppRef) -> bool:
-            return bool(_near((app,), needle))
+            return bool(_near((app,), needle)) or window_name_macos.is_app(app, owner)
 
         parked = window_state_macos.parked({app.pid for app in seen.apps}, meant)
         known = (*drawn, *parked.apps, *parked.refused)
         bare = window_state_macos.without_window({app.pid for app in known}, meant)
         without = (*bare.apps, *bare.refused)
-        matched = (
-            _exact(known, needle)
-            or _exact(without, needle)
-            or _near(known, needle)
-            or _near(without, needle)
-        )
+        matched = _exact(known, needle) or _exact(without, needle)
+        if not matched:
+            named = window_name_macos.resolve(query, (*seen.apps, *parked.apps), (*known, *without))
+            if named is not None:
+                return named
+            matched = _near(known, needle) or _near(without, needle)
     # No answer changes a name, so only the matches are asked, and none of them when one is on
     # the screen: an app that hangs elsewhere delays nobody else.
     pids = {app.pid for app in matched}
@@ -421,7 +427,7 @@ def resolve_app(query: str) -> AppRef:
     )
     if found.apps:
         app = found.apps[0]
-        asks = app.other_space and _may_be_asked(app, seen.cfg)
+        asks = app.other_space and may_be_asked(app, seen.cfg)
         hidden = asks and window_state_macos.is_hidden(app.pid)
         if hidden is None:
             raise ComputerUseError(ERR_APP_SILENT.format(app=app.name))
@@ -451,7 +457,7 @@ def _near(apps: "tuple[AppRef, ...]", needle: str) -> "list[AppRef]":
     ]
 
 
-def _may_be_asked(app: AppRef, cfg: PolicyConfig) -> bool:
+def may_be_asked(app: AppRef, cfg: PolicyConfig) -> bool:
     """Does the target policy allow *app*, so that its process may be asked for its windows?
 
     A name on the allow-list is enough here; the dispatcher verifies whose name it is.
@@ -469,26 +475,39 @@ def _answers(
     macOS shows its Accessibility question only for the first request of a process, and the
     click that may cause it (``macos_ffi.ax_setup_click``) is known by the context.
     """
-    found: "dict[int, tuple[tuple[int, str], ...] | None]" = {}
 
-    def ask(pid: int, window_ids: "tuple[int, ...]") -> None:
-        found[pid] = other_space_macos.handed_out(pid, window_ids)
+    def ask(app: AppRef) -> "tuple[tuple[int, str], ...] | None":
+        ids = tuple(w.window_id for w in listed if w.pid == app.pid)
+        return other_space_macos.handed_out(app.pid, ids)
 
-    asked = [
-        threading.Thread(
+    return ask_at_once(apps, ask)
+
+
+def ask_at_once(
+    apps: "Iterable[AppRef]", ask: "Callable[[AppRef], _T | None]"
+) -> "dict[int, _T | None]":
+    """What *ask* answers for each of *apps*, by pid: see :func:`_answers`."""
+    by_pid = {app.pid: app for app in apps}
+    found: "dict[int, _T | None]" = {}
+
+    def keep(pid: int) -> None:
+        found[pid] = ask(by_pid[pid])
+
+    asked = {
+        pid: threading.Thread(
             target=contextvars.copy_context().run,
-            args=(ask, app.pid, tuple(w.window_id for w in listed if w.pid == app.pid)),
+            args=(keep, pid),
             name="computer-use-ask-windows",
             daemon=True,
         )
-        for app in apps
-    ]
-    for thread in asked:
+        for pid in by_pid
+    }
+    for thread in asked.values():
         thread.start()
     ends = time.monotonic() + ASK_SECS
-    for thread in asked:
+    for thread in asked.values():
         thread.join(max(0.0, ends - time.monotonic()))
-    return {app.pid: found.get(app.pid) for app in apps}
+    return {pid: found.get(pid) for pid in asked}
 
 
 def _handed_out(
@@ -865,7 +884,7 @@ def is_modal_dialog(window_id: int, pid: int) -> bool:
     try:
         for info in macos_ffi.window_list():
             if info.window_id == int(window_id):
-                return info.pid == int(pid) and _is_modal_panel(info)
+                return info.pid == int(pid) and is_modal_panel(info)
     except Exception:
         logger.debug("modal dialog lookup failed for %s", window_id, exc_info=True)
     return False
@@ -929,6 +948,7 @@ __all__ = [
     "WINDOW_MOVED",
     "WINDOW_REFUSED",
     "WINDOW_UNCONFIRMED",
+    "ask_at_once",
     "bundle_identity_at",
     "bundle_of",
     "has_dock_icon",
@@ -937,8 +957,10 @@ __all__ = [
     "is_frontmost",
     "is_launched",
     "is_modal_dialog",
+    "is_modal_panel",
     "list_apps",
     "listing",
+    "may_be_asked",
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",

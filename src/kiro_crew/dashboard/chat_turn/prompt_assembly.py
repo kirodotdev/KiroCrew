@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_folders import _resolve_folder_steering_dirs, slot
 from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
 from kiro_crew.dashboard.chat_tags import resolve_board_tags
 from kiro_crew.dashboard.chat_utils import (
+    _AUTO_RESUME_MSG,
     _BUSY_RECOVER_MSG,
     _CONN_RECOVER_MSG,
     _MANUAL_RESUME_MSG,
@@ -38,7 +39,6 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
 from kiro_crew.dashboard.responsive_chat import RESPONSE_GUIDANCE, _held_row
-from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     acquire_embed_admission,
@@ -105,7 +105,6 @@ if TYPE_CHECKING:
         _take_context_cap_seed,
     )
     from kiro_crew.dashboard.chat_turn.prompt_assembly_frontmatter import _strip_yaml_frontmatter
-    from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
         rows_before_regenerate_target,
@@ -121,6 +120,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
+    from kiro_crew.dashboard.chat_turn.turn_marker import turn_rows_on_disk
     from kiro_crew.dashboard.chat_turn.turn_stats import (
         _kiro_cli_kept_the_prompt,
         _native_session_lacks_the_prompt,
@@ -209,7 +209,7 @@ async def _session_replay_history(
                 reset_out.append(True)
             # The reset dropped what a context-cap trim or a background compaction's
             # switch before it would have kept.
-            _drop_context_cap_seed(session_key)
+            _drop_context_cap_seed(session_key, state)
             _drop_background_seed(state, session_key)
             logger.info(
                 "Session replay suppressed by an explicit conversation reset: %s",
@@ -306,7 +306,7 @@ async def _session_replay_history(
                 _rotation_replay_window = 0
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
-            _trim_seed = _take_context_cap_seed(session_key)
+            _trim_seed = _take_context_cap_seed(session_key, state)
             _budget = {"budget_chars": _context_cap_tail_chars(session_key)} if _trim_seed else {}
             # Merge the disk transcript and a frozen live-window tail
             # before one budget pass. Exclude this request by identity,
@@ -799,10 +799,13 @@ async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
     Only a request the chat's own person typed is judged (not a wake, a worker
     report, a nudge, a recovery or another producer's turn), and only while the
     slot holds no value. The result is kept on the slot, which is saved with it.
+    Where no language is named, a turn of the person's own words says
+    ``reply_language.OWN_REQUEST``.
     """
     from kiro_crew import reply_language
     from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.turn_own_words import own_words
 
     slot = turn.slot
     stored = getattr(slot, "reply_language", "")
@@ -823,6 +826,9 @@ async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
         return ""
     stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
     slot.reply_language = stored
+    if injected == reply_language.FOLLOW_USER and real_request and (own := own_words(turn)):
+        if await asyncio.to_thread(reply_language.detect, own) == reply_language.FOLLOW_USER:
+            return reply_language.OWN_REQUEST
     return injected
 
 
@@ -1000,36 +1006,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     turn.message = message
                     _carries_other_text = True
                     turn._carries_others_words = True
-        # A turn that CONTINUES an interrupted one, on a session this turn
-        # natively resumed (session/load). kiro-cli logs a prompt only once it
-        # is answered, so the turn cut off by the process dying is missing
-        # from what the load restored, and a resumed session gets no replay
-        # above. Re-inject that turn from the slot's own transcript, or the
-        # model is told to finish a request it cannot see.
-        if (
-            is_new
-            and _provider_has_history
-            and _synthetic_recovery_turn
-            and message in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
-        ):
-            from kiro_crew.context import (  # circular: context -> chat
-                build_interrupted_turn_preamble,
+        # A turn that CONTINUES an interrupted one: a natively resumed session
+        # (session/load) may have come back without that turn
+        # (``dashboard.cut_turn``). Read here, while ``message`` is the continuation
+        # text, or a retry's, with the notices its first attempt picked up in front.
+        _continues_cut_turn = _synthetic_recovery_turn and any(
+            one in message
+            for one in (
+                _MANUAL_RESUME_MSG,
+                _AUTO_RESUME_MSG,
+                _CONN_RECOVER_MSG,
+                _BUSY_RECOVER_MSG,
             )
-
-            preamble = build_interrupted_turn_preamble(
-                rows_before_regenerate_target(slot, list(slot.messages)),
-                current=_current_replay_message,
-                opener_inject_kinds=TURN_OPENING_INJECT_KINDS,
-            )
-            if preamble:
-                logger.info(
-                    "Restoring the interrupted turn for natively resumed session %s",
-                    session_key,
-                )
-                # Minted after the egress scrub in _turn_dispatch_gates, which would
-                # otherwise neutralize its own (registered) frame.
-                _interrupted_turn_preamble = preamble
-                turn._interrupted_turn_preamble = _interrupted_turn_preamble
+        )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
         # Drain any pending subagent delivery failures so the LLM knows
         # about timed-out results and can read them from disk. Settled or put
@@ -1045,16 +1034,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._drained_subagent_notices = failures
             # A requeued message carries a notice as the sender-tag scrub left it.
             from kiro_crew.context_assembly.markers import neutralize_sender_tag
+            from kiro_crew.dashboard import approval_news, approval_opener, refused_request
 
             fresh = [
                 notice
-                for notice in failures
+                for notice in approval_news.for_turn(
+                    failures, chats_own=approval_opener.is_chats_own(slot, turn)
+                )
                 if notice not in message and neutralize_sender_tag(notice) not in message
             ]
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
-                _carries_other_text = True
+                _carries_other_text |= not all(map(refused_request.is_line, fresh))
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses
@@ -1135,7 +1127,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             # Imported here: this body runs on the chat runner module's globals.
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
-            forget_turn_requester(slot)
+            forget_turn_requester(slot, queued=True)
         # The message that started the Slack thread this session joined
         # (``chat_slack._seed_thread_parent``), handed to build_message as the
         # fenced ``[SLACK THREAD CONTEXT — UNTRUSTED DATA]`` block, the same block
@@ -1294,6 +1286,17 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
+        if _continues_cut_turn:
+            from kiro_crew.dashboard.cut_turn import cut_turn_preamble
+
+            _interrupted_turn_preamble = cut_turn_preamble(
+                slot,
+                rows_before_regenerate_target(slot, list(slot.messages)),
+                resume_row=_current_replay_message,
+                resumed=is_new and _provider_has_history,
+                replayed=not _provider_has_history,
+            )
+            turn._interrupted_turn_preamble = _interrupted_turn_preamble
         # A Slack Conductor thread's conductor gets that surface's patrol-reply
         # rule in this turn's guidance. Imported here: slack imports the dashboard.
         from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
@@ -1500,7 +1503,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # The reply-first guidance is the same on every Bot turn; the
                 # conversation is sent it once (a recovery after it still goes out).
                 once_prefix_context=RESPONSE_GUIDANCE,
-                exclude_last_n=1,
+                exclude_last_n=turn_rows_on_disk(slot),
                 conversation_reset=bool(_conversation_reset),
                 folder_path=folder_path,
                 board_tags=board_tags,
@@ -1683,13 +1686,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     if turn._admission_slot is not None and not turn._admission_slot.handed_off:
         turn._admission_slot.release()
         turn._admission_slot = None
-    # Settle only notices the model consumed; otherwise requeue them at the
-    # front, still owed, so they are announced again rather than lost.
-    if turn._drained_subagent_notices:
-        if turn._consumed_reported:
-            settle_drained_subagent_notices(state, turn.slot, turn._drained_subagent_notices)
-        else:
-            turn.slot._pending_subagent_failures[:0] = turn._drained_subagent_notices
+    from kiro_crew.dashboard.stop_report_hold import settle_prompt_notices
+
+    settle_prompt_notices(state, turn)
     # Replay settlement belongs on the one path every turn exit crosses.
     # A clean, non-synthetic landed end_turn is the only ordinary terminal
     # whose fresh native transcript is durable enough to replace the prior
@@ -1764,6 +1763,18 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         # delivered none of the owed blocks, landed or not.
         landed=_copy_landed(turn) and not (turn._slim_resume_pending and turn.is_slash),
     )
+    from kiro_crew.dashboard.cut_turn import settle_cut_turn
+
+    # A command (/compact) is no request, so it changes nothing here. A text that begins
+    # with a path, a prompt of the person's own and a skill are requests.
+    if not turn._slash_withholds_mirror:
+        settle_cut_turn(
+            turn.slot,
+            turn._current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
+            landed=_copy_landed(turn),
+        )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     # An observe turn sent no prompt, so the interrupted work stays for the next one.
     if (
@@ -1853,7 +1864,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         except Exception:
             logger.debug("settling first-turn history debt failed", exc_info=True)
         # A conductor context-cap trim's seed rode in that history.
-        _spend_context_cap_seed(session_key)
+        _spend_context_cap_seed(session_key, state)
         # So did a background compaction's switch seed.
         _spend_background_seed(session_key)
     # The pinned-memory intro and reminder reached the agent only in a prompt the backend

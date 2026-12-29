@@ -28,9 +28,10 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
-from kiro_crew import project_mcp_files
+from kiro_crew import project_mcp_files, security
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.security import write_protected_home_targets
+from kiro_crew.security.paths import write_protected_home_target_split
 from kiro_crew.security.paths_resolver import _WIN_LOCAL_NS_RE
 
 if TYPE_CHECKING:
@@ -77,8 +78,13 @@ def _claude_write_ask_rules() -> tuple[str, ...]:
     floor matches them (``matches_store``, ``project_mcp_write``). Blocking (resolves the
     roots); call it off the loop.
     """
+    return _write_ask_rules_for(write_protected_home_targets())
+
+
+def _write_ask_rules_for(targets: Collection[str]) -> tuple[str, ...]:
+    """:func:`_claude_write_ask_rules` on *targets*."""
     rules: list[str] = []
-    for target in write_protected_home_targets():
+    for target in targets:
         pattern = _claude_root_pattern(target)
         rules.extend((f"Edit({pattern})", f"Edit({pattern}/**)"))
     names = (*native_allow_stores.PROJECT_ALLOW_STORES, *project_mcp_files.PROJECT_MCP_FILES)
@@ -87,6 +93,35 @@ def _claude_write_ask_rules() -> tuple[str, ...]:
         rel = name.replace("\\", "/")
         rules.append(f"Edit(//**/{rel}**)" if rel.endswith("/") else f"Edit(//**/{rel})")
     return tuple(dict.fromkeys(rules))
+
+
+def _claude_cut_first_write_asks() -> frozenset[str]:
+    """The write-protected ask rules of the ``native_allow_stores.ASK_CUT_FIRST_*`` rows.
+
+    Their targets are the ones only those leaves add. Blocking (resolves the roots); call
+    it off the loop.
+    """
+    leaves = native_allow_stores.ASK_CUT_FIRST_LEAVES
+    later = set(security.write_protected_home_targets()) - set(
+        security.write_protected_home_targets(leaves)
+    )
+    return _cut_first_rules_for(later)
+
+
+def _cut_first_rules_for(later: Collection[str]) -> frozenset[str]:
+    """:func:`_claude_cut_first_write_asks` on the targets only those leaves add."""
+    patterns = [_claude_root_pattern(target) for target in later]
+    rules = {rule for p in patterns for rule in (f"Edit({p})", f"Edit({p}/**)")}
+    return frozenset(
+        rules | {f"Edit(//**/{n})" for n in native_allow_stores.ASK_CUT_FIRST_PROJECT_STORES}
+    )
+
+
+def _claude_write_ask_rule_sets() -> tuple[tuple[str, ...], frozenset[str]]:
+    """:func:`_claude_write_ask_rules` and :func:`_claude_cut_first_write_asks` from ONE
+    root lookup, so the second cannot be lost on its own. Blocking; call it off the loop."""
+    targets, later = write_protected_home_target_split(native_allow_stores.ASK_CUT_FIRST_LEAVES)
+    return _write_ask_rules_for(targets), _cut_first_rules_for(later)
 
 
 def _respelled_home_asks(rules: Collection[str]) -> frozenset[str]:
@@ -126,10 +161,11 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
     repeat another (``_claude_respelled_asks``); with that unread, none counts as one.
     """
     client._claude_write_asks = ()
+    client._claude_write_asks_cut_first = frozenset()
     client._claude_respelled_asks = frozenset()
     try:
-        rules = await asyncio.wait_for(
-            asyncio.to_thread(_claude_write_ask_rules),
+        rules, cut_first = await asyncio.wait_for(
+            asyncio.to_thread(_claude_write_ask_rule_sets),
             timeout=_CLAUDE_WRITE_ASK_BUILD_TIMEOUT_S,
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
@@ -139,8 +175,9 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
             "(%s), so this session's file-edit tools reach those files without asking Crew",
             type(exc).__name__,
         )
-        rules = ()
+        rules, cut_first = (), frozenset()
     client._claude_write_asks = rules
+    client._claude_write_asks_cut_first = cut_first
     try:
         client._claude_respelled_asks = await asyncio.wait_for(
             asyncio.to_thread(_respelled_home_asks, _own_claude_file_asks(client)),
@@ -148,6 +185,24 @@ async def _prepare_claude_write_asks(client: ClaudeAcpClient) -> None:
         )
     except (OSError, RuntimeError, ValueError, asyncio.TimeoutError) as exc:
         logger.debug("the home folder's spellings could not be read (%s)", type(exc).__name__)
+
+
+def _log_cut_first_write_asks_over_argv_budget() -> None:
+    logger.warning(
+        "the write-protected ask rules would make this claude session's options too "
+        "long for the command line, so its options go without those cut first"
+    )
+
+
+def _cut_first_too(warn: Callable[[], None] | None) -> Callable[[], None]:
+    """*warn*, after the warning that the write-protected asks cut first are left out."""
+
+    def both() -> None:
+        _log_cut_first_write_asks_over_argv_budget()
+        if warn:
+            warn()
+
+    return both
 
 
 def _log_write_asks_over_argv_budget() -> None:
@@ -208,10 +263,11 @@ def _carry_own_file_asks(
     return carried
 
 
-#: ``(credential-path, write-protected, repeats)``: a session's own ask rules, and those of
-#: either set that only spell the home folder a second way (:func:`_respelled_home_asks`)
-#: or otherwise protect nothing the session mounts, which the cuts drop first.
-_OwnAsks = tuple[set[str], set[str], Collection[str]]
+#: ``(credential-path, write-protected, repeats, cut first)``: a session's own ask rules,
+#: those of either set that only spell the home folder a second way
+#: (:func:`_respelled_home_asks`) or otherwise protect nothing the session mounts, which the
+#: cuts drop first, and the write-protected ones they drop before the rest of that set.
+_OwnAsks = tuple[set[str], set[str], Collection[str], Collection[str]]
 
 
 def _own_ask_sets(client: object) -> _OwnAsks:
@@ -220,6 +276,7 @@ def _own_ask_sets(client: object) -> _OwnAsks:
         set(getattr(client, "_claude_credential_asks", ())),
         set(getattr(client, "_claude_write_asks", ())),
         getattr(client, "_claude_respelled_asks", frozenset()),
+        getattr(client, "_claude_write_asks_cut_first", frozenset()),
     )
 
 
@@ -235,10 +292,20 @@ def _ask_cuts(
     So the credential-path asks keep both spellings while they fit alone, even where
     cutting both sets' repeats would make room for the write-protected ones: a Claude Code
     that matched only the spelling in a rule still asks for every path it did before.
+    The write-protected asks to cut first go, repeats first, before any other cut, and
+    stay out of each later one, so each later cut keeps what it keeps without them. Each
+    cut past their repeats warns that they go, then as the same cut warns without them.
     """
-    credential, write, respelled = own
-    write_repeats, credential_repeats = write & set(respelled), credential & set(respelled)
+    credential, write, respelled, cut_first = own
+    first = write & set(cut_first)
     cuts: list[tuple[set[str], Callable[[], None] | None]] = []
+    if first:
+        if first & set(respelled):
+            cuts.append((first & set(respelled), None))
+        cuts.append((first, _log_cut_first_write_asks_over_argv_budget))
+        rest = _ask_cuts((credential, write - first, respelled, ()), log_credential_over)
+        return [*cuts, *((cut | first, _cut_first_too(warn)) for cut, warn in rest)]
+    write_repeats, credential_repeats = write & set(respelled), credential & set(respelled)
     if write_repeats:
         cuts.append((write_repeats, None))
     if write:

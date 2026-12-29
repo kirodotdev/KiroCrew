@@ -32,6 +32,7 @@ from kiro_crew.acp._dispatch import (
     liveness_key,
     parse_session_update,
     parse_usage_cost,
+    parse_usage_model,
     parse_usage_update,
     release_tool_call_provenance,
     scoped_tool_cache_key,
@@ -429,6 +430,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cost = parse_usage_cost(update)
         if cost is not None:
             self.last_prompt_stats.apply_cost_cumulative(cost)
+        if (model := parse_usage_model(update)) is not None:
+            self.last_prompt_stats.answered_by = model
         return []
 
     # config_option_update: ACP pushes updated configOptions (e.g. after

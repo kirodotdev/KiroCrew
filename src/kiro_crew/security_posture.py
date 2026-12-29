@@ -74,6 +74,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # decoded. Neither sends anything; the turn's row is redacted where it is read.
         "row_cut.py",
         "channel_host/deliver.py",
+        # A routine's name, which a model wrote, is redacted before it becomes its chat's
+        # title and notice. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/desktop_routine.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
@@ -146,6 +149,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # operation/resources fields of a pre-handler denial (the SEL audit STORE,
         # not a logging handler). It redacts an audit record, not agent-output egress.
         "dashboard/server_runtime/security_middleware.py",
+        # Log-only: `_refuse` masks the pane-relay capability out of the SEL
+        # resources field of a refusal on the trusted-front port (the SEL audit
+        # STORE, not a logging handler). It redacts an audit record, not
+        # agent-output egress.
+        "dashboard/trusted_front.py",
         # Pure helper: `value_row` redacts a held env value's JSON before it builds
         # the NAME=value pairs of the Claude settings row. It emits nothing; the
         # notice row it feeds (`append_and_surface`) is the egress.
@@ -513,6 +521,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",
         "subagent_manager/turn_session.py",
+        # Redacts only to compare two spellings of a report; ``run_turn`` redacts and
+        # sends the one it keeps.
+        "subagent_manager/turn_support.py",
         # The other owners composed onto the ``subagent.py`` namespace hold moved
         # redactor calls; they add no transport or audience either.
         "subagent_parts/admission_surface.py",
@@ -738,6 +749,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
@@ -1038,6 +1052,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:

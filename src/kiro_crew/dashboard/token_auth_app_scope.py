@@ -469,6 +469,8 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
     No-op for dashboard-user tokens (empty *app_name*). On an ``/api/`` path the
     body names why the path is refused and what clears it (:mod:`app_scope_refusal`);
     any other path keeps ``_deny``'s fixed reason, as ``owner_only`` on an owner-only route.
+    Every refusal carries ``Retry-After``. A repeat of the same refusal is counted into a
+    summary row instead of writing its two rows (:mod:`app_token_denials`).
     """
     if not app_name:
         return None
@@ -480,18 +482,29 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
 
         boot_start.ask(app_name)
         return None
-    # SEL audit for the permission decision (matches the sibling deny paths in
-    # the middleware, which log_api_access in addition to _log_auth).
-    _sel_fn().log_api_access(
-        caller=app_name,
-        forwarded=is_proxied_request(request),
-        operation="app_scope_check",
-        outcome="denied",
-        source="token_auth",
-        resources=path,
-        error="app token out of scope",
-    )
-    _log_auth(request, app_name, "denied", f"app token out of scope: {path}")
+    # Function-local, as the imports below: not part of the token_auth facade's surface.
+    from kiro_crew.dashboard import app_token_denials
+
+    reason = "app token out of scope"
+    forwarded = is_proxied_request(request)
+    # An app polls a route its owner has not approved on every poll, so a streak of the
+    # same refusal writes its first refusal's rows and a summary row per window counts
+    # the rest (``app_token_denials``). The answer below is the same either way.
+    if not app_token_denials.scope_refusal_counted(request, app_name, path, reason, forwarded):
+        # SEL audit for the permission decision (matches the sibling deny paths in
+        # the middleware, which log_api_access in addition to _log_auth).
+        _sel_fn().log_api_access(
+            caller=app_name,
+            forwarded=forwarded,
+            operation="app_scope_check",
+            outcome="denied",
+            source="token_auth",
+            resources=path,
+            error=reason,
+        )
+        _log_auth(request, app_name, "denied", f"{reason}: {path}")
+    # On every refusal, first or counted, so an app that honours it polls once a minute.
+    retry_after = {"Retry-After": str(app_token_denials.RETRY_AFTER_SECS)}
     if not request.path.startswith("/api/"):
         # Function-local: the token_auth facade mirrors every module-level name of its
         # owners, and this is not part of its surface.
@@ -507,13 +520,17 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
             path in OWNER_ONLY_PUBLIC_ROUTES or route_key(request)[1] in OWNER_ONLY_PUBLIC_ROUTES
         )
         code = "owner_only" if is_owner_path(path) or public_owner_only else ""
-        return _deny(request, "app token not permitted for this endpoint", code)
+        denied = _deny(request, "app token not permitted for this endpoint", code)
+        denied.headers.update(retry_after)
+        return denied
     # Imported here: ``routes_admission`` reaches the gateway's admission service.
     from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
 
     if record_checkpoint_refusal(request):
         return web.json_response(
-            {"error": "apps cannot use this route", "code": "app_token_not_allowed"}, status=403
+            {"error": "apps cannot use this route", "code": "app_token_not_allowed"},
+            status=403,
+            headers=retry_after,
         )
     refusal = _scope_refusal(app_name, path)
     return web.json_response(
@@ -524,5 +541,5 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
         },
         status=403,
         # The header every middleware refusal carries (``_deny``).
-        headers={"X-Auth-Required": "true"},
+        headers={"X-Auth-Required": "true", **retry_after},
     )

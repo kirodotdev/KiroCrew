@@ -1030,6 +1030,25 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 staging_pin.verify()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
                 if deps_dir.exists():
+                    # A file a running process holds (on Windows, a loaded .pyd)
+                    # survives that removal, and the live tree cannot be renamed
+                    # onto the prior name while that name is taken. So what is left
+                    # moves to a fresh staging name. The stale-staging sweep above
+                    # removes it on a later provision that runs pip, once the file
+                    # is free. Uninstall removes staging names as well, and the
+                    # copy filters skip them.
+                    retired = f"{_DEPS_STAGING_NAME}-{os.getpid()}-{os.urandom(4).hex()}"
+                    try:
+                        pin.rename(prior.name, retired)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        logger.warning(
+                            "App %s: could not remove all of its old dependency tree; "
+                            "moved what is left to %s",
+                            app_name,
+                            retired,
+                        )
                     pin.rename(deps_dir.name, prior.name)
                 pin.rename(staging.name, deps_dir.name, also=staging_pin)
                 staging_pin.close()

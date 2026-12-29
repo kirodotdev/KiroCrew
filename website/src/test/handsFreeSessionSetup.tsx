@@ -33,6 +33,8 @@ export let voice: {
   setError: (v: string | null) => void
   setEdited: (v: boolean) => void
   setStreaming: (v: boolean) => void
+  /** The speech model is still loading. */
+  setLoading: (v: boolean) => void
   /** The panel's send ending the capture, as `disarmForSend` does. */
   send: () => void
 }
@@ -104,11 +106,12 @@ function useFakeVoice(): ComposerVoice {
   const [error, setError] = useState<string | null>(null)
   const [edited, setEdited] = useState(false)
   const [streaming, setStreaming] = useState(true)
+  const [loading, setLoading] = useState(false)
   const send = () => { disarmForSend(); field.run = null; setRecording(false) }
-  voice = { setRecording, setTranscribing, setLevel, setPartial, setError, setEdited, setStreaming, send }
+  voice = { setRecording, setTranscribing, setLevel, setPartial, setError, setEdited, setStreaming, setLoading, send }
   shownError = error
   return {
-    voice: { recording, transcribing, level, partial, error, streamEnabled: streaming },
+    voice: { recording, transcribing, level, partial, error, streamEnabled: streaming, download: loading ? { done: 0, total: 0, stage: 'preparing' } : null },
     voiceOwned: true,
     editedDuringCapture: edited,
     lastWrite: () => field.run,

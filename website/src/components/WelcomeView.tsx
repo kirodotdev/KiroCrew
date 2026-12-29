@@ -9,6 +9,8 @@ import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
 import { Btn } from './ui'
 import { KiroGhost } from './KiroGhost'
 import { useTheme } from '../hooks/useTheme'
+import { useWindowAway } from '../hooks/useWindowAway'
+import { cn } from '../lib/utils'
 import { getThemeBranding } from '../themeBranding'
 import { api, type SuggestionItem, type SuggestionKind } from '../api/client'
 import { reportForError } from '../utils/errorReport'
@@ -70,10 +72,10 @@ const forOtherLanguage = (answer: { language?: string } | undefined, language: s
 
 /** The three first-run cards, each with its own icon and tint, and the three
  *  "Show more ideas" adds under them. Built at render, like the fallback set. */
-function firstRunCards(): { top: Card[]; more: Card[] } {
+function firstRunCards(githubSignedIn: boolean): { top: Card[]; more: Card[] } {
   return {
     top: [
-      { text: i18nT('components.welcomeView.first_run_code'), kind: 'code' },
+      { text: githubSignedIn ? i18nT('components.welcomeView.first_run_code_signed_in') : i18nT('components.welcomeView.first_run_code'), kind: 'code' },
       { text: i18nT('components.welcomeView.first_run_schedule'), kind: 'schedule', look: { Icon: CalendarDays, tile: 'bg-warn-subtle text-warn-text' } },
       { text: i18nT('components.welcomeView.first_run_bot'), kind: 'general', look: { Icon: CrewMemberMark, tile: 'bg-info-subtle text-info-text' } },
     ],
@@ -207,7 +209,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   // Preview on: Crew's first three suggestions with the rest behind the button.
   // The first-run cards fill what Crew did not serve (all three when it served
   // none), and their three more ideas sit behind the button then.
-  const firstRun = firstRunCards()
+  const firstRun = firstRunCards(answer?.github_signed_in === true)
   const top: Card[] = threeCards ? [...served, ...firstRun.top].slice(0, FIRST_RUN_VISIBLE) : served.length ? served : fallbackSuggestions
   const fresh = {
     key: cardsKey,
@@ -366,9 +368,12 @@ export default function WelcomeView({ setInput, onSend, agentWelcome, chatKey, m
   // first frame under reduced motion, like the pack's loader art.
   const { colorTheme, brandWelcome, brandLogo } = useTheme()
   const heroImage = getThemeBranding(colorTheme)?.logo ?? brandWelcome ?? brandLogo
+  // It floats without end, which keeps the page painting, so it holds still where it is
+  // while the person uses another window.
+  const away = useWindowAway()
   const brandMark = heroImage
-    ? <PackLoaderImage src={heroImage} className="w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain" />
-    : <KiroGhost size={48} className="drop-shadow-lg shrink-0 animate-float" />
+    ? <PackLoaderImage src={heroImage} className={cn('w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain', away && '[animation-play-state:paused]!')} />
+    : <KiroGhost size={48} className={cn('drop-shadow-lg shrink-0 animate-float', away && '[animation-play-state:paused]!')} />
 
   // Explore's "Try today" (RFC 4.5): while any feature is untried, the last
   // suggestion card becomes one entry card that opens Explore. Only while the

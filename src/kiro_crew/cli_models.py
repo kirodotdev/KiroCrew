@@ -35,6 +35,7 @@ from kiro_crew.cli_commands_gateway_api import (
     _internal_secret,
     _peer_refusal,
 )
+from kiro_crew.loopback_http import loopback_url_host
 from kiro_crew.terminal_safe import safe_terminal_line
 
 # The ``code`` values ``/api/models`` puts on a 503: signed out (kiro-cli, or the
@@ -115,7 +116,7 @@ def _marked_cold(payload: object) -> bool:
 def _fetch(port: int) -> tuple[object | None, str]:
     """GET ``/api/models`` from the gateway: ``(payload, "")`` or ``(None, error)``."""
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/models",
+        f"http://{loopback_url_host(port)}:{port}/api/models",
         headers={"X-Internal-Secret": _internal_secret(port)},
     )
     try:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 
 import pytest
 from test_agent_sdk_backend_install import _stub_resolvers
@@ -55,23 +56,32 @@ class TestOpencodeWrongMajor:
         assert state.found_version == "2.0.27"
         assert state.missing_components == ("opencode 1.x",)
         assert state.install_command == "npm i -g opencode-ai@1"
+        assert state.required_version == ""
 
     @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")
     def test_a_1x_release_is_installed(self, monkeypatch, tmp_path):
         state = self._probe(monkeypatch, _npm_opencode(tmp_path, "1.19.6"))
         assert state.installed == probe.INSTALLED
         assert state.found_version == ""
+        assert state.required_version == ""
 
     @pytest.mark.skipif(sys.platform == "win32", reason="npm bin links are symlinks on POSIX")
     def test_another_packages_manifest_is_not_read(self, monkeypatch, tmp_path):
         state = self._probe(monkeypatch, _npm_opencode(tmp_path, "2.0.27", name="not-opencode"))
-        assert state.installed == probe.INSTALLED
+        assert (state.installed, state.required_version) == (probe.INSTALLED, "1.x")
 
-    def test_an_unreadable_release_is_not_a_wrong_one(self, monkeypatch, tmp_path):
+    def test_an_unreadable_release_names_the_one_it_must_be(self, monkeypatch, tmp_path):
         """The opencode.ai/install binary carries no manifest: the launch gate decides."""
+        from kiro_crew.dashboard.handlers.acp_backend_status import _row
+
         standalone = tmp_path / "opencode"
         standalone.write_text("#!/bin/sh\n")
-        assert self._probe(monkeypatch, str(standalone)).installed == probe.INSTALLED
+        state = self._probe(monkeypatch, str(standalone))
+        assert (state.installed, state.required_version) == (probe.INSTALLED, "1.x")
+        assert state.found_version == ""
+        assert _row(state, frozenset())["required_version"] == "1.x"
+        unknown = replace(state, installed=probe.UNKNOWN)
+        assert _row(unknown, frozenset())["required_version"] == ""
 
     def test_a_windows_shim_reads_the_prefix_package(self, tmp_path):
         from kiro_crew.acp.harness.opencode import opencode_wrong_major_version

@@ -31,7 +31,7 @@ from typing import Any
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
-from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
 from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
@@ -39,8 +39,11 @@ logger = logging.getLogger(__name__)
 #: Server-entry keys a crewmate file's capability edit does not take on a
 #: transport (``mate_capabilities._apply_operations`` refuses ``autoApprove``;
 #: the rest are per-scope switches the gateway's own copy carries, and the MCP
-#: page's record that a change card added the server, ``MOUNT_ONLY_KEY``).
-_TRANSPORT_DROP = frozenset({"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY})
+#: page's records that a change card added the server, ``MOUNT_ONLY_KEY``, and which
+#: tools ask, ``ASK_TOOLS_KEY``).
+_TRANSPORT_DROP = frozenset(
+    {"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
+)
 
 #: Where an addition comes from.
 SOURCE_GATEWAY = "gateway"
@@ -106,6 +109,15 @@ def _worker_skills(spec: dict[str, Any], catalog: dict[str, str]) -> set[str]:
     return {skill for skill, uri in catalog.items() if uri in uris or skill in uris}
 
 
+def _row_is_on(row: Any) -> bool:
+    """Whether a ``list_servers`` row is switched on.
+
+    ``disabled`` is the switch the gateway list reads from config; a row's
+    ``status`` is its last probe, which an operator's switch-off does not write.
+    """
+    return not getattr(row, "disabled", False) and getattr(row, "status", "") != "disabled"
+
+
 def gateway_lacks(spec: dict[str, Any], catalog: dict[str, str]) -> dict[str, Any]:
     """The servers and skills this gateway has loaded that *spec* lacks. Blocking."""
     # Only what the worker can call: a server it declares but does not mount is
@@ -125,7 +137,7 @@ def gateway_lacks(spec: dict[str, Any], catalog: dict[str, str]) -> dict[str, An
             continue
         entry: dict[str, Any] = {
             "name": name,
-            "switched_on": getattr(row, "status", "") != "disabled",
+            "switched_on": _row_is_on(row),
         }
         tools = [t for t in getattr(row, "tools", None) or [] if isinstance(t, str)]
         if tools:
@@ -608,9 +620,7 @@ def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
         if not isinstance(name, str) or not name:
             continue
         tools[name] = [t for t in getattr(row, "tools", None) or [] if isinstance(t, str)]
-        # ``disabled`` is the switch the gateway list reads from config; a row's
-        # ``status`` is its last probe, which an operator's switch-off does not write.
-        if not getattr(row, "disabled", False) and getattr(row, "status", "") != "disabled":
+        if _row_is_on(row):
             switched_on.append(name)
 
     def hit(name: str, own: bool) -> str:

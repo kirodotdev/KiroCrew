@@ -656,10 +656,20 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
+        choices=(
+            "success",
+            "failure",
+            "timeout",
+            "cancelled",
+            "held",
+            "skipped",
+            "stopped",
+            "error",
+        ),
         default=None,
         help="Keep only runs with this status; 'held' is a run that waits for your usage "
-        "limit, and 'error' keeps every run that did not succeed",
+        "limit, 'skipped' one that did not start, 'stopped' one the person stopped, and 'error' "
+        "keeps every run that went wrong",
     )
     cron_history.add_argument(
         "--run",
@@ -1605,6 +1615,11 @@ The app.json keys (permissions, their consent, contributes.*):
             "App directory to update from; it becomes the app's recorded source "
             "(default: the recorded source, where it was installed or last updated from)"
         ),
+    )
+    app_update.add_argument(
+        "--approve-permissions",
+        action="store_true",
+        help="Allow what the new version adds without being asked (it is still listed)",
     )
     app_config = app_sub.add_parser(
         "config",

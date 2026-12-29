@@ -125,8 +125,10 @@ def _withdrawal(live: CronJob | None, *, load_failed: bool) -> str:
     return ""
 
 
-def _withdraw_at_worker(service: CronService, job: CronJob, claim: _RunClaim) -> bool:
-    """Whether *job*'s run, which now has its cron worker, must not start. WORKER-THREAD ONLY.
+def _withdraw_at_worker(service: CronService, job: CronJob, claim: _RunClaim) -> str:
+    """Why *job*'s run, whose wait for a cron worker is over, is withdrawn, or "". THREAD ONLY.
+
+    It leaves the claim alone: whoever asked may have stopped waiting for the answer.
 
     A script or command run can wait minutes for one of the few workers. So the job is judged
     here as it is stored now, by the rule of the jitter wait (``_withdrawal``), and as in
@@ -135,11 +137,10 @@ def _withdraw_at_worker(service: CronService, job: CronJob, claim: _RunClaim) ->
     _reread_store(service)
     withdrawn = _withdrawal(service.get_job(job.id), load_failed=service._load_failed)
     if withdrawn == WITHDRAWN_PAUSED and claim.trigger == "manual":
-        return False
+        return ""
     if withdrawn:
         logger.info("Cron: job '%s' was %s before a worker started its run", job.name, withdrawn)
-    claim.withdrawn = withdrawn
-    return bool(withdrawn)
+    return withdrawn
 
 
 async def _once_its_app_is_up(self: CronService, job: CronJob, claim: _RunClaim) -> CronJob | None:
@@ -476,7 +477,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # retried on every timer pass, would otherwise fill the shared,
             # capped index.
             quiet = terminal.quiet_run and (
-                status == "success" or (status == "failure" and terminal.run_never_started)
+                status in ("success", "skipped")
+                or (status == "failure" and terminal.run_never_started)
             )
             # The row's cause is this run's own. A stopped run with no
             # outcome carries the previous run's last_error (close_run),
@@ -763,7 +765,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.refusal_cannot_clear = False
     job.quiet_run = False
     job.idle_run = False
-    job.run_skipped = False
+    job.run_skipped, job.run_row = False, ""
     job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a

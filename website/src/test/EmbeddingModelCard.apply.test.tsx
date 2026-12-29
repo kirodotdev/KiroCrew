@@ -1,5 +1,6 @@
 import { screen, waitFor, within, fireEvent } from '@testing-library/react'
 import EmbeddingModelCard from '../pages/overview/EmbeddingModelCard'
+import { MemoryStoreOpenContext } from '../pages/overview/memoryPage/MemoryCopyTo'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 
@@ -15,8 +16,10 @@ vi.mock('../api/client', () => ({
     vectorEmbeddingStatus: vi.fn(),
     vectorValidateEmbedModel: vi.fn(),
     vectorApplyEmbedModel: vi.fn(),
+    memoryStores: vi.fn(),
   },
 }))
+beforeEach(() => { vi.mocked(api.memoryStores).mockReset() })
 
 const CUSTOM_OK = {
   provider: 'llama_cpp', setup_step: 'done', model_available: true,
@@ -416,6 +419,21 @@ describe('EmbeddingModelCard keyword-search reassurance', () => {
     // Not dressed up as an error: the reassurance is muted, and no alert is raised.
     expect(screen.getByText('Keyword search still works. Safe to leave this page.')).toHaveClass('text-muted')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each(['deferred', 'failed'])('names each Bot whose memory waits after a %s rebuild, and opens that memory on the page', async step => {
+    const row = (name: string, owner: string, display: string) => ({ name, is_default: false, owner_member: owner, owner_display_name: display })
+    vi.mocked(api.memoryStores).mockResolvedValue({
+      stores: [row('member-1', 'rita', 'Rita'), row('member-2', 'juniper', ''), row('member-3', 'otto', 'Otto')], active: 'default',
+    } as never)
+    setStatus({ ...DEFERRED, reembed: { step }, repair: { ...DEFERRED.repair, deferred_stores: 2, deferred_names: ['member-1', 'member-2'] } })
+    const open = vi.fn()
+    renderWithProviders(<MemoryStoreOpenContext.Provider value={open}><EmbeddingModelCard /></MemoryStoreOpenContext.Provider>)
+    // The buttons wait for two reads in a row: the status, then the store list.
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Rita' }, { timeout: 5000 }))
+    expect(open).toHaveBeenCalledWith('member-1')
+    expect(screen.getByRole('button', { name: 'Open juniper' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open Otto' })).not.toBeInTheDocument()
   })
 
   it('renders it while applying and running, and replaces it with the failure hint on failure', async () => {

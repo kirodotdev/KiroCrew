@@ -155,8 +155,7 @@ def test_with_a_settled_tree_the_edge_decides_not_the_stamp(monkeypatch) -> None
     new root, a release clears its edge, and a slot the tree never saw is no one's."""
     state = _state()
     monkeypatch.setattr(crew_mode, "lineage_is_settled", lambda: True)
-    monkeypatch.setattr(crew_mode, "persisted_tree_slots", lambda: frozenset({"w-1", "w-2"}))
-    monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {"w-2": "root-1"})
+    monkeypatch.setattr(crew_mode, "persisted_parent", {"w-1": "", "w-2": "root-1"}.get)
     root = state._slots["root-1"]
     # w-2 was adopted by root-1: the edge grants, whatever the birth stamp says.
     assert _crew_root_own_worker_call(state, root, _event(target="w-2")) is True

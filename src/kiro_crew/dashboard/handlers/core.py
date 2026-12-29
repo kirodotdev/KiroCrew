@@ -400,34 +400,34 @@ async def api_theme_config(request: web.Request) -> web.Response:
 #   and the theme a page starts with
 #   ``dashboard.local_secret_routes`` -- the local token bootstrap, the stop, their
 #   same-user transport check, and the SEL accessor every core route uses
+#   ``dashboard.core_config_models`` -- whether the account can use a pinned model
+#   ``dashboard.core_config_schema`` -- the editable config paths and their rules
 #   ``core_security`` -- the security event log and posture routes
 #   ``core_stt_access`` -- STT error codes, background tasks, refusals and their audit
 #   ``core_stt_settings`` -- the STT settings route and the choices it offers
 #   ``core_stt_status`` -- STT readiness: status, vocabularies, download, fetch, prewarm
 #   ``core_stt_speech`` -- the transcribe route and the transcript polish
 #   ``core_config_view`` -- the masked config view and the whole-document read and write
-#   ``core_config_models`` -- whether the account can use a pinned model
-#   ``core_config_schema`` -- the editable config paths and their rules
 #   ``core_config_patch`` -- the config PATCH route
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.liveness",
     "kiro_crew.dashboard.page_files",
     "kiro_crew.dashboard.local_secret_routes",
+    "kiro_crew.dashboard.core_config_models",
+    "kiro_crew.dashboard.core_config_schema",
     "kiro_crew.dashboard.handlers.core_security",
     "kiro_crew.dashboard.handlers.core_stt_access",
     "kiro_crew.dashboard.handlers.core_stt_settings",
     "kiro_crew.dashboard.handlers.core_stt_status",
     "kiro_crew.dashboard.handlers.core_stt_speech",
     "kiro_crew.dashboard.handlers.core_config_view",
-    "kiro_crew.dashboard.handlers.core_config_models",
-    "kiro_crew.dashboard.handlers.core_config_schema",
     "kiro_crew.dashboard.handlers.core_config_patch",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.dashboard.handlers.core_config_models import (
+    from kiro_crew.dashboard.core_config_models import (
         _KAS_VAULT_IDENTITY_KEY,
         _LIVE_IDENTITY_KEY,
         _ROLE_PIN_REVALIDATING,
@@ -444,8 +444,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _spawned_for_another_account,
         _validate_role_model,
     )
-    from kiro_crew.dashboard.handlers.core_config_patch import (
+    from kiro_crew.dashboard.core_config_schema import (
+        _APP_AUTO_UPDATE_SPEC,
+        _APP_MODEL_SPEC,
+        _APP_MUTE_SESSIONS_SPEC,
+        _EDITABLE_CONFIG,
+        _MODEL_PIN_MAX_LEN,
+        _MODEL_PIN_NAME_MAX_LEN,
+        _MODEL_PIN_PATTERN,
         _MOVED_CONFIG_FIELDS,
+        _acp_backend_patch_values,
+        _agent_values,
+        _editable_config_spec,
+        _preview,
+        _selectable_acp_backends,
+        _tier,
+        judge_pin_takes,
+        mark_judge_pin_refusals,
+    )
+    from kiro_crew.dashboard.handlers.core_config_patch import (
         _acp_backend_sandbox_refusal,
         _beacon_governance_pinned_off,
         _check_default_profile_is_saved,
@@ -460,23 +477,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tailnet_governance_pinned_off,
         _UnknownDefaultProfile,
         api_kirocrew_config_patch,
-    )
-    from kiro_crew.dashboard.handlers.core_config_schema import (
-        _APP_AUTO_UPDATE_SPEC,
-        _APP_MODEL_SPEC,
-        _APP_MUTE_SESSIONS_SPEC,
-        _EDITABLE_CONFIG,
-        _MODEL_PIN_MAX_LEN,
-        _MODEL_PIN_NAME_MAX_LEN,
-        _MODEL_PIN_PATTERN,
-        _acp_backend_patch_values,
-        _agent_values,
-        _editable_config_spec,
-        _preview,
-        _selectable_acp_backends,
-        _tier,
-        judge_pin_takes,
-        mark_judge_pin_refusals,
     )
     from kiro_crew.dashboard.handlers.core_config_view import (
         _AGENT_UNTRUSTED_TEXT_FIELDS,

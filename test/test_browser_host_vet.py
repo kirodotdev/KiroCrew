@@ -503,6 +503,34 @@ def test_more_cloud_metadata_answers_are_inward_on_both_sides(address: str) -> N
     assert helper_worker._answer_is_inward(address) is True, address
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://168.63.129.16/",  # Azure wire server: is_global, so only the list refuses it
+        "http://168.63.129.16./",
+        "http://2822734096/",
+        "http://0xa83f8110/",
+        "http://0250.077.0201.020/",
+        "http://168.63.33040/",
+        "http://168.4161808/",
+        "http://[::ffff:168.63.129.16]/",
+        "http://[64:ff9b::168.63.129.16]/",
+        "http://[2002:a83f:8110::]/",  # 6to4 of it
+        "http://192.0.0.192/",
+        "http://[fd00:ec2::23]/",
+    ],
+)
+def test_a_metadata_address_written_as_a_literal_is_refused_by_the_gate(url: str) -> None:
+    assert url_gate.target_is_public(url) is False, url
+    assert url_gate.url_allowed(url, frozenset(), 8080) is False, url
+
+
+def test_public_literals_next_to_the_metadata_addresses_stay_allowed() -> None:
+    for url in ("http://168.63.129.17/", "http://168.63.129.15/", f"http://{PUBLIC}/"):
+        assert url_gate.url_allowed(url, frozenset(), 8080) is True, url
+    assert host_vet._METADATA is url_gate._METADATA
+
+
 def test_private_cgnat_ula_and_public_answers_next_to_them_stay_admitted() -> None:
     from kiro_crew.browser_harness import helper_worker
 

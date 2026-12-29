@@ -12,7 +12,7 @@
  *  `origin: 'native'`, `request_id` and `request_mid`), which settles exactly the
  *  row shown or answers 404/409, and the reply goes through `sendTurn`, the
  *  composer's own send. There is no approve-all and no standing grant. */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { motion } from 'framer-motion'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -44,7 +44,7 @@ import { offeredReplyOptions } from '../chat/command-center/model'
 import { parseOptions } from '../../app-sdk/protocol'
 import { approvalKey, collectAsks, lastAssistantText, slotNeedsMe, type CardQuestion, type NeedsMeAsk } from './needsMeCard'
 import { pickRecap } from '../../types/sessionSummary'
-import { asNamed, coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { allowLabel, asNamed, isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { SessionRiskLine } from '../../components/HighRiskLine'
 
 /** The pointer must rest this long on a row before the card opens. */
@@ -361,8 +361,8 @@ function NeedsMeCard({ identity, drafts, inFlight, row, focusReply, cardRef, dra
 
       <section className="px-3.5 py-2.5 border-b border-border min-h-0 flex flex-col" aria-labelledby="needs-me-asks">
         <div id="needs-me-asks" className={`${ROW_META_CLS} font-semibold uppercase tracking-[.06em] text-muted mb-1.5 shrink-0`}>{t('pages.chatSidebar.needsMeCard.needs_you')}</div>
-        {/* "Once" is not true of a yes that covers the session: its button says what it covers. */}
-        {openApproval && !openApprovals.some(a => a.sessionAllow) && <p className={`m-0 mb-1.5 ${ROW_STATUS_CLS} text-muted shrink-0`} data-testid="needs-me-decision-hint">{t('pages.chatSidebar.needsMeCard.decision_hint')}</p>}
+        {/* Not beside a button with its own words: a yes that covers the session, or the one its warning names. */}
+        {openApproval && !openApprovals.some(a => a.sessionAllow || a.softConfirm) && <p className={`m-0 mb-1.5 ${ROW_STATUS_CLS} text-muted shrink-0`} data-testid="needs-me-decision-hint">{t('pages.chatSidebar.needsMeCard.decision_hint')}</p>}
         {/* No hand-off: the card's quick-reply draft sits below this notice. */}
         {detail.isError && <ErrorNotice variant="inline" message={t('pages.chatSidebar.needsMeCard.asks_failed')} className="mb-1.5" />}
         <ul className="list-none m-0 p-0 flex flex-col gap-1.5 overflow-y-auto min-h-0" data-testid="needs-me-asks">
@@ -403,18 +403,20 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
   onDecide: (a: Extract<NeedsMeAsk, { kind: 'approval' }>, approve: boolean) => void
 }) {
   const { t } = useTranslation()
+  const rowId = useId()
   const box = 'rounded-lg bg-bg-hover px-2 py-[7px] text-[12px] leading-[16px]'
   if (ask.kind === 'approval') {
     const tool = showInvisible(ask.tool || t('pages.chatSidebar.needsMeCard.unknown_tool'))
-    const covers = sessionAllowLabel(ask.sessionAllow)
+    const irreversible = isIrreversible(ask.softConfirm, ask.sessionAllow)
+    const covers = irreversible ? allowLabel(ask.sessionAllow) : sessionAllowLabel(ask.sessionAllow)
     const done = outcome && outcome !== 'pending' && outcome !== 'error' ? outcome
       : ask.resolved ? (ask.resolved === 'stale' ? 'expired' : ask.resolved.startsWith('approved') ? 'elsewhere_approved' : 'elsewhere_denied') : undefined
     return (
       <li className={box} data-testid="needs-me-ask" data-kind="approval">
-        <div className="flex items-center gap-2 min-w-0"><KindPill kind="approval" muted={!!done} /><span className="font-medium text-text-strong truncate">{tool}</span></div>
+        <div className="flex items-center gap-2 min-w-0"><KindPill kind="approval" muted={!!done} /><span id={`${rowId}-tool`} className="font-medium text-text-strong truncate">{tool}</span></div>
         {ask.purpose && <div className="mt-1.5 text-text whitespace-pre-wrap break-words" data-testid="needs-me-purpose">{showInvisible(ask.purpose)}</div>}
         <pre className={`mt-1.5 mb-0 px-2 py-1.5 rounded-md border border-border bg-bg font-mono ${ROW_STATUS_CLS} text-text-strong whitespace-pre-wrap break-all`} data-testid="needs-me-command">{showInvisible(ask.command) || t('pages.chatSidebar.needsMeCard.no_arguments')}</pre>
-        {!done && <SessionRiskLine sessionAllow={ask.sessionAllow} className="mt-1.5" />}
+        {!done && <SessionRiskLine sessionAllow={ask.sessionAllow} softConfirm={ask.softConfirm} className="mt-1.5" />}
         <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1.5 min-h-6" aria-live="polite">
           {done === 'approved' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-ok-text"><Check size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.approved')}</span>}
           {done === 'denied' && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-danger-text"><X size={12} aria-hidden />{t('pages.chatSidebar.needsMeCard.denied')}</span>}
@@ -430,8 +432,10 @@ function AskRow({ ask, outcome, decidable, onDecide }: {
               <Btn danger type="button" disabled={outcome === 'pending'} className="px-2.5 py-0.5 text-[11px] font-semibold"
                 aria-label={t('pages.chatSidebar.needsMeCard.deny_aria', { tool })}
                 onClick={() => onDecide(ask, false)}>{t('pages.chatSidebar.needsMeCard.deny')}</Btn>
-              <Btn type="button" disabled={outcome === 'pending'} className={`px-2.5 py-0.5 text-[11px] font-semibold ${coversIrreversible(ask.sessionAllow) ? 'text-left' : 'bg-ok text-ok-fg border-ok hover:bg-ok hover:brightness-110'}`}
-                aria-label={covers || t('pages.chatSidebar.needsMeCard.approve_aria', { tool })}
+              <Btn type="button" disabled={outcome === 'pending'} className={`px-2.5 py-0.5 text-[11px] font-semibold ${irreversible ? 'text-left' : 'bg-ok text-ok-fg border-ok hover:bg-ok hover:brightness-110'}`}
+                // Its own words, then the tool: "Allow once" alone does not say what for.
+                id={`${rowId}-allow`} aria-labelledby={covers ? `${rowId}-allow ${rowId}-tool` : undefined}
+                aria-label={covers ? undefined : t('pages.chatSidebar.needsMeCard.approve_aria', { tool })}
                 onClick={() => onDecide(ask, true)}><Check size={12} aria-hidden />{covers || t('pages.chatSidebar.needsMeCard.approve')}</Btn>
             </>
           )}

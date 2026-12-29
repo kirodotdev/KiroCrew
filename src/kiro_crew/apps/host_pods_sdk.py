@@ -1148,6 +1148,7 @@ async def pod_api(
     from kiro_crew.apps import pods_sdk
     from kiro_crew.cloud import host_pod_scripts as hps
     from kiro_crew.dashboard.instance_pane_route_class import (
+        app_refused_read,
         is_credential_route,
         is_owner_only_read,
     )
@@ -1173,7 +1174,10 @@ async def pod_api(
         if body is not None:
             raise hs._refuse(row, hs.INVALID_ARGUMENT, "a read carries no body")
         if is_credential_route(verb, normalized) or is_owner_only_read(verb, normalized):
-            raise hs._refuse(row, pods_sdk.CREDENTIAL_ROUTE)
+            kind = app_refused_read(verb, normalized)
+            # No ``kirocrew pod api`` here: that command reaches this computer's pods only.
+            detail = f"{kind} is the owner's to read" if kind else ""
+            raise hs._refuse(row, pods_sdk.CREDENTIAL_ROUTE, detail)
         _state, job, lane, parts = await _host(sdk, row, jid)
         _own_pod(job, pod_name, row)
         # The pod sees GET for either read, as on the local path (``pods_sdk.api``): a

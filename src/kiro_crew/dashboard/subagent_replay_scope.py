@@ -41,6 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.dashboard import owed_tabs
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import subprocess_executor
 
 logger = logging.getLogger(__name__)
 
@@ -405,14 +407,28 @@ _replay_pool_lock = threading.Lock()
 
 
 def replay_executor() -> ThreadPoolExecutor:
-    """The pool every replay read runs on (rule 4), created on first use."""
+    """The pool every replay read runs on (rule 4), created on first use.
+
+    Enqueue-only: the loop submits here, and gets the pool from :func:`replay_pool`.
+    """
     global _replay_pool
     if _replay_pool is None:
         with _replay_pool_lock:
             if _replay_pool is None:
-                _replay_pool = ThreadPoolExecutor(
+                _replay_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_REPLAY_WORKERS, thread_name_prefix="mc-replay"
                 )
+    return _replay_pool
+
+
+async def replay_pool() -> ThreadPoolExecutor:
+    """:func:`replay_executor` for the loop: another thread builds a missing pool,
+    because that starts threads."""
+    if _replay_pool is None:
+        loop = asyncio.get_running_loop()
+        # Chosen: first calls that come together each hold one of the eight workers until
+        # the pool is there. It happens once per process, and the loop goes on meanwhile.
+        return await loop.run_in_executor(subprocess_executor(), replay_executor)
     return _replay_pool
 
 

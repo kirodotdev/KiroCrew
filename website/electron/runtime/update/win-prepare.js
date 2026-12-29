@@ -18,6 +18,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const childProcess = require("node:child_process");
+const { installerOptions } = require("../../opened-behind");
 const { windowsSystemRoot } = require("../../find-bin");
 
 // The version resource entry of an installer that knows --prepare. An older one
@@ -155,7 +156,6 @@ function createWinPrepare({
         scope = "/currentuser";
         return { ready: true };
       }
-      if (code !== "still running") installer = null;
       return { ready: false };
     } catch (err) {
       // The caller names no install to the installer, so one for all users stays here.
@@ -181,6 +181,7 @@ function createWinPrepare({
    * its progress. It waits for this app to end.
    * Throws when Windows does not start it (a damaged file, a policy, a scanner):
    * no other way to run the same file would help.
+   * @param {{relaunch: boolean}} how whether this quit is a restart, after which the app comes back in front
    * @returns {boolean} false when the caller has to run the installer
    */
   function install({ relaunch }) {
@@ -188,7 +189,7 @@ function createWinPrepare({
     // /NCRC skips the installer's own checksum of 400 MB: electron-updater has
     // checked the sha512 and the signature of this file. Despite /S an installer that has
     // to unpack first shows its window.
-    const args = ["--updated", "/S", "/NCRC", ...(scope ? [scope] : []), ...(relaunch ? ["--force-run"] : [])];
+    const args = ["--updated", "/S", "/NCRC", ...(scope ? [scope] : []), ...(relaunch ? ["--force-run"] : installerOptions())];
     log.info(`[update] starting ${installer} ${args.join(" ")}`);
     const child = spawn(installer, args, { detached: true, stdio: "ignore" });
     // Node throws some refusals itself and emits the others.

@@ -862,6 +862,9 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     entry = _entry(bot, member_id)
     refs = held.get(key, {}).get(entry, [])
     if ref not in refs and len(refs) >= app_bot_wake.MAX_PENDING_REFS:
+        # It still asks: refs a usage limit held fill the queue, and this sends them after its
+        # reset.
+        app_bot_wake._ask(state, key, slot)
         return _too_many(
             request,
             "wake_queue_full",
@@ -880,7 +883,7 @@ async def _accept(request: web.Request, ref: str) -> web.StreamResponse:
     if ref not in refs:
         refs.append(ref)
     waiting = 0 if ready else len(refs)
-    mate_thread_wakes.schedule_flush(state, key)
+    app_bot_wake._ask(state, key, slot)
     wake_id = "wake_" + uuid.uuid4().hex
     await _audit_soon(
         request, OPERATION, "ok", {"bot": bot, "wake": wake_id, "ref": ref, "status": status}
