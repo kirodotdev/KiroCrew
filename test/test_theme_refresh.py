@@ -823,14 +823,14 @@ class TestFailedSwapsDeepJsonAndRecordFiles:
         before = _record_file(themes_dir).read_bytes()
         dest = themes_dir / "lcars"
         if failure == "rename-raises":
-            real_replace = Path.replace
+            real_replace = th.replace_with_retry
 
-            def _replace(self: Path, target: Any) -> Path:
-                if self == dest:  # a Windows sharing violation on the old pack
+            def _replace(src: Any, dst: Any, **kw: Any) -> None:
+                if Path(src) == dest:  # a Windows sharing violation on the old pack
                     raise PermissionError(13, "The process cannot access the file")
-                return real_replace(self, target)
+                real_replace(src, dst, **kw)
 
-            monkeypatch.setattr(Path, "replace", _replace)
+            monkeypatch.setattr(th, "replace_with_retry", _replace)
             with pytest.raises(PermissionError):
                 th._do_install("local", {"path": str(_pack(tmp_path / "b", accent="#bbbbbb"))})
         else:

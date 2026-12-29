@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.atomic_write import rename_with_retry, replace_with_retry
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers.themes_recovery import (
     _dir_identity,
@@ -520,20 +521,20 @@ def _do_install(
             old = dest.with_name(theme_sources.backup_name(target_slug, token))
             try:
                 if dest.exists():
-                    dest.replace(old)
+                    replace_with_retry(dest, old)
                 if (
                     old.exists()
                     and source_stat is not None
                     and _tree_contains_directory(old, source_stat)
                 ):
-                    old.rename(dest)
+                    rename_with_retry(old, dest)
                     shutil.rmtree(stage, ignore_errors=True)
                     return False
-                stage.replace(dest)
+                replace_with_retry(stage, dest)
                 landed[0] = True
             except OSError:
                 if not dest.exists() and old.exists():
-                    old.rename(dest)  # roll back
+                    rename_with_retry(old, dest)  # roll back
                 shutil.rmtree(stage, ignore_errors=True)
                 raise
             # The new pack is at the slug, so the old record set aside before the

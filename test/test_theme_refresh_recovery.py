@@ -37,6 +37,7 @@ from test_theme_refresh import (
 )
 from theme_install_helpers import _VALID_VARS, _write
 
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers import themes as th
 from kiro_crew.testing.links import make_dir_link
@@ -118,7 +119,11 @@ def _crash_at(
         )
     }
     real_recover = th._recover_stashed_record_locked
-    real_replace, real_rename, real_rmtree = Path.replace, Path.rename, shutil.rmtree
+    real_replace, real_rename, real_rmtree = (
+        th.replace_with_retry,
+        th.rename_with_retry,
+        shutil.rmtree,
+    )
 
     def _crash() -> None:
         crashed[0] = True
@@ -145,19 +150,21 @@ def _crash_at(
 
         return _wrapped
 
-    def _replace(self: Path, target: Any) -> Path:
-        out = real_replace(self, target)
-        if point == "rename1-after" and self == dest:
+    def _replace(src: Any, dst: Any, **kw: Any) -> None:
+        real_replace(src, dst, **kw)
+        if point == "rename1-after" and Path(src) == dest:
             _crash()
-        if point == "rename2-after" and self.name.startswith(".install-staging-"):
+        if point == "rename2-after" and Path(src).name.startswith(".install-staging-"):
             _crash()
-        return out
 
-    def _rename(self: Path, target: Any) -> Path:
-        out = real_rename(self, target)
-        if point == "rollback-after" and self.name.startswith(".lcars.old-") and not crashed[0]:
+    def _rename(src: Any, dst: Any, **kw: Any) -> None:
+        real_rename(src, dst, **kw)
+        if (
+            point == "rollback-after"
+            and Path(src).name.startswith(".lcars.old-")
+            and not crashed[0]
+        ):
             _crash()
-        return out
 
     def _rmtree(path: Any, *args: Any, **kw: Any) -> None:
         if point == "rmtree-old" and Path(path).name.startswith(".lcars.old-"):
@@ -194,8 +201,8 @@ def _crash_at(
         )
         m.setattr(theme_sources, "settle_stashed_record", _after("settle_stashed_record", ""))
         m.setattr(th, "_recover_stashed_record_locked", _recover)
-        m.setattr(Path, "replace", _replace)
-        m.setattr(Path, "rename", _rename)
+        m.setattr(th, "replace_with_retry", _replace)
+        m.setattr(th, "rename_with_retry", _rename)
         m.setattr(shutil, "rmtree", _rmtree)
         if point == "rollback-after":
             m.setattr(th, "_tree_contains_directory", lambda root, st: True)
@@ -306,7 +313,7 @@ class TestCrashMidPromotion:
             shutil.copytree(pack, copy)
             shutil.copytree(pack, moved)
             shutil.rmtree(pack)
-            copy.rename(pack)
+            rename_with_retry(copy, pack)
         else:
             shutil.copytree(pack, moved)
             shutil.rmtree(pack)
@@ -721,7 +728,7 @@ class TestRecoveryOnUnreliableReads:
         themes directory, as a filesystem that derives it from the entry does."""
         epoch = [0]
         real_identity = th._dir_identity
-        real_replace, real_rename = Path.replace, Path.rename
+        real_replace, real_rename = th.replace_with_retry, th.rename_with_retry
 
         def _identity(path: Path) -> tuple[str, list[int] | None]:
             state, ident = real_identity(path)
@@ -733,17 +740,17 @@ class TestRecoveryOnUnreliableReads:
             if self.parent == themes_dir and self.is_dir():
                 epoch[0] += 1
 
-        def _replace(self: Path, target: Any) -> Path:
-            _bump(self)
-            return real_replace(self, target)
+        def _replace(src: Any, dst: Any, **kw: Any) -> None:
+            _bump(Path(src))
+            real_replace(src, dst, **kw)
 
-        def _rename(self: Path, target: Any) -> Path:
-            _bump(self)
-            return real_rename(self, target)
+        def _rename(src: Any, dst: Any, **kw: Any) -> None:
+            _bump(Path(src))
+            real_rename(src, dst, **kw)
 
         monkeypatch.setattr(th, "_dir_identity", _identity)
-        monkeypatch.setattr(Path, "replace", _replace)
-        monkeypatch.setattr(Path, "rename", _rename)
+        monkeypatch.setattr(th, "replace_with_retry", _replace)
+        monkeypatch.setattr(th, "rename_with_retry", _rename)
 
     @pytest.mark.parametrize("failure", ["swap-refused", "landing-rename-raises"])
     def test_unstable_identity_failed_swap(
@@ -763,14 +770,14 @@ class TestRecoveryOnUnreliableReads:
                 _, err, status = th._do_install("local", {"path": str(b)})
                 assert status == 400 and "moved into the install destination" in (err or "")
             else:
-                shifted = Path.replace
+                shifted = th.replace_with_retry
 
-                def _refuse_landing(self: Path, target: Any) -> Path:
-                    if self.name.startswith(".install-staging-"):
+                def _refuse_landing(src: Any, dst: Any, **kw: Any) -> None:
+                    if Path(src).name.startswith(".install-staging-"):
                         raise PermissionError(13, "The process cannot access the file")
-                    return shifted(self, target)
+                    shifted(src, dst, **kw)
 
-                m.setattr(Path, "replace", _refuse_landing)
+                m.setattr(th, "replace_with_retry", _refuse_landing)
                 with pytest.raises(PermissionError):
                     th._do_install("local", {"path": str(b)})
         assert _accent(themes_dir) == "#aaaaaa"
@@ -1067,7 +1074,7 @@ def _swap_in_another_backup(themes_dir: Path, backup: str) -> Path:
     other.mkdir()
     (other / "keep.txt").write_text("restored", encoding="utf-8")
     shutil.rmtree(themes_dir / backup)
-    other.rename(themes_dir / backup)
+    rename_with_retry(other, themes_dir / backup)
     return themes_dir / backup / "keep.txt"
 
 
@@ -1119,7 +1126,7 @@ def _cut_between_renames(themes_dir: Path, slug: str) -> str:
     with its pack in the backup and nothing at the slug."""
     backup = theme_sources.backup_name(slug, "0123456789ab")
     assert theme_sources.write_swap_journal(slug, backup, th._dir_identity(themes_dir / slug)[1])
-    (themes_dir / slug).rename(themes_dir / backup)
+    rename_with_retry(themes_dir / slug, themes_dir / backup)
     return backup
 
 

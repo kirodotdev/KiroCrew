@@ -817,14 +817,14 @@ class TestDoInstallFailureCleanup:
                 None,
             ),
         )
-        real_replace = Path.replace
+        real_replace = th.replace_with_retry
 
-        def _replace(self: Path, target: object) -> Path:
-            if self.name.startswith(".install-staging-"):
+        def _replace(src: object, dst: object, **kw: object) -> None:
+            if Path(str(src)).name.startswith(".install-staging-"):
                 raise OSError("cross-device rename")
-            return real_replace(self, target)  # type: ignore[arg-type]
+            real_replace(src, dst, **kw)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(Path, "replace", _replace)
+        monkeypatch.setattr(th, "replace_with_retry", _replace)
         with pytest.raises(OSError):
             th._do_install("local", {"path": str(src)})
         # The previous pack is back where it was, and nothing is left staged.

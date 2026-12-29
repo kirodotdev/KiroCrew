@@ -19,6 +19,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.theme_validate import _installed_theme_dir, _themes_dir
 from kiro_crew.platform_compat import birth_time, lstat_is_name_surrogate, rmtree_force
@@ -129,7 +130,7 @@ def _recover_stashed_record_locked(slug: str) -> str:
             return "inconclusive"
         if dest_state == "missing" and backup_state == "dir":
             try:
-                backup.rename(dest)
+                rename_with_retry(backup, dest)
             except OSError as exc:
                 logger.warning("could not put back theme %r from %s: %s", slug, backup, exc)
                 return "inconclusive"
