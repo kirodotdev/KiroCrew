@@ -21,8 +21,10 @@ const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 
-// The command that installs a staged Linux package by hand, by package format.
-const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo rpm -U" };
+// The command that installs a staged Linux package by hand, by package format. For the
+// rpm it is dnf: our file has no signature of its own, and rpm 6 (Fedora) refuses such a
+// file in `rpm -U`.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo dnf install" };
 
 // Updates are silent: this lane raises no OS notification and no dialog. What a
 // person needs to know reaches the dashboard through `emit` (the badge and
