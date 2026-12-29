@@ -33,7 +33,7 @@ kiro_crew.acp.kas_mcp_apps	AppChannel.send_for_answer	3a2913ec33ba1a69	main	?		k
 kiro_crew.acp.kas_mcp_lazy_sign_in	deliver_mid_session_consent	fe9b76869fa31552	main	L5b-1		kiro_crew.acp.kas_mcp_lazy_sign_in:deliver_mid_session_consent	fe9b76869fa31552	e3b0c44298fc1c14
 kiro_crew.acp.kas_mcp_lazy_sign_in	settle_mid_session_sign_in	e4215cf5bc4d3435	main	L5b-1		kiro_crew.acp.kas_mcp_lazy_sign_in:settle_mid_session_sign_in	e4215cf5bc4d3435	e3b0c44298fc1c14
 kiro_crew.acp.kas_native_batch	native_batch	cea2a0b056fd7eb0	shaped	L1	P1: engine_subagents_on() is read only in an on branch; off `live.adopted()` is main's `KiroCrewConfig.load()` (config/live.py:1511-1519); re-read at main c2f779a9a4c2 (#58285): main's edit is merged whole and our lines against main are the same	kiro_crew.acp.kas_native_batch:native_batch	1e968f64ef755171	dce6c9ea630c537b
-kiro_crew.acp.kas_refused_sign_in	_checked	a954f682487d325e	main	?		kiro_crew.acp.kas_refused_sign_in:_checked	a954f682487d325e	e3b0c44298fc1c14
+kiro_crew.acp.kas_refused_sign_in	_checked	0849bcc7080e1dd0	main	?		kiro_crew.acp.kas_refused_sign_in:_checked	0849bcc7080e1dd0	e3b0c44298fc1c14
 kiro_crew.acp.kas_start_agent	parking_load	14b6664b89f4c156	main	?		kiro_crew.acp.kas_start_agent:parking_load	14b6664b89f4c156	e3b0c44298fc1c14
 kiro_crew.acp.kas_subagent_sharing	parent_places_capped	62ab8deba89d2d64	shaped	L3	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `True` off)			
 kiro_crew.acp.launch	launch	0f91f6cc4ed40148	main	L3		kiro_crew.acp.launch:launch	0f91f6cc4ed40148	e3b0c44298fc1c14
