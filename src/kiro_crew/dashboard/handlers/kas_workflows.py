@@ -424,9 +424,10 @@ def _mark_running_turn(slot: Any, message: str) -> None:
         reached(slot, router.observe_senders(message))
     if not origin:
         return
-    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+    from kiro_crew.dashboard.deny_override import mark_others_wrote, mark_wake_foreign
 
-    slot._others_wrote = slot._wake_card_wrote = True
+    slot._wake_card_wrote = True
+    mark_others_wrote(slot)
     mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True
