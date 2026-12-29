@@ -231,8 +231,9 @@ memory from the cloud can be considered again when the feature leaves this stage
 ### 5.4 Deleting a Crew's memory when the Crew is removed
 
 In **Settings → Remote Crew**, Remove on a Crew's row asks what to do with that Crew's
-memory in the Kiro account. (A Crew this gateway launched has Delete in place of Remove,
-and Delete does not ask.)
+memory in the Kiro account. Delete on a Crew this gateway launched asks the same question.
+If the owner chooses to delete its account memory, the gateway waits for the Crew to
+finish deleting those records before destroying it.
 
 - **Keep its memory in my Kiro account** is the default and changes nothing.
 - **Delete its memory from my Kiro account** deletes the memory records of that Crew's
@@ -247,9 +248,10 @@ machine owner's own dashboard session.
 
 A Crew that cannot be reached, is not signed in, or whose administrator policy forbids
 account memory deletes nothing. The row stays listed and says which it was, whether nothing
-or only part was deleted, and that the rest can be deleted in Kiro Files. The choice goes
-back to Keep. The owner's setting does not block the delete: an owner who turned the upload
-off may still delete the copy the account holds.
+or only part was deleted, and that the rest can be deleted in Kiro Files. Delete stays selected so the owner
+can retry. To proceed without finishing the erase, the owner must explicitly choose Keep.
+The owner's setting does not block the delete: an owner who turned the upload off may
+still delete the copy the account holds.
 
 **What it does to the removed Crew.** Nothing on its machine. The delete removes the
 account records only: the removed Crew keeps its local memory and goes on using it, and
