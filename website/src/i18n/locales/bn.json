@@ -7181,6 +7181,7 @@
       "theme_row_level": "লেভেল",
       "theme_source_local": "লোকাল ফোল্ডার: {{path}}",
       "risk_theme_install": "লেভেল 2 থিম ড্যাশবোর্ডের ভিতরে স্ক্রিপ্ট চালাতে পারে।",
+      "refusal_theme_install_failed": "সেটিংস এই থিমটি ইনস্টল করেনি। কী ঠিক করতে হবে দেখতে সেটিংস → ডিসপ্লে → থিম ইনস্টল করুন থেকে {{path}} ইনস্টল করুন।",
       "primary_trust_app": "অ্যাপকে বিশ্বাস করো",
       "reason_label": "{{name}}-এর কারণ",
       "refresh_preview": "প্রিভিউ রিফ্রেশ করো",

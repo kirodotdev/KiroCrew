@@ -7309,6 +7309,7 @@
       "theme_row_level": "Nível",
       "theme_source_local": "pasta local: {{path}}",
       "risk_theme_install": "Temas de nível 2 podem executar scripts no painel.",
+      "refusal_theme_install_failed": "As configurações não instalaram este tema. Instale {{path}} em Configurações → Exibição → Instalar tema para ver o que corrigir.",
       "primary_trust_app": "Confiar no app",
       "reason_label": "Motivo de {{name}}",
       "refresh_preview": "Atualizar prévia",

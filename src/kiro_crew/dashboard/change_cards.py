@@ -1194,9 +1194,11 @@ class CardStore:
 
             error = body.get("error") if isinstance(body, dict) else None
             field = message_field(error) if isinstance(error, str) else None
-            named = f", field '{field}'" if field else ""
+            # The code stays in ``code``; the line names the step that shows why.
+            named = f" (field '{field}')" if field else ""
             message = (
-                f"the theme install failed ({code}{named}); open the pack in Settings to see why"
+                f"Settings did not install this theme{named}. "
+                "Install it from Settings → Display → Install Theme to see what to fix."
             )
         if rec["kind"] == catalog.KIND_OWNER_ACTION and is_outcome_unknown(body):
             # The step may have been done: never offered again, only for review.

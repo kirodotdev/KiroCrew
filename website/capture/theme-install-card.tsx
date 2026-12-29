@@ -1,7 +1,7 @@
 /**
  * Isolated capture entry for the local-folder `theme.install` change card.
  *
- * Scene comes from the query string: ?scene=level2|new|update|applied|failed&theme=dark|light.
+ * Scene comes from the query string: ?scene=level2|new|update|applied|failed|refused&theme=dark|light.
  * The rows are the ones the gateway sends (`build_preview`), structured fields included.
  */
 import { createRoot } from 'react-dom/client'
@@ -67,11 +67,20 @@ const failed: Card = {
   ...update, status: 'failed',
   error: {
     code: 'changed_since_preview',
-    message: 'the theme install failed (changed_since_preview); open the pack in Settings to see why',
+    message: 'Settings did not install this theme. Install it from Settings → Display → Install Theme to see what to fix.',
     step: 0, op: 'apply',
   },
 }
-const card = { level2, new: fresh, update, applied, failed }[scene as 'level2' | 'new' | 'update' | 'applied' | 'failed'] ?? fresh
+// The text CardStore.record_failure writes when Settings' validator refuses the pack.
+const refused: Card = {
+  ...update, status: 'failed',
+  error: {
+    code: 'http_400',
+    message: "Settings did not install this theme (field 'dark'). Install it from Settings → Display → Install Theme to see what to fix.",
+    step: 0, op: 'apply',
+  },
+}
+const card = { level2, new: fresh, update, applied, failed, refused }[scene as 'level2' | 'new' | 'update' | 'applied' | 'failed' | 'refused'] ?? fresh
 
 initI18n('en')
 const queryClient = new QueryClient()

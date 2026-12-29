@@ -7181,6 +7181,7 @@
       "theme_row_level": "Stufe",
       "theme_source_local": "lokaler Ordner: {{path}}",
       "risk_theme_install": "Themes der Stufe 2 können Skripte im Dashboard ausführen.",
+      "refusal_theme_install_failed": "Die Einstellungen haben dieses Theme nicht installiert. Installiere {{path}} unter Einstellungen → Anzeige → Theme installieren, um zu sehen, was zu beheben ist.",
       "primary_trust_app": "App vertrauen",
       "reason_label": "Begründung von {{name}}",
       "refresh_preview": "Vorschau aktualisieren",

@@ -149,6 +149,9 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     }
   }, [waiting, runAt, card.expires_at])
   const timePassed = waiting && runAt !== null && runAt <= now
+  // A theme card's failure line names the folder to install from Settings.
+  const themeSource = card.kind === 'theme.install' ? (card.params.source as { path?: unknown } | undefined) : undefined
+  const themePath = typeof themeSource?.path === 'string' ? themeSource.path : undefined
   // A Connect the provider never asked to sign in for: the provider's status
   // row decides the line, the link and whether Try again can lead anywhere.
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
@@ -553,7 +556,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 className="mt-3"
                 variant="inline"
                 testId="change-card-error"
-                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined }) : ''}
+                message={shownProblem ? problemText(shownProblem, { botName: askBot || undefined, themePath }) : ''}
                 onDismiss={() => setClosedProblem(failureKey)}
               />
             )}

@@ -7309,6 +7309,7 @@
       "theme_row_level": "Livello",
       "theme_source_local": "cartella locale: {{path}}",
       "risk_theme_install": "I temi di livello 2 possono eseguire script nella dashboard.",
+      "refusal_theme_install_failed": "Impostazioni non ha installato questo tema. Installa {{path}} da Impostazioni → Visualizzazione → Installa il tema per vedere cosa correggere.",
       "primary_trust_app": "Considera attendibile l'app",
       "reason_label": "Motivo di {{name}}",
       "refresh_preview": "Aggiorna anteprima",

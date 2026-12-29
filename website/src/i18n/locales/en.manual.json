@@ -4181,6 +4181,7 @@
       "theme_row_level": "Level",
       "theme_source_local": "local folder: {{path}}",
       "risk_theme_install": "Level 2 themes may run script inside the dashboard.",
+      "refusal_theme_install_failed": "Settings did not install this theme. Install {{path}} from Settings → Display → Install Theme to see what to fix.",
       "primary_trust_app": "Trust app",
       "reason_label": "{{name}}'s reason",
       "refresh_preview": "Refresh preview",

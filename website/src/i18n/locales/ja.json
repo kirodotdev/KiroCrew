@@ -7053,6 +7053,7 @@
       "theme_row_level": "レベル",
       "theme_source_local": "ローカルフォルダー：{{path}}",
       "risk_theme_install": "レベル 2 のテーマは、ダッシュボード内でスクリプトを実行する場合があります。",
+      "refusal_theme_install_failed": "設定でこのテーマをインストールできませんでした。修正すべき点を確認するには、設定 → 表示 → テーマをインストール から {{path}} をインストールしてください。",
       "primary_trust_app": "アプリを信頼",
       "reason_label": "{{name}}の理由",
       "refresh_preview": "プレビューを更新",

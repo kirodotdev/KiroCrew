@@ -7309,6 +7309,7 @@
       "theme_row_level": "Nivel",
       "theme_source_local": "carpeta local: {{path}}",
       "risk_theme_install": "Los temas de nivel 2 pueden ejecutar scripts dentro del panel.",
+      "refusal_theme_install_failed": "Configuración no instaló este tema. Instala {{path}} desde Configuración → Pantalla → Instalar tema para ver qué corregir.",
       "primary_trust_app": "Confiar en la app",
       "reason_label": "Motivo de {{name}}",
       "refresh_preview": "Actualizar vista previa",

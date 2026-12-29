@@ -136,6 +136,39 @@ describe('theme.install card', () => {
     expect(screen.getByText('local folder: /packs/lcars')).toBeInTheDocument()
   })
 
+  it('words a refused press as the step to take, with no raw code', async () => {
+    const failed = card()
+    failed.status = 'failed'
+    failed.error = {
+      code: 'http_400',
+      message: "Settings did not install this theme (field 'dark'). Install it from Settings → Display → Install Theme to see what to fix.",
+      step: 0,
+      op: 'apply',
+    }
+    const view = mount(failed)
+    expect(screen.getByTestId('change-card-error')).toHaveTextContent(
+      'Settings did not install this theme. Install /packs/lcars from Settings → Display → Install Theme to see what to fix.',
+    )
+    expect(screen.getByTestId('change-card-error')).not.toHaveTextContent('http_400')
+    view.unmount()
+    await i18next.changeLanguage('de')
+    try {
+      mount(failed)
+      expect(screen.getByTestId('change-card-error')).toHaveTextContent('/packs/lcars')
+      expect(screen.getByTestId('change-card-error')).toHaveTextContent('Einstellungen → Anzeige → Theme installieren')
+    } finally {
+      await i18next.changeLanguage('en')
+    }
+  })
+
+  it('keeps a known refusal\'s own line on a theme card', () => {
+    const failed = card()
+    failed.status = 'failed'
+    failed.error = { code: 'changed_since_preview', message: 'x', step: 0, op: 'apply' }
+    mount(failed)
+    expect(screen.getByTestId('change-card-error')).not.toHaveTextContent('Install /packs/lcars')
+  })
+
   it('refreshes the catalog after every successful press', async () => {
     plan.run.mockResolvedValue({ ok: true })
     mount(card())

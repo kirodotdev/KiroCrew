@@ -292,7 +292,8 @@ def test_a_press_failure_naming_a_secret_looking_key_is_not_stored(tmp_path):
 
     assert rec["status"] == "failed"
     assert rec["error"]["message"] == (
-        "the theme install failed (invalid_theme, field 'dark'); open the pack in Settings to see why"
+        "Settings did not install this theme (field 'dark'). "
+        "Install it from Settings → Display → Install Theme to see what to fix."
     )
     assert secret not in path.read_text(encoding="utf-8")
 
@@ -302,16 +303,18 @@ def test_a_press_failure_naming_a_secret_looking_key_is_not_stored(tmp_path):
     [
         (
             {"error": "'dark' key 'warp-core-7' is not a recognized theme variable"},
-            "the theme install failed (http_400, field 'dark'); open the pack in Settings to see why",
+            "Settings did not install this theme (field 'dark'). "
+            "Install it from Settings → Display → Install Theme to see what to fix.",
         ),
         (
             {"error": "theme.json 'overlays' must be a list", "code": "invalid_theme"},
-            "the theme install failed (invalid_theme, field 'overlays'); "
-            "open the pack in Settings to see why",
+            "Settings did not install this theme (field 'overlays'). "
+            "Install it from Settings → Display → Install Theme to see what to fix.",
         ),
         (
             {"error": "unexpected file in theme: 'warp-core-7.bin'"},
-            "the theme install failed (http_400); open the pack in Settings to see why",
+            "Settings did not install this theme. "
+            "Install it from Settings → Display → Install Theme to see what to fix.",
         ),
     ],
 )
