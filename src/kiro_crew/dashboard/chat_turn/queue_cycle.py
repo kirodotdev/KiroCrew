@@ -1021,6 +1021,7 @@ async def _end_turn_tail(
         slot._turn_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
+        slot._turn_person_asked = False
         slot._turn_row = None
     # The owner mark is cleared on EVERY exit, the handed-off depth-1 exit
     # included: a `/prompts get` hand-off ends the turn from the nested frame
