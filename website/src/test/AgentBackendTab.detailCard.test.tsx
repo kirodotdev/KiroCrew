@@ -876,15 +876,15 @@ describe('AgentBackendTab standing caveats', () => {
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    expect(screen.getByText(/asks through Kiro Crew before it runs a command.*deny rules and audit log do not see those calls/)).toBeInTheDocument()
+    expect(screen.getByText(/asks through Kiro Crew before commands.*deny rules and audit log don't see those calls/)).toBeInTheDocument()
   })
 
   it('does not put that caveat on the other agents', async () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(screen.queryByText(/deny rules and audit log do not see those calls/)).toBeNull()
+    expect(screen.queryByText(/deny rules and audit log don't see those calls/)).toBeNull()
     highlight('Kiro Agent')
-    expect(screen.queryByText(/deny rules and audit log do not see those calls/)).toBeNull()
+    expect(screen.queryByText(/deny rules and audit log don't see those calls/)).toBeNull()
   })
 
   it('states BOTH the gating caveat and the sign-in remedy on a harness that has both', async () => {
@@ -903,14 +903,14 @@ describe('AgentBackendTab standing caveats', () => {
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
     await waitFor(() => expect(screen.getByText('Run: claude login')).toBeInTheDocument())
-    expect(screen.getByText(/asks through Kiro Crew before it runs a command.*deny rules and audit log do not see those calls/)).toBeInTheDocument()
+    expect(screen.getByText(/asks through Kiro Crew before commands.*deny rules and audit log don't see those calls/)).toBeInTheDocument()
   })
 
   it('drops the caveat with the row when Claude Code is not selectable', async () => {
     schemaMock.mockReturnValue(schemaWith(['kiro']))
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(screen.queryByText(/deny rules and audit log do not see those calls/)).toBeNull()
+    expect(screen.queryByText(/deny rules and audit log don't see those calls/)).toBeNull()
   })
 
   it("renders a sign-in remedy the catalog does not hold as sent when the harness signs in separately", async () => {

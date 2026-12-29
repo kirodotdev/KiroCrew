@@ -5505,7 +5505,7 @@
         "card_supports_n_of_m": "{{name}} supports {{available}} of {{total}} features",
         "card_unmeasured_no_driven_capture": "Not available with this agent yet, because nobody has tried it on a real session. There is nothing for you to do.",
         "claude_code": "Claude Code",
-        "claude_uses_its_own_permissions": "Claude Code asks through {{productName}} before it runs a command, changes a file or opens a web page. It can read files, and use any MCP tools your own Claude settings allow, without asking. {{productName}}'s deny rules and audit log do not see those calls. In Claude's own Auto mode, Claude decides what runs.",
+        "claude_uses_its_own_permissions": "Claude Code asks through {{productName}} before commands, file changes and web pages. It reads files, and uses MCP tools your Claude settings allow, without asking. {{productName}}'s deny rules and audit log don't see those calls. In Auto mode, Claude decides.",
         "could_not_load_the_agent_backend": "Could not load the agent backend.",
         "could_not_save_the_agent_backend": "Could not save the agent backend.",
         "default_harness": "Recommended. New installs start on this agent.",
