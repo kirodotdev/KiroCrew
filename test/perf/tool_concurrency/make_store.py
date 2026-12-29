@@ -10,9 +10,12 @@ vector (the row adds a short suffix to the text). One embed per row would take o
 an hour on a 4-core runner. Recall scores the same number of vectors either way.
 
 It also writes a Knowledge Library, ``knowledge.db``: one source and the first 2,000
-docs paragraphs as its chunks, each embedded the way an ingest embeds a chunk, so
-``local_knowledge_search`` searches real rows. The bench copies it into the gateway's
-``workspace/knowledge/``.
+docs paragraphs as its chunks, so ``local_knowledge_search`` searches real rows. The
+bench copies it into the gateway's ``workspace/knowledge/``.
+
+shortcut: a chunk reuses its paragraph's vector instead of a second embed of title
+plus text, as an ingest would do. Embedding is about 94% of the build time; a second
+embed per chunk would nearly double it. The search scores the same number of vectors.
 
 Usage (``HOME``, ``KIROCREW_HOME`` and ``KIRO_HOME`` in a temp or scratch folder):
 
@@ -50,8 +53,8 @@ def _paragraphs() -> list[tuple[str, str]]:
     return found
 
 
-def _library(path: Path, chunks: list[tuple[str, str]]) -> int:
-    """Write the Knowledge Library: one source, *chunks* as its embedded items."""
+def _library(path: Path, chunks: list[tuple[str, str, list[float]]]) -> int:
+    """Write the Knowledge Library: one source, *chunks* (title, text, vector) as its items."""
     from datetime import datetime
 
     from kiro_crew.knowledge.embedder import (
@@ -61,14 +64,11 @@ def _library(path: Path, chunks: list[tuple[str, str]]) -> int:
     )
     from kiro_crew.knowledge.store import KnowledgeStore
 
-    embedder = InProcessEmbedder()
+    signature = embedder_signature(InProcessEmbedder())
     library = KnowledgeStore(str(path))
     try:
         source = library.add_source("Kiro Crew docs (bench)", "manual", "bench://docs")
-        for number, (title, text) in enumerate(chunks):
-            vector = embedder.embed_for_item(title, None, text)
-            if not vector:
-                raise SystemExit(f"embedding failed at chunk {number}")
+        for number, (title, text, vector) in enumerate(chunks):
             library.add_item(
                 title,
                 text,
@@ -80,13 +80,13 @@ def _library(path: Path, chunks: list[tuple[str, str]]) -> int:
         # The search keeps only vectors stamped with the query's own embedding space.
         library.db.execute(
             "UPDATE items SET embedding_sig = ?, embedded_at = ?",
-            (embedder_signature(embedder), datetime.now().isoformat()),
+            (signature, datetime.now().isoformat()),
         )
         library.db.commit()
         library.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         return library.db.execute(
             "SELECT count(*) FROM items WHERE embedding IS NOT NULL AND embedding_sig = ?",
-            (embedder_signature(embedder),),
+            (signature,),
         ).fetchone()[0]
     finally:
         library.close()
@@ -204,7 +204,7 @@ def main() -> int:
         print(f"{kind}: {rows} rows, {missing} without a vector", flush=True)
     if any(missing for _, _, missing in counts):
         raise SystemExit("some rows have no vector")
-    chunks = titled[: args.chunks]
+    chunks = [(title, text, vectors[n]) for n, (title, text) in enumerate(titled[: args.chunks])]
     if len(chunks) < args.chunks:
         raise SystemExit(f"only {len(chunks)} docs paragraphs for {args.chunks} chunks")
     print(f"knowledge: {_library(library_path, chunks)} chunks with a vector", flush=True)

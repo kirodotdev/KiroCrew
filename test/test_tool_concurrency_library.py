@@ -12,9 +12,6 @@ from source_corpus import repo_root
 class _Embedder:
     model, dim, content_budget = "bench-test", 4, 1000
 
-    def embed_for_item(self, title, summary, content=None):
-        return [0.5, 0.5, 0.5, float(len(content or ""))]
-
 
 def test_the_library_stamps_every_chunk_with_the_search_embedding_space(tmp_path, monkeypatch):
     from kiro_crew.knowledge import embedder
@@ -25,7 +22,10 @@ def test_the_library_stamps_every_chunk_with_the_search_embedding_space(tmp_path
     make_store = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(make_store)
     monkeypatch.setattr(embedder, "InProcessEmbedder", _Embedder)
-    chunks = [("page one", "first paragraph"), ("page two", "second paragraph text")]
+    chunks = [
+        ("page one", "first paragraph", [0.5, 0.5, 0.5, 1.0]),
+        ("page two", "second paragraph text", [0.5, 0.5, 0.5, 2.0]),
+    ]
 
     assert make_store._library(tmp_path / "knowledge.db", chunks) == 2
 
