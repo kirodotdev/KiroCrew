@@ -41,7 +41,7 @@ _MAIN_SCOPE_ARGV = [
     "-p",
     "MemoryMax=8192M",
     "-p",
-    "MemoryHigh=7372M",
+    "MemoryHigh=8110M",
     "-p",
     "MemorySwapMax=0",
     "-p",

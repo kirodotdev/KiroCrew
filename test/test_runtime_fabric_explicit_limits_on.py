@@ -138,18 +138,18 @@ def test_xdist_for_a_claude_child_on_a_sharing_gateway_reads_as_main(
 
 # -- scope_memory_high_pct --
 
-_MAIN_90 = _MAX_MEM_MB * 90 // 100
+_MAIN_99 = _MAX_MEM_MB * 99 // 100
 
 #: stored block -> (main / off, on with a sharing backend)
 _SCOPE_CASES = [
-    (None, _MAIN_90, None),
-    ({}, _MAIN_90, None),
-    ({"scope_memory_high_pct": 90}, _MAIN_90, _MAIN_90),
+    (None, _MAIN_99, None),
+    ({}, _MAIN_99, None),
+    ({"scope_memory_high_pct": 90}, 18_000, 18_000),
     ({"scope_memory_high_pct": 50}, _MAX_MEM_MB // 2, _MAX_MEM_MB // 2),
     ({"scope_memory_high_pct": 100}, _MAX_MEM_MB, _MAX_MEM_MB),
     ({"scope_memory_high_pct": 0}, None, None),
-    ({"scope_memory_high_pct": 150}, _MAIN_90, None),  # refused by the parser: unset
-    ({"scope_memory_high_pct": -1}, _MAIN_90, None),
+    ({"scope_memory_high_pct": 150}, _MAIN_99, None),  # refused by the parser: unset
+    ({"scope_memory_high_pct": -1}, _MAIN_99, None),
 ]
 
 
@@ -165,17 +165,17 @@ def test_scope_reads_config_json_only_as_main_does(home, switch):
     """main's scope read (``sandbox_cgroup._read_resource_limits``) never reads the
     local overlay, so a percentage stored only there counts as unset."""
     _store(home, {"scope_memory_high_pct": 50}, local=True)
-    assert _scope_high() == (_MAIN_90 if switch == "off" else None)
+    assert _scope_high() == (_MAIN_99 if switch == "off" else None)
 
 
 @pytest.mark.usefixtures("sharing")
 def test_scope_with_an_unreadable_config_counts_as_unset(switch):
     from kiro_crew.sandbox_cgroup import _scope_memory_high_mb
 
-    assert _scope_memory_high_mb(_MAX_MEM_MB, None) == (_MAIN_90 if switch == "off" else None)
+    assert _scope_memory_high_mb(_MAX_MEM_MB, None) == (_MAIN_99 if switch == "off" else None)
 
 
-@pytest.mark.parametrize("block,main", [(None, _MAIN_90), ({"scope_memory_high_pct": 50}, 10_000)])
+@pytest.mark.parametrize("block,main", [(None, _MAIN_99), ({"scope_memory_high_pct": 50}, 10_000)])
 def test_scope_on_a_gateway_that_does_not_share_reads_as_main(home, monkeypatch, block, main):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     monkeypatch.setattr(limits_off, "_default_backend", lambda: ACP_BACKEND_CLAUDE)
@@ -184,7 +184,7 @@ def test_scope_on_a_gateway_that_does_not_share_reads_as_main(home, monkeypatch,
 
 
 @pytest.mark.usefixtures("sharing")
-@pytest.mark.parametrize("block,main", [(None, _MAIN_90), ({"scope_memory_high_pct": 50}, 10_000)])
+@pytest.mark.parametrize("block,main", [(None, _MAIN_99), ({"scope_memory_high_pct": 50}, 10_000)])
 def test_scope_for_a_claude_engine_on_a_sharing_gateway_reads_as_main(
     home, monkeypatch, block, main
 ):

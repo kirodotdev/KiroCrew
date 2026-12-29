@@ -1493,15 +1493,12 @@ async def _spawn_admitted_prefetch(
     )
     if allow_resume and resumed:
         _schedule_prefetch_ttl(state, slot, session_key)
-    # Fresh and resumed sessions alike count against the live-
-    # population cap: without this, sequential slot signals (create,
-    # agent/project set) stack one unclaimed agent process per slot
-    # until the idle sweep — the semaphore above only bounds
-    # concurrent handshakes. The TTL stays resume-only; fresh
-    # sessions hold no native session lock. The allowance is probed
-    # AGAIN here rather than reusing the admission value: the host
-    # may have tightened while the handshake ran, and a cap read
-    # before the spawn cannot see that.
+    # Fresh and resumed sessions alike count against the live- population cap: without this,
+    # sequential slot signals (create, agent/project set) stack one unclaimed agent process per slot
+    # until the idle sweep — the semaphore above only bounds concurrent handshakes. The TTL stays
+    # resume-only; fresh sessions hold no native session lock. The allowance is probed AGAIN here
+    # rather than reusing the admission value: the host may have tightened while the handshake ran,
+    # and a cap read before the spawn cannot see that.
     if runtime_fabric_on() and rides_with_others(_provider) and not (allow_resume and resumed):
         return  # on, a session that costs no process takes no place below; the idle sweep reaps it
     allowance = await asyncio.to_thread(_prewarm_allowance)
@@ -1513,12 +1510,10 @@ async def _spawn_admitted_prefetch(
         hold = getattr(state, "prewarm_hold", None)
         if hold is not None:
             hold.note_trim(0)
-    # allow_resume and not resumed cannot happen: a speculative
-    # resume whose load fell back is rejected BEFORE registration
-    # (SpeculativeResumeRefused, caught above) precisely so no
-    # claimable fallback session ever exists — a real turn queued
-    # during the load would otherwise claim it and strand its
-    # exchanges behind the preserved old sid.
+    # allow_resume and not resumed cannot happen: a speculative resume whose load fell back is
+    # rejected BEFORE registration (SpeculativeResumeRefused, caught above) precisely so no
+    # claimable fallback session ever exists — a real turn queued during the load would otherwise
+    # claim it and strand its exchanges behind the preserved old sid.
 
 
 def _schedule_prefetch_ttl(state: "DashboardState", slot: "_ChatSlot", session_key: str) -> None:

@@ -345,7 +345,6 @@ def _tell_end(state: Any, slot: Any, row: dict) -> None:
     from types import SimpleNamespace
 
     from kiro_crew.dashboard import worker_recovery as wr
-    from kiro_crew.dashboard.chat_runner import _ring_turn_died
 
     if _pending_row(slot.messages, over=True) is not row:
         return  # a person's turn or a Stop card came during the save
@@ -354,7 +353,7 @@ def _tell_end(state: Any, slot: Any, row: dict) -> None:
         wr._track(state, asyncio.get_running_loop().create_task(wr.save_now(state, slot)))
     if _meta(row).get(END_META_KEY) == "unattended":
         bell = SimpleNamespace(state=state, slot=slot, session_key=cu.effective_session_key(slot))
-        _ring_turn_died(bell, "chat_stopped_error")  # type: ignore[arg-type]
+        wr._runner()._ring_turn_died(bell, "chat_stopped_error")
     state.push_slots_update()
 
 

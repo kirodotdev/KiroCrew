@@ -117,11 +117,38 @@ def create_asks(body: dict[str, Any]) -> dict[str, Any]:
     return asks
 
 
-async def watched(
-    state: Any, caller: str, body: dict[str, Any], result: dict[str, Any], **seen: Any
+def give_back(request: Any, state: Any) -> None:
+    """The create of *request* opened no session: return what it took of the rate window
+    (``release_ledger_exempt``). One refused before ``create_session`` took nothing."""
+    from kiro_crew import fabric_session_create
+    from kiro_crew.dashboard.handlers._shared import _read_session_key
+
+    fabric_session_create.release_ledger_exempt(state, _read_session_key(request), "")
+
+
+async def noted(
+    request: Any,
+    state: Any,
+    body: dict[str, Any],
+    result: dict[str, Any],
+    attested: str,
+    outside_text: bool | None,
+    backend: str | None,
 ) -> dict[str, Any]:
     """*result*, with what :func:`watch` has its caller hear in ``dispatch_note``."""
-    note = await watch(state, caller, body, result, **seen)
+    from kiro_crew.dashboard.handlers import session_control as route
+
+    note = await watch(
+        state,
+        route._read_session_key(request),
+        body,
+        result,
+        fence=route._carried_fence(request),
+        attested=attested,
+        outside_text=outside_text,
+        sender_clean=route._carried_clean(request),
+        backend=backend,
+    )
     return {**result, "dispatch_note": note} if note else result
 
 
