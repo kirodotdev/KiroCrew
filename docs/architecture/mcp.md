@@ -978,6 +978,35 @@ one (`test/test_mcp_probe_stale_error.py`).
   helpers, so both paths negotiate the same way. The stdio probe and the
   gateway's stdio backend handshake (`send_initialize`) offer the same revision
   and take the same one step down.
+- **Behind an HTTP proxy** `mcp_remote_route.route_remote_url` picks the way to each
+  remote server. It takes the proxy from `http_proxy.resolve_proxy` (the environment,
+  else the Windows or macOS settings; never `~/.netrc`). With no proxy, a SOCKS proxy
+  only, or a host on the bypass list (`NO_PROXY`), the connection is direct and pinned
+  as above, and so is every plain `http` url. For `https` with a proxy the same vet runs
+  first, so the same ports, literal addresses and names are refused. Then a name with any address that is not public
+  stays direct and pinned, so a server on this computer or in the private network
+  never goes through the proxy. A name with public addresses only goes through it. So
+  does a name this computer cannot look up within 1.5 seconds, unless it can only be a
+  local one (one label, `.localhost`, `.local`, `.internal`), which is refused.
+  The request runs inside a `CONNECT` tunnel. The proxy does its own lookup, so no
+  address is pinned behind it; the certificate binds the connection instead. It is
+  checked end to end, so another address the name leads to gets a TLS greeting and never
+  the request. Plain `http` has no such check, which is why it stays direct. The error texts name the
+  proxy's host and port and never its user name or password. The probe, its older
+  HTTP+SSE transport, the OAuth metadata fetch (`mcp_oauth_discovery.py`), the sign-in
+  that Crew does itself (`connections/crew_oauth_dcr.py`) and the opencode sign-in probe
+  use this route.
+  **In a chat** the Kiro agent engine follows the same rule
+  (`acp/kas_engine_proxy.py`): Node's `fetch` uses no proxy by itself, so with a proxy
+  configured the engine starts with a `--require` preload that routes each request of
+  its `fetch`, and each redirect, by these rules. The settings go to the engine in one variable
+  that the preload deletes before the engine runs, so the agent's tools get the same
+  environment as without it. `NODE_USE_ENV_PROXY` is not set, because every tool would
+  inherit it and a local server would go to the proxy. Where the operator sets
+  `NODE_USE_ENV_PROXY=1`, Node's own proxy support stays in charge and there is no
+  preload. A server with headers runs through Crew's bridge, which reads the proxy
+  variables itself. Pinned by `test/test_mcp_remote_route.py` and
+  `test/test_kas_engine_proxy.py`.
 - **Disabled servers are never spawned.** `probe_all()` returns a muted row as
   an unprobed `status: "disabled"` placeholder with no error text, keeping the
   tools of its last real probe, and writes nothing to the probe cache.
@@ -1681,8 +1710,8 @@ its new address was checked); `422` when the address did not check out
 - **Adding checks the address.** Nothing is saved unless it answers as a v0.1 registry,
   first without the key, which tells a source that needs one from a source that only
   accepts one. A pasted `…/v0.1/servers` is cut to the base address.
-- **The fetch.** Each request goes through the vet and the pinned connection the remote
-  probe uses (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
+- **The fetch.** Each request goes through the vet and the pinned connection of the remote
+  probe's direct way (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
   metadata address is refused, a private address is allowed, `http` is accepted for a
   private address only, and a redirect is refused and named. No HTTP proxy is used.
 - **The status of a built-in source** comes from a request of its own, sent the way its

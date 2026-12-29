@@ -1,7 +1,8 @@
 """Probing a remote (HTTP) MCP server.
 
 ``_probe_remote`` SSRF-vets the configured url through
-``link_unfurl.vet_unfurl_url`` and pins the connection to the vetted address, then
+``link_unfurl.vet_unfurl_url`` and pins the connection to the vetted address, or goes
+through the computer's HTTP proxy (:mod:`kiro_crew.mcp_remote_route` decides), then
 sends the ``initialize`` and ``tools/list`` handshake over HTTP with the server's
 headers expanded, tells a server that needs authorization from one that failed,
 and reads the bearer challenge and the runtime grant that decide which. The vet is
@@ -565,22 +566,27 @@ async def _probe_remote(
     # ``allow_any_port`` (servers run on :8443 / :8000 / :3000) and
     # ``allow_private`` (an app backend on 127.0.0.1 or a LAN dev server is a
     # normal target, one kiro-cli itself connects to). So a link-local or metadata
-    # address is refused, and a public, loopback or private one is probed.
+    # address is refused, and a public, loopback or private one is probed. Behind an HTTP
+    # proxy ``mcp_remote_route`` keeps these rules and says which servers go through it.
     # Imported function-locally for the same reason ``_expand_header_placeholders``
     # defers its import: to keep ``link_unfurl`` off the import graph of the many
     # consumers that never probe a remote server.
-    from kiro_crew.link_unfurl import UnfurlRejected, pinned_connector, vet_unfurl_url
+    from kiro_crew.link_unfurl import UnfurlRejected
+    from kiro_crew.mcp_remote_route import RemoteRoute, route_remote_url
 
+    route: RemoteRoute | None = None
     try:
         probe_timeout = _get_probe_timeout()
         # Blocking getaddrinfo, so off the event loop -- the offload the
         # link-preview and OAuth-discovery fetches use for the same vet -- and
         # inside the probe timeout, as aiohttp's own lookup was: a stalled
         # resolver reports ``timeout`` instead of holding the probe's slot. The
-        # vetted result carries the approved addresses the connector is pinned to
-        # below, so there is no second lookup for a rebind to poison.
-        vetted = await asyncio.wait_for(
-            asyncio.to_thread(vet_unfurl_url, server.url, allow_any_port=True, allow_private=True),
+        # route carries the approved addresses the connector is pinned to below, so
+        # there is no second lookup for a rebind to poison.
+        route = await asyncio.wait_for(
+            asyncio.to_thread(
+                route_remote_url, server.url, allow_any_port=True, allow_private=True
+            ),
             timeout=probe_timeout,
         )
         init_body = {
@@ -613,7 +619,7 @@ async def _probe_remote(
         # SNI still come from ``server.url`` (a public server's cert keeps
         # verifying), but the socket can only reach what the vet approved.
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=pinned_connector(vetted), auto_decompress=False
+            timeout=timeout, connector=route.connector(), auto_decompress=False
         ) as session:
             # Redirects are not followed, on every POST below. aiohttp would
             # follow a 307/308 with the body, and a Location naming an IP literal
@@ -622,7 +628,11 @@ async def _probe_remote(
             # probe (``connections/l1_smoke.py``) refuses redirects for the same
             # handshake; a redirect here reports as its HTTP status and target.
             async with session.post(
-                server.url, json=init_body, headers=hdrs, allow_redirects=False
+                server.url,
+                json=init_body,
+                headers=hdrs,
+                allow_redirects=False,
+                **route.request_options,
             ) as resp:
                 if resp.status in SSE_FALLBACK_STATUSES:
                     # The older transport's servers refuse this POST and answer over
@@ -633,10 +643,12 @@ async def _probe_remote(
                     async with (
                         aiohttp.ClientSession(
                             timeout=timeout,
-                            connector=pinned_connector(vetted),
+                            connector=route.connector(),
                             auto_decompress=False,
                         ) as streams,
-                        open_sse_channel(streams, session, server.url, hdrs) as opened,
+                        open_sse_channel(
+                            streams, session, server.url, hdrs, route.request_options
+                        ) as opened,
                     ):
                         if isinstance(opened, SseChannel):
                             note_transport(server.url, sse=True)
@@ -678,7 +690,11 @@ async def _probe_remote(
             initialized_body = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             try:
                 async with session.post(
-                    server.url, json=initialized_body, headers=hdrs, allow_redirects=False
+                    server.url,
+                    json=initialized_body,
+                    headers=hdrs,
+                    allow_redirects=False,
+                    **route.request_options,
                 ):
                     pass
             except aiohttp.ClientError:
@@ -689,7 +705,11 @@ async def _probe_remote(
 
             async def ask(request: dict[str, Any]) -> dict | None:
                 async with session.post(
-                    server.url, json=request, headers=hdrs, allow_redirects=False
+                    server.url,
+                    json=request,
+                    headers=hdrs,
+                    allow_redirects=False,
+                    **route.request_options,
                 ) as resp:
                     if resp.status == 200:
                         await _hold_answer(resp)
@@ -736,8 +756,11 @@ async def _probe_remote(
         # A name with several addresses that failed in different ways, such as ``localhost`` in
         # a container without IPv6, raises a bare OSError that lists each failure in its text.
         # Windows numbers a refusal 1225 (overlapped connect) or 10061 (Winsock).
+        proxy_failure = route.proxy_failure(exc) if route is not None else None
         refusals = (f"[Errno {errno.ECONNREFUSED}]", "[WinError 1225]", "[WinError 10061]")
-        if isinstance(os_error, ConnectionRefusedError) or any(
+        if proxy_failure is not None:
+            exc = proxy_failure
+        elif isinstance(os_error, ConnectionRefusedError) or any(
             refusal in str(os_error) for refusal in refusals
         ):
             # The library's own text names its internals. A url with a sign-in in it was refused above.

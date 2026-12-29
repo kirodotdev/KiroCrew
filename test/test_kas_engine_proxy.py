@@ -1,0 +1,271 @@
+"""The Kiro agent engine's ``fetch`` behind an HTTP proxy.
+
+With a proxy the engine starts with a preload that sends a request for an outside host
+through it and leaves everything else direct. Its settings stay out of what the engine
+starts. Without a proxy the launch is the same as before.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from connect_proxy_helpers import ConnectProxy, Origin, write_certificate
+from test_kas_key_preload import _NODE, _plan
+
+from kiro_crew import http_proxy
+from kiro_crew.acp import kas_engine_proxy, kas_key_preload
+from kiro_crew.agent_sdk.kas_machine import MachineAuth
+from kiro_crew.link_unfurl import address_is_not_public
+
+_PASSWORD = "synthetic-pass"
+
+#: Answers the lookups of the engine and of Node's own sockets; an unknown name fails.
+_NAMES = """
+const dns = require('dns');
+const names = JSON.parse(process.env.TEST_NAMES);
+dns.lookup = (host, options, done) => {
+  if (typeof options === 'function') { done = options; options = {}; }
+  const known = /^[0-9.]+$/.test(host) ? [host] : names[host];
+  process.nextTick(() => {
+    if (!known) { done(Object.assign(new Error('unknown name'), { code: 'ENOTFOUND' })); return; }
+    const found = known.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+    if (options.all) done(null, found); else done(null, found[0].address, found[0].family);
+  });
+};
+"""
+
+_ENGINE = """
+(async () => {
+  const out = { env: Object.keys(process.env), answers: [] };
+  for (const url of process.argv.slice(2)) {
+    try { out.answers.push(await (await fetch(url)).text()); }
+    catch (error) { out.answers.push('failed: ' + (error.cause ? error.cause.message : error)); }
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+#: What the origin's certificate is valid for.
+_HOSTS = [
+    "127.0.0.1",
+    "93.184.216.34",
+    "localhost",
+    "private.example",
+    "a.skipped.example",
+    "public.example",
+    "unknown.example",
+]
+
+
+@pytest.fixture(autouse=True)
+def _host(_floor_monkeypatch, tmp_path):
+    """No proxy settings from this host, and the preloads under the test's own folder."""
+    _floor_monkeypatch.setattr(http_proxy, "_system_proxies", dict)
+    _floor_monkeypatch.setattr(kas_engine_proxy, "preload_dir", lambda: tmp_path / "pre")
+    _floor_monkeypatch.setattr(kas_key_preload, "preload_dir", lambda: tmp_path / "pre")
+
+
+def _ctx(environ, agent_env=None, extra_env=None):
+    return SimpleNamespace(environ=environ, agent_env=agent_env or {}, extra_env=extra_env)
+
+
+@pytest.mark.parametrize(
+    ("environ", "agent_env"),
+    [
+        ({}, {}),
+        ({"NO_PROXY": "a.example"}, {}),
+        ({"HTTPS_PROXY": "socks5://p.example:1080"}, {}),
+        ({"HTTPS_PROXY": "http://p.example:1", "NODE_USE_ENV_PROXY": "1"}, {}),
+        ({"HTTPS_PROXY": "http://p.example:1"}, {"HTTPS_PROXY": ""}),
+    ],
+)
+def test_the_launch_is_unchanged_without_a_proxy_of_its_own(environ, agent_env, tmp_path):
+    argv = ["node", "server.js"]
+    assert kas_engine_proxy.apply(argv, _ctx(environ, agent_env)) == (argv, {})
+    assert not (tmp_path / "pre").exists()
+
+
+@pytest.mark.parametrize("where", ["environ", "agent_env", "extra_env"])
+def test_a_proxy_from_any_part_of_the_launch_environment_counts(where):
+    proxy = f"http://user:{_PASSWORD}@p.example:3128"
+    ctx = _ctx(**{"environ": {}, where: {"https_proxy": proxy, "NO_PROXY": "a.example"}})
+    argv, env = kas_engine_proxy.apply(["node", "server.js"], ctx)
+    assert argv[1] == "--require" and argv[2].endswith(kas_engine_proxy.PRELOAD_NAME)
+    settings = json.loads(env[kas_engine_proxy.CONFIG_ENV])
+    assert (settings["host"], settings["port"], settings["tls"]) == ("p.example", 3128, False)
+    assert base64.b64decode(settings["auth"].split()[1]).decode() == f"user:{_PASSWORD}"
+    assert settings["label"] == "http://p.example:3128"
+    assert _PASSWORD not in " ".join(argv)
+
+
+def test_a_proxy_that_machine_mode_drops_does_not_reach_the_engine():
+    ctx = _ctx({"HTTPS_PROXY": f"http://user:{_PASSWORD}@p.example:3128"})
+    machine = MachineAuth("", "", "", "", env_drop=("HTTPS_PROXY",))
+    assert kas_engine_proxy.apply(["node"], ctx, machine) == (["node"], {})
+
+
+def test_an_engine_starts_directly_when_the_preload_cannot_be_written(monkeypatch, caplog):
+    def refuse(*_args):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(kas_engine_proxy, "write_preload", refuse)
+    ctx = _ctx({"HTTPS_PROXY": f"http://user:{_PASSWORD}@p.example:3128"})
+    assert kas_engine_proxy.apply(["node"], ctx) == (["node"], {})
+    assert "without the HTTP proxy" in caplog.text
+    assert _PASSWORD not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_harness_hands_the_settings_to_the_engine_alone(monkeypatch, tmp_path):
+    monkeypatch.setattr(kas_engine_proxy, "apply", lambda argv, *_a: ([*argv, "+"], {"A": "1"}))
+    plan = await _plan(monkeypatch, tmp_path, key_signs_in=False)
+    assert plan.argv[-1] == "+"
+    assert plan.child_env == {"A": "1"}
+
+
+def _node(tmp_path, argv, env):
+    keep = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "TEMP")}
+    done = subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,  # flake-ok: a hang guard on a real Node run, not a wait
+        cwd=str(tmp_path),
+        env={**keep, **env},
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _run(tmp_path, proxy_env, names, urls):
+    argv, env = kas_engine_proxy.apply(
+        [_NODE, str(tmp_path / "engine.cjs"), *urls], _ctx(proxy_env)
+    )
+    (tmp_path / "engine.cjs").write_text(_ENGINE, encoding="utf-8")
+    (tmp_path / "names.cjs").write_text(_NAMES, encoding="utf-8")
+    argv[1:1] = ["--require", str(tmp_path / "names.cjs")]
+    trust = {"NODE_EXTRA_CA_CERTS": str(tmp_path / "origin.pem")}
+    return _node(tmp_path, argv, {**proxy_env, **env, **trust, "TEST_NAMES": json.dumps(names)})
+
+
+@pytest.fixture
+def origin(tmp_path):
+    with Origin(write_certificate(tmp_path / "origin.pem", _HOSTS)) as server:
+        yield server
+
+
+def needs_node(test):
+    """Skip without Node; one worker runs these, so Node's cold starts do not pile up."""
+    test = pytest.mark.xdist_group("engine_proxy_node")(test)
+    return pytest.mark.skipif(_NODE is None, reason="needs Node 18 or newer")(test)
+
+
+@needs_node
+def test_only_an_outside_https_host_goes_through_the_proxy(tmp_path, origin):
+    with ConnectProxy(origin.port, user="us er", password="p%ss\u00e9") as proxy:
+        port = origin.port
+        env = {
+            "HTTPS_PROXY": f"http://us%20er:p%ss%E9@127.0.0.1:{proxy.port}",
+            "NO_PROXY": "skipped.example,stra\u00dfe.example",
+        }
+        names = {
+            "public.example": ["93.184.216.34", "2600:1f14::1"],
+            "private.example": ["127.0.0.1"],
+            "a.skipped.example": ["127.0.0.1"],
+            "localhost": ["127.0.0.1"],
+        }
+        direct = [f"https://{h}:{port}/" for h in ("127.0.0.1", "localhost", "private.example")]
+        direct.append(f"https://a.skipped.example:{port}/")
+        outside = [
+            "https://public.example/",
+            "https://unknown.example:8443/",
+            "https://93.184.216.34/",
+        ]
+        # Nobody knows these two, so what shows that they went direct is the failed lookup.
+        unproxied = ["http://unknown.example/", "https://stra\u00dfe.example/"]
+        out = _run(tmp_path, env, names, [*direct, *outside, *unproxied])
+        asked = list(proxy.asked)
+    hosts = [url.split("/")[2] for url in (*direct, *outside)]
+    assert out["answers"] == [*hosts, *["failed: unknown name"] * 2]
+    assert asked == ["public.example:443", "unknown.example:8443", "93.184.216.34:443"]
+    # What the engine starts inherits this environment.
+    assert kas_engine_proxy.CONFIG_ENV not in out["env"]
+
+
+@needs_node
+def test_each_redirect_is_judged_on_its_own(tmp_path, origin):
+    def to(url: str) -> bytes:
+        return (
+            f"HTTP/1.1 302 Found\r\nLocation: {url}\r\nConnection: close\r\n"
+            "Content-Length: 0\r\n\r\n"
+        ).encode()
+
+    with ConnectProxy(origin.port) as proxy:
+        origin.answers = {
+            "/in": to(f"https://127.0.0.1:{origin.port}/"),
+            "/out": to("https://unknown.example/"),
+        }
+        env = {"HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}"}
+        urls = ["https://public.example/in", f"https://127.0.0.1:{origin.port}/out"]
+        out = _run(tmp_path, env, {"public.example": ["93.184.216.34"]}, urls)
+        assert out["answers"] == [f"127.0.0.1:{origin.port}", "unknown.example"]
+        assert proxy.asked == ["public.example:443", "unknown.example:443"]
+
+
+@needs_node
+def test_what_the_proxy_must_not_get(tmp_path, origin):
+    """A name that can only be local, and a request to a host with another certificate."""
+    with ConnectProxy(origin.port) as proxy:
+        env = {"HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}"}
+        urls = ["https://printer/", "https://printer.local/", "https://other.example/"]
+        out = _run(tmp_path, env, {}, urls)
+        assert out["answers"][:2] == ["failed: unknown name"] * 2
+        assert "other.example" in out["answers"][2] and "failed: " in out["answers"][2]
+        assert proxy.asked == ["other.example:443"]
+        assert origin.hosts == []
+
+
+@needs_node
+def test_a_refused_sign_in_names_the_proxy_without_its_password(tmp_path, origin):
+    with ConnectProxy(origin.port, user="user", password="other") as proxy:
+        env = {"HTTPS_PROXY": f"http://user:{_PASSWORD}@127.0.0.1:{proxy.port}"}
+        out = _run(tmp_path, env, {}, ["https://unknown.example/"])
+        shown = f"http://127.0.0.1:{proxy.port}"
+    assert out["answers"] == [f"failed: The HTTP proxy {shown} answered HTTP 407"]
+
+
+@needs_node
+def test_settings_the_preload_cannot_read_leave_the_engine_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(kas_engine_proxy, "proxy_label", lambda _p: "x")
+    argv, env = kas_engine_proxy.apply(
+        [_NODE, "-e", "console.log(JSON.stringify('up'))"], _ctx({"HTTPS_PROXY": "http://p:1"})
+    )
+    assert _node(tmp_path, argv, {kas_engine_proxy.CONFIG_ENV: "not json"}) == "up"
+    assert env
+
+
+@needs_node
+def test_the_engine_and_the_check_agree_on_which_addresses_are_public(tmp_path):
+    addresses = [
+        *("8.8.8.8", "93.184.216.34", "1.1.1.1", "100.63.0.1", "172.15.0.1", "172.32.0.1"),
+        *("0.0.0.0", "10.1.2.3", "100.64.0.1", "100.127.255.1", "127.0.0.1", "169.254.169.254"),
+        *("172.16.0.1", "172.31.255.1", "192.0.0.8", "192.0.2.1", "192.168.1.1", "198.18.0.1"),
+        *("198.51.100.7", "203.0.113.9", "224.0.0.1", "240.0.0.1", "255.255.255.255"),
+        *("2600:1f14::1", "2a00:1450::1", "::ffff:8.8.8.8", "::ffff:808:808"),
+        *("::", "::1", "::ffff:10.0.0.1", "::ffff:a00:1", "fc00::1", "fd00:ec2::254", "fe80::1"),
+        *("fec0::1", "ff02::1", "2001:db8::1", "2001::1", "2002:a00:1::1"),
+    ]
+    script = tmp_path / "inner.cjs"
+    script.write_text(
+        kas_engine_proxy._IS_INNER
+        + "console.log(JSON.stringify(process.argv.slice(2).map(isInner)));",
+        encoding="utf-8",
+    )
+    told = _node(tmp_path, [_NODE, str(script), *addresses], {})
+    assert dict(zip(addresses, told)) == {a: address_is_not_public(a) for a in addresses}

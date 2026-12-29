@@ -31,7 +31,14 @@ import os
 import tempfile
 from pathlib import Path
 
-__all__ = ["PRELOAD_NAME", "ensure_preload", "preload_path", "with_preload"]
+__all__ = [
+    "PRELOAD_NAME",
+    "ensure_preload",
+    "preload_dir",
+    "preload_path",
+    "with_preload",
+    "write_preload",
+]
 
 PRELOAD_NAME = "strip-kiro-api-key.cjs"
 _PRELOAD_LEAF = "node-preload"
@@ -72,12 +79,17 @@ require('module').syncBuiltinESMExports();
 """
 
 
-def preload_path() -> Path:
-    """Where :func:`ensure_preload` writes the preload. Reads nothing."""
+def preload_dir() -> Path:
+    """Where the engine's preloads live; a sandboxed agent cannot write there. Reads nothing."""
     from kiro_crew.acp.kas_bundle import KAS_BUNDLE_ENGINES_LEAF
     from kiro_crew.config.paths import data_home
 
-    return data_home() / KAS_BUNDLE_ENGINES_LEAF / _PRELOAD_LEAF / PRELOAD_NAME
+    return data_home() / KAS_BUNDLE_ENGINES_LEAF / _PRELOAD_LEAF
+
+
+def preload_path() -> Path:
+    """Where :func:`ensure_preload` writes the preload. Reads nothing."""
+    return preload_dir() / PRELOAD_NAME
 
 
 def ensure_preload() -> str:
@@ -86,8 +98,15 @@ def ensure_preload() -> str:
     Blocking (file IO). Raises ``OSError`` when it cannot be written: the caller
     must not start a key-signed engine without it.
     """
-    path = preload_path()
-    content = _PRELOAD.encode("utf-8")
+    return write_preload(preload_path(), _PRELOAD)
+
+
+def write_preload(path: Path, source: str) -> str:
+    """Put *source* at *path* unless it is there already; return the absolute path.
+
+    Blocking (file IO). Raises ``OSError`` when it cannot be written.
+    """
+    content = source.encode("utf-8")
     try:
         if not path.is_symlink() and path.read_bytes() == content:
             return str(path)

@@ -561,3 +561,93 @@ def test_a_macos_setup_script_alone_logs_one_warning(
     )
     assert runs == ([["/usr/sbin/scutil", "--proxy"]] if route is None else [])
     assert http_proxy.resolve_proxy("https://updates.example/feed") == route
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, None),
+        ({"NO_PROXY": "a.example"}, None),
+        ({"HTTPS_PROXY": "socks5://p.example:1080"}, None),
+        ({"HTTPS_PROXY": "http://up:1", "https_proxy": "http://low:1"}, "http://low:1"),
+        ({"HTTPS_PROXY": "http://up:1", "https_proxy": ""}, None),
+        ({"HTTP_PROXY": "http://plain:1"}, "http://plain:1"),
+    ],
+)
+def test_child_proxy_reads_the_childs_environment(monkeypatch, env, expected):
+    monkeypatch.setenv("HTTPS_PROXY", "http://gateway-only:1")
+    monkeypatch.setattr(http_proxy, "_system_proxies", dict)
+    chosen = http_proxy.child_proxy(env)
+    assert (chosen and chosen[0]) == expected
+
+
+def test_child_proxy_takes_the_os_bypass_list_only_with_the_os_proxy(monkeypatch):
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": "http://os-proxy:1"})
+    monkeypatch.setattr(
+        http_proxy,
+        "_read_os_bypass_rules",
+        lambda: http_proxy.OsBypassRules(patterns=("*.corp.example",), exclude_simple=True),
+    )
+
+    def direct(env, host):
+        chosen = http_proxy.child_proxy(env)
+        assert chosen is not None
+        return any(http_proxy._rule_matches(rule, host, 443, "https") for rule in chosen[1])
+
+    assert direct({}, "wiki.corp.example")
+    assert direct({}, "intranet")
+    assert not direct({}, "corp.example")
+    assert direct({"NO_PROXY": "extra.example"}, "a.extra.example")
+    assert not direct({"HTTPS_PROXY": "http://env:1"}, "wiki.corp.example")
+
+
+@pytest.mark.parametrize(
+    ("no_proxy", "host", "port"),
+    [
+        ("a.example", "a.example", 443),
+        ("a.example", "x.a.example", 443),
+        (".a.example", "a.example", 443),
+        ("a.example", "ba.example", 443),
+        ("a.example", "aXexample", 443),
+        ("a.example:8443", "a.example", 443),
+        ("a.example:443", "a.example", 443),
+        ("*", "any.example", 443),
+        ("10.0.0.5", "10.0.0.5", 443),
+        ("10.0.0.0/8", "10.0.0.5", 443),
+        ("fd00::1", "fd00::1", 443),
+    ],
+)
+def test_child_proxy_reads_no_proxy_as_resolve_proxy_does(monkeypatch, no_proxy, host, port):
+    _env_proxy(monkeypatch, no_proxy)
+    monkeypatch.setenv("HTTPS_PROXY", _HTTPS_PROXY)
+    request = http_proxy.urllib.request
+    monkeypatch.setattr(request, "getproxies", request.getproxies_environment)
+    monkeypatch.setattr(request, "proxy_bypass", request.proxy_bypass_environment)
+    chosen = http_proxy.child_proxy({"HTTPS_PROXY": _HTTPS_PROXY, "NO_PROXY": no_proxy})
+    assert chosen is not None
+    named = any(http_proxy._rule_matches(rule, host, port, "https") for rule in chosen[1])
+    url_host = f"[{host}]" if ":" in host else host
+    assert named == (http_proxy.resolve_proxy(f"https://{url_host}:{port}/") is None)
+
+
+@pytest.mark.parametrize(
+    ("platform", "pattern", "host", "expected"),
+    [
+        ("win32", "cdn[12]*.example.org", "cdn2-a.example.org", True),
+        ("win32", "cdn[12]*.example.org", "cdn3-a.example.org", False),
+        ("win32", "cdn[!12]*.example.org", "cdn3-a.example.org", True),
+        ("darwin", "cdn[12].example.org", "cdn2.example.org", True),
+        ("win32", "a?c.example", "abc.example", True),
+        ("win32", "a.c*", "abc.example", False),
+        ("win32", "[z-a]*", "z.example", False),
+        ("darwin", "17.253", "17.253.4.5", True),
+        ("darwin", "17.253", "17.254.4.5", False),
+        ("darwin", "10", "10.9.8.7", True),
+        ("win32", "17.253", "17.253.4.5", False),
+    ],
+)
+def test_an_os_bypass_pattern_keeps_its_platforms_meaning(
+    monkeypatch, platform, pattern, host, expected
+):
+    monkeypatch.setattr(http_proxy.sys, "platform", platform)
+    assert http_proxy._match_bypass_pattern(host, 443, "https", pattern) is expected

@@ -43,7 +43,8 @@ vetted by ``link_unfurl.vet_unfurl_url`` (every resolved address must be public)
 and must be HTTPS on port 443, a rule this caller adds on top of the vet, which
 also admits port 80. The fetch then runs on that URL's own
 ``link_unfurl.pinned_connector`` session, so the socket dials exactly the
-addresses the vet approved and there is no second lookup to rebind.
+addresses the vet approved and there is no second lookup to rebind. Where the
+computer has an HTTP proxy, :mod:`kiro_crew.mcp_remote_route` sends it there instead.
 """
 
 from __future__ import annotations
@@ -68,7 +69,8 @@ from kiro_crew.connections.l0_probe import (
     _validate_issuer,
     same_issuer,
 )
-from kiro_crew.link_unfurl import UnfurlRejected, VettedUrl, pinned_connector, vet_unfurl_url
+from kiro_crew.link_unfurl import UnfurlRejected, vet_unfurl_url
+from kiro_crew.mcp_remote_route import RemoteRoute, route_remote_url
 
 logger = logging.getLogger(__name__)
 
@@ -93,20 +95,30 @@ def _failure_key(server_name: str, host: str, path: str) -> str:
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
-def _vet_discovery_url(url: str) -> VettedUrl:
+def _route_discovery_url(url: str) -> RemoteRoute:
     """SSRF-vet *url* and require HTTPS on port 443. Blocking (``getaddrinfo``)."""
-    vetted = vet_unfurl_url(url)
-    if vetted.scheme != "https" or vetted.port != _HTTPS_PORT:
+    route = route_remote_url(url, vet=vet_unfurl_url)
+    parts = urlsplit(url.strip())
+    if parts.scheme.lower() != "https" or (parts.port or _HTTPS_PORT) != _HTTPS_PORT:
         raise UnfurlRejected("blocked_url")
-    return vetted
+    return route
 
 
 async def _fetch_json(url: str) -> dict[str, Any]:
-    """Fetch one metadata document over a session pinned to its vetted addresses."""
-    vetted = await asyncio.to_thread(_vet_discovery_url, url)
+    """Fetch one metadata document: pinned to its vetted addresses, or through the proxy."""
+    route = await asyncio.to_thread(_route_discovery_url, url)
     # One session per URL: a pinned connector serves exactly one host.
-    async with aiohttp.ClientSession(connector=pinned_connector(vetted)) as session:
-        return await _get_json(session, vetted.url, _FETCH_TIMEOUT_SECONDS)
+    async with aiohttp.ClientSession(connector=route.connector()) as session:
+        try:
+            return await _get_json(
+                session, url.strip(), _FETCH_TIMEOUT_SECONDS, **route.request_options
+            )
+        except aiohttp.ClientError as exc:
+            # The library's text can hold the proxy's user name and password.
+            failure = route.proxy_failure(exc)
+            if failure is None:
+                raise
+            raise failure from None
 
 
 _FETCH_ERRORS = (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, UnfurlRejected)

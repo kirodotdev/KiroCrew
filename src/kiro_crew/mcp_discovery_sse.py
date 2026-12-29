@@ -6,7 +6,7 @@ address to POST to, and each reply comes back as a ``message`` event. kiro-cli f
 back to it the way the MCP specification describes, so a server that works in a chat
 must not read as one that cannot be reached. ``_probe_remote``
 (:mod:`kiro_crew.mcp_discovery_remote`) uses this only after such a refusal, on the
-session it already pinned to the vetted address.
+session it already pinned to the vetted address (or through the proxy).
 
 Everything the server sends is untrusted: the address in ``endpoint`` must have the
 configured url's own origin, redirects are not followed, and the stream is bounded in
@@ -22,6 +22,7 @@ import zlib
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -150,15 +151,21 @@ class SseChannel:
         url: str,
         headers: Mapping[str, str],
         events: AsyncIterator[tuple[str, str]],
+        request_options: Mapping[str, Any] = MappingProxyType({}),
     ) -> None:
         self._session = session
         self._url = url
         self._headers = {**headers, "Content-Type": "application/json"}
         self._events = events
+        self._request_options = request_options
 
     async def notify(self, body: Mapping[str, Any]) -> None:
         async with self._session.post(
-            self._url, json=body, headers=self._headers, allow_redirects=False
+            self._url,
+            json=body,
+            headers=self._headers,
+            allow_redirects=False,
+            **self._request_options,
         ) as resp:
             if not 200 <= resp.status < 300:
                 raise SseStreamError(f"HTTP {resp.status}")
@@ -184,18 +191,22 @@ async def open_sse_channel(
     messages: aiohttp.ClientSession,
     url: str,
     headers: Mapping[str, str],
+    request_options: Mapping[str, Any] = MappingProxyType({}),
 ) -> AsyncIterator[SseChannel | aiohttp.ClientResponse | None]:
     """The channel at *url*, or ``None`` when no older-transport server answers there.
 
     *streams* opens the stream and *messages* sends to it: the stream holds its
-    connection for as long as the channel is used.
+    connection for as long as the channel is used. *request_options* go with every
+    request (``RemoteRoute.request_options``: the proxy).
 
     A server may ask for a sign-in only where its stream opens, so a ``401`` or ``403``
     is handed back as the response it is.
     """
     get_headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
     get_headers["Accept"] = "text/event-stream"
-    async with streams.get(url, headers=get_headers, allow_redirects=False) as resp:
+    async with streams.get(
+        url, headers=get_headers, allow_redirects=False, **request_options
+    ) as resp:
         if resp.status in (401, 403):
             yield resp
             return
@@ -212,4 +223,4 @@ async def open_sse_channel(
         if event != "endpoint":
             yield None
             return
-        yield SseChannel(messages, message_url(url, data), headers, events)
+        yield SseChannel(messages, message_url(url, data), headers, events, request_options)

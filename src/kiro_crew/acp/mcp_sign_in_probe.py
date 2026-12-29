@@ -17,8 +17,9 @@ records nothing.
 The fetch is the remote MCP row probe's (:mod:`kiro_crew.mcp_discovery_remote`):
 the URL is SSRF-vetted (``link_unfurl.vet_unfurl_url``, any port, private hosts
 allowed, link-local and metadata refused), the socket is pinned to the vetted
-address, and redirects are not followed. No credential is sent, and the only body read
-is that metadata document, through the Connections discovery fetch.
+address or goes through the HTTP proxy (:mod:`kiro_crew.mcp_remote_route`), and
+redirects are not followed. No credential is sent, and the only body read is that
+metadata document, through the Connections discovery fetch.
 It runs in the background (:func:`schedule_sign_in_probe`), so it never delays a
 session start, and each request is bounded by :data:`PROBE_TIMEOUT_SECS`.
 """
@@ -86,11 +87,12 @@ async def asks_for_sign_in(url: str, *, timeout: float = PROBE_TIMEOUT_SECS) -> 
     """
     import aiohttp
 
-    from kiro_crew.link_unfurl import UnfurlRejected, pinned_connector, vet_unfurl_url
+    from kiro_crew.link_unfurl import UnfurlRejected
     from kiro_crew.mcp_discovery_remote import (
         _is_bearer_challenge,
         advertises_protected_resource,
     )
+    from kiro_crew.mcp_remote_route import route_remote_url
 
     body = {
         "jsonrpc": "2.0",
@@ -104,17 +106,18 @@ async def asks_for_sign_in(url: str, *, timeout: float = PROBE_TIMEOUT_SECS) -> 
     }
 
     async def _ask() -> bool:
-        vetted = await asyncio.to_thread(
-            vet_unfurl_url, url, allow_any_port=True, allow_private=True
+        route = await asyncio.to_thread(
+            route_remote_url, url, allow_any_port=True, allow_private=True
         )
         async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=timeout), connector=pinned_connector(vetted)
+            timeout=aiohttp.ClientTimeout(total=timeout), connector=route.connector()
         ) as session:
             async with session.post(
                 url,
                 json=body,
                 headers={"Accept": "application/json, text/event-stream"},
                 allow_redirects=False,
+                **route.request_options,
             ) as resp:
                 if resp.status != 401:
                     return False

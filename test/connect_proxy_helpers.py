@@ -1,0 +1,173 @@
+"""A small HTTP proxy and TLS origin on loopback for tests of requests sent through a proxy.
+
+:class:`ConnectProxy` answers ``CONNECT``. It keeps what it was asked for and connects every
+tunnel to one origin, so a test names any host without DNS and without leaving loopback.
+:func:`write_certificate` makes the certificate the origin shows for those names.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime
+import ipaddress
+import socket
+import ssl
+import threading
+from contextlib import suppress
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+
+def write_certificate(path: Path, hosts: list[str]) -> Path:
+    """A self-signed certificate for *hosts* (names and addresses) and its key, in one file."""
+    key = ec.generate_private_key(ec.SECP384R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "proxy test origin")])
+    names: list[x509.GeneralName] = []
+    for host in hosts:
+        try:
+            names.append(x509.IPAddress(ipaddress.ip_address(host)))
+        except ValueError:
+            names.append(x509.DNSName(host))
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=2))
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    path.write_bytes(
+        certificate.public_bytes(serialization.Encoding.PEM)
+        + key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return path
+
+
+def _read_head(conn: socket.socket) -> bytes:
+    data = b""
+    while b"\r\n\r\n" not in data:
+        more = conn.recv(65536)
+        if not more:
+            return data
+        data += more
+    return data
+
+
+class _Server:
+    """One daemon thread for each connection on a free loopback port, until ``close``."""
+
+    def __init__(self) -> None:
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port: int = self._listener.getsockname()[1]
+        self._open: list[socket.socket] = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return
+            self._open.append(conn)
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        with suppress(OSError), conn:
+            self.handle(conn)
+
+    def handle(self, conn: socket.socket) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        for sock in (self._listener, *self._open):
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            sock.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+class Origin(_Server):
+    """Answers each ``https`` request with ``answers[path]``, else 200 and its ``Host``."""
+
+    def __init__(self, certificate: Path, answers: dict[str, bytes] | None = None) -> None:
+        self.answers = answers or {}
+        self.hosts: list[str] = []
+        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self._context.load_cert_chain(certificate)
+        super().__init__()
+
+    def handle(self, conn: socket.socket) -> None:
+        with self._context.wrap_socket(conn, server_side=True) as secure:
+            self._open.append(secure)
+            self._answer(secure)
+
+    def _answer(self, conn: socket.socket) -> None:
+        head = _read_head(conn).decode("latin-1")
+        if not head:
+            return
+        lines = head.split("\r\n")
+        host = next((x[5:].strip() for x in lines if x.lower().startswith("host:")), "")
+        self.hosts.append(host)
+        path = lines[0].split(" ")[1]
+        body = host.encode()
+        plain = (
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+        )
+        conn.sendall(self.answers.get(path, plain))
+
+
+class ConnectProxy(_Server):
+    """Tunnels every ``CONNECT`` to *origin_port*; ``asked`` lists the targets in order."""
+
+    def __init__(self, origin_port: int, *, user: str = "", password: str = "") -> None:
+        self.asked: list[str] = []
+        self._origin_port = origin_port
+        self._wanted = ""
+        if user:
+            token = base64.b64encode(f"{user}:{password}".encode("latin-1")).decode()
+            self._wanted = f"proxy-authorization: basic {token}".lower()
+        super().__init__()
+
+    def handle(self, conn: socket.socket) -> None:
+        head = _read_head(conn)
+        method, _, rest = head.decode("latin-1").partition(" ")
+        assert method == "CONNECT", "only an https url goes through the proxy"
+        self.asked.append(rest.split(" ")[0])
+        if self._wanted and self._wanted not in head.decode("latin-1").lower():
+            conn.sendall(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic\r\n"
+                b"Connection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            return
+        with socket.create_connection(("127.0.0.1", self._origin_port)) as upstream:
+            conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            back = threading.Thread(target=self._copy, args=(upstream, conn), daemon=True)
+            back.start()
+            self._copy(conn, upstream)
+            back.join()
+
+    @staticmethod
+    def _copy(source: socket.socket, target: socket.socket) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data)
+        with suppress(OSError):
+            target.shutdown(socket.SHUT_WR)

@@ -8,8 +8,8 @@ operator's client and fixed endpoints. A DCR card has neither, so at sign-in:
   protected-resource documents, then the authorization-server metadata. The
   issuer must equal the one COMMITTED in the registry (``issuer_changed``
   otherwise), the AS must offer S256 and a ``registration_endpoint``, and no
-  endpoint is ever guessed. Every fetch is SSRF-vetted, pinned, HTTPS:443, no
-  redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
+  endpoint is ever guessed. Every fetch is SSRF-vetted, HTTPS:443, pinned or sent
+  through the computer's HTTP proxy, no redirects, size-bounded (:mod:`kiro_crew.mcp_oauth_discovery`).
 * :func:`prepare` registers Crew's own client once per card and keeps it in the
   vault (``CONNECTIONS_<SLUG>_OAUTH_CLIENT``). It registers again when the stored
   client's redirect or issuer differs, its secret has expired, its entry does not
@@ -212,19 +212,19 @@ class Plan:
     staged: bool = False
 
 
-# --- HTTP: every call vetted and pinned --------------------------------------
+# --- HTTP: every call vetted, then pinned or sent through the HTTP proxy ------
 
 
-async def _session(url: str) -> tuple[Any, str]:
-    """A session that can reach only *url*'s vetted addresses, and the URL to use."""
+async def _session(url: str) -> tuple[Any, str, dict[str, Any]]:
+    """A session for *url* alone, the URL to use, and the options each request needs."""
     import aiohttp
 
-    from kiro_crew.link_unfurl import pinned_connector
-    from kiro_crew.mcp_oauth_discovery import _vet_discovery_url
+    from kiro_crew.mcp_oauth_discovery import _route_discovery_url
 
-    vetted = await asyncio.to_thread(_vet_discovery_url, url)
+    route = await asyncio.to_thread(_route_discovery_url, url)
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
-    return aiohttp.ClientSession(connector=pinned_connector(vetted), timeout=timeout), vetted.url
+    session = aiohttp.ClientSession(connector=route.connector(), timeout=timeout)
+    return session, url.strip(), route.request_options
 
 
 async def _post(
@@ -241,7 +241,7 @@ async def _post(
     from kiro_crew.link_unfurl import UnfurlRejected
 
     try:
-        session, target = await _session(url)
+        session, target, options = await _session(url)
         async with session:
             async with session.post(
                 target,
@@ -250,6 +250,7 @@ async def _post(
                 auth=auth,
                 headers={"Accept": "application/json", **(headers or {})},
                 allow_redirects=False,
+                **options,
             ) as resp:
                 challenge = resp.headers.get("WWW-Authenticate", "")
                 status = resp.status

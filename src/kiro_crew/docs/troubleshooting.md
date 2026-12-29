@@ -587,6 +587,23 @@ shows:
 A server that is genuinely broken reads **Can't connect** or **Can't start** with
 the reason under it, not **Not checked**.
 
+### A remote MCP server cannot be reached on a network with a proxy
+
+Where the only way out is an HTTP proxy, Kiro Crew uses it for remote MCP servers: for
+the **Check** on the MCP Servers page and for the tools in a chat with the Kiro Agent.
+It reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment the gateway
+starts with. If none is set, it uses the proxy in the Windows or macOS settings.
+
+- A server on your computer or in your private network is reached directly.
+- A host in `NO_PROXY` is reached directly.
+- **"The HTTP proxy ... answered HTTP 407"** means that the proxy asks for a user name and
+  a password. Put them in the variable: `HTTPS_PROXY=http://user:password@proxy.example.com:8080`.
+- **"answered HTTP 403" or "502"** comes from the proxy: ask who runs it to allow the host.
+- Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
+
+Restart the gateway after a change to a variable, then start a new chat.
+
 ### Atlassian says "Access denied: Your organization admin"
 
 These messages come from Atlassian, not Kiro Crew: the organization's admin has

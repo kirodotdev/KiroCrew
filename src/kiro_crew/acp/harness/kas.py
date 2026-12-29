@@ -37,6 +37,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_client_secret,
+    kas_engine_proxy,
     kas_grant_batch,
 )
 from kiro_crew.acp import kas_route as kas_route_mod
@@ -385,6 +386,7 @@ class KasHarness(MembershipHarness):
                     f"{route.describe()}. Cannot write the engine's key preload: {exc}"
                 ) from exc
             argv = kas_key_preload.with_preload(argv, preload)
+        argv, proxy_env = await asyncio.to_thread(kas_engine_proxy.apply, argv, ctx, machine)
         return SpawnPlan(
             argv=argv,
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,
@@ -394,6 +396,7 @@ class KasHarness(MembershipHarness):
             host_auth=machine is None and not key_signs_in,
             engine_bundle=True,
             machine_auth=machine,
+            child_env=proxy_env,
         )
 
     def apply_spawn_env(
