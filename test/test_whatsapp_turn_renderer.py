@@ -940,6 +940,29 @@ class TestNothingIsLostOrLooped:
         assert note == "", "a reaction must yield no note, so it starts no turn"
 
 
+BODY = "b" * 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unfinished", ["[", "[OP", "`[OPTI", "**[OP"])
+async def test_a_live_frame_shows_no_control_tag_above_an_unfinished_trailer(unfinished):
+    """The edit window can freeze any live frame, so none may carry the tag."""
+    r, transport, _ = make()
+    await r.on_turn_start()
+    await r.on_text_chunk(f"{BODY}\n<!-- keep-visible -->\n{unfinished}")
+    await settle(r)
+    assert [shown(sent[1]) for sent in transport.sent] == [BODY]
+
+
+@pytest.mark.asyncio
+async def test_a_live_frame_keeps_an_unfinished_last_line_with_no_tag_above_it():
+    r, transport, _ = make()
+    await r.on_turn_start()
+    await r.on_text_chunk(f"{BODY}\n[OP")
+    await settle(r)
+    assert "[OP" in transport.sent[0][1]
+
+
 class TestRedactionNotice:
     """A rewritten delivery is followed by one notice; clean ones are not.
 

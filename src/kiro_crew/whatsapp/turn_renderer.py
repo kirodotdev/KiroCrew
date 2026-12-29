@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.constants import (
+    MARKER_WRAPPERS,
     OPTIONS_RE_TRAILER,
     relocate_glued_tail_marker,
     split_trailing_protocol_suffix,
@@ -130,6 +131,25 @@ _ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 def _strip_options(text: str) -> str:
     """Drop the dashboard-only [OPTIONS: ...] trailer (no buttons here)."""
     return OPTIONS_RE_TRAILER.sub("", relocate_glued_tail_marker(text)).strip()
+
+
+def _hold_tags_above_unfinished_trailer(text: str) -> str:
+    """Cut the control-tag lines an unfinished ``[OPTIONS`` last line follows.
+
+    :func:`strip_control_comments` reads only tags that end the text, so a last line
+    still arriving (``[``, ``[OP``, ``**[OP``) leaves the tag above it showing. Past
+    the edit window that frame is never edited again. A reply with no tag above that
+    line is returned unchanged.
+    """
+    head, newline, last = text.rpartition("\n")
+    last = last.strip()
+    opener = last.lstrip(MARKER_WRAPPERS)
+    # A line of only backticks may open a code fence.
+    if not newline or not (opener or "`" not in last) or not "[OPTIONS".startswith(opener):
+        return text
+    head = head.rstrip()
+    stripped = strip_control_comments(head)
+    return stripped if stripped != head else text
 
 
 def _image_cut_start(text: str) -> int | None:
@@ -871,6 +891,7 @@ class WhatsAppRenderer(Renderer):
         text = _strip_options("".join(self._buf)[begin:end].strip())
         if live:
             text = strip_control_comments(text, hide_partial=True)
+            text = _hold_tags_above_unfinished_trailer(text)
         return split_trailing_protocol_suffix(text)[0]
 
     async def _chunks(self, body: str) -> list[str]:
