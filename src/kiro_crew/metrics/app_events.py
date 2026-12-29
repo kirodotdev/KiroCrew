@@ -551,12 +551,14 @@ def _write_consent(folder: _Folder, epoch: str | None) -> None:
     folder.write_text(CONSENT, json.dumps(body, separators=(",", ":")))
 
 
-def _write_consent_quietly(folder: _Folder, epoch: str | None) -> None:
+def _write_consent_quietly(folder: _Folder, epoch: str | None) -> bool:
     try:
         _write_consent(folder, epoch)
+        return True
     except OSError:
         # Off: the inbox is still deleted unread. On: the next pass tries again.
         logger.debug("app telemetry consent not written", exc_info=True)
+        return False
 
 
 def _published(inbox: _Folder, run: _Pass) -> list[str]:
@@ -1088,7 +1090,8 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         _published(inbox, run)
         return 0
     told = _app_epoch(state[1], label, moves, install, spec)  # once per pass
-    _write_consent_quietly(telemetry, told)
+    if _write_consent_quietly(telemetry, told):
+        app_consent.note_issued(app, told)
     run.shapes = _SHAPES.setdefault(inbox.key, set())
     recorded = 0
     published = _published(inbox, run)
@@ -1320,7 +1323,8 @@ def _cap(inbox: _Folder, name: str) -> None:
 
 def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
     """What the consent file in *data*'s telemetry folder says, when it is one the gateway
-    wrote (its shape): ``Known(True)`` or ``Known(False)`` for its ``recording``,
+    wrote: ``Known(True)`` only for this app's last token issued by this process.
+    ``Known(False)`` for an already-off file of the expected shape (never rewritten),
     ``Known(None)`` when it is absent, the app's own file, or behind a name the drain refuses;
     :data:`known_read.UNKNOWN` when it cannot be read just now."""
     try:
@@ -1335,13 +1339,19 @@ def _gateway_told(data: Path, root: Path) -> "known_read.Read[bool | None]":
     except OSError as exc:
         # A link, a folder or a device there never reads: not a file the gateway wrote.
         return known_read.Known(None) if exc.errno in _NOT_A_FILE else known_read.UNKNOWN
-    # The gateway writes ``true`` only with the token it told, ``false`` only without one.
+    from kiro_crew.metrics import app_consent
+
+    # Shape alone does not establish ownership: an app may use this same file format.
     ours = (
         isinstance(body, dict)
         and body.get("v") == 2
         and set(body) <= {"v", "recording", "epoch"}
         and (
-            (body.get("recording") is True and isinstance(body.get("epoch"), str))
+            (
+                body.get("recording") is True
+                and isinstance(body.get("epoch"), str)
+                and app_consent.was_issued(root.name, body["epoch"])
+            )
             or (body.get("recording") is False and "epoch" not in body)
         )
     )

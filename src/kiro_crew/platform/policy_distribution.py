@@ -277,7 +277,11 @@ def apply_ceiling(ceiling: GovernanceCeiling) -> None:
     # will actually govern, and a path that installs without validating admits a
     # ceiling this host would have refused to boot under.
     validate_ceiling(composed)
-    set_context(replace(current_context(), governance=composed))
+    from kiro_crew.metrics import app_consent
+
+    previous = current_context()
+    with app_consent.policy_changing(previous.governance, composed):
+        set_context(replace(previous, governance=composed))
     # Recorded AFTER the install, so a fold the gates rejected is never the basis the
     # next 304 poll compares against: were it recorded before, the next re-fold would
     # equal the rejected one, read "nothing moved", and skip -- leaving the looser

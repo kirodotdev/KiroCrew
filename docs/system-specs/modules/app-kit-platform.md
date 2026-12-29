@@ -20887,8 +20887,11 @@ recording is off. An app that declares nothing is not touched
 absent or empty (`test_app_events_raw_reads.py` fails a raw existence check or stat, and
 an `except OSError` that returns or sets an empty value, in these modules). A consent file
 whose owner cannot be read keeps a removed app's name for a later pass, and a keep-data
-uninstall writes `false` only into a consent file of the gateway's shape
-(`_gateway_told`); an app whose admission cannot be read keeps its files under the queue
+uninstall writes `false` only when the file holds the last token this gateway
+successfully wrote to that app (`_gateway_told`, `app_consent.was_issued`). File shape
+alone is no ownership proof: foreign tokens, another app's token and tokens from a
+previous process remain untouched. The per-app token record is kept in memory across
+epoch changes, pruned with the app's name and cleared at process restart; an app whose admission cannot be read keeps its files under the queue
 cap (`_hold`); a name that turns unknown just before a private wipe keeps its files.
 Namespace attribution reads operator config strictly: a failed read leaves registry
 apps unknown, never treating a contested registry name as edition-owned. The public
@@ -20977,7 +20980,13 @@ applies that can move the snapshot (`note_config_write`, before it detaches; a w
 only where and how often metrics are kept, the heartbeat endpoint, traces, spend alerts
 or the harness, cannot), a withdrawal or opt-in the consent worker
 applies (moved endpoints included), and an install whose snapshot differs (`note_built`)
-make it stale; a failed build, like one that returned before reading destinations
+make it stale. A live policy install (`policy_distribution.apply_ceiling`) conservatively
+invalidates the epoch on any change to the telemetry control or policy collector,
+even when the same readers stay attached across a deny/permit cycle. Invalidation
+and an in-flight install fence are set under the epoch lock (`app_consent.policy_changing`),
+so a pass cannot count or issue an epoch until the context swap and its callbacks finish.
+The callbacks run without holding the epoch lock. Unrelated policy changes keep the epoch.
+A failed build, like one that returned before reading destinations
 (no metrics SDK), carries `exports=None`: its attached destinations are unknown.
 Nothing counts and the epoch is kept until a successful build establishes the snapshot. A detach's cleared endpoint key is no
 endpoint move; the rebuild's own export key says where points go. The next pass

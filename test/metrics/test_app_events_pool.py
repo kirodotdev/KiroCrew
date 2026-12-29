@@ -215,6 +215,7 @@ def test_a_keep_data_uninstall_still_says_false_where_the_gateway_told(tmp_path)
     tdir = root / "data" / ae.TELEMETRY_DIR
     tdir.mkdir(parents=True)
     (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"abc"}')
+    app_consent.note_issued("gone-app", "abc")
     assert ae._forgettable(root)
     assert json.loads((tdir / ae.CONSENT).read_text()) == {"v": 2, "recording": False}
 

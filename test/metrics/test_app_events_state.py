@@ -58,6 +58,7 @@ def test_an_uninstalled_apps_name_is_forgotten_once_its_rows_are_gone(tmp_path, 
     (tdir / ae.INBOX).mkdir(parents=True)
     (tdir / ae.INBOX / "1-ab12.jsonl").write_text("{}\n")
     (tdir / ae.CONSENT).write_text('{"v":2,"recording":true,"epoch":"0123456789abcdef"}')
+    app_consent.note_issued("app-a", "0123456789abcdef")
 
     def app_root(app):
         return tmp_path / app

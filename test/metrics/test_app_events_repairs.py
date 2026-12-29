@@ -458,3 +458,126 @@ def test_event_admission_honors_only_shipped_builtin_signature_exemption(
         admission.app_admission_denied("builtin-demo", manifest=manifest, action="boot") is not None
     )
     assert ae._admitted("builtin-demo", manifest) is admitted
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("drain_while_denied", [False, True])
+def test_live_collector_policy_restoration_voids_queued_app_rows(
+    tmp_path, monkeypatch, spec, rec, caplog, drain_while_denied  # noqa: F811
+):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from opentelemetry.sdk.metrics.export import MetricExportResult
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.metrics import otlp_governance
+    from kiro_crew.platform import context, governance, policy_distribution
+    from kiro_crew.platform.bootstrap import build_default_context
+
+    def policy(allowed):
+        return governance.parse_policy(
+            {
+                "version": 1,
+                "boot": {"fail_closed": True},
+                "capabilities": {
+                    "telemetry": {"scopes": {"otlp_hosts": {"mode": "allow", "allow": [allowed]}}}
+                },
+            }
+        )
+
+    permitted = policy("collector.example")
+    denied = policy("other.example")
+    context.set_context(replace(build_default_context(KiroCrewConfig()), governance=permitted))
+    monkeypatch.setattr(governance, "compose_installed_ceiling", lambda candidate: candidate)
+    exporter = SimpleNamespace(export=lambda data, **kwargs: "sent")
+    otlp_governance.gate_exporter(
+        exporter,
+        "https://collector.example/v1/metrics",
+        lambda: context.current_context().governance,
+    )
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    initial = _told(tmp_path)["epoch"]
+    assert exporter.export("before") == "sent"
+    policy_distribution.apply_ceiling(denied)
+    assert exporter.export("denied") is MetricExportResult.FAILURE
+    if drain_while_denied:
+        ae.drain_app("experiment-loop", tmp_path, spec)
+    _publish(tmp_path, _line("el.run_started"))
+    policy_distribution.apply_ceiling(permitted)
+    assert exporter.export("restored") == "sent"  # same exporter, no rebuild
+    with caplog.at_level("WARNING", logger=ae.logger.name):
+        assert ae.drain_app("experiment-loop", tmp_path, spec) == 0
+    assert rec.counters == [] and _told(tmp_path)["epoch"] != initial
+    assert "old_epoch=1" in caplog.text
+
+
+@pytest.mark.usefixtures("public")
+@pytest.mark.parametrize("source", ["foreign", "issued", "previous-process", "another-app"])
+def test_keep_data_uninstall_rewrites_only_this_apps_issued_epoch(
+    tmp_path, monkeypatch, spec, rec, source  # noqa: F811
+):
+    import json
+
+    from kiro_crew.metrics import app_consent
+
+    app = "experiment-loop"
+    data = _listing(monkeypatch, tmp_path, {"telemetry": BLOCK})
+    ae.drain_once()
+    ae.drain_once()
+    consent = data / ae.TELEMETRY_DIR / ae.CONSENT
+    if source == "foreign":
+        consent.write_bytes(b'{ "v": 2, "recording": true, "epoch": "app-owned-epoch" }\n')
+    elif source == "another-app":
+        monkeypatch.setattr(fu, "_public_app_ids", {app: "0.47.0", "other-app": "0.47.0"})
+        other = tmp_path / "other-app" / "data"
+        other.mkdir(parents=True)
+        ae.drain_app("other-app", other, spec)
+        consent.write_bytes(json.dumps(_told(other)).encode())
+    elif source == "previous-process":
+        app_consent.reset_for_testing()
+        with app_consent.publishing() as named:
+            named({app}, lambda name: name)
+    original = consent.read_bytes()
+    monkeypatch.setattr(fu, "_public_app_ids", {})
+    ae._forget_removed(lambda name: tmp_path / name)
+    if source == "issued":
+        assert json.loads(consent.read_bytes()) == {"v": 2, "recording": False}
+    else:
+        assert consent.read_bytes() == original
+
+
+def test_policy_update_blocks_refresh_without_holding_lock_across_callbacks():
+    from types import SimpleNamespace
+
+    from kiro_crew.metrics import app_consent
+
+    before = SimpleNamespace(controls={"capabilities.telemetry": "same", "apps": "before"})
+    after = SimpleNamespace(controls={"capabilities.telemetry": "same", "apps": "after"})
+    app_consent.note_built(True, True)
+    app_consent.refresh()
+    epoch = app_consent.current()[0]
+    with app_consent.policy_changing(before, after):
+        acquired = app_consent._lock.acquire(blocking=False)
+        if acquired:
+            app_consent._lock.release()
+        assert acquired  # set_context invokes hooks which may read the recorder
+        assert app_consent.current() is None
+        app_consent.refresh()
+        assert app_consent._epoch == epoch
+        assert not app_consent._stale
+    assert app_consent.current()[0] == epoch
+
+
+@pytest.mark.usefixtures("public")
+def test_failed_consent_write_claims_no_token_ownership(
+    tmp_path, monkeypatch, spec, rec  # noqa: F811 -- imported fixtures
+):
+    from kiro_crew.metrics import app_consent
+
+    def cannot_write(*args):
+        raise OSError(errno.ENOSPC, "injected")
+
+    monkeypatch.setattr(ae, "_write_consent", cannot_write)
+    ae.drain_app("experiment-loop", tmp_path, spec)
+    assert "experiment-loop" not in app_consent._issued

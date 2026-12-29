@@ -4,7 +4,8 @@ An app stamps each event it queues with the epoch it read from its consent file.
 epoch is a random token issued for one consent snapshot: recording on, and where export
 goes. Anything that may have moved the snapshot makes the epoch stale: a config write the
 watcher applies (:func:`note_config_write`), a withdrawal or opt-in the consent worker
-applies, an install whose snapshot differs (:func:`note_built`). At its next pass the drain
+applies, an install whose snapshot differs (:func:`note_built`), or a live telemetry
+policy change (:func:`policy_changing`). At its next pass the drain
 issues a new epoch for the snapshot of the live recorder (:func:`refresh`) and counts only
 events of the current epoch, so an event written under a consent that has since changed,
 however briefly, is never counted.
@@ -15,7 +16,9 @@ log), never counted under whatever consent the new start reads. Nothing is writt
 
 **One lock.** The drain checks the epoch and records under :data:`_lock`
 (:func:`held`); the provider takes it to install or detach a recorder, so a withdrawal
-cannot land between the drain's check and its counter write.
+cannot land between the drain's check and its counter write. A live telemetry-policy
+swap fences counts and epoch refresh under the same lock, then releases it before
+context-install callbacks run. No pass can refresh until the install finishes.
 """
 
 from __future__ import annotations
@@ -52,12 +55,16 @@ _live: Optional[Snapshot] = None
 _last: Optional[Snapshot] = None  # process-cache-ok: reset per test (conftest)
 #: Something may have moved the snapshot since the epoch was issued.
 _stale = False
+#: Live policy installs in flight; no count or epoch refresh may cross one.
+_policy_updates = 0
 #: How often each app's exported name moved under the current epoch (``app_events``
 #: binds an app's lines to its name and this count): only a moved app's queued lines stop
 #: counting. Emptied with each new epoch.
 _moves: dict[str, int] = {}  # process-cache-ok: reset per test (conftest)
 #: Each app's last known exported name.
 _named: dict[str, str] = {}  # process-cache-ok: reset per test (conftest)
+#: Last successfully written token per app, retained across epoch changes until forgotten.
+_issued: dict[str, str] = {}  # process-cache-ok: pruned with app names, reset per test
 #: Moves at every install and detach, so a pass can tell its recorder is still the live one.
 _generation = 0
 _UNSET = object()
@@ -165,6 +172,44 @@ def note_config_write(change: object = None) -> None:
 
 
 @contextlib.contextmanager
+def policy_changing(before: object, after: object) -> Iterator[None]:
+    """Fence counts and epoch refresh across a live telemetry-policy install.
+
+    Conservatively treat any telemetry control or policy collector change as a move,
+    including deny/permit cycles between drain passes with the same attached readers.
+    """
+    from kiro_crew.metrics.otlp_governance import TELEMETRY_SCOPE
+
+    global _stale, _policy_updates
+    moved = getattr(before, "controls", {}).get(TELEMETRY_SCOPE) != getattr(
+        after, "controls", {}
+    ).get(TELEMETRY_SCOPE) or getattr(before, "telemetry_otlp_endpoint", "") != getattr(
+        after, "telemetry_otlp_endpoint", ""
+    )
+    with _lock:
+        _policy_updates += 1
+        if moved:
+            _stale = True
+    try:
+        yield  # context-install callbacks run without holding the epoch lock
+    finally:
+        with _lock:
+            _policy_updates -= 1
+
+
+def note_issued(app: str, epoch: str) -> None:
+    """Remember the token successfully written to this app, not merely its file shape."""
+    with _lock:
+        _issued[app] = epoch
+
+
+def was_issued(app: str, epoch: str) -> bool:
+    """Whether this process wrote this app's retained consent token."""
+    with _lock:
+        return _issued.get(app) == epoch
+
+
+@contextlib.contextmanager
 def publishing() -> Iterator[Callable[[Iterable[str], Callable[[str], Optional[str]]], bool]]:
     """Hold the epoch lock while new app names are published: no pass counts a row
     meanwhile, so a hold sees one name and one move count per app throughout. Yields
@@ -210,13 +255,13 @@ def name_moves_held(app: str) -> int:
 
 
 def named_apps() -> frozenset[str]:
-    """The apps whose last name or move count is kept under the current epoch."""
+    """Apps with a kept name, move count or last successfully written consent token."""
     with _lock:
-        return frozenset(_named) | frozenset(_moves)
+        return frozenset(_named) | frozenset(_moves) | frozenset(_issued)
 
 
 def forget(apps: Iterable[str], still_gone: Callable[[str], bool]) -> bool:
-    """Drop the kept name and move count of each of *apps*: uninstalled, with no queued line
+    """Drop the name, move count and issued token of each of *apps*: uninstalled, with no queued line
     left that its old token could count. *still_gone* is asked again under the lock names
     are published under, so a name published meanwhile is kept. Whether anything was
     dropped. Its next install starts at no move, as an app never
@@ -228,6 +273,7 @@ def forget(apps: Iterable[str], still_gone: Callable[[str], bool]) -> bool:
                 continue
             changed = _named.pop(app, None) is not None or changed
             changed = _moves.pop(app, None) is not None or changed
+            changed = _issued.pop(app, None) is not None or changed
     return changed
 
 
@@ -236,7 +282,7 @@ def refresh() -> None:
     none yet (a new gateway start) or it is stale. Never raises."""
     global _epoch, _snapshot, _stale
     with _lock:
-        if (_epoch is None or _stale) and _live is not None:
+        if not _policy_updates and (_epoch is None or _stale) and _live is not None:
             _epoch, _snapshot, _stale = _new_epoch(), _live, False
             _moves.clear()  # every line of the old epoch is void: no move to remember
             for app in [a for a, label in _named.items() if label == "private"]:
@@ -244,7 +290,13 @@ def refresh() -> None:
 
 
 def _usable_locked() -> bool:
-    return _epoch is not None and not _stale and _live is not None and _live == _snapshot
+    return (
+        not _policy_updates
+        and _epoch is not None
+        and not _stale
+        and _live is not None
+        and _live == _snapshot
+    )
 
 
 def live_recording() -> Optional[bool]:
@@ -281,10 +333,12 @@ def held(epoch: str, generation: int) -> Iterator[bool]:
 
 def reset_for_testing() -> None:
     """Forget the epoch, as a fresh process would. Test isolation only."""
-    global _epoch, _snapshot, _live, _last, _stale, _generation
+    global _epoch, _snapshot, _live, _last, _stale, _generation, _policy_updates
     with _lock:
         _epoch = _snapshot = _live = _last = None
         _stale = False
         _generation = 0
+        _policy_updates = 0
         _moves.clear()
         _named.clear()
+        _issued.clear()

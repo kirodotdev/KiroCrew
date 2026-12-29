@@ -126,6 +126,7 @@ def _reset_app_event_consent_counts():
             drain._GAVE_UP.clear()
             drain._STRAYS.clear()
             drain._SHAPES.clear()
+            drain._DEFERRED.clear()
 
     clear()
     yield
