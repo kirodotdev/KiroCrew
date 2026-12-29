@@ -1646,6 +1646,10 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  The answer of `schedule` names `cancel` and the id, because a model that loads tools by name
+  has not seen `cancel` yet. For a `cron` rule it also says that the rule has no end date (one
+  that names months comes back in later years) and that an end the user gave is a second,
+  one-time schedule whose text says to cancel the first (`automation._after_set`).
   While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself",
   "remind me here" and "check this again here", once or repeating and in any language, in a
   dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
