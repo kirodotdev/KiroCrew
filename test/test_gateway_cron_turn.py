@@ -20,16 +20,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from chat_test_helpers import _make_state
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job
+from real_dashboard_state import settle_notification_writes
 
 from kiro_crew import execution_context, runtime_death
-from kiro_crew.acp.client import AcpProcessDied
+from kiro_crew.acp.client import AcpError, AcpProcessDied, _raise_acp_error
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cron_service.model import _AUTO_PAUSE_THRESHOLD
+from kiro_crew.dashboard import inbox_settle
 from kiro_crew.slack import gateway as gw_mod
 
 
@@ -876,6 +881,111 @@ async def test_a_failing_step_propagates_after_one_alert_and_one_charge(fire: _F
         "clear",
         "alert",
     ]
+
+
+# What a real ``kiro-cli acp`` answers ``session/prompt`` with when its network is cut, and
+# whether the alert waits on the owner.
+_OFFLINE_FRAMES = [
+    pytest.param(
+        {
+            "code": -32000,
+            "message": "A network error occurred. Please check your connection and try again.",
+            "data": {"errorType": "ClientNetworkError", "retryErrorType": "TRANSIENT"},
+        },
+        False,
+        id="link-dropped-under-a-running-agent",
+    ),
+    pytest.param(
+        {
+            "code": -32000,
+            "message": "Kiro could not load the available models. Please try again.",
+            "data": {
+                "errorType": "ModelRegistryUnavailableError",
+                "retryErrorType": "SERVER_ERROR",
+            },
+        },
+        True,
+        id="agent-started-offline",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame, waits", _OFFLINE_FRAMES)
+@pytest.mark.parametrize("make_job", [_make_llm_job, _sequence_job])
+async def test_an_outage_longer_than_the_pause_limit_leaves_the_job_running(
+    fire: _Fire, make_job: Any, frame: dict[str, Any], waits: bool
+) -> None:
+    """A run lost to the network counts, but the job is still on when the link returns."""
+    with pytest.raises(AcpError) as dropped:
+        _raise_acp_error(frame)
+
+    def _offline(_kw: Any) -> None:
+        raise dropped.value
+
+    fire.stream_hook = _offline
+    job = make_job()
+    for _ in range(_AUTO_PAUSE_THRESHOLD + 1):
+        with pytest.raises(AcpError):
+            await fire.fire(job)
+    assert job.consecutive_failures == _AUTO_PAUSE_THRESHOLD + 1
+    assert job.enabled is True
+    assert job.auto_paused is False
+    # A dropped link returns without the owner. A model list that does not load can also be
+    # a sign-in only they can fix.
+    bells = [c for c in fire.gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+    assert bells
+    assert all(bool(c.kwargs.get("waits_on_person")) is waits for c in bells)
+    assert all(("job_waits" in (c.kwargs.get("meta") or {})) is waits for c in bells)
+
+    fire.stream_hook = None
+    await fire.fire(job)
+    assert job.consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make_job", [_make_llm_job, _sequence_job])
+async def test_a_model_list_alert_waits_on_the_owner_until_a_run_succeeds(
+    fire: _Fire, make_job: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The gateway's own alert, on a real notification list with Smart notification on."""
+    with pytest.raises(AcpError) as refused:
+        _raise_acp_error(_OFFLINE_FRAMES[1].values[0])
+
+    def _refused(_kw: Any) -> None:
+        raise refused.value
+
+    fire.stream_hook = _refused
+    job = make_job()
+    with pytest.raises(AcpError):
+        await fire.fire(job)
+    [bell] = [c for c in fire.gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+
+    cfg = KiroCrewConfig()
+    cfg.dashboard.smart_notification = True
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: cfg)
+    for owner in ("config.loader", "dashboard.state", "notifications.settings"):
+        monkeypatch.setattr(f"kiro_crew.{owner}.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    state.crons = SimpleNamespace(
+        get_job=lambda _id: job, is_running=lambda _id: False, _load_failed=False
+    )
+    try:
+        state.notify(*bell.args, **bell.kwargs)
+        note = state._notification_log[-1]
+        job.last_status, job.last_run_ts = "error", 9e9  # as the cron service stamps a run
+        await inbox_settle.settle_ended_waits(state)
+        assert inbox_settle.asks(state, note)
+
+        fire.stream_hook = None
+        await fire.fire(job)
+        assert job.consecutive_failures == 0
+        job.last_status = "ok"
+        await inbox_settle.settle_ended_waits(state)
+        assert not inbox_settle.asks(state, state._notification_log[-1])
+    finally:
+        settle_notification_writes()
 
 
 # ── the carried previous-run result ───────────────────────────────────────────

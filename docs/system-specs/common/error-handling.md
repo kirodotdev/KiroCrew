@@ -476,7 +476,9 @@ never worded as an HTTP 5xx: `acp/model_registry_errors.py` compares
 not load, with the sign-in as the fix when it repeats. Only the wording changes:
 the frame's "Please try again" still gives it the retryable verdict and the
 `http_5xx` classifier kind, which match the engine's own `SERVER_ERROR`, bounded by
-the ladder.
+the ladder. An agent started with no network answers with this frame too, so the error
+is tagged `AcpError.model_list_unavailable` and a run of a
+recurring cron job that ends on it never auto-pauses the job.
 
 The engine's **refused credential** is a sign-in error. KAS words its
 `AccessDeniedError` as the fixed sentence "Access denied. Please check your

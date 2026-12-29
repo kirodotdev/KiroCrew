@@ -783,7 +783,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_single_failure",
             "async method",
-            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False, _rerun_exc: 'Exception | None' = None) -> 'None'",
+            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False, _lost_network: 'bool' = False, _rerun_exc: 'Exception | None' = None) -> 'None'",
         ),
     ),
     "orchestrator_init": (
@@ -907,6 +907,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(job: 'CronJob', exc: 'BaseException') -> 'bool'",
         ),
+        ("_cron_lost_network", "function", "(exc: 'BaseException') -> 'bool'"),
         (
             "_cron_failure_attribution",
             "function",

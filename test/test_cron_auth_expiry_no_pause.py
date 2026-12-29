@@ -18,7 +18,9 @@ signed out keeps a bounded retry rate.
 
 A failure because an update removed the install the gateway runs from is charged
 the same way, for agent, script and command jobs: the restart its error asks for
-clears it.
+clears it. So is a dropped network path to the model (``AcpError.connection_failure``,
+or ``model_list_unavailable`` from an agent started offline): the job runs again once
+the network is back.
 """
 
 from __future__ import annotations
@@ -190,6 +192,38 @@ class TestCronAuthExpiryClassifier:
 
     def test_untagged_acp_error_is_not_auth_expiry(self) -> None:
         assert not _cron_auth_expiry(_agent_job(), AcpError("acp process died"))
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            "dispatch failure: io error: connection reset by peer",
+            "getaddrinfo EAI_AGAIN bedrock-runtime.example",
+        ],
+    )
+    def test_a_dropped_network_path_never_pauses(self, data: str) -> None:
+        job = _agent_job()
+        for _ in range(_AUTO_PAUSE_THRESHOLD + 1):
+            _charge_failure(job, False, auth_expiry=_cron_auth_expiry(job, _raised(_frame(data))))
+        assert job.consecutive_failures == _AUTO_PAUSE_THRESHOLD + 1
+        assert job.auto_paused is False
+        assert job.enabled is True
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            "InternalServerException: internal server error, please try again",
+            "ThrottlingException: Too many requests",
+        ],
+    )
+    def test_a_provider_answer_still_pauses(self, data: str) -> None:
+        job = _agent_job()
+        for _ in range(_AUTO_PAUSE_THRESHOLD):
+            _charge_failure(job, False, auth_expiry=_cron_auth_expiry(job, _raised(_frame(data))))
+        assert job.auto_paused is True
+
+    def test_connection_wording_without_the_tag_is_not_exempt(self) -> None:
+        assert not _cron_auth_expiry(_agent_job(), AcpError("connection refused"))
+        assert not _cron_auth_expiry(_agent_job(), RuntimeError("connection refused"))
 
     def test_command_job_is_never_auth_expiry(self) -> None:
         assert not _cron_auth_expiry(_agent_job(command="echo hi"), _tagged("expired"))

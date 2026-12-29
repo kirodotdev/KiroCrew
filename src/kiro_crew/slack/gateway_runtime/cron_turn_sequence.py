@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         _cron_auth_expiry,
         _cron_end_run_session,
         _cron_failure_attribution,
+        _cron_lost_network,
         _cron_note_released_session,
         _cron_quiet_end,
         _cron_reclaimed_first_turn,
@@ -1010,6 +1011,7 @@ async def _cron_run_sequence(
             _job_owns_failure,
             _hand_over_streak,
             _auth_expiry=_cron_auth_expiry(job, _seq_auth_exc),
+            _lost_network=_cron_lost_network(_seq_auth_exc),
             _rerun_exc=_seq_rerun_exc,
         )
         raise

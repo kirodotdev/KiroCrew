@@ -267,6 +267,7 @@ _CARRIED = frozenset(
         "throttle",
         "server_error",
         "user_rate_limit",
+        "model_list_unavailable",
         "model_unavailable",
         "credential_reload",
         "session_unknown",
