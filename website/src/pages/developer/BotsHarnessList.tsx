@@ -159,7 +159,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
                 <CrewAvatar seed={bot.name} avatar={bot.avatar} size={24} />
                 <span className="min-w-0 flex-1 basis-28 break-words text-[13px] font-semibold text-text">{label}</span>
                 {cleared && <SlackSwitchSaved />}
-                <div className="w-60 max-w-full max-sm:w-full">
+                <div className="w-full sm:w-60">
                   <SimpleSelect
                     id={selectId}
                     aria-label={i18nT('pages.developer.agentBackendTab.bots_pick_label', { bot: label })}

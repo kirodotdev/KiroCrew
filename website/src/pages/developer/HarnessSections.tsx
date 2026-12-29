@@ -138,7 +138,7 @@ export function DefaultHarnessSection({ options, value, onChange, busy, triggerR
               {i18nT('pages.developer.agentBackendTab.default_row')}
             </span>
             {saved && <SlackSwitchSaved />}
-            <div className="w-60 max-w-full max-sm:w-full">{picker}</div>
+            <div className="w-full sm:w-60">{picker}</div>
           </div>
           {children}
         </div>
@@ -154,7 +154,7 @@ export function HarnessSetupTitle() {
       <h4
         id={SETUP_TITLE_ID}
         tabIndex={-1}
-        className="m-0 w-fit scroll-mt-4 rounded text-base font-semibold text-text-strong focus:outline-2 focus:outline-offset-4 focus:outline-[var(--accent)] max-sm:scroll-mt-20"
+        className="m-0 w-fit scroll-mt-20 sm:scroll-mt-4 rounded text-base font-semibold text-text-strong focus:outline-2 focus:outline-offset-4 focus:outline-[var(--accent)]"
       >
         {i18nT('pages.developer.agentBackendTab.setup_title')}
       </h4>

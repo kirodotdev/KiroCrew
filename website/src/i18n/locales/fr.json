@@ -13137,7 +13137,7 @@
         "bots_no_match": "Aucun Bot ne correspond à ton filtre",
         "bots_read_failed": "Impossible de charger tes Bots.",
         "bots_use_legacy": "Défini pour tous les Bots ({{harness}})",
-        "bots_legacy_note": "Un ancien réglage pour tous les Bots décide de ce qu’utilisent les Bots qui n’en ont pas un à eux : {{harness}}. Il l’emporte sur le harness par défaut ci-dessus.",
+        "bots_legacy_note": "Un ancien réglage pour tous les Bots décide de ce qu’utilisent les Bots qui n’en ont pas un à eux : {{harness}}. Il l’emporte sur le harness par défaut ci-dessus.",
         "bots_legacy_hint": "Le réglage est {{setting}} dans config.json. Supprime cette ligne pour que ces Bots suivent le harness par défaut."
       },
       "debugToolsTab": {
