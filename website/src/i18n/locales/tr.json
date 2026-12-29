@@ -6636,7 +6636,8 @@
       "run": "Çalıştır",
       "run_anyway": "Yine de çalıştır",
       "title": "Terminalde çalıştır",
-      "title_copy": "Terminale kopyala"
+      "title_copy": "Terminale kopyala",
+      "written_for_linux_or_macos": "Bu blok Linux veya macOS için yazıldı. Windows terminali bunu farklı çalıştırabilir."
     },
     "runYourselfCard": {
       "copy_failed": "Kopyalanamadı; komutu seçip elle kopyalayın.",
@@ -7709,6 +7710,7 @@
       "windows_installer_handoff": "İlerleme durumu bir Windows yükleme penceresinde gösterilecek."
     },
     "updatePill": {
+      "did_not_install": "Güncelleme yüklenmedi",
       "downloading": "İndiriliyor…",
       "downloading_percent": "İndiriliyor: %{{percent}}",
       "installing": "Güncelleme yükleniyor…",
@@ -9381,7 +9383,7 @@
       "confirm_uninstall": "Kaldırmayı onayla",
       "contributors": "Katkıda bulunanlar",
       "copy_command": "Komutu kopyala",
-      "cron_yes": "Zamanlanmış görev: evet",
+      "cron_yes": "Zamanlanmış olarak çalışma",
       "desktop_app_hint": "Etkinleştirme buradan yapılabilir, ancak uygulamanın kendi penceresi için {{productName}} masaüstü uygulaması gerekir.",
       "details": "Ayrıntılar",
       "disable": "Devre dışı bırak",
@@ -9492,7 +9494,7 @@
       "memory_yes": "Bellek: evet",
       "min_product_version": "En düşük {{productName}}: v{{version}}",
       "more_actions": "{{name}} için diğer eylemler",
-      "network_yes": "Ağ: evet",
+      "network_yes": "Ağı kullanma",
       "next": "Sonraki",
       "once_launched_the_app_will_automatically_connect": "Uygulama başlatıldığında bu {{productName}} örneğine otomatik olarak bağlanır ve Uygulamalar bölümünde görünür.",
       "open_screenshot": "Ekran görüntüsü {{n}} öğesini aç",
@@ -9546,7 +9548,7 @@
       "session_approval_modes": "Ayarlayabileceği sohbet onay modları",
       "session_approval_reconsent_notice": "{{name}}, sohbetlerinizi yönetmesine izin verene kadar kapalı kalır. Etkinleştirmeden önce bu sayfadaki izni inceleyin.",
       "starting_install": "Yükleme başlatılıyor…",
-      "storage_yes": "Depolama: evet",
+      "storage_yes": "Kendi verilerini saklama",
       "sync": "Eşitle",
       "sync_app_from_its_source_directory": "Uygulamayı kaynak dizininden eşitle",
       "tags": "Etiketler",

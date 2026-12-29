@@ -4937,7 +4937,8 @@
       "run": "실행",
       "run_anyway": "그래도 실행",
       "title": "터미널에서 실행",
-      "title_copy": "터미널에 복사"
+      "title_copy": "터미널에 복사",
+      "written_for_linux_or_macos": "이 블록은 Linux 또는 macOS 용으로 작성되었습니다. Windows 터미널에서는 다르게 실행될 수 있습니다."
     },
     "scheduleTemplateGallery": {
       "subtitle": "미리 만들어진 스케줄에서 시작합니다 — 실행되기 전에 직접 검토하고 저장합니다.",
@@ -5737,7 +5738,8 @@
       "update_available": "업데이트 있음",
       "update_ready": "업데이트 준비됨",
       "update_when_i_restart": "다시 시작할 때 업데이트",
-      "installing": "업데이트 설치 중…"
+      "installing": "업데이트 설치 중…",
+      "did_not_install": "업데이트가 설치되지 않음"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc로 취소, 마이크를 클릭하면 완료",
@@ -8361,7 +8363,7 @@
       "close": "닫기",
       "confirm_uninstall": "제거 확인",
       "copy_command": "명령 복사",
-      "cron_yes": "Cron: 예",
+      "cron_yes": "일정에 따라 실행",
       "desktop_app_hint": "여기서도 사용 설정할 수 있지만, 앱 전용 창을 쓰려면 {{productName}} 데스크톱 앱이 필요합니다.",
       "details": "세부 정보",
       "disable": "사용 안 함",
@@ -8406,7 +8408,7 @@
       "memory_value": "메모리: {{value}}",
       "memory_yes": "메모리: 예",
       "min_product_version": "최소 {{productName}}: v{{version}}",
-      "network_yes": "네트워크: 예",
+      "network_yes": "네트워크 사용",
       "hidden_sessions_desc": "앱이 자체 비공개 채팅으로 만든 채팅은 사이드바와 세션 목록에 표시되지 않습니다. 앱 페이지에서 여세요. 다른 채팅은 계속 앱 아래에 표시됩니다. 숨겨진 채팅의 승인과 질문은 계속 전달됩니다.",
       "next": "다음",
       "once_launched_the_app_will_automatically_connect": "실행되면 앱이 이 {{productName}} 인스턴스에 자동으로 연결되고 앱 목록에 나타납니다.",
@@ -8435,7 +8437,7 @@
       "screenshots": "스크린샷",
       "self_managed": "자체 관리",
       "starting_install": "설치 시작 중…",
-      "storage_yes": "스토리지: 예",
+      "storage_yes": "자체 데이터 저장",
       "sync": "동기화",
       "sync_app_from_its_source_directory": "소스 디렉터리에서 앱 동기화",
       "trust_repository_and_update": "저장소를 신뢰하고 업데이트",

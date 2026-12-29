@@ -5038,7 +5038,8 @@
       "run": "चलाएँ",
       "run_anyway": "फिर भी चलाएँ",
       "title": "टर्मिनल में चलाएँ",
-      "title_copy": "टर्मिनल में कॉपी करो"
+      "title_copy": "टर्मिनल में कॉपी करो",
+      "written_for_linux_or_macos": "यह ब्लॉक Linux या macOS के लिए लिखा गया है। Windows टर्मिनल इसे अलग तरह से चला सकता है।"
     },
     "scheduleTemplateGallery": {
       "subtitle": "पहले से बने शेड्यूल से शुरू करें — कुछ भी चलने से पहले समीक्षा करके सहेजें।",
@@ -5842,7 +5843,8 @@
       "update_available": "अपडेट उपलब्ध",
       "update_ready": "अपडेट तैयार है",
       "update_when_i_restart": "मेरे रीस्टार्ट करने पर अपडेट करो",
-      "installing": "अपडेट इंस्टॉल हो रहा है…"
+      "installing": "अपडेट इंस्टॉल हो रहा है…",
+      "did_not_install": "अपडेट इंस्टॉल नहीं हुआ"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "रद्द करने के लिए Esc, समाप्त करने के लिए माइक पर क्लिक करें",
@@ -8525,7 +8527,7 @@
       "close": "बंद करें",
       "confirm_uninstall": "अनइंस्टॉल की पुष्टि करें",
       "copy_command": "कमांड कॉपी करें",
-      "cron_yes": "Cron: हाँ",
+      "cron_yes": "तय समय पर चलना",
       "desktop_app_hint": "यहाँ से चालू कर सकते हैं, लेकिन ऐप की अपनी विंडो के लिए {{productName}} डेस्कटॉप ऐप चाहिए।",
       "details": "विवरण",
       "disable": "अक्षम करें",
@@ -8570,7 +8572,7 @@
       "memory_value": "मेमोरी: {{value}}",
       "memory_yes": "मेमोरी: हाँ",
       "min_product_version": "न्यूनतम {{productName}}: v{{version}}",
-      "network_yes": "नेटवर्क: हाँ",
+      "network_yes": "नेटवर्क का उपयोग करना",
       "hidden_sessions_desc": "ऐप अपनी निजी चैट के रूप में जो चैट बनाता है, वे तुम्हारे साइडबार और सत्र सूची से बाहर रहती हैं; उन्हें ऐप के पेज से खोलो। इसकी बाकी चैट ऐप के नीचे दिखती रहती हैं। छिपी चैट की स्वीकृतियाँ और प्रश्न अब भी तुम तक पहुँचते हैं।",
       "next": "अगला",
       "once_launched_the_app_will_automatically_connect": "लॉन्च होने के बाद, ऐप स्वतः इस {{productName}} इंस्टेंस से कनेक्ट हो जाएगा और ऐप्स में दिखाई देगा।",
@@ -8599,7 +8601,7 @@
       "screenshots": "स्क्रीनशॉट",
       "self_managed": "स्वयं-प्रबंधित",
       "starting_install": "इंस्टॉल शुरू हो रहा है…",
-      "storage_yes": "स्टोरेज: हाँ",
+      "storage_yes": "अपना डेटा रखना",
       "sync": "सिंक",
       "sync_app_from_its_source_directory": "ऐप को उसकी सोर्स डायरेक्टरी से सिंक करें",
       "trust_repository_and_update": "रिपॉज़िटरी पर भरोसा करो और अपडेट करो",

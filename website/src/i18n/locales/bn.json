@@ -5038,7 +5038,8 @@
       "run": "চালান",
       "run_anyway": "তবুও চালান",
       "title": "টার্মিনালে চালান",
-      "title_copy": "টার্মিনালে কপি করো"
+      "title_copy": "টার্মিনালে কপি করো",
+      "written_for_linux_or_macos": "এই ব্লকটি Linux বা macOS-এর জন্য লেখা। Windows টার্মিনাল এটি অন্যভাবে চালাতে পারে।"
     },
     "scheduleTemplateGallery": {
       "subtitle": "আগে থেকে তৈরি একটি সময়সূচি থেকে শুরু করুন — কিছু চালু হওয়ার আগে আপনি তা দেখে সংরক্ষণ করবেন।",
@@ -5842,7 +5843,8 @@
       "update_available": "আপডেট উপলব্ধ",
       "update_ready": "আপডেট প্রস্তুত",
       "update_when_i_restart": "আমি রিস্টার্ট করলে আপডেট করো",
-      "installing": "আপডেট ইনস্টল হচ্ছে…"
+      "installing": "আপডেট ইনস্টল হচ্ছে…",
+      "did_not_install": "আপডেট ইনস্টল হয়নি"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "বাতিল করতে Esc, শেষ করতে মাইকে ক্লিক করুন",
@@ -8525,7 +8527,7 @@
       "close": "বন্ধ করুন",
       "confirm_uninstall": "আনইনস্টল নিশ্চিত করুন",
       "copy_command": "কমান্ড কপি করুন",
-      "cron_yes": "Cron: হ্যাঁ",
+      "cron_yes": "সময়সূচি অনুযায়ী চলা",
       "desktop_app_hint": "এখান থেকেই চালু করা যায়, কিন্তু অ্যাপের নিজের উইন্ডো চালাতে {{productName}} ডেস্কটপ অ্যাপ দরকার।",
       "details": "বিবরণ",
       "disable": "নিষ্ক্রিয় করুন",
@@ -8570,7 +8572,7 @@
       "memory_value": "মেমরি: {{value}}",
       "memory_yes": "মেমরি: হ্যাঁ",
       "min_product_version": "সর্বনিম্ন {{productName}}: v{{version}}",
-      "network_yes": "নেটওয়ার্ক: হ্যাঁ",
+      "network_yes": "নেটওয়ার্ক ব্যবহার করা",
       "hidden_sessions_desc": "অ্যাপটি নিজের ব্যক্তিগত চ্যাট হিসেবে যে চ্যাটগুলো তৈরি করে, সেগুলো তোমার সাইডবার ও সেশন তালিকার বাইরে থাকে; অ্যাপের পেজ থেকে সেগুলো খোলো। এর অন্য চ্যাটগুলো অ্যাপের নিচে তালিকায় থাকে। লুকানো চ্যাটের অনুমোদন ও প্রশ্ন এখনও তোমার কাছে পৌঁছায়।",
       "next": "পরবর্তী",
       "once_launched_the_app_will_automatically_connect": "একবার চালু হলে, অ্যাপটি স্বয়ংক্রিয়ভাবে এই {{productName}} ইনস্ট্যান্সের সাথে সংযুক্ত হবে এবং অ্যাপ-এ দেখা যাবে।",
@@ -8599,7 +8601,7 @@
       "screenshots": "স্ক্রিনশট",
       "self_managed": "স্ব-পরিচালিত",
       "starting_install": "ইনস্টল শুরু হচ্ছে…",
-      "storage_yes": "স্টোরেজ: হ্যাঁ",
+      "storage_yes": "নিজের ডেটা রাখা",
       "sync": "সিঙ্ক",
       "sync_app_from_its_source_directory": "অ্যাপটিকে তার সোর্স ডিরেক্টরি থেকে সিঙ্ক করুন",
       "trust_repository_and_update": "রিপোজিটরিকে বিশ্বাস করে আপডেট করো",

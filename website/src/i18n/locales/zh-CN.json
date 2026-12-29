@@ -4937,7 +4937,8 @@
       "run": "运行",
       "run_anyway": "仍然运行",
       "title": "在终端中运行",
-      "title_copy": "复制到终端"
+      "title_copy": "复制到终端",
+      "written_for_linux_or_macos": "这段代码是为 Linux 或 macOS 写的，在 Windows 终端里运行结果可能不同。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "从预设计划开始 — 在任何任务运行前，你先审阅并保存。",
@@ -5737,7 +5738,8 @@
       "update_available": "有可用更新",
       "update_ready": "更新已就绪",
       "update_when_i_restart": "重启时更新",
-      "installing": "正在安装更新…"
+      "installing": "正在安装更新…",
+      "did_not_install": "更新没有装上"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc 取消，点击麦克风完成",
@@ -8361,7 +8363,7 @@
       "close": "关闭",
       "confirm_uninstall": "确认卸载",
       "copy_command": "复制命令",
-      "cron_yes": "Cron：是",
+      "cron_yes": "按计划运行",
       "desktop_app_hint": "在这里可以启用，但该应用自己的窗口需要 {{productName}} 桌面端才能使用。",
       "details": "详情",
       "disable": "禁用",
@@ -8406,7 +8408,7 @@
       "memory_value": "记忆：{{value}}",
       "memory_yes": "记忆：是",
       "min_product_version": "最低 {{productName}}：v{{version}}",
-      "network_yes": "网络：是",
+      "network_yes": "使用网络",
       "hidden_sessions_desc": "它作为自身私有对话创建的对话不显示在侧边栏和会话列表中，请在应用页面里打开。它的其他对话仍显示在该应用下。隐藏对话中的审批和提问仍会通知你。",
       "next": "下一步",
       "once_launched_the_app_will_automatically_connect": "启动后，此应用会自动连接到此 {{productName}} 实例并出现在“应用”中。",
@@ -8435,7 +8437,7 @@
       "screenshots": "截图",
       "self_managed": "自管理",
       "starting_install": "正在开始安装…",
-      "storage_yes": "存储：是",
+      "storage_yes": "保存自己的数据",
       "sync": "同步",
       "sync_app_from_its_source_directory": "从源目录同步应用",
       "trust_repository_and_update": "信任该仓库并更新",

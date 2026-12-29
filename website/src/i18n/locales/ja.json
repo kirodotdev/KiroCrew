@@ -4937,7 +4937,8 @@
       "run": "実行",
       "run_anyway": "それでも実行",
       "title": "ターミナルで実行",
-      "title_copy": "ターミナルにコピー"
+      "title_copy": "ターミナルにコピー",
+      "written_for_linux_or_macos": "このブロックは Linux または macOS 用です。Windows のターミナルでは動作が異なる場合があります。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "既成スケジュールから開始します — 実行される前に、内容を確認して保存できます。",
@@ -5737,7 +5738,8 @@
       "update_available": "アップデートあり",
       "update_ready": "アップデート準備完了",
       "update_when_i_restart": "再起動したときに更新",
-      "installing": "アップデートをインストールしています…"
+      "installing": "アップデートをインストールしています…",
+      "did_not_install": "アップデートはインストールされませんでした"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Escキーでキャンセル、マイクをクリックして終了",
@@ -8361,7 +8363,7 @@
       "close": "閉じる",
       "confirm_uninstall": "アンインストール確認",
       "copy_command": "コマンドをコピー",
-      "cron_yes": "Cron: はい",
+      "cron_yes": "スケジュールに沿って実行",
       "desktop_app_hint": "ここから有効にできますが、アプリ独自のウィンドウには {{productName}} デスクトップアプリが必要です。",
       "details": "詳細",
       "disable": "無効",
@@ -8406,7 +8408,7 @@
       "memory_value": "メモリ: {{value}}",
       "memory_yes": "メモリ: はい",
       "min_product_version": "最小 {{productName}}: v{{version}}",
-      "network_yes": "ネットワーク: はい",
+      "network_yes": "ネットワークを使用",
       "hidden_sessions_desc": "アプリが自分専用として作成したチャットは、サイドバーやセッション一覧に表示されません。アプリのページから開いてください。その他のチャットは引き続きアプリの下に表示されます。非表示のチャットの承認や質問は引き続き届きます。",
       "next": "次へ",
       "once_launched_the_app_will_automatically_connect": "起動後、アプリはこの {{productName}} インスタンスに自動的に接続され、アプリに表示されます。",
@@ -8435,7 +8437,7 @@
       "screenshots": "スクリーンショット",
       "self_managed": "自己管理",
       "starting_install": "インストール開始中…",
-      "storage_yes": "ストレージ: はい",
+      "storage_yes": "独自のデータを保存",
       "sync": "同期",
       "sync_app_from_its_source_directory": "ソースディレクトリからアプリを同期",
       "trust_repository_and_update": "リポジトリを信頼してアップデートする",

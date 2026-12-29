@@ -5798,7 +5798,10 @@ Only a stored literal `false` turns reminders off. Off hides:
 A required update (`update_required` on the status frame: the install is below
 the minimum version) is shown whatever the switch says: the pill reads
 `useUpdateRemindersShown`, which answers `true` while the update is required;
-no update popup or dialog exists to show it. Settings → About, its tab's dot, the "What's new" dialog
+no update popup or dialog exists to show it. An install that failed
+(`installRetryFailed` in the desktop app's update info, or an install error in its
+live state) shows in the pill too, whatever the switch says (`useFailedInstall`),
+until another version is on offer. Settings → About, its tab's dot, the "What's new" dialog
 after an update, an install the person started and its failure are not
 reminders and do not read the key. Neither does the update loop: what is
 installed is `overnight_update`'s decision.

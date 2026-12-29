@@ -5139,7 +5139,8 @@
       "run": "Esegui",
       "run_anyway": "Esegui comunque",
       "title": "Esegui nel terminale",
-      "title_copy": "Copia nel terminale"
+      "title_copy": "Copia nel terminale",
+      "written_for_linux_or_macos": "Questo blocco è scritto per Linux o macOS. Un terminale Windows potrebbe eseguirlo in modo diverso."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Parti da una pianificazione predefinita — la esamini e la salvi prima che venga eseguito qualcosa.",
@@ -5947,7 +5948,8 @@
       "update_available": "Aggiornamento disponibile",
       "update_ready": "Aggiornamento pronto",
       "update_when_i_restart": "Aggiorna al riavvio",
-      "installing": "Installazione dell'aggiornamento…"
+      "installing": "Installazione dell'aggiornamento…",
+      "did_not_install": "L'aggiornamento non si è installato"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc per annullare, clicca sul microfono per terminare",
@@ -8687,7 +8689,7 @@
       "close": "Chiudi",
       "confirm_uninstall": "Conferma la disinstallazione",
       "copy_command": "Copia comando",
-      "cron_yes": "Cron: sì",
+      "cron_yes": "Eseguire a orari programmati",
       "desktop_app_hint": "L'attivazione funziona da qui, ma la finestra dell'app richiede l'app desktop di {{productName}}.",
       "details": "Dettagli",
       "disable": "Disattiva",
@@ -8734,7 +8736,7 @@
       "memory_value": "Memoria: {{value}}",
       "memory_yes": "Memoria: sì",
       "min_product_version": "{{productName}} minimo: v{{version}}",
-      "network_yes": "Rete: sì",
+      "network_yes": "Usare la rete",
       "hidden_sessions_desc": "Le chat che crea come proprie chat private restano fuori dalla barra laterale e dall'elenco delle sessioni; aprile dalla pagina dell'app. Le sue altre chat restano elencate sotto l'app. Approvazioni e domande delle chat nascoste ti arrivano comunque.",
       "next": "Avanti",
       "once_launched_the_app_will_automatically_connect": "Una volta avviata, l'app si connetterà automaticamente a questa istanza di {{productName}} e apparirà in App.",
@@ -8763,7 +8765,7 @@
       "screenshots": "Screenshot",
       "self_managed": "Autogestito",
       "starting_install": "Avvio dell'installazione…",
-      "storage_yes": "Archiviazione: sì",
+      "storage_yes": "Conservare dati propri",
       "sync": "Sincronizza",
       "sync_app_from_its_source_directory": "Sincronizza l'app dalla sua directory di origine",
       "trust_repository_and_update": "Autorizza il repository e aggiorna",

@@ -5038,7 +5038,8 @@
       "run": "Ausführen",
       "run_anyway": "Trotzdem ausführen",
       "title": "Im Terminal ausführen",
-      "title_copy": "Ins Terminal kopieren"
+      "title_copy": "Ins Terminal kopieren",
+      "written_for_linux_or_macos": "Dieser Block ist für Linux oder macOS geschrieben. Ein Windows-Terminal führt ihn möglicherweise anders aus."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Beginne mit einem vorgefertigten Zeitplan — du prüfst und speicherst, bevor etwas läuft.",
@@ -5842,7 +5843,8 @@
       "update_available": "Update verfügbar",
       "update_ready": "Update bereit",
       "update_when_i_restart": "Beim Neustart aktualisieren",
-      "installing": "Update wird installiert…"
+      "installing": "Update wird installiert…",
+      "did_not_install": "Update wurde nicht installiert"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc zum Abbrechen, Mikrofon klicken zum Beenden",
@@ -8523,7 +8525,7 @@
       "close": "Schließen",
       "confirm_uninstall": "Deinstallation bestätigen",
       "copy_command": "Befehl kopieren",
-      "cron_yes": "Cron: ja",
+      "cron_yes": "Nach Zeitplan laufen",
       "desktop_app_hint": "Aktivieren geht von hier aus, aber das eigene Fenster der App braucht die {{productName}}-Desktop-App.",
       "details": "Details",
       "disable": "Deaktivieren",
@@ -8570,7 +8572,7 @@
       "memory_value": "Gedächtnis: {{value}}",
       "memory_yes": "Gedächtnis: ja",
       "min_product_version": "Min. {{productName}}: v{{version}}",
-      "network_yes": "Netzwerk: ja",
+      "network_yes": "Das Netzwerk nutzen",
       "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, bleiben aus deiner Seitenleiste und Sitzungsliste heraus; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",
       "next": "Weiter",
       "once_launched_the_app_will_automatically_connect": "Nach dem Start verbindet sich die App automatisch mit dieser {{productName}}-Instanz und erscheint unter „Apps“.",
@@ -8599,7 +8601,7 @@
       "screenshots": "Screenshots",
       "self_managed": "Selbstverwaltet",
       "starting_install": "Installation wird gestartet…",
-      "storage_yes": "Speicher: ja",
+      "storage_yes": "Eigene Daten speichern",
       "sync": "Synchronisieren",
       "sync_app_from_its_source_directory": "App aus ihrem Quellverzeichnis synchronisieren",
       "trust_repository_and_update": "Repository vertrauen und aktualisieren",
