@@ -7,6 +7,7 @@ import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import type { CapacityResponse } from '../../../api/sharedCrew'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { store, type AppDispatch } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
 import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitizeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
@@ -1105,6 +1106,9 @@ export function useComposerSend({
       return false
     }
     if (receipt.status !== 'refused' && slot) clearSendRaceNotice(slot)
+    // Queued with no turn running: a paused crew holds the send, so nothing is under way
+    // and Stop would stop nothing. A turn that did start marks the slot itself.
+    if (receipt.status === 'queued' && slot && !turnRunning && !slotRowByKey(store.getState().dashboard.slots, slot)?.running) endOwnLocalTurn()
     if (receipt.status === 'refused') {
       // FRAMED like the steer's refusal (and ChatEmbed's): a raw backend reason
       // ("slot agent mismatch") reads as the agent erroring mid-work, not as
