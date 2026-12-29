@@ -989,11 +989,11 @@ async def test_a_crash_with_a_running_job_leaves_one_row_and_starts_no_turn(
     worker, other, conductor = fresh = [_ChatSlot(k) for k in ("chat-1", "chat-2", "chat-c")]
     await _start_after_crash(home, *fresh)
     [row] = _notices(worker)
-    assert "Run again any of the 1 background job(s)" in row
+    assert "how the 1 background job(s) of this chat ended" in row
     assert not worker._pending_subagent_failures, "KAS tells the chat's own agent"
     assert not _notices(other) and not other._pending_subagent_failures
     [row], [note] = _notices(conductor), conductor._pending_subagent_failures
-    assert "lost its background jobs" in row and "worker session chat-1" in note
+    assert "had background jobs running" in row and "worker session chat-1" in note
     assert prompts == [], "after a crash no chat goes on by itself"
     # A stop before the conductor's next prompt keeps the note.
     await approval_news.record_stop(_state(home, conductor), restart=False)
@@ -1031,24 +1031,33 @@ async def test_a_job_nobody_is_to_hear_of_after_a_crash_is_not_kept(
 
 
 @pytest.mark.asyncio
-async def test_after_a_takeover_a_crash_is_told_to_the_new_conductor(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("to", ["chat-b", ""])
+async def test_after_a_move_in_the_tree_a_crash_is_not_told_to_the_conductor_before(
+    home: Path, monkeypatch: pytest.MonkeyPatch, to: str
 ) -> None:
+    """Every move settles this future: a takeover, a handover, and a worker's own release,
+    which writes no row in its chat."""
     from kiro_crew.agent_sdk import background_tasks as bt
-    from kiro_crew.dashboard.session_control_parts import session_tree
+    from kiro_crew.dashboard.session_control_parts import crew_filing, session_tree
 
     slots = [_ChatSlot(key) for key in ("chat-1", "chat-a", "chat-b")]
     _conducted(monkeypatch, "chat-1", "chat-a")
     state = await _next_start(home, *slots)
     end = _run_job(state, slots[0], monkeypatch)
     await _written(state)
-    _conducted(monkeypatch, "chat-1", "chat-b")
-    await session_tree._note_in_transcript(state, slots[0], "It hangs under chat-b now.")
+    settled, landed = session_tree._tree_append_waiter(state, "chat-1")
+    parents = {"chat-1": {"slot": to, "key": to}} if to else {}
+    monkeypatch.setattr(crew_filing, "_frame_parents", lambda _state: parents)
+    settled(True)
+    await landed
+    await asyncio.sleep(0)
     await _written(state)
     bt.STORE._global.clear()
     end()
 
-    _worker, before, now = fresh = [_ChatSlot(slot.key) for slot in slots]
+    worker, before, now = fresh = [_ChatSlot(slot.key) for slot in slots]
     await _start_after_crash(home, *fresh)
+    assert len(_notices(worker)) == 1
     assert not _notices(before) and not before._pending_subagent_failures
-    assert len(_notices(now)) == 1 and len(now._pending_subagent_failures) == 1
+    told = 1 if to else 0
+    assert len(_notices(now)) == told and len(now._pending_subagent_failures) == told

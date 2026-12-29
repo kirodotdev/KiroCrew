@@ -4,13 +4,13 @@ A stop ends the running jobs and says so in their chats (``background_tasks.gate
 A kill or a crash runs no stop, so the same is kept while the jobs run, in the record of the
 open approval cards (:mod:`kiro_crew.dashboard.approval_news`, "across a crash"), and the next
 start writes the rows. No turn starts and no job runs again: after a crash no chat goes on by
-itself. A chat's own agent needs no note, since KAS tells it of the lost job as its session
+itself. A chat's own agent needs no note, since KAS tells it how the job ended as its session
 loads. The conductor of a worker does: nothing else tells it that the worker waits for a job
 that is gone.
 
 The record is a hint for a dead process, never the authority for a job's state: it is
 written just after the change it follows. A kill in that moment names a job that had just
-ended, which is why the row says that how it ended is not known, and nothing runs again on it.
+ended, so the texts ask to look at how it ended and never say that it was lost.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ from typing import Any
 from kiro_crew.agent_sdk import background_tasks as bt
 
 #: What the note to a conductor opens with. A stop keeps an unread one for the next start.
-NOTE_PREFIX = "[Background jobs lost]"
+NOTE_PREFIX = "[Background jobs cut off]"
+
+_NOTICE = (
+    "⚠ Look at how the {count} background job(s) of this chat ended: Kiro Crew stopped without "
+    "warning while they ran. Run again only what did not finish."
+)
 
 
 def keep(state: Any) -> None:
@@ -58,7 +63,7 @@ def open_items(state: Any, lineage: Any = None) -> list[dict[str, Any]]:
             {
                 "slot": slot_key,
                 "session": effective_session_key(slot),
-                "row": dash_bt._RESTART_NOTICE.format(count=count),
+                "row": _NOTICE.format(count=count),
                 "kind": dash_bt._STOP_ROW["kind"],
             }
         )
@@ -80,16 +85,16 @@ def open_items(state: Any, lineage: Any = None) -> list[dict[str, Any]]:
 def _conductor_text(worker: str) -> str:
     return (
         f"{NOTE_PREFIX}\nKiro Crew stopped without warning while your worker session {worker} "
-        "had background jobs running. They are gone, how they ended is not known, and that "
-        "worker does not go on by itself. Read its last messages and send it a message to go "
-        "on if its task still needs it."
+        "had background jobs running. How they ended is not known, and that worker does not go on "
+        "by itself. Read its last messages, look at what the jobs left, and send it a message "
+        "to go on if its task still needs it."
     )
 
 
 def _conductor_row(slot: Any) -> str:
     return (
-        f'⚠ The chat "{slot.title or slot.key}" lost its background jobs when Kiro Crew '
-        "stopped, and does not go on by itself. Send a message to go on."
+        f'⚠ The chat "{slot.title or slot.key}" had background jobs running when Kiro Crew '
+        "stopped without warning, and does not go on by itself. Send a message to go on."
     )
 
 
