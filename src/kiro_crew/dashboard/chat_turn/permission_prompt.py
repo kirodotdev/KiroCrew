@@ -1203,9 +1203,27 @@ async def _on_permission_prompt(
             except Exception:
                 logger.debug("Failed to render approval card", exc_info=True)
         if not _deferred:
-            _rejection_reason, _host_stopped = await _close_approval(
-                _open_card, outcome, host_cause=_host_deny_cause, host_cancelled=_host_cancelled
-            )
+            # A script read for this card is read again before the yes is recorded.
+            _stale = None
+            try:
+                if _watch is not None and outcome in ("approved", "approved_trust_reads"):
+                    _stale = await _watch.changed()
+            except asyncio.CancelledError:
+                # A Stop or a closed slot during the read: the card still closes.
+                outcome, _host_cancelled = "rejected", True
+                raise
+            finally:
+                _rejection_reason, _host_stopped = await _close_approval(
+                    _open_card,
+                    outcome,
+                    host_cause=_host_deny_cause,
+                    host_cancelled=_host_cancelled,
+                    # An override card refused below is not asked again.
+                    asked_again=bool(_stale)
+                    and (
+                        _override_offer is None or (deny_override_enabled() and not _swept_by_yolo)
+                    ),
+                )
     if _deferred:
         await _defer_approval(
             turn,
@@ -1239,7 +1257,7 @@ async def _on_permission_prompt(
     if outcome == "approved_trust_reads":
         await _trust_reads(state, slot)
         outcome = "approved"
-    if outcome == "approved" and _watch is not None and (_stale := await _watch.changed()):
+    if outcome == "approved" and _stale:
         return await ask_again(turn, event, _stale, _on_permission_prompt)
     if outcome == "approved" and _override_offer is not None:
         # The click lets the named rule step aside, not the whole gate: judge the

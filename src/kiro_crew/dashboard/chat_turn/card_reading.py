@@ -10,7 +10,7 @@ from kiro_crew.dashboard.effective_mode import MODE_NORMAL, effective_chat_mode
 from kiro_crew.sel import sel
 
 #: What the chat and a Slack copy of the card say about a press that ran nothing.
-ASKS_AGAIN = "Nothing ran: a script changed after the card read it, so it is asking again."
+ASKS_AGAIN = "A script changed after this card opened. Check the new card."
 
 
 def open_reading(

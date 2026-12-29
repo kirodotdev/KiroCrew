@@ -313,7 +313,7 @@ class ApprovalCoordinator:
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)
             if approved and watch is not None and (files := await watch.changed()):
-                state._audit_approval(slot or "state", approval_id, False, "script_changed")
+                state._audit_approval(slot or "state", approval_id, False, "asked_again")
                 raise _ScriptsChanged(files)
             session_approvals.pass_session_yes(state, approval_id, future)
             if was_mode_answered(state, approval_id):

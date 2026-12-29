@@ -151,9 +151,7 @@ def test_the_code_is_the_command(command):
 def test_quoted_and_here_document_text_is_exact(command):
     reading = analyze(command)
     shown = [
-        "".join(s["t"] for s in line["segs"])
-        for step in reading["steps"]
-        for line in step["lines"]
+        "".join(s["t"] for s in line["segs"]) for step in reading["steps"] for line in step["lines"]
     ]
     assert "\n".join(shown) == command
     assert ";" not in [s["t"] for s in _segs(reading) if s.get("c") == "op"]
@@ -196,9 +194,7 @@ def test_no_script_is_read_from_an_uncertain_folder(command):
     assert gateway.files_run(command) == []
 
 
-@pytest.mark.parametrize(
-    "command", ["bash /tmp/demo/run.sh", "cd /tmp/demo && bash run.sh"]
-)
+@pytest.mark.parametrize("command", ["bash /tmp/demo/run.sh", "cd /tmp/demo && bash run.sh"])
 def test_a_script_is_read_from_a_certain_folder(command):
     assert gateway.files_run(command) == ["/tmp/demo/run.sh"]
 

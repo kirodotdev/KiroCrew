@@ -82,7 +82,7 @@ def test_an_unused_function_has_no_uses():
         QUIET + "function quiet { rm -rf /x; }\nquiet ls",
         QUIET + "echo quiet\nquiet ls",
         QUIET + "unset -f quiet\nquiet ls",
-        QUIET + "eval \"$X\"\nquiet ls",
+        QUIET + 'eval "$X"\nquiet ls',
         QUIET + ". ./more.sh\nquiet ls",
         QUIET + 'bash -c "quiet ls"',
         'true || quiet() { "$@"; }\nquiet ls',

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -20,6 +20,7 @@ from dashboard_approval_helpers import (
 
 from kiro_crew import late_approvals
 from kiro_crew.approval_reading import gateway
+from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_approve
@@ -147,6 +148,48 @@ async def test_a_no_needs_no_second_read(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_stop_during_the_second_read_still_closes_the_card(tmp_path):
+    script = tmp_path / "clean.sh"
+    script.write_text("echo one\n")
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot("chat-1")
+    event = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title=f"bash {script}",
+        tool_kind="execute",
+        tool_input=f'{{"command": "bash {script}"}}',
+        request_id="req-1",
+        is_shell=True,
+        raw_tool_params={"command": f"bash {script}"},
+    )
+    _set_stream(client, [event, _complete_event()])
+
+    async def stopped(_watch):
+        raise asyncio.CancelledError
+
+    async def answer() -> None:
+        def raised() -> bool:
+            return "req-1" in slot._approval_futures
+
+        await async_wait_until(raised, timeout=30, describe=lambda: "no card was raised")
+        await gateway.kept_reading(list(gateway._kept)[-1])
+        slot._approval_futures["req-1"].set_result("approved")
+
+    answering = asyncio.create_task(answer())
+    with (
+        _patch_stats(),
+        patch.object(gateway.Watch, "changed", stopped),
+        patch.object(crew_log_emit, "on_approval_decided") as decided,
+    ):
+        await asyncio.gather(_run_chat(state, slot, "hello"), return_exceptions=True)
+    await asyncio.wait_for(answering, 30)
+
+    client.approve_tool.assert_not_called()
+    assert [c.kwargs["decision"] for c in decided.call_args_list] == ["rejected"]
+    assert "req-1" not in slot._approval_futures
+
+
+@pytest.mark.asyncio
 async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
     script = tmp_path / "clean.sh"
     script.write_text("echo one\n")
@@ -183,12 +226,15 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
             first.set_result("approved")
 
     answering = asyncio.create_task(answer())
-    with _patch_stats():
+    with _patch_stats(), patch.object(crew_log_emit, "on_approval_decided") as decided:
         await _run_chat(state, slot, "hello")
     await asyncio.wait_for(answering, 30)
 
     client.approve_tool.assert_called_once()
-    assert any("Nothing ran" in str(r.get("content", "")) for r in slot.messages)
+    assert any("changed after this card opened" in str(r.get("content", "")) for r in slot.messages)
+    cards = [r for r in slot.messages if r["role"] == "permission"]
+    assert [json.loads(r["cls"]).get("resolved") for r in cards] == ["asked_again", "approved"]
+    assert [c.kwargs["decision"] for c in decided.call_args_list] == ["asked_again", "approved"]
 
 
 @pytest.mark.asyncio

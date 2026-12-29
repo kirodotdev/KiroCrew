@@ -24,6 +24,8 @@ export interface ReadingViewProps {
   hostCues?: boolean
   /** *meta* is a sentence: it takes its own row, the hint and switch the next. */
   metaRow?: boolean
+  /** A narrow list row: no "hover or tap" hint beside the switch. */
+  noHint?: boolean
 }
 
 const RAW_CLASS = 'm-0 whitespace-pre-wrap break-words rounded-md border border-border bg-bg-elevated px-2.5 py-2 font-mono text-[12px] leading-5 text-text'
@@ -42,7 +44,7 @@ function argRows(args: string): [string, string][] {
   return [[i18nT('components.chatInput.approval_input_label'), args]]
 }
 
-function Loaded({ id, args = '', title, foldSteps = false, fallback, meta, hostCues = false, metaRow = false }: ReadingViewProps & { id: string }) {
+function Loaded({ id, args = '', title, foldSteps = false, fallback, meta, hostCues = false, metaRow = false, noHint = false }: ReadingViewProps & { id: string }) {
   const reading = useReading(id)
   const [view, setView] = useState<'visual' | 'raw'>('visual')
   const touch = useIsTouchDevice()
@@ -76,8 +78,8 @@ function Loaded({ id, args = '', title, foldSteps = false, fallback, meta, hostC
       {asksAgain}
       <div className="@container"><div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {meta && <p data-testid="approval-meta" className={`m-0 min-w-0 font-body text-[12px] leading-4 text-muted break-words select-none ${metaRow ? 'basis-full' : ''}`}>{meta}</p>}
-        {view === 'visual' && (
-          <p className={`m-0 font-body text-[11px] leading-4 text-muted [@media(max-height:500px)]:hidden ${metaRow ? 'min-w-[7rem] flex-1' : 'order-last min-w-0 basis-full @[34rem]:order-none @[34rem]:basis-auto'}`}>
+        {view === 'visual' && !noHint && (
+          <p className={`m-0 font-body text-[11px] leading-4 text-muted [@media(max-height:500px)]:hidden ${metaRow ? 'min-w-0 flex-auto' : 'order-last min-w-0 basis-full @[34rem]:order-none @[34rem]:basis-auto'}`}>
             {touch ? i18nT('components.approvalReading.hint_tap') : i18nT('components.approvalReading.hint_hover')}
           </p>
         )}

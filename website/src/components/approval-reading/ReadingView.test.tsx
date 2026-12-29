@@ -43,12 +43,20 @@ describe('the reading on the card', () => {
     expect(screen.getByTestId('approval-meta').parentElement?.textContent).toContain('Raw')
   })
 
+  it('leaves the hint out of a list row', () => {
+    draw({ meta: 'Shell command', metaRow: true })
+    const hint = /a part/
+    expect(screen.queryByText(hint)).not.toBeNull()
+    draw({ meta: 'Shell command', metaRow: true, noHint: true })
+    expect(screen.getAllByText(hint)).toHaveLength(1)
+  })
+
   it('says why it is asking again, naming each file', () => {
     reading = ok({ changed: [{ path: '/tmp/a.sh', how: 'changed' }, { path: '/tmp/b.sh', how: 'gone' }] })
     draw({ foldSteps: true })
     expect(screen.getAllByRole('alert').map(p => p.textContent)).toEqual([
-      '/tmp/a.sh changed after the card read it. Nothing ran. This is the new text.',
-      '/tmp/b.sh is gone or can no longer be read. Nothing ran.',
+      '/tmp/a.sh changed after this card opened. Check the new text.',
+      '/tmp/b.sh is gone or can no longer be read.',
     ])
     expect(screen.queryByRole('button', { name: 'Show steps' })).toBeNull()
   })

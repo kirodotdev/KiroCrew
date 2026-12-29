@@ -22,7 +22,9 @@ _DEFINITION = re.compile(
 #: What may stand before a definition without making it conditional.
 _BEFORE = re.compile(rf"(?:{_GAP}(?:set[ \t]+-[a-zA-Z]+(?:[ \t]+pipefail)?[ \t]*[;\n])?)*{_GAP}")
 #: Commands that may change what a name means.
-_REBINDS = frozenset({"eval", "source", ".", "unset", "alias", "enable", "trap", "autoload", "hash"})
+_REBINDS = frozenset(
+    {"eval", "source", ".", "unset", "alias", "enable", "trap", "autoload", "hash"}
+)
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,9 @@ def _hides(redirects: str) -> str:
     return "all" if output and errors else "output" if output else "errors" if errors else ""
 
 
-def pass_throughs(source: str, heads: Sequence[str], skip: Sequence[tuple[int, int]]) -> dict[str, PassThrough]:
+def pass_throughs(
+    source: str, heads: Sequence[str], skip: Sequence[tuple[int, int]]
+) -> dict[str, PassThrough]:
     """The pass-through functions of *source*, by name.
 
     *heads* is the first word of every top command, *skip* holds the comment spans.
@@ -80,9 +84,7 @@ def pass_throughs(source: str, heads: Sequence[str], skip: Sequence[tuple[int, i
         written = len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", code))
         word = rf"(?<![\w.-]){re.escape(name)}(?![\w.-])"
         # zsh defines several names at once: "a b () {...}" and "function a b {...}".
-        defined = (
-            rf"{word}[^;\n&|(){{}}$<>`]*\([ \t]*\)|(?<![\w.-])function[ \t]+[^;\n{{(]*{word}"
-        )
+        defined = rf"{word}[^;\n&|(){{}}$<>`]*\([ \t]*\)|(?<![\w.-])function[ \t]+[^;\n{{(]*{word}"
         # The definition's own name is one of the heads. A second definition would
         # change what a later call runs.
         if written != heads.count(name) or len(re.findall(defined, code)) != 1:

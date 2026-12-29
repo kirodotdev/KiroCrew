@@ -109,8 +109,9 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut, minHeight: cut - bar, transform: 'translateY(-100%)' }} className={`absolute inset-x-0 z-10 flex items-center justify-start gap-1 whitespace-normal rounded-none border-0 border-t bg-card px-2.5 py-2 text-left font-body text-[12px] leading-4 ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
-          <ChevronDown size={12} className="h-4 shrink-0 self-start" /><span className="min-w-0 break-words">{loss ? loss.dataset.bad ?? loss.dataset.warn : i18nT('components.approvalReading.more_below')}</span>
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut, minHeight: cut - bar, transform: 'translateY(-100%)' }} className={`absolute inset-x-0 z-10 flex items-center justify-start whitespace-normal rounded-none border-0 border-t bg-card px-2.5 py-2 text-left font-body text-[12px] leading-4 ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
+          {/* One box for both, so a taller button centres the arrow with its text. */}
+          <span className="flex min-w-0 items-start gap-1"><ChevronDown size={12} className="h-4 shrink-0" /><span className="min-w-0 break-words">{loss ? loss.dataset.bad ?? loss.dataset.warn : i18nT('components.approvalReading.more_below')}</span></span>
         </Btn>
       )}
       <div ref={marker} aria-hidden className="h-px" />

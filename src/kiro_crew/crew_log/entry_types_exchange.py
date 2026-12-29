@@ -387,7 +387,7 @@ TYPES: tuple[EntryType, ...] = (
                 "decision",
                 JSON_STRING,
                 required=True,
-                enum=("approved", "rejected", "rejected_once", "unknown"),
+                enum=("approved", "rejected", "rejected_once", "asked_again", "unknown"),
                 note=(
                     "The decision, as the resolving surface worded it. Open: the "
                     "approval vocabulary is the dashboard's. unknown is written "
