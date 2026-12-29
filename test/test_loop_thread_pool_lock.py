@@ -12,8 +12,8 @@ which builds every child the gateway loop starts, every pool
 notification log's and member event log's single writers, which a loop-side
 notification delivery and member row submit to, and the two thread pools inside the
 path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
-pipe reads use, and those of cron tool calls, sub-agent replays, chat searches and
-crew-log primes.
+pipe reads use, and those of cron tool calls, sub-agent replays, chat searches,
+crew-log primes, each terminal's reads, each state import's upload and Feishu's replies.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -28,20 +28,35 @@ import atexit
 import concurrent.futures.thread as stdlib_thread
 import contextlib
 import inspect
+import queue
 import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _clear_enabled_cache,
+    _make_app,
+    _make_session,
+    _recv_pty_output,
+)
 
 from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew import taskq
 from kiro_crew.crew_log import slot_prime
-from kiro_crew.dashboard import chat_history_cached, cron_tools_pool, subagent_replay_scope
+from kiro_crew.dashboard import (
+    chat_history_cached,
+    cron_tools_pool,
+    part_stream,
+    subagent_replay_scope,
+)
 from kiro_crew.dashboard.state_parts import notification_log
+from kiro_crew.feishu.client import LarkClient
 from kiro_crew.subprocess_pool import executor as subprocess_pool
 from kiro_crew.taskq.store import TaskStore
 from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
@@ -235,6 +250,105 @@ async def test_a_loop_call_waits_for_no_worker_start(
         )
         atexit.unregister(made.shutdown)  # the cron pool's, which would keep it to the exit
         await _end(made)
+    assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
+
+
+@pytest.mark.asyncio
+async def test_a_terminals_reads_wait_for_no_worker_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not for its own reader's as it opens, and later not for another thread's."""
+    printed: queue.Queue[bytes] = queue.Queue()  # by the shell; ``b""`` is its end
+    shell = SimpleNamespace(pid=None, isalive=lambda: True, terminate=lambda: None)
+    shell.read, shell.exitstatus = lambda _size: printed.get(timeout=default_timeout()), lambda: 0
+    session = _make_session()
+    session.winpty = shell
+    app = _make_app(registry={"s1": session})
+    app["state"].notification_bus = None
+    started: list[threading.Thread] = []
+    starting, loop_went_on = threading.Event(), threading.Event()
+    went_on: list[bool] = []
+    real_start = threading.Thread.start
+
+    def slow_start(thread: threading.Thread) -> None:
+        if thread.name.startswith("mc-pty-reader"):
+            started.append(thread)
+            starting.set()
+            went_on.append(loop_went_on.wait(_HOLD_BOUND_SECS))
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+    async with TestClient(TestServer(app)) as client:
+        try:
+            async with client.ws_connect("/api/ws/terminal/s1") as ws:
+                await async_wait_until(starting.is_set, describe=lambda: "no reader was started")
+                loop_went_on.set()
+                with _held_pool_lock() as held:
+                    for output in (b"first", b"second"):
+                        printed.put(output)
+                        assert await _recv_pty_output(ws) == output
+        finally:
+            loop_went_on.set()
+            printed.put(b"")
+    await async_wait_until(
+        lambda: not any(thread.is_alive() for thread in started),
+        describe=lambda: "the ended terminal kept a thread",
+    )
+    assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pool", ["part-stream-owner", "feishu-rest"])
+async def test_an_upload_and_a_feishu_reply_wait_for_no_worker_start(
+    pool: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Not for their own pool's, and then not for another thread's."""
+    executors.configure_default_executor()
+    monkeypatch.setitem(sys.modules, "lark_oapi", MagicMock())
+    held_starts, loop_went_on = threading.Event(), asyncio.Event()
+    went_on: list[bool] = []
+    release = threading.Event()
+    real_start = threading.Thread.start
+
+    def slow_start(thread: threading.Thread) -> None:
+        if thread.name.startswith(pool):
+            held_starts.set()
+            went_on.append(release.wait(_HOLD_BOUND_SECS))
+        real_start(thread)
+
+    async def read_chunk(_size: int) -> bytes:
+        await loop_went_on.wait()
+        return chunks.pop()
+
+    async def upload() -> bool:
+        spool = tmp_path / "import.zip"
+        part = SimpleNamespace(read_chunk=read_chunk)
+        size = await part_stream.stream_part_off_loop(
+            part, lambda: spool.open("xb"), spool.unlink, max_bytes=8
+        )
+        return size == 4 and spool.read_bytes() == b"PK34"
+
+    async def reply() -> bool:
+        client = await asyncio.to_thread(LarkClient, app_id="a", app_secret="s")
+        monkeypatch.setattr(client, "_sync_reply", lambda *_sent: None)
+        await loop_went_on.wait()
+        try:
+            # Its files have a pool of their own.
+            await asyncio.get_running_loop().run_in_executor(client._download_executor, str)
+            return await client.send_reply("om_1", "hi")
+        finally:
+            await client.close()
+
+    chunks = [b"", b"34", b"PK"]
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+    asked = asyncio.ensure_future(upload() if pool == "part-stream-owner" else reply())
+    try:
+        await async_wait_until(held_starts.is_set, describe=lambda: "no worker was started")
+        release.set()
+        with _held_pool_lock() as held:
+            loop_went_on.set()
+            assert await finished(asked, f"the {pool} call")
+    finally:
+        release.set()
+        loop_went_on.set()
     assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
 
 

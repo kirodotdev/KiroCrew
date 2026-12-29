@@ -2458,7 +2458,33 @@ worker is held at admission on the same spec its start runs. The off-loop readin
 `validate_cwd` for an explicit folder, so equivalent path spellings share the reading
 for the starting agent and backend. A run-time failover hop
 still reads a bot's worker as its stock file. Kiro CLI reads its own file, so nothing
-is lost there. Configuration gives a chat a backend through the configured default,
+is lost there. An agent only a checkout's `.kiro/agents` declares reads as
+no file there (an untrusted checkout's spec never answers that reader, and KAS reads
+the user level alone), so it is never held, refused or narrowed for its limits. Its
+session still runs without some: a mirrored host runs the checkout's `toolsSettings`
+as it runs any spec's, even when a live Bot owns a crewmate file of that name, and KAS
+is handed none of it (KAS takes that Bot's file instead, so there nothing is said). So
+beside a start that loses
+nothing, a task of its own (`_tell_checkout_loss`) reads the checkout's spec
+(`agent_sdk/checkout_agent_limits.py`), names its lost limits
+(`checkout_lost_limits`) and says them once through `say_once`, in the places the
+line below goes, on every backend. The start neither waits for that task nor fails
+with it, and a run that has already ended gets no line. The task reads the checkout
+and probes the harness that runs the limits before `say_once`'s lock (handing the
+answer in as `way`), so the lock covers only the said check and the write and no other
+start's line waits on the probe. Every blocking read of that task runs on its own
+daemon threads (`_line_read`, at most `LINE_THREADS_MAX`), never on the loop's default
+executor, and is awaited for at most `LINE_READ_TIMEOUT_S`; a read that finds every
+line thread busy is dropped, not queued, and so is its line. That holds with no probe
+hung: the threads may be busy only with ordinary few-ms reads, so when several different
+checkout agents are delegated at once only 2 lines are said then (measured: 3 at once, 2 said;
+10 at once, 2 said; 200 at once, 2 said). A dropped (agent, backend) is tried again at
+its next start, which can drop it the same way; one that never starts again is never
+said. The drop is the delegated line's alone: the mirrored chat notice reads the
+session's spec in memory and never drops. One
+task per (agent, backend) is pending at a time, at most `LINE_TASKS_MAX` in all
+(measured peak 10-15 with 200 agents in waves of 50), and a pair worked out to the end
+is not worked out again for `LINE_REPEAT_S`. Configuration gives a chat a backend through the configured default,
 the member route or a bot's own harness pin (`subagent_backend_guards._configured_for`);
 a backend named when the chat was created (its pick, `members.session_backend_pick`)
 is not one. A start that loses a guard on a backend configuration gives (what it gives
@@ -5368,6 +5394,10 @@ spawn_run(task="grep the 2 GB build log for the first traceback")
 spawn_run(tasks=["search docs for X", "check pipeline status", "review CR-123"])
 ```
 
+A call that gives both `task` and `tasks` is refused before anything starts: a batch
+reads `tasks` alone, so shared instructions in `task` would reach no subagent. An
+empty `task` beside `tasks`, or an empty `tasks` beside `task`, counts as not given.
+
 `tasks` and `agents` each hold at most `SPAWN_BATCH_MEMBERS_MAX` (128) members,
 the one bound `spawn_sub_agents.agents` shares, refused by the schema before any
 deferred state is built: a parked step retains its member list until submission
@@ -6974,7 +7004,7 @@ The mechanism is one extra window plus one env value, applied at three seams:
   `_bg` slot is never locked out of a runtime.
 - **A resumed conversation rejoins its tree.** A key whose process ended (a
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
-  fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits
+  fresh allocation whose old tree an hour's sweep would take with the work in it. The sweep keeps a tree a binding names (`agent_scratch_trees.bound_tree_names`, the persisted rows plus this process's own) past its dead owner for `_UNOWNED_IDLE_SECONDS` with no write instead of the hour, and every tree when the index cannot be read; deleting a chat whose live session the delete tears down retires that binding (`slot_teardown`), so the hour applies again. When a resume still starts in a new tree (the tree was reclaimed or refused), `get_or_create` compares the directory the key was bound to before the start (`agent_scratch_trees.previous_tree`: the binding row, else the `\x00reclaimed` row a later write moved a gone binding into, capped at 512 keys) with the provider's `work_scratch_dir`, and the next turn carries one `[SCRATCH MOVED]` line naming the new path, the old one and the rescue folder (`context_assembly.scratch_moved`). The index lives in `agent_scratch_trees`. `get_or_create` awaits
   `agent_scratch_trees.record_tree` off-loop and attempts best-effort persistence
   before publishing the session's SID. For a directory only this key owns, a failed
   write, or an index that cannot be opened, logs a warning and the session starts:

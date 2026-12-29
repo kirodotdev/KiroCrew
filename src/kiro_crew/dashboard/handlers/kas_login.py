@@ -9,8 +9,13 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+from kiro_crew.auth.login.builder_id import (
+    BuilderIdAuthError,
+    OrganizationBlockedError,
+    StartUrlRejectedError,
+)
 from kiro_crew.auth.login.device import DeviceAuthError
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_CODE
 from kiro_crew.auth.service import (
     InvalidExternalIdpInputError,
     InvalidRegionError,
@@ -319,6 +324,9 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": str(err), "code": "invalid_start_url", "reason": err.reason}, status=400
         )
+    except OrganizationBlockedError as err:
+        await _audit(request, "kas_login_begin_device", "failed", error=str(err))
+        return web.json_response({"error": str(err), "code": ORGANIZATION_BLOCKED_CODE}, status=400)
     except StartUrlRejectedError as err:
         # AWS refused what the user typed (the URL or the region): a 400 the form
         # can fix, not an auth-service failure. A bare answer names neither field.
@@ -563,7 +571,8 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     ``provider: external_idp`` (the organization sign-in, which has no device flow)
     the optional ``external_idp_domain``, ``external_idp_start_url`` and ``region``
     are the portal's lookup hints, and the same 409 means the sign-in cannot run on
-    this install at all.
+    this install at all. The page asks the new listener for ``reach_check`` before it
+    opens the URL, and takes the device flow when it gets no such answer.
     """
     denied = await _require_machine_owner(request, "kas_login_begin_loopback")
     if denied is not None:
@@ -591,6 +600,7 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
             external_idp_domain=domain,
             external_idp_start_url=start_url,
             region=region,
+            page_origin=request.headers.get("Origin", ""),
         )
     except InvalidExternalIdpInputError:
         return web.json_response(

@@ -68,6 +68,7 @@ STATE_KEYS = {
     "preview",
     "duplex_voice",
     "voice_input",
+    "routine_due",
     "slot",
     "session_key",
     "run",

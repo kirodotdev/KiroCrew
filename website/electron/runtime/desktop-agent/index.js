@@ -477,6 +477,10 @@ function init({
       if (disposed) return;
       const was = offered;
       const active = await readOffered();
+      // A routine asks the panel's page before it starts, which is not there until the
+      // person opened the panel since the app started. During a run it is there, or it
+      // was lost and its run is being stopped, which a new page's report would end.
+      if (!live && usable() && stopper.routineDue()) panel.load();
       // A lost panel's stop that could not reach the gateway tries again once
       // this app runs it. Not awaited: a slow gateway must not hold settings.
       if (owned && orphaned) void settle(true);
@@ -631,6 +635,7 @@ function init({
         return mic.ask(arrival);
       },
       reportState: ({ live: running, listening: hearing, tray, askFirst: opensFirst, show }) => {
+        panel.heard();
         if (show === true && !broughtUp()) return false;
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told

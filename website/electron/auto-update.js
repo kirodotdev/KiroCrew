@@ -1181,6 +1181,7 @@ function initAutoUpdate(deps) {
     showInstallWindow = undefined,
     openBehind = undefined,
     waitsForQuit = undefined,
+    rootBarred = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1389,6 +1390,7 @@ function initAutoUpdate(deps) {
     isOsSessionEnding,
     ...(openBehind ? { openBehind } : {}),
     ...(waitsForQuit ? { waitsForQuit } : {}),
+    ...(rootBarred ? { rootBarred } : {}),
   });
 }
 

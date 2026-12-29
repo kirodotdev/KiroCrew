@@ -490,6 +490,10 @@ def _hold_loops(slot: Any) -> None:
             service.notify_approval_stalled(slot.key)
     except Exception:
         logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
+    # A pull request watch on MCP events has no loop here; its wake turn is told.
+    from kiro_crew.dashboard.mcp_watch_turns import approval_stalled
+
+    approval_stalled(slot.key)
 
 
 async def _trust_reads(state: Any, slot: Any) -> None:

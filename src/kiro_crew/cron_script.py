@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import base64
+import errno
 import importlib as _importlib
 import json
 import locale
@@ -1062,6 +1063,7 @@ _SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
 
 def _reset_shell_probe_state() -> None:
     _SHELL_PROBE_STATE.refused_at = _SHELL_PROBE_STATE.refused_install_gone = ()
+    _SHELL_PROBE_STATE.refused_disk_full = False
 
 
 def _shell_refusal_already_charged(job_id: str | None) -> bool:
@@ -1131,10 +1133,13 @@ def _shell_is_posix_strict(shell: str) -> bool:
     A pass is cached for the life of the process. A failure is cached for
     ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
     a failure that passes on its own does not refuse command crons until a
-    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
-    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
-    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
-    restart, which is why ``_no_command_shell_message`` says so.
+    gateway restart. A full disk says nothing about the shell, so that failure is
+    not cached; its stamp is the start of the current interval, so a job counts it
+    once per interval, like a cached one. A sandbox backend ``detect_backend``
+    cached as ``none`` is not a failure that passes: unless
+    ``agent.sandbox_allow_unsandboxed_exec`` lets the probe run unconfined,
+    ``wrap_argv`` refuses every re-probe on it until a restart, which is why
+    ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
@@ -1148,6 +1153,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # each probe records its own failure's cause, so a refusal with another cause
         # (a sandbox that refuses the wrap, a timeout, a wrong answer) is not tagged.
         install_gone = True
+        _SHELL_PROBE_STATE.probe_disk_full = False
         for brace_off in (False, True):
             _SHELL_PROBE_STATE.probe_install_gone = False
             passed = _probe_one_form(shell, brace_off)
@@ -1162,6 +1168,10 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
+        if _SHELL_PROBE_STATE.probe_disk_full:
+            _SHELL_PROBE_STATE.refused_disk_full = True
+            _note_refusal(_now() // _POSIX_STRICT_RETRY_SECS * _POSIX_STRICT_RETRY_SECS, False)
+            return False
         _FAILED_ON_REMOVED_INSTALL[shell] = install_gone
         _POSIX_STRICT_CACHE[shell] = failed_at = _now()
         _note_refusal(failed_at, install_gone)
@@ -1193,6 +1203,8 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
 
         # Read by ``_shell_is_posix_strict``: this failure's cause, for the refusal's tag.
         _SHELL_PROBE_STATE.probe_install_gone = is_own_install_removed(exc)
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            _SHELL_PROBE_STATE.probe_disk_full = True
         return False
     except (subprocess.SubprocessError, SandboxUnavailableError):
         return False
@@ -1239,6 +1251,12 @@ def _strip_error_lead(text: str) -> str:
         if text.startswith(lead):
             return text[len(lead) :]
     return text
+
+
+_DISK_FULL_MESSAGE = (
+    "Error: The command did not start because the disk is full. Free some space. The next "
+    "run then works without a restart."
+)
 
 
 def _no_command_shell_message() -> str:
@@ -1360,10 +1378,22 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        # A BOM or CRLF script would run under the shell as other bytes than saved.
+        # Inside the claim, so a cancel during a slow read is still seen below.
+        if not platform_compat.IS_WINDOWS:
+            from kiro_crew.script_line_endings import line_ending_refusal
+
+            if line_endings := line_ending_refusal(command):
+                return {"status": "error", "output": line_endings, "exit_code": -1}
         _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            text = (
+                _DISK_FULL_MESSAGE
+                if _SHELL_PROBE_STATE.refused_disk_full
+                else _no_command_shell_message()
+            )
+            refused = {"status": "error", "output": text, "exit_code": -1}
             if (found := getattr(_SHELL_PROBE_STATE, "refused_install_gone", ())) and all(found):
                 refused["install_removed"] = True
             if _shell_refusal_already_charged(job_id):

@@ -860,13 +860,14 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      change it is a 4xx alone: nothing was changed, so the refusal in its place hides no
      change. A change that was made is answered as made, never as a refusal, so the app
      does not repeat it. A change's 5xx is not judged: it is a fixed sentence with
-     nothing read in it, and the change may have been made. Four answers of a change
+     nothing read in it, and the change may have been made. Five answers of a change
      leave content out when the app may no longer read it: a turn's and a turn cancel's
      output and the text of its error (`crew_api_turn_withdrawal`,
      `crew_api_response_cancel`), and the output of a `gh` command, which also takes that
      the App may still make this very call (`crew_api_github_commands`), and the error text
      of a workflow run cancelled because its app lost access while it started
-     (`crew_api_workflows`). A workflow start is judged a last time right before its run
+     (`crew_api_workflows`), and the result and error text of the run a workflow cancel
+     answers with (`crew_api_workflows`). A workflow start is judged a last time right before its run
      starts, after the context capture, the Shared Crew admission and the key's write: an app
      that lost access by then starts nothing, gives the admitted slot back, is answered as its
      next start would be and keeps nothing under its key. A workflow start whose grant record cannot be read
@@ -875,9 +876,11 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      Once the run is registered, a grant record that cannot be read or a start that
      cannot be recorded cancels the run, and the start is answered 202 with it, so its
      `Idempotency-Key` keeps that run.
-     Two answers are not judged again as they leave: the kept
-     result a retried `Idempotency-Key` gets (`crew_api_idempotency`; a kept turn's scopes
-     are asked again once, after its read) and the run a workflow cancel answers with (`crew_api_workflows`).
+     The kept result a retried `Idempotency-Key` gets is judged as it leaves too, by the
+     route's row and the check the route left on the request: after its audit row is
+     written (`crew_api_idempotency._replayed`). A streamed turn is judged that way as it
+     starts, and by its two scopes before each write (`crew_api_response_reads.replay_turn`). A refusal leaves the result kept, so the same
+     key answers it once access is back.
 
      A route that needs more than its row, a Bot, a folder, a switch or an entitlement
      of the grant, leaves that check on the request (`crew_api_scopes.LAST_CHECK_KEY`),

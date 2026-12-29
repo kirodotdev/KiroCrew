@@ -1347,6 +1347,10 @@ class TestEveryOutputSiteIsListed:
             "runs the log line's shape pass on an update command's whole output before the "
             "logged excerpt is cut; its Bearer pass runs whatever the setting"
         ),
+        "slack/gateway_runtime/cron_delivery.py": (
+            "a cron job's name in the result and reminder captions: no caller opens a seam, so "
+            "it keeps redacting whatever the setting, as render_for_slack's header pass does"
+        ),
         "slack/thread_jobs.py": (
             "slack_display: the !jobs reply inside the Slack handler's CHANNELS seam follows the "
             "setting; a background job's stop notice reaches it outside any seam and keeps "

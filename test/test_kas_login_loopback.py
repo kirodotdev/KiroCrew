@@ -208,19 +208,6 @@ async def test_loopback_callback_exchanges_code_and_persists(tmp_path, loopback_
 
 
 @pytest.mark.asyncio
-async def test_loopback_callback_without_state_is_error_and_saves_nothing(tmp_path, loopback_shape):
-    service, _ = _service(tmp_path)
-    begin = await service.begin_loopback("google")
-    page = await _hit_callback(begin["port"], {"login_option": "google", "code": "c"})
-    assert "Login failed" in page
-    result = await _poll_until_terminal(service, begin["login_id"])
-    assert result["status"] == "error"
-    assert _port_is_closed(begin["port"])
-    assert result["code"] == "loopback_failed"
-    assert TokenStore(tmp_path).resolve() is None
-
-
-@pytest.mark.asyncio
 async def test_loopback_tab_of_a_replaced_sign_in_changes_nothing(tmp_path, loopback_shape):
     """Start over re-binds the same port, so the replaced sign-in's tab comes back to it."""
     ok = {"accessToken": "at", "expiresIn": 3600, "profileArn": "arn:aws:kiro::1:profile/s"}
@@ -445,7 +432,12 @@ async def test_loopback_portal_error_is_error(tmp_path, loopback_shape, error, p
     service, _ = _service(tmp_path)
     begin = await service.begin_loopback("google")
     page = await _hit_callback(
-        begin["port"], {"error": error, "error_description": "<b>provider text</b>"}
+        begin["port"],
+        {
+            "error": error,
+            "error_description": "<b>provider text</b>",
+            "state": _state_from(begin["auth_url"]),
+        },
     )
     assert page_says in page
     assert "provider text" not in page
@@ -479,7 +471,7 @@ async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
     begin = await service.begin_loopback("google")
     query = {"login_option": "google", "code": "c", "state": _state_from(begin["auth_url"])}
     if landing == "login failed":
-        query = {"error": "access_denied"}
+        query = {"error": "access_denied", "state": query["state"]}
     elif landing == "replaced":
         query["state"] = "older-sign-in"
     url = f"http://127.0.0.1:{begin['port']}{path}?{urllib.parse.urlencode(query)}"

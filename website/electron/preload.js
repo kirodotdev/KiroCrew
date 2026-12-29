@@ -572,6 +572,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wslAPI", {
   detect: () => ipcRenderer.invoke("wsl:detect"),
 });
 
+// Whether this window holds an unsaved edit, so a Quit asks first (#59548,
+// unsaved-edits.js). One setter, a boolean in, nothing out; the same and only
+// name a pop-out's preload exposes (popout-preload.js). Absent in plain browsers.
+contextBridge.exposeInMainWorld("unsavedEditAPI", {
+  set: (unsaved) => {
+    if (typeof unsaved === "boolean") ipcRenderer.send("unsaved-edit:set", unsaved);
+  },
+});
+
 // What the main window's close button does: "background" or "quit". The main
 // process returns the stored value only to the main window's own dashboard.
 // Absent in plain browsers and in the PWA.

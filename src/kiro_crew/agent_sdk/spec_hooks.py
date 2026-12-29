@@ -1341,7 +1341,11 @@ def spec_tools_settings_applied_nowhere(provider: object) -> bool:
 
 
 def spec_tools_settings_unapplied(
-    agent_id: str, project_dir: str | None = None, *, gate_allowlists: bool = False
+    agent_id: str,
+    project_dir: str | None = None,
+    *,
+    gate_allowlists: bool = False,
+    session_spec: Any = None,
 ) -> list[str]:
     """The active agent spec's ``toolsSettings`` names a session that is not handed it runs without.
 
@@ -1349,15 +1353,18 @@ def spec_tools_settings_unapplied(
     :func:`spec_tools_settings_applied_nowhere` holds; empty when the spec sets
     nothing such a session loses
     (:func:`~kiro_crew.agent_sdk.tools_settings_reach.tools_settings_unapplied`).
-    Read through the spec reader the hooks use, so it is the spec the session
-    runs. Raises when the spec cannot be read. *project_dir* is
+    Read through the spec reader the hooks use. That reader answers ``{}`` for an
+    agent only the checkout declares, which the session still runs with its servers
+    cut, so there *session_spec* (the spec the session was projected with, already
+    in memory) is read instead. Raises when the spec cannot be read. *project_dir* is
     :func:`spec_project_dir` of the session. *gate_allowlists* is passed through.
     """
     from kiro_crew.agent_sdk.tools_settings_reach import tools_settings_unapplied
 
-    return tools_settings_unapplied(
-        _agent_spec(agent_id, project_dir).get("toolsSettings"), gate_allowlists=gate_allowlists
-    )
+    spec = _agent_spec(agent_id, project_dir)
+    if not spec and isinstance(session_spec, dict):
+        spec = session_spec
+    return tools_settings_unapplied(spec.get("toolsSettings"), gate_allowlists=gate_allowlists)
 
 
 def spec_steering_resources(agent_id: str, project_dir: str | None = None) -> list[str]:

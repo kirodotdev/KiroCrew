@@ -1538,7 +1538,9 @@ admission and the key's write) and just after it. An app that lost any of them b
 the run starts is refused as its next start would be: no run starts, the admitted slot is
 given back and the key keeps nothing. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
-its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
+its `Idempotency-Key` keeps the answer and starts no second run. A cancel is judged again as
+its answer leaves: it always takes effect, and an app that may no longer read the run gets its
+id and status, without its result and error text. The key and the run's id are on
 disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
 and before a saved task plan is registered or stored,
 so a start cut off before its answer is found by that id on a retry, and never started again; a key

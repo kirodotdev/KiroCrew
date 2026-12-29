@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Iterator, MutableMapping
 
 from kiro_crew.agent_capabilities_resources import object_resource_key
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
 from kiro_crew.unchanged_file import already_holds
@@ -191,7 +191,9 @@ def _write(data: dict) -> None:
     # document is left as it is.
     if already_holds(path, encoded, mode=0o600):
         return
-    atomic_write(path, payload, restrict_to_owner=True)
+    # Synced: a power cut could otherwise leave the renamed file empty, and every chat
+    # refuses to start while this file cannot be read.
+    atomic_write(path, payload, restrict_to_owner=True, fsync=not on_event_loop())
 
 
 # Schema-v1 section names live with their strict reader, below the resolver in

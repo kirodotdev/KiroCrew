@@ -73,9 +73,15 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
  *  AWS refusal it ends with AWS's raw answer. */
-function ssoRefusalText(code: string, reason: string): string {
+function ssoRefusalText(code: string, reason: string, keyOffered: boolean): string {
+  if (code === 'browser_not_local') {
+    return keyOffered
+      ? i18nT('components.kasLogin.work_account_other_computer_or_key')
+      : i18nT('components.kasLogin.work_account_other_computer')
+  }
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
+  if (code === 'organization_blocked') return i18nT('pages.chat.gatewayNotice.organization_blocked')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
@@ -111,6 +117,9 @@ const ChromeContext = createContext<Chrome>('gate')
 const OrganisationOnlyContext = createContext(false)
 /** The full-screen chooser's way out without signing in, when its caller offers one. */
 const SkipContext = createContext<(() => void) | undefined>(undefined)
+
+/** True while the host shows "Use a Kiro API key" under the choices (Settings > Kiro account). */
+export const ApiKeyOfferedContext = createContext(false)
 
 /** Per-chrome class choices for the recurring text roles. Gate values are the
  *  strings the full-screen views always rendered; card values scale them down
@@ -550,6 +559,7 @@ function Chooser({
   const startUrlBad = eitherBad || beginErrorCode === 'invalid_start_url'
   const regionBad = eitherBad || beginErrorCode === 'invalid_region' || beginErrorCode === 'region_not_served'
   const chrome = useChrome()
+  const keyOffered = useContext(ApiKeyOfferedContext)
   return (
     <ViewShell
       aside={{
@@ -770,9 +780,13 @@ function Chooser({
                   ? i18nT('components.kasLogin.sso_start_url_invalid')
                   : beginErrorCode === 'proxy_unsupported'
                     ? i18nT('components.kasLogin.proxy_unsupported_title')
-                    : i18nT('components.kasLogin.could_not_start_sign_in')
+                    : beginErrorCode === 'browser_not_local'
+                      ? undefined
+                      : beginErrorCode === 'organization_blocked'
+                        ? i18nT('components.kasLogin.sign_in_failed')
+                        : i18nT('components.kasLogin.could_not_start_sign_in')
         }
-        message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
+        message={ssoRefusalText(beginErrorCode, beginErrorReason, keyOffered) || beginError || null}
         report={beginErrorReport}
         testId="kas-login-begin-error"
       />
@@ -1108,13 +1122,15 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : code === 'profile_lookup_throttled'
-          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
-          : lookupTitle
-            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
-            : code === 'profile_lookup_failed'
-              ? i18nT('components.kasLogin.profile_lookup_failed_body')
-              : ''
+        : code === 'organization_blocked'
+          ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+          : code === 'profile_lookup_throttled'
+            ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+            : lookupTitle
+              ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+              : code === 'profile_lookup_failed'
+                ? i18nT('components.kasLogin.profile_lookup_failed_body')
+                : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
   // the headline, and the status and type Kiro sent.

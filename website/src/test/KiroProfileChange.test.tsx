@@ -98,6 +98,7 @@ describe('KiroProfileChange', () => {
   it('changes a US sign-in to the Frankfurt profile with no new sign-in', async () => {
     kasLoginPoll.mockResolvedValue({ status: 'authorized' })
     const { choice } = await choosing()
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(/^Chats that use this Kiro sign-in/)
     // Each profile by name and Region, as on the sign-in step.
     expect(within(choice).getByText('Kiro US')).toBeInTheDocument()
     expect(within(choice).getByText('us-east-1')).toBeInTheDocument()
@@ -219,16 +220,15 @@ describe('KiroProfileChange', () => {
     expect(within(choice).getByRole('button', { name: 'Change profile' })).toBeEnabled()
   })
 
-  it('shows the translated no-profile text, not the gateway\'s English one', async () => {
-    beginProfileChoice.mockRejectedValue(
-      new ApiError(409, 'gateway sentence', '{"code":"no_kiro_profile"}'),
-    )
+  it.each([
+    ['no_kiro_profile', "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats."],
+    ['organization_blocked', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro."],
+  ])('shows the translated %s text, not the gateway\'s English one', async (code, sentence) => {
+    beginProfileChoice.mockRejectedValue(new ApiError(409, 'gateway sentence', JSON.stringify({ code })))
     await card(COMPANY)
     fireEvent.click(screen.getByTestId('kiro-profile-change'))
     const error = await screen.findByTestId('kiro-profile-change-error')
-    expect(error).toHaveTextContent(
-      "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats.",
-    )
+    expect(error).toHaveTextContent(sentence)
     expect(error).not.toHaveTextContent('gateway sentence')
     expect(within(error).queryByRole('button', { name: /Ask the agent/ })).toBeNull()
   })

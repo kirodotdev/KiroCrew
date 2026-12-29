@@ -1177,6 +1177,10 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
 
     tmp_root: str | None = None
     try:
+        # Imported here so the registry facade does not re-offer the name.
+        from kiro_crew.live_temp_dir import live_temp_dir
+
+        await asyncio.to_thread(live_temp_dir)
         # The scratch dir is made off the loop, so a cancel can land while that
         # thread is still creating it -- before ``tmp_root`` is bound, which would
         # leave the ``finally`` nothing to remove. Shield the hop and, on a cancel,

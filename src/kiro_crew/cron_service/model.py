@@ -306,6 +306,10 @@ class CronJob:
     # ``delete_after_run`` one-shot is still retained by ``run_never_started``.
     # Reset at the start of every run.
     refusal_cannot_clear: bool = False
+    # Runtime-only (never serialized): THIS run is a person's Run of an ``at`` job
+    # before its time (``execution.starts_before_due``), so the job is kept, enabled,
+    # for that time. Set at the start of every run.
+    run_before_due: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run did
     # nothing a person would look for in the run history (a gateway job's quiet
     # tick, which woke no one, or a wait for the host sign-in that its notice
