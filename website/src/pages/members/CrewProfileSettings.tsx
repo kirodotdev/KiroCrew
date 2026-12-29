@@ -21,7 +21,6 @@ import { cn } from '../../lib/utils'
 import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
 import { useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
-import { modelKey, modelPinsToClear, servedModels } from '../../components/crew/crewHarnessSave'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
 import { botChannelsQueryKey } from './BotChannelsSection'
@@ -229,6 +228,25 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     queryFn: () => api.harnessModels(modelHarness),
     enabled: !!modelHarness,
   })
+  // The model names *target* serves, read raw from that harness's own list. A
+  // list that cannot be read throws, so the save stops and no pin is cleared on
+  // a guess. Inherited serves nothing here: the server judges an unpinned Bot's
+  // models on a route this card cannot see, so both pins go back to Inherited,
+  // which the server always accepts.
+  // Model ids compare as the server's pin check does (`model_is_unusable`):
+  // trimmed and lower-cased, so a stored case variant of a served id is kept.
+  const modelKey = (m: string) => m.trim().toLowerCase()
+  const harnessServes = async (target: string): Promise<Set<string> | null> => {
+    if (!target) return new Set()
+    const names = (await queryClient.fetchQuery({
+      queryKey: ['available-models', 'harness', target],
+      queryFn: () => api.harnessModels(target),
+    })).map((m) => m.model_name).filter(Boolean)
+    // An `auto`-only list is a cold catalog (no session has advertised yet), not
+    // proof the pins are gone: return null so the pins stay and the server judges.
+    if (!names.some((n) => n !== 'auto')) return null
+    return new Set(names.map(modelKey))
+  }
   const listedModels = (modelHarness
     ? (harnessModels.data || []).map((m) => m.model_name)
     : (models.data || []).map((m) => m.name)
@@ -308,10 +326,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       // pin stays. The server refuses a model the new harness does not serve.
       let resetModels: { model?: string; worker_model?: string } = {}
       if (key === 'acp_backend') {
-        resetModels = await modelPinsToClear(queryClient, next, {
-          model: value('model') === INHERIT_MODEL ? '' : value('model'),
-          workerModel: value('worker_model'),
-        })
+        const served = await harnessServes(next)
+        const pinnedModel = value('model')
+        const pinnedWorker = value('worker_model')
+        resetModels = served === null ? {} : {
+          ...(pinnedModel !== INHERIT_MODEL && !served.has(modelKey(pinnedModel)) ? { model: '' } : {}),
+          ...(pinnedWorker !== SAME_AS_CREWMATE && pinnedWorker !== WORKER_AUTO && !served.has(modelKey(pinnedWorker)) ? { worker_model: '' } : {}),
+        }
       }
       const body = key === 'approval_mode'
         ? { approval_mode: wire, expected_approval_mode: String(member.approval_mode ?? '') }
@@ -409,7 +430,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   })
   // What picking *h* does to the model pins, in the same words as the save:
   // a pin the harness serves is kept, any other goes back to its default.
-  // Nothing is said while a list is loading, failed or cold (`servedModels`).
+  // Nothing is said while a list is loading, failed or cold (`auto` only).
   const harnessEffect = (h: string) => {
     if (h === harness) return undefined
     const pinnedModel = value('model')
@@ -417,10 +438,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     const modelPinned = pinnedModel !== INHERIT_MODEL
     const workerPinned = pinnedWorker !== SAME_AS_CREWMATE && pinnedWorker !== WORKER_AUTO
     if (!modelPinned && !workerPinned) return undefined
-    const served = h === INHERIT_HARNESS
-      ? new Set<string>()
-      : servedModels(optionModels[offeredHarnesses.indexOf(h)]?.data || [])
-    if (!served) return undefined
+    let served: Set<string>
+    if (h === INHERIT_HARNESS) served = new Set()
+    else {
+      const names = (optionModels[offeredHarnesses.indexOf(h)]?.data || []).map((m) => m.model_name).filter(Boolean)
+      if (!names.some((n) => n !== 'auto')) return undefined
+      served = new Set(names.map(modelKey))
+    }
     return joinSentences([
       modelPinned ? (served.has(modelKey(pinnedModel))
         ? t('pages.membersPage.profile_harness_keeps_model', { model: pinnedModel })

@@ -140,6 +140,10 @@ export interface SimpleSelectProps {
    *  does not say why is itself the defect, so the reason must reach a screen
    *  reader, not just sighted users. */
   'aria-describedby'?: string
+  /** Runs as the open list closes, before the focus goes back to the trigger; for a
+   *  pick that opens a dialog (`useMenuOpensDialog`). Radix path only: a native list
+   *  never takes the focus from its select. */
+  onCloseAutoFocus?: (event: Event) => void
   /** Full trigger text for controls whose visible label may be ellipsized. */
   title?: string
   /** A find_ui marker (`{...uiLocation(id)}` at the call site), forwarded to
@@ -148,7 +152,7 @@ export interface SimpleSelectProps {
   'data-ui-location'?: string
 }
 
-const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, optionDisabled, wrapSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
+const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, optionDisabled, wrapSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, onCloseAutoFocus, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
   const isTouch = useIsTouchDevice()
   // While busy the control refuses picks but stays focusable, so native
   // `disabled` is dropped; the refusal is carried by the `aria-*` attributes and
@@ -265,7 +269,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
         </SelectTrigger>
         {/* eslint-disable-next-line shadcn/require-static-classes -- forwards the caller's
             `contentClassName` prop unchanged; the lint reads the classes at each call site. */}
-        <SelectContent className={contentClassName}>
+        <SelectContent className={contentClassName} onCloseAutoFocus={onCloseAutoFocus}>
           {action && (
             <SelectItem value={ACTION_SENTINEL} className="text-accent data-[state=checked]:bg-transparent">
               {action.label}

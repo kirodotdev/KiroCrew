@@ -293,6 +293,9 @@ export function AgentBackendTab() {
   /** The first install answer. It fixes the row order, so a row stays put when its install finishes. */
   const [firstProbe, setFirstProbe] = useState<AcpBackendProbe[] | null>(null)
   const loginQ = useKasLoginStatus()
+  const signedOut = loginQ.data?.authenticated === false
+  // A key can sign the engine in with no stored sign-in, so signed out is said only once this answers.
+  const engineQ = useQuery({ queryKey: ['kas-bundle'], queryFn: () => api.kasBundleStatus(), enabled: signedOut })
 
   const cfgQ = useQuery<{ agent?: { acp_backend?: string } }>({
     queryKey: ['kirocrewConfig'],
@@ -1321,7 +1324,7 @@ export function AgentBackendTab() {
       asksFirst: runsWithoutAsking(value),
       note: [
         cannotUse(value) && status(value).text,
-        value === KAS && loginQ.data?.authenticated === false
+        value === KAS && signedOut && engineQ.data?.api_key_in_use === false
           && i18nT('pages.developer.agentBackendTab.option_kiro_signed_out'),
         runsWithoutAsking(value) && i18nT('pages.developer.agentBackendTab.card_summary_runs_without_asking') + '.',
       ].filter(Boolean).join(' ') || undefined,

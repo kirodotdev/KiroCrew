@@ -3,13 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
 import { ACP_BACKEND_KAS } from '../../api/acpBackend'
+import { apiErrorCode } from '../../api/apiError'
 import { api } from '../../api/client'
 import type { CrewmateHarnessReadout, MemberRosterRow } from '../../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY, membersRosterQuery } from '../../api/membersQuery'
-import type { ToolUsePick } from '../../components/agentHarness/useToolUseConfirm'
+import { runsWithoutAsking, type ToolUsePick } from '../../components/agentHarness/useToolUseConfirm'
 import { crewDisplayName } from '../../components/AgentSelector'
-import { INHERIT_MODEL } from '../../components/crew/crewFields'
-import { modelPinsToClear } from '../../components/crew/crewHarnessSave'
 import CrewAvatar from '../../components/CrewAvatar'
 import ErrorNotice from '../../components/ErrorNotice'
 import { HarnessLogo } from '../../components/HarnessLogo'
@@ -17,6 +16,7 @@ import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 import { SettingsCard, SettingsGroupHeader } from '../../components/settings'
 import { Btn, SearchInput } from '../../components/ui'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { compareText, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { SlackSwitchSaved } from '../settings/SlackUnsavedMark'
@@ -25,6 +25,31 @@ import { SlackSwitchSaved } from '../settings/SlackUnsavedMark'
 const COLLAPSED_ROWS = 4
 /** "Use default": the record's spelling for no pick of its own. */
 const USE_DEFAULT = ''
+
+/** The refusals that name a model of the Bot's own the new harness does not serve, and the field each clears. */
+const REFUSED_MODEL: Record<string, 'model' | 'worker_model'> = {
+  invalid_model: 'model',
+  invalid_worker_model: 'worker_model',
+}
+
+/**
+ * Save the pick, and clear a model of the Bot's own only when the gateway refuses it
+ * on the new harness: only the gateway knows what a Bot inherits and how each harness
+ * spells its models. Answers what was cleared.
+ */
+async function saveHarness(name: string, harness: string) {
+  const cleared: { model?: ''; worker_model?: '' } = {}
+  for (;;) {
+    try {
+      await api.updateKirocrewAgent(name, { acp_backend: harness, ...cleared })
+      return cleared
+    } catch (error) {
+      const field = REFUSED_MODEL[apiErrorCode(error)]
+      if (!field || field in cleared) throw error
+      cleared[field] = ''
+    }
+  }
+}
 
 interface Save { bot: MemberRosterRow; harness: string }
 
@@ -47,20 +72,14 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   const rosterQ = useQuery(membersRosterQuery)
   const [filter, setFilter] = useState('')
   const [all, setAll] = useState(false)
+  const layer = useMenuOpensDialog()
   const pins = readout?.pins
   /** Who had a pick when the page opened. It fixes the order, so a row stays put when its pick changes. */
   const [firstPins, setFirstPins] = useState(pins)
   if (!firstPins && pins) setFirstPins(pins)
 
   const save = useMutation({
-    mutationFn: async ({ bot, harness }: Save) => {
-      const cleared = await modelPinsToClear(qc, harness, {
-        model: bot.model && bot.model !== INHERIT_MODEL ? bot.model : '',
-        workerModel: String(bot.worker_model || ''),
-      })
-      await api.updateKirocrewAgent(bot.name, { acp_backend: harness, ...cleared })
-      return cleared
-    },
+    mutationFn: ({ bot, harness }: Save) => saveHarness(bot.name, harness),
     // A poll already in flight carries the old picks and would land over the new one.
     onMutate: () => qc.cancelQueries({ queryKey: ['acpBackends'] }),
     onSuccess: (cleared, { bot, harness }) => {
@@ -90,11 +109,12 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
       <InfoTip text={i18nT('pages.developer.agentBackendTab.bots_legacy_hint', { setting: 'agent.member_acp_backend' })} placement="top" />
     </div>
   )
-  if (!pins) return legacyNote ? <div className="mb-6"><SettingsCard>{legacyNote}</SettingsCard></div> : null
+  const noteAlone = legacyNote ? <div className="mb-6"><SettingsCard>{legacyNote}</SettingsCard></div> : null
+  if (!pins) return noteAlone
   const hadPick = (bot: MemberRosterRow) => Number(Object.hasOwn(firstPins ?? {}, bot.name))
   const bots = [...(rosterQ.data ?? [])].sort((a, b) =>
     hadPick(b) - hadPick(a) || compareText(crewDisplayName(a), crewDisplayName(b)))
-  if (bots.length === 0 && !rosterQ.isError) return null
+  if (bots.length === 0 && !rosterQ.isError) return noteAlone
 
   const offered = (readout.harnesses ?? []).filter(id => !blocked(id))
   const pinOf = (bot: MemberRosterRow) => (Object.hasOwn(pins, bot.name) ? pins[bot.name] : USE_DEFAULT)
@@ -102,22 +122,30 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   const inherited = (bot: MemberRosterRow) =>
     readout.inherits_kas?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
   const pick = async (bot: MemberRosterRow, harness: string, opener: string) => {
-    if (save.isPending || harness === pinOf(bot)) return
-    // "Use default" never asks: that harness was accepted when it became the default.
-    if (harness !== USE_DEFAULT && !await accepts({
+    const yes = await accepts({
       harness,
       name: nameOf(harness),
       bot: crewDisplayName(bot),
       returnFocusTo: { get current() { return document.getElementById(opener) } },
-    })) return
-    save.mutate({ bot, harness })
+    })
+    // A letter typed on the closed picker picks too, with no list to close.
+    layer.disarm()
+    if (yes) save.mutate({ bot, harness })
+  }
+
+  const choose = (bot: MemberRosterRow, harness: string, opener: string) => {
+    if (save.isPending || harness === pinOf(bot)) return
+    // "Use default" never asks: that harness was accepted when it became the default.
+    if (!runsWithoutAsking(harness)) save.mutate({ bot, harness })
+    // The question waits for the list to close, so it, not the picker, gets the focus.
+    else layer.openLayer(() => void pick(bot, harness, opener))
   }
 
   const long = bots.length > COLLAPSED_ROWS
   const query = filter.trim().toLowerCase()
   const shown = long && !all
     ? bots.slice(0, COLLAPSED_ROWS)
-    : bots.filter(bot => crewDisplayName(bot).toLowerCase().includes(query))
+    : bots.filter(bot => !long || crewDisplayName(bot).toLowerCase().includes(query))
   return (
     <div data-testid="bots-harness-list" className="mb-6">
       <SettingsGroupHeader
@@ -177,7 +205,8 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
                     optionIcons={options.map(id => <HarnessLogo key={id} id={id || inherited(bot)} />)}
                     value={value}
                     busy={save.isPending}
-                    onChange={next => void pick(bot, next, selectId)}
+                    onChange={next => choose(bot, next, selectId)}
+                    onCloseAutoFocus={layer.onCloseAutoFocus}
                   />
                 </div>
               </div>

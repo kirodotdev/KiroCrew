@@ -418,7 +418,12 @@ class TestPanelReadout:
 
     @pytest.mark.parametrize(
         "stored, shown",
-        [("claude", {"atlas": "claude"}), ("", {}), ("not-a-harness", {"atlas": "unknown"})],
+        [
+            ("claude", {"atlas": "claude"}),
+            ("kiro", {"atlas": "kas"}),
+            ("", {}),
+            ("not-a-harness", {"atlas": "unknown"}),
+        ],
     )
     def test_the_panel_lists_each_bots_own_pick(self, declared, stored, shown, _floor_monkeypatch):
         """The Bot list shows them; a hand-written value never leaves as it was typed."""

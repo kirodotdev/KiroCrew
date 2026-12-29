@@ -15,7 +15,7 @@ const mockApi = vi.hoisted(() => ({
   kiroPrerequisite: vi.fn(),
   members: vi.fn(),
   updateKirocrewAgent: vi.fn(),
-  harnessModels: vi.fn(),
+  kasBundleStatus: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 vi.mock('../components/settingRef/useConfigSchema', () => ({
@@ -55,7 +55,6 @@ beforeEach(() => {
   mockApi.kasLoginStatus.mockResolvedValue({ authenticated: true })
   mockApi.kiroPrerequisite.mockResolvedValue({})
   mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('nova')] })
-  mockApi.harnessModels.mockResolvedValue([{ model_name: 'auto' }, { model_name: 'gpt-x' }])
   // As the server does: the record holds the pick, and the next read says so.
   mockApi.updateKirocrewAgent.mockImplementation(async (name: string, body: { acp_backend: string }) => {
     const pins = { ...readout.pins }
@@ -67,6 +66,8 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+const refusedModel = () =>
+  new ApiError(400, 'no such model', JSON.stringify({ error: 'no such model', code: 'invalid_model' }))
 const section = () => screen.getByTestId('default-harness')
 const picker = (name: string) => within(screen.getByTestId(`bot-row-${name}`)).getByRole('combobox') as HTMLSelectElement
 const pickFor = (name: string, value: string) => fireEvent.change(picker(name), { target: { value } })
@@ -135,6 +136,15 @@ describe('Default harness', () => {
     expect(within(warning).queryByText('Ask the agent')).toBeNull()
   })
 
+  it.each([[true, false], [false, true]])('with a key signing Kiro Agent in: %s, says signed out: %s', async (keyInUse, said) => {
+    mockApi.kasLoginStatus.mockResolvedValue({ authenticated: false })
+    mockApi.kasBundleStatus.mockResolvedValue({ api_key_in_use: keyInUse })
+    await ready()
+    await waitFor(() => expect(mockApi.kasBundleStatus).toHaveBeenCalled())
+    openDefaultMenu()
+    await waitFor(() => expect(screen.queryAllByText('Not signed in to Kiro.')).toHaveLength(said ? 1 : 0))
+  })
+
   it('jumps to the setup list from the link and from the last menu row, with the focus', async () => {
     await ready()
     const title = screen.getByRole('heading', { name: 'Set up harnesses' })
@@ -197,12 +207,35 @@ describe('Bot harnesses', () => {
     expect(within(nova).queryByText('Saved.')).toBeNull()
   })
 
-  it('clears a model the new harness does not serve, and says so', async () => {
+  it('clears only the model the gateway refuses on the new harness, and says so', async () => {
     mockApi.members.mockResolvedValue({ members: [bot('atlas', { model: 'claude-opus-5', worker_model: 'gpt-x' })] })
+    mockApi.updateKirocrewAgent.mockImplementation(async (_name: string, body: { model?: string }) => {
+      if (body.model !== '') throw refusedModel()
+      return { ok: true }
+    })
     await ready()
     pickFor('atlas', 'codex')
     expect(await screen.findByTestId('bot-pick-models')).toHaveTextContent('Model goes back to Inherited.')
-    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'codex', model: '' })
+    expect(mockApi.updateKirocrewAgent.mock.calls).toEqual([
+      ['atlas', { acp_backend: 'codex' }], ['atlas', { acp_backend: 'codex', model: '' }],
+    ])
+  })
+
+  it('keeps a model the gateway accepts, "Use default" included', async () => {
+    mockApi.members.mockResolvedValue({ members: [bot('atlas'), bot('nova', { model: 'gpt-x' })] })
+    await ready()
+    pickFor('nova', '\u0000simple-select-empty')
+    expect(await within(screen.getByTestId('bot-row-nova')).findByText('Saved.')).toBeInTheDocument()
+    expect(mockApi.updateKirocrewAgent.mock.calls).toEqual([['nova', { acp_backend: '' }]])
+    expect(screen.queryByTestId('bot-pick-models')).toBeNull()
+  })
+
+  it('gives up when clearing the model does not help', async () => {
+    mockApi.updateKirocrewAgent.mockRejectedValue(refusedModel())
+    await ready()
+    pickFor('atlas', 'codex')
+    expect(await screen.findByTestId('bot-pick-refused')).toHaveTextContent('no such model')
+    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(2)
   })
 
   it('shows four of many bots, own picks first, and filters them all once opened', async () => {
@@ -265,21 +298,12 @@ describe('Bot harnesses', () => {
     expect(shows('constructor')).toBe('Use default (Kiro Agent)')
   })
 
-  it('saves with no model list to read when the bot has no model of its own', async () => {
-    mockApi.harnessModels.mockRejectedValue(new ApiError(503, 'signed out', '{}'))
-    await ready()
-    pickFor('atlas', 'pi')
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'pi' }))
-  })
-
-  it('keeps a model while the new harness has not listed its own', async () => {
-    mockApi.members.mockResolvedValue({ members: [bot('atlas', { model: 'gpt-y' })] })
-    mockApi.harnessModels.mockResolvedValue([
-      { model_name: 'auto' }, { model_name: 'gpt-x', description: 'Configured default' },
-    ])
-    await ready()
-    pickFor('atlas', 'codex')
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'codex' }))
+  it('says the older setting decides with no bot to list', async () => {
+    readout = { ...readout, harness: 'claude', source: 'legacy' }
+    mockApi.members.mockResolvedValue({ members: [] })
+    wrap()
+    expect(await screen.findByTestId('bots-harness-legacy')).toHaveTextContent('Claude Code')
+    expect(screen.queryByTestId('bots-harness-list')).toBeNull()
   })
 
   it('still says the older setting decides on a gateway that sends no picks', async () => {

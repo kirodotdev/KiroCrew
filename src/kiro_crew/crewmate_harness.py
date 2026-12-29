@@ -473,9 +473,16 @@ def crewmate_pin_for(config: Any, crew: str | None) -> CrewBackendPin | None:
 
 
 def crewmate_pins(config: Any) -> dict[str, str]:
-    """Each crew's own harness pin by name, in the spelling the picker shows. Pinned ones only."""
+    """Each crew's own harness pin by name, in the spelling the picker shows. Pinned ones only.
+
+    A stored Kiro CLI pin reads as KAS, the harness it runs on.
+    """
     pins = {str(name): crewmate_pin_for(config, str(name)) for name in config.agents}
-    return {name: pin.display_stored for name, pin in pins.items() if pin is not None}
+    return {
+        name: str(_backends.backend_from_stored(pin.display_stored))
+        for name, pin in pins.items()
+        if pin is not None
+    }
 
 
 def crew_for_member_id(config: Any, member_id: str) -> str:
