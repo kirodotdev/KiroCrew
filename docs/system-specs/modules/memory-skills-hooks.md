@@ -8847,7 +8847,9 @@ at most 50 in one step. A step therefore costs the same for a namespace of any s
 `remaining` counts the records that step listed and did not delete, not the account's
 total. A page the transport cannot read (a reply over 8 MiB) is asked for again at the
 same cursor with half as many records, down to one (`cloud.memory_pages`, which the
-restore's live comparison uses too). A step that stops
+restore's live comparison uses too). A page is handed to the step only after its
+`nextToken` was checked, so a page with a malformed or repeated cursor stops the step
+(`invalid`) before any record of that page is deleted. A step that stops
 partway (a `stopped` answer such as a 429, a killed step, a caller that does not ask
 again) leaves the records it had not deleted in the account; running the erase again
 deletes them. A home whose instance record
@@ -8877,7 +8879,9 @@ answer is `done`.
 **What the owner sees.** Deleting is the Crew owner's (`account_memory.manage`): a Shared
 Crew teammate sees the choice held at keeping with the owner-only line, and no erase is
 asked for. While the Crew deletes, the row shows a pending line and the choice
-is locked. A step that stops, a Crew that does not answer (`unreachable`) and one whose
+is locked. The hub passes on by name the reasons the notice has a line for, among
+them `shared_crew`: a Crew that became a Shared Crew is recorded and shown as that, not
+as an unconfirmed deletion. A step that stops, a Crew that does not answer (`unreachable`) and one whose
 version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
 what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice goes back to keeping, and Remove takes the Crew
 off the list only on another click.
