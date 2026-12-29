@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import { Btn } from '../components/ui'
 import { registerPopout, returnSelfToMain } from '../utils/artifactPopout'
 import ArtifactDetailPage from './ArtifactDetailPage'
+import DataHomeNotSavingNotice from '../components/DataHomeNotSavingNotice'
 import type { Artifact } from '../types'
 
 import { i18nT } from '../i18n/t'
@@ -45,6 +46,8 @@ export default function ArtifactPopoutFrame() {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-bg flex flex-col relative">
+      {/* Its companion chat saves nothing either while this shows. */}
+      <DataHomeNotSavingNotice />
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <ArtifactDetailPage popout />
       </div>

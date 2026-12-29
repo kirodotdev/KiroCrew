@@ -1888,8 +1888,8 @@ async def _get_or_create_impl(
                 session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
-    except BaseException:
-        if preparation.revision:
+    except BaseException as exc:
+        if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
             self._remember_capability_failure(key, preparation)
         # The ONE of these cleanup paths that can be past registration: this
         # handler spans the lock section that registers the session, so a

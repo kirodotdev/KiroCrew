@@ -161,9 +161,9 @@ class LedgerFacts(NamedTuple):
     """What a worker's ledger item on its root says: id, the card's line, and the
     item's own progress (``done``, ``with_conductor`` or ``""`` when it says neither).
 
+    ``title`` is the item's redacted title: the task itself, never a report on it.
     An item placed on a remote crew also names that crew's instance id (``crew``),
-    the ledger it sits on (``board``), its redacted title (it has no local session
-    to read a title from) and the work item itself (``work_item``), which the
+    the ledger it sits on (``board``) and the work item itself (``work_item``), which the
     shared remote readers take. ``terminal`` says the item itself is closed
     (accepted, rejected or abandoned); a ``done`` report alone leaves it open."""
 
@@ -600,6 +600,7 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
             item.item_id,
             redacted(item.summary or item.title),
             _progress_of(item, _report_answered(board, item)),
+            title=redacted(item.title),
             terminal=bool(getattr(item, "is_terminal", False)),
         )
     for item in remote:
@@ -901,6 +902,9 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": _worker_line(row, line, live_slot),
+                # What it was given to do, for its approval card: ``summary`` can be a
+                # report about an earlier step.
+                "task": facts.title,
                 "created_by": str(row.get("created_by") or ""),
                 "dispatched_by": _dispatcher_of(row),
                 "approval": _approval_of(row),

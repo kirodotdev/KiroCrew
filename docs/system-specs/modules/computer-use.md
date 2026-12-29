@@ -1724,7 +1724,9 @@ Three outcomes, and the third is the one that matters:
   one (a window on another virtual desktop is cloaked), so the driver also hands
   `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
   `windows_ffi.window_list(include_parked=True)` for such a window of the target,
-  matched on its display name, executable or stem, never its title. The reply is
+  matched on its display name, executable or stem, never its title. A query that no
+  catalog entry matches is asked about too (Notepad has no `App Paths` entry), and the
+  app found passes the target policy before the reply names it. The reply is
   `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
   read or drive a window the operator cannot see; it tells the model to ask the user to
   bring the window forward, then call `computer_list_apps`. A window fronted by
@@ -1825,8 +1827,17 @@ also read for some twenty apps on ordinary desktops.
   desktop between the two lists is in neither.
 - **Reading.** Many apps leave such a window out of `AXWindows` (Chrome, Finder, System
   Settings, PowerPoint, Excel) and still answer `AXFocusedWindow` and `AXMainWindow` with it,
-  so `snapshot_macos` asks those two by window id. Of several windows there,
-  `resolve_app` takes the one an app hands out. An app that hands out none is refused
+  so `snapshot_macos` asks those two by window id. Any other window there is asked for by its
+  own id (`macos_ffi.ax_windows_by_id`): the app's elements are gone through by number, from 0,
+  until one is a window with the id and the pid that are wanted. That is private too
+  (`_AXUIElementCreateWithRemoteToken`). It is done only for a window that
+  `macos_skylight.on_other_spaces` puts on another Space, that the app handed out nowhere and whose title in the window list is no refused one,
+  for at most 0.1 s and 1,000 numbers. A call that names one window looks for that one, and
+  the list for those with a title in the window list.
+  Measured with TextEdit: 1 to 3 ms for a window that is there, 32 to 54 ms for one that is
+  not. All checks of a window's title, its keys and its picture are the same for it. A macOS
+  without the symbol, and an app that has the window under a higher number, get what they had
+  before: of several windows there, `resolve_app` takes the one an app hands out, and an app that hands out none is refused
   (`ERR_OTHER_SPACE_UNREADABLE`), and no other window is read in its place. An app that did not
   answer keeps its own error, so a missing grant and a cold Electron app are handled as on
   the screen. `AXFocusedWindow`, `AXMainWindow` and an element's `AXWindow` get the messaging
@@ -1984,14 +1995,12 @@ gives the name that the list gives it (`with_windows` for both), or none.
   looked at (`AppRef.windows_cut`). All apps of a list are asked at once
   (`apps_macos.ask_at_once`, 1 s), and only for `computer_list_apps` (`backend.with_windows`):
   the setup check and the look for the app in front do not wait for it.
-- **On another Space** many apps hand out only their focused and their main window. That one has
-  a name. Another one there cannot be read or used, so it has none: the app's line says how many
+- **On another Space** many apps hand out only their focused and their main window. The others
+  are found by their id (see the section above), so each titled one has a name, whichever window
+  was used last. One that is not found cannot be read or used, so it has none: the app's line says how many
   there are (`AppRef.more_away`), and a request for one says that it is on another desktop
   (`_ERR_AWAY`). One whose title is missing or shortened in the window list can be a refused one: it is
-  not counted, and a request for it gets the one answer. The windows on this desktop keep their names. Which window has the focus in the
-  app decides this: text typed into the one here takes the focus, and the one there is out of
-  reach until the person uses it again or goes to that desktop (measured with TextEdit). For work
-  in both, the one on the other desktop comes first.
+  not counted, and a request for it gets the one answer. The windows on this desktop keep their names.
 - **Policy.** The window list's title and the app's own are both judged. A refused one on the
   screen, or one that neither gives in full, names none of the app's windows; one off the screen is left out by itself. An app that is refused as a
   whole is not asked for its windows.
@@ -2391,11 +2400,11 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   changes a byte offset or drops a symbol has one review boundary. The SkyLight
   framework and its recipe live in `macos_skylight.py`, the only module that loads a
   private framework. `macos_ffi.py` and its owners load none, which keeps them
-  reviewable against Apple's documentation. Their two private-but-stable lookups,
-  `_AXUIElementGetWindow` and libproc's `responsibility_get_pid_responsible_for_pid`,
+  reviewable against Apple's documentation. Their three private-but-stable lookups,
+  `_AXUIElementGetWindow`, `_AXUIElementCreateWithRemoteToken` and libproc's `responsibility_get_pid_responsible_for_pid`,
   are optional rows of `_OPTIONAL_FN_SPECS` in `macos_ffi_bind.py`, each with a
   documented fallback, and their callers read the bound function through that file's
-  `ax_get_window_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
+  `ax_get_window_function()` and `ax_from_token_function()` (`macos_ffi_ax.py`) and `responsible_pid_function()`
   (`macos_ffi_window.py`). Their one private dictionary key, the session dictionary's
   `CGSSessionScreenIsLocked`, is held and read in `macos_ffi_window.py` alone, and its
   absence reads as unlocked.
@@ -3826,6 +3835,12 @@ shown". Detected as `len(children) >= limit` rather than by re-reading the array
 a real count (that would reintroduce the cost the cap exists to avoid), so a node
 with exactly the cap many children is treated as truncated too — a false positive
 costs one suppressed screenshot, a false negative is the disclosure.
+On Windows the children past the cap that the parent shows now take the place of hidden
+ones from the end of the first 512 (`windows_ffi_uia._with_children_in_view`, by the
+cached rectangles), so the rows a long list was scrolled to can be read and clicked. The
+read stays capped and counts as truncated. Such a list puts another row at the same
+`walk_position` once it is scrolled, so a record also carries `walk_place`, which child it
+is at every level in the app's own order, and the lookup's drift check compares it.
 
 **The truncation note says what stopped the walk** (`walk_stop.py`). The macOS and
 Windows walks record one code on `Snapshot.walk_stop` through `walk_stop.reason`, by
@@ -9744,7 +9759,7 @@ names them only once the chips were painted on a face on screen (`noteContextSee
 over the resting icon goes without them, and the agent looks at the window its title names.
 Where the chat has no room for the entry, the run does not start and the words' turn says so. A send often reads the app again first; when that read finds the same text and document it keeps
 the id, and otherwise what it found stays out, since nobody saw it. A panel that gets
-the keys back with no run live summons again, so its chips are of the app the person came from.
+the keys back with no run live, or only sub-agents of one at work, summons again, so its chips are of the app the person came from. So does opening such a run, for a panel that kept the keys.
 
 **Which calls are the desktop agent's** (`desktop_agent/identity.py`). A session is
 a desktop session when it is the run's session, when its dashboard slot (named
@@ -10079,7 +10094,7 @@ focus goes to a button of it. Stop is reachable in every live state, a card and 
 | Point at the icon: the row or the card comes with Stop first | always, but on an older shell without `pinsPanelOrigin` |
 | Press the icon: the opened run comes with Stop in its head row | always |
 | Tab onto the icon, then to Stop | while the panel has the keyboard |
-| The shortcut, pressed again: it stops the run itself | while a shortcut is set and registered |
+| The shortcut: it stops the run itself; while only sub-agents work the first press opens the run with its field and Stop, and the next one stops | while a shortcut is set and registered |
 | Stop in the menu bar item's menu: it stops the run itself | while the menu bar icon is on |
 
  Tab onto the icon opens
@@ -10115,7 +10130,7 @@ bring it under a pointer that rests on the ghost. The face grows right for it, f
 36 to 70 pt, inside room the window took first, like any other change of size, so the
 ghost never moves. On the other faces it ends the first row in a group of its own, always in view. The click that
 activates the panel, while another app has the keys, does nothing on the page but on this
-button: a person may click only to get to the panel, and Send, a choice or Allow under the
+button and on what opens the run (the icon of a run, and its one-row face beside Stop): a person may click only to get to the panel, and Send, a choice or Allow under the
 pointer would act. macOS hands the window that click (`acceptFirstMouse`), and
 `panel-window.js` stops its press (`before-mouse-event`), one each time the panel gets the
 keys by a click, heard without them or within 200 ms after them; keys the shell gave itself
@@ -10123,7 +10138,7 @@ keys by a click, heard without them or within 200 ms after them; keys the shell 
 silent on macOS, and no event is trusted to come: once a press was stopped every later one
 goes on, until the keys are seen to go, so the panel always answers a second click. The page hears where that
 press went down and came up (`desktop-agent:first-click`). It marks the press as input on the
-panel, or the takeover check would pause a run for it, and presses the button if both places
+panel, or the takeover check would pause a run for it, and presses the button or opens the run if both places
 are on it (`useFirstClick`), on the still copy too while that covers a face that waits. An older page hears nothing and an older app sends nothing,
 so there such a click only activates the panel. While a recording the shortcut sent is still
 written down its request goes by itself, so the panel counts as live to the shell, has no
@@ -10673,7 +10688,9 @@ directory say, in one of their own (`approvalBoxes`, `callPayload`), never the a
 own reason for the call (`isToolPurposeKey`); two boxes each show their name, a first-use AWS card
 shows the gateway's text there, which names the account and role, a call titled in the
 agent's own words names what the tool says it does under them (`approvalCall`), and a
-sub-agent's spawn says why it asks. The body and the
+sub-agent's spawn says why it asks. Its request is one plain sentence, `Start a helper: <task>?`, with
+at most 80 characters of the task (`helperTask`); when the gateway sent more, or cut the task itself (its notice ends the text, `taskCut`), all it sent is
+behind the card's Details. The body and the
 command's box hide their scrollbars at rest, so each fades
 the edge that hides more of it (`useScrollEdgesY` with `edgeMask`, the chat's
 command cue, marking `data-more-below` and `data-more-above`): the foot while more
@@ -10818,7 +10835,14 @@ only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
 and a quit while it is out sends none. A press after it answered is another Stop; a
 second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
-second press reaches, as in the chat. A shortcut that reaches the panel while its run
+second press reaches, as in the chat. While only sub-agents of the run work, the
+panel does not listen and the opened run is not on screen (nor while its row still covers it),
+the panel's report says `askFirst`: then a press gives the panel the keys and sends
+`desktop-agent:open-field`. The page marks that press as input on the panel, as it does the
+activating click, and opens the run with its field; the shell takes the
+next press as its stop whatever the panel made of the first, a hung page included. The
+report can be a moment behind: a press just as the chat's turn starts again may open first.
+An older page never says it and an older app does not hear it, so there one press stops. A shortcut that reaches the panel while its run
 is live raced the panel's report and is the panel's stop. Escape never stops a run,
 and Computer Use turned off moves the hold itself and sends none. A send the chat
 refused stops the run `ask` set going only when no Stop was pressed since the send. A
@@ -10964,7 +10988,7 @@ for a document that loads later). A screen lock, which leaves the window on scre
 behind it, sends the same notice (`powerMonitor`'s `lock-screen`, emitted on macOS
 and Windows only, as for the dashboard's relay in `session-lock.js`, which reaches
 only dashboard views), and until `unlock-screen` a press or the tray's Ask starts
-nothing; a press during a run still stops it. The Ask app's Quit sends it too
+nothing; a press during a run still stops it, at once also while only sub-agents work. The Ask app's Quit sends it too
 (`askAppQuit`, above), and changes nothing else. The way back is
 `desktop-agent:panel-shown`, sent when the window's own `show` event fires (after a summons
 that showed it), at an unlock and after that Quit, while the window shows and no lock
@@ -12615,7 +12639,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer) and the key window the keyboard verbs borrow (`key_window`); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`), the held-button read and the seconds since the last input of a type (`seconds_since_input`) |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()`, `ax_from_token_function()` and `responsible_pid_function()` (the only home of the optional private-but-stable lookups, `_AXUIElementGetWindow` and `responsibility_get_pid_responsible_for_pid`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | The one send gate (the two root-element creators read `accessibility_trusted` and, without the grant, hand out `AX_NOT_GRANTED`, which every function here answers `kAXErrorAPIDisabled` with no call; `ax_setup_click`, the Run check's exception), accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
 | `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, the process facts the responsible-app reading needs (`all_pids`, `process_parent_and_flags`, `responsible_pid`), in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |

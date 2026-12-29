@@ -25,11 +25,14 @@ dashboard owner can already make, the create's ``start_mode`` aside.
 from __future__ import annotations
 
 import argparse
+import errno
 import http.cookies
 import json
 import math
 import os
+import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -422,14 +425,14 @@ class GatewayClient:
     def base(self) -> str:
         from kiro_crew import cli_server_peer as peer
 
-        return f"http://{peer._CLI_LOOPBACK}:{self.port}"
+        return f"http://{peer.loopback_url_host(self.port)}:{self.port}"
 
     def sign_in(self) -> None:
         """Mint a one-minute owner link token and trade it for the session cookie."""
         from kiro_crew import cli_server_peer as peer
         from kiro_crew.config.loader import read_local_secret
 
-        secret = read_local_secret(self.port, dial_host=peer._CLI_LOOPBACK)
+        secret = read_local_secret(self.port, dial_host=peer.loopback_dial_host(self.port))
         if not secret:
             raise NoGateway(f"no gateway secret for port {self.port}")
         try:
@@ -1099,22 +1102,64 @@ def _own_run(
     body: Callable[[], Result],
 ) -> Result:
     """Run *body* on a chat the run owns: any way out stops what it started."""
+    held = _hold_stop_signals()
     try:
         res = body()
     except KeyboardInterrupt:
+        _quiet_stop_signals()
         res = _stop(client, run_slots, res, "interrupted")
     except NoGateway as exc:
+        _quiet_stop_signals()
         res.error = str(exc)
         res = _stop(client, run_slots, res, "no_gateway")
     except Exception as exc:  # noqa: BLE001 - every failure ends the run cleanly
+        _quiet_stop_signals()
         res.error = f"{type(exc).__name__}: {exc}"[:500]
         res = _stop(client, run_slots, res, "error")
+    finally:
+        for sig, handler in held.items():
+            signal.signal(sig, handler)
     # Closing a chat saves the stopped turn's usage, and `_stop` may have found
     # more chats: count the spend again now that it is all on disk.
     res.credits = max(res.credits, run_spend(client, run_slots, since, settled))
     # From the final count: a turn's spend is written only when it ends or is stopped.
     res.started = res.started or res.credits > 0
     return res
+
+
+def _raise_interrupt(signum: int, frame: Any) -> None:
+    _quiet_stop_signals()
+    raise KeyboardInterrupt
+
+
+def _quiet_stop_signals() -> None:
+    """Ignore further held hangups and SIGTERMs, so a second one cannot cut `_stop` short.
+
+    A closed terminal can deliver SIGHUP more than once (the shell, then the kernel).
+    `_own_run` puts the original handlers back once its stop has run.
+    """
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is _raise_interrupt:
+            signal.signal(sig, signal.SIG_IGN)
+
+
+def _hold_stop_signals() -> dict[int, Any]:
+    """Make a hangup (closed terminal) or SIGTERM end the run the way Ctrl-C does.
+
+    Their default action ends the process at once, so the run's chats and workers
+    would keep running. Only a signal still at its default is taken: one inherited
+    as ignored (``nohup``) stays ignored. Returns the handlers to put back; none off
+    the main thread, where Python cannot set a handler.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    held: dict[int, Any] = {}
+    for name in ("SIGHUP", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is not None and signal.getsignal(sig) is signal.SIG_DFL:
+            held[sig] = signal.signal(sig, _raise_interrupt)
+    return held
 
 
 def _seed_and_poll(
@@ -1463,6 +1508,9 @@ def main(args: argparse.Namespace) -> int:
 
     cfg = KiroCrewConfig.load()
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
+    # Read before the run: a hangup can leave the terminal unreadable by then.
+    out = sys.stdout if opts.json else sys.stderr
+    to_terminal = bool(getattr(out, "isatty", lambda: False)())
     try:
         res = run(opts, GatewayClient(resolve_client_port(getattr(args, "port", None))), cfg)
     except NoGateway as exc:
@@ -1472,13 +1520,21 @@ def main(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - --json always prints one object
         res.status, res.error = "error", f"{type(exc).__name__}: {exc}"[:500]
     payload = res.to_json()
-    if opts.json:
-        print(json.dumps(payload))
-    else:
-        print(
-            f"{res.status}: asks={res.asks} wall={payload['wall_s']}s credits={payload['credits']} "
-            f"slot={res.slot} transcript={res.transcript}"
-            + (f" error={res.error}" if res.error else ""),
-            file=sys.stderr,
-        )
+    try:
+        if opts.json:
+            print(json.dumps(payload), flush=True)
+        else:
+            print(
+                f"{res.status}: asks={res.asks} wall={payload['wall_s']}s "
+                f"credits={payload['credits']} slot={res.slot} transcript={res.transcript}"
+                + (f" error={res.error}" if res.error else ""),
+                file=sys.stderr,
+                flush=True,
+            )
+    except OSError as exc:
+        if exc.errno != errno.EIO or not to_terminal:
+            raise
+        # The terminal is gone (EIO after a hangup): the run is already stopped, so
+        # keep its exit code, and give the interpreter's exit flush a stream that works.
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     return payload["exit_code"]

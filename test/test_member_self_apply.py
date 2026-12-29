@@ -238,7 +238,7 @@ def test_a_forbidden_value_in_config_is_left_out_with_a_warning(caplog) -> None:
 
 def test_the_setting_is_nothing_a_bot_can_ask_for_or_write() -> None:
     from kiro_crew import change_card_catalog as catalog
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     # No kirocrew-mate request and no card kind names it...
     assert "self_apply" not in self_routes.SELF_PROPOSALS
