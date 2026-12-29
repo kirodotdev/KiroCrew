@@ -503,6 +503,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    TURN_OPENING_INJECT_KINDS,
     DashboardState,
     _ChatSlot,
     _ConsumedMergeCard,

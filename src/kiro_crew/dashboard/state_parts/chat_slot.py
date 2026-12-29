@@ -277,6 +277,7 @@ class _ChatSlot:
         "_tool_stall_retries",
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
+        "_owed_cut_turn",
         "_transient_ladder_started",
         "_retry_wait_until",
         "_turn_retries",
@@ -827,6 +828,7 @@ class _ChatSlot:
     _stale_recovery_exhausted_emitted: bool
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
+    _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
     _retry_wait_until: float
     _turn_retries: dict[str, int]
