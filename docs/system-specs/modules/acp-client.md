@@ -5480,6 +5480,19 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told of a person's stop.** That end notice reads the same when a
+  person stops the job, and the job rule tells the model not to name a person without proof,
+  so it said that it did not know who stopped the job, and often started it again. So each
+  Stop a person presses sends the job's session a note first, by the same steer: a person
+  stopped it on purpose, do not start it again unless they ask
+  (`background_stop_notices.tell_model_person_stop`). These are the chat's Stop and Stop all
+  (one note names every job), the Stop of a cron run's or a sub-agent's job, and a Slack
+  thread's `!jobs stop` (`stop_for_person`). Only a dashboard user's own request counts
+  (`asked_by_person`): an app's call and an agent's, which carries the internal secret, send
+  no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
+  is never called a person's. The jobs the engine refused to stop, or did not
+  answer for, and that still run get the second note above, one for all of them: the reply
+  to the person waits for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client
