@@ -270,10 +270,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         aria-label={expanded ? i18nT('pages.chat.collapsibleToolGroup.collapse', { name: labelText }) : i18nT('pages.chat.collapsibleToolGroup.expand', { name: labelText })}
       >
         {headerPending ? (
-          <span className="relative w-2.5 h-2.5 flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')}>
-            <span className="absolute inset-0 rounded-full bg-warn animate-ping opacity-60" />
-            <span className="relative block w-2.5 h-2.5 rounded-full bg-warn" />
-          </span>
+          <span className="w-2.5 h-2.5 rounded-full bg-warn flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.approval_needed')} />
         ) : localResolved ? (
           <span className="w-2.5 h-2.5 rounded-full bg-ok flex-shrink-0" aria-label={i18nT('pages.chat.collapsibleToolGroup.resolved')} />
         ) : isRunning ? (

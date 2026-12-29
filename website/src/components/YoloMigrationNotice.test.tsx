@@ -54,7 +54,7 @@ describe('YoloMigrationNotice', () => {
     store.dispatch(sseStatus({ ...status(true), yolo_migration_kept_normal: true } as StatusData))
     renderWithProviders(<YoloMigrationNotice />, { store, route: '/chat' })
     const notice = await screen.findByTestId('yolo-migration-notice')
-    expect(notice).toHaveTextContent("Your organization's policy does not allow Trust, so your chats stay on Normal")
+    expect(notice).toHaveTextContent("Your organization's policy does not allow Trust, and your chats stay on Normal")
     expect(notice).not.toHaveTextContent(MESSAGE)
   })
 

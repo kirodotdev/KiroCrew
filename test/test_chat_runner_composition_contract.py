@@ -120,7 +120,7 @@ _BASE_NAMES = frozenset("""
         _EAGER_SPAWN_MAX_CONCURRENT _EMPTY_AUTO_CONTINUE_MSG
         _FirstVisibleClock _JEV_ROUTE_AUTO_MODELS
         _JEV_ROUTE_BASELINE_ATTR _KIRO_ONLY_BLOCKED_SLASH_COMMANDS _LOCAL_TURN_OPENER_ROLES
-        _LOCAL_TURN_PROMPT_META_KEYS _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
+        _LOCAL_TURN_PROMPT_META_KEYS _AUTO_RESUME_MSG _MANUAL_RESUME_MSG _MAX_MODEL_ID_LEN
         _MAX_NATIVE_CARD_ERROR _MAX_RECONSTRUCT_BYTES _MAX_SLOT_MESSAGES _MAX_SNAPSHOT
         _MAX_SNAPSHOT_PATH_CHARS _MAX_TCID_LEN _MAX_TCID_SOURCES _MAX_TOOL_PURPOSE
         _MAX_TURN_SNAPSHOT_CHARS _MAX_TURN_SNAPSHOT_ENTRIES _MONITOR_DIRECTIVE_TOOLS
@@ -270,7 +270,7 @@ _BASE_NAMES = frozenset("""
         tighten_live_slot_memory_mode tighten_replacement_to_restricted_original time timezone
         title_then_refresh tool_approval_timeout_secs tool_calls_are_read_only_preparation
         transient_retry_delay turn_outcome
-        turn_stats_meta unsafe_bash_reason unverified_directive_notice
+        turn_stats_meta unverified_directive_notice
         unverified_directive_outcome usage_has_billing user_text_span uuid
         validate_ask_user_question validate_file_path verify_mirror_admission
         warm_project_agent_names with_bounded_redaction_records
@@ -516,6 +516,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_channel_replies",
         "_approval_opener",
         "_outside_text",
+        "_listed_sender",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",
@@ -1350,6 +1351,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/segment_flush.py",
         "dashboard/chat_turn/session_events.py",
         "dashboard/chat_turn/session_reset.py",
+        "dashboard/chat_turn/turn_failures.py",
     ),
     r"ensure_future\(": (
         "dashboard/chat_turn/file_changes.py",

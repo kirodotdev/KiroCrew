@@ -155,7 +155,7 @@ _CLAUDE_MODE_PINNED_NOTICE = (
     "mode chosen for it. This folder has a .claude/settings.local.json that Crew "
     "does not own, and Crew cannot keep {mode} without a file of its own. "
     "To get {mode} back, remove that file from this folder (or let Crew own it), "
-    "or switch to the Kiro CLI harness, then start a new session."
+    "or switch to the Kiro Agent harness, then start a new session."
 )
 
 #: The same notice for a session that started beside another Crew session's seed,
@@ -937,7 +937,7 @@ def _exclude_foreign_local_settings(
             "%s %s and this session requested permission mode %r, which cannot be "
             "kept without that file; the session runs with Crew's MCP tools in %r "
             "instead. To get %r back, remove that file from this folder (or let "
-            "Crew own it), or use the Kiro CLI harness.",
+            "Crew own it), or use the Kiro Agent harness.",
             local_settings,
             whose,
             requested,

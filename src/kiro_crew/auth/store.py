@@ -111,14 +111,29 @@ class KasToken:
         """Can this stored identity still produce an access token without a sign-in?
 
         Either the access token is outside the engine's refresh margin, or a
-        refresh token is present to renew it. The ONE predicate the spawn-time
+        refresh token is present to renew it -- and, for an SSO-OIDC slot, the
+        client registration that refresh needs has not lapsed: SSO-OIDC refuses a
+        refresh past ``client_secret_expires_at`` with a bare ``invalid_client``,
+        so such a slot cannot renew (kiro-cli drops the registration and treats the
+        login as gone, ``auth/builder_id.rs``). The ONE predicate the spawn-time
         owner decision (:mod:`kiro_crew.auth.bridge`), ``kirocrew doctor`` and the
         dashboard's sign-in card all read, so they cannot disagree about whether a
         stored entry is live. What it cannot know without a network call is
         whether the issuer still accepts the refresh token; that verdict is
         recorded separately (:meth:`TokenStore.refresh_rejected`).
         """
-        return (not self.is_expired()) or bool(self.refresh_token)
+        if not self.is_expired():
+            return True
+        return bool(self.refresh_token) and not self.registration_lapsed()
+
+    def registration_lapsed(self) -> bool:
+        """True when the client registration this token refreshes with is past its expiry.
+
+        Only an SSO-OIDC sign-in (``builder_id`` / ``identity_center``) records one
+        (``client_secret_expires_at``); an entry that recorded none never lapses.
+        """
+        lapse = self.client_secret_expires_at
+        return isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
 
     def refresh_blocker(self) -> str:
         """Why a refresh of THIS token cannot even be ATTEMPTED, or "" when it can.
@@ -570,6 +585,15 @@ class TokenStore:
             # The credential write/delete itself succeeded; a marker that could
             # not be removed is a stale diagnostic, not a failed operation.
             logger.debug("could not clear refresh-rejected marker for %s", identity, exc_info=True)
+
+    def clear_refresh_rejected(self, identity: str) -> None:
+        """Remove this identity's refusal marker, if any. Called by the refresher
+        from inside the identity's refresh lock when the issuer answered without
+        naming a refusal. Never raises."""
+        try:
+            self._clear_refresh_rejected_unlocked(identity)
+        except ValueError:
+            logger.debug("no refresh-rejected marker kind for %s", identity, exc_info=True)
 
     def mark_refresh_rejected(self, identity: str, refresh_token: str | None = None) -> None:
         """Record that the issuer refused this identity's refresh token.

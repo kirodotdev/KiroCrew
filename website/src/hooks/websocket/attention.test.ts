@@ -385,6 +385,17 @@ describe('compose intent re-arms the resume prefetch', () => {
     expect(typingFrames()).toBe(2)
   })
 
+  it('says it again after a look at another chat, which cancelled the start', () => {
+    const typed = () => sendIfOpen.mock.calls.filter(([f]) => f.type === 'slot_focused' && f.typing === true).map(([f]) => f.slot)
+    act(() => { store.dispatch(setActiveSlot('chat-a')) })
+    act(() => emitComposeIntent('chat-a', true))
+    act(() => { store.dispatch(setActiveSlot('chat-b')) })
+    act(() => { store.dispatch(setActiveSlot('chat-a')) })
+    act(() => emitComposeIntent('chat-a', true))
+    act(() => emitComposeIntent('chat-a', true))
+    expect(typed()).toEqual(['chat-a', 'chat-a'])
+  })
+
   it('never moves focus: a slot other than the announced one sends nothing', () => {
     act(() => { store.dispatch(setActiveSlot('chat-a')) })
     const before = sendIfOpen.mock.calls.length

@@ -21,6 +21,9 @@ A turn promised here and not started yet when the gateway stops (:func:`_owed`) 
 the next start the same way: the engine often gets the same stop signal and ends first.
 So does one the stop cuts (:func:`saved_cut_wakes`): only its text names the jobs.
 
+A native Slack thread gets no turn: the crash or the stop posts it the line a dashboard
+chat gets, which says to run its jobs again (``background_tasks._tell_jobs_lost``).
+
 A stop and start of the same build and a killed gateway start no turn, as for a chat cut
 mid-turn (``restart_resume.record_resumes``). The chat's next message then reads KAS's own
 notice, which KAS sends as it loads the session. A turn an earlier stop left to a start that
@@ -417,6 +420,10 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     reg["cut_wakes_saved"] = None
     reg["stop_began"] = True
     try:
+        # A workflow run whose step this stop cuts is left to the next start too.
+        workflows = getattr(state, "workflow_service", None)
+        if workflows is not None:
+            workflows.registry.begin_shutdown()
         # Read first: the stop ends the rows, and which senders wrote in a chat is known
         # only to this process.
         waiting = _waiting_chats(state)

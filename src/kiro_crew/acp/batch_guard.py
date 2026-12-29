@@ -295,14 +295,15 @@ _AWS_VALUED_OPTIONS: frozenset[str] = frozenset(
 
 def _positionals(words: list[str], valued: frozenset[str]) -> list[str]:
     """The non-option words after the program, skipping the value of each option
-    in *valued* (``-C dir``; ``--opt=value`` carries its own)."""
+    in *valued* (``-C dir``; ``--opt=value`` carries its own). A bare ``-`` (stdin
+    or stdout) is an operand, not an option."""
     positional: list[str] = []
     skip = False
     for word in words[1:]:
         if skip:
             skip = False
             continue
-        if word.startswith("-"):
+        if word.startswith("-") and word != "-":
             skip = word in valued
             continue
         positional.append(word)
@@ -366,10 +367,23 @@ def _git_is_write(words: list[str]) -> bool:
     return bool(positional) and positional[0] in _GIT_WRITE_SUBCOMMANDS
 
 
-def _aws_is_write(words: list[str]) -> bool:
+#: Programs that only show what reaches their stdin; with no redirection on the
+#: line, an ``aws s3 cp <src> -`` piped into them writes no file.
+_STDOUT_VIEWERS: frozenset[str] = frozenset(
+    {"head", "tail", "cat", "less", "more", "grep", "jq", "wc", "sort", "uniq", "cut"}
+)
+
+
+def _aws_is_write(words: list[str], stdout_to_file: bool = False) -> bool:
     positional = _positionals(words, _AWS_VALUED_OPTIONS)
     if len(positional) < 2:
         return False
+    # ``aws s3 cp <src> -`` copies to stdout: a read. Only that exact shape, so a
+    # local file target, stdout redirected into a file, or an upload from stdin
+    # (``cp - s3://...``) stays a write, as every ``s3 cp`` was before.
+    if positional[:2] == ["s3", "cp"] and len(positional) == 4 and positional[3] == "-":
+        # *stdout_to_file*: the line may put the copy into a file (see classify_command).
+        return positional[2] == "-" or stdout_to_file
     return not positional[1].lower().startswith(_AWS_READ_OP_PREFIXES)
 
 
@@ -396,15 +410,23 @@ def _program_commands(command: str) -> list[list[str]]:
     a command line the same way. That reader stops at a live ``<<``: a here-document
     and everything after it is not judged here, so a write placed there passes.
     """
+    return [words for words, _stdout_to_file in _program_commands_and_redirects(command)]
+
+
+def _program_commands_and_redirects(command: str) -> list[tuple[list[str], bool]]:
+    """:func:`_program_commands`, each with whether it sends its stdout to a file
+    (a ``>``, ``>>``, ``1>`` or ``&>`` redirection; ``2>`` and ``<`` do not count)."""
     text = _shell._fold_line_continuations(command) if "\\\n" in command else command
-    out: list[list[str]] = []
+    out: list[tuple[list[str], bool]] = []
     for cmd in _shell_commands.read_commands(text):
         if not cmd.argv:
             continue
         tokens = _shell._shell_tokens(" ".join(text[w.start : w.end] for w in cmd.argv))
         program = _argv_rules._program_args(tokens)
         if program is not None:
-            out.append([windows_program_name(program[0]), *program[1]])
+            ops = [text[w.start : w.end] for w, _target in cmd.redirects]
+            to_file = any(">" in op and not op.startswith("2") for op in ops)
+            out.append(([windows_program_name(program[0]), *program[1]], to_file))
     return out
 
 
@@ -423,7 +445,14 @@ def classify_command(command: str, extra_write_commands: tuple[str, ...] = ()) -
     if not command.strip():
         return ""
     prefixes = _prefix_words(extra_write_commands)
-    for words in _program_commands(command):
+    commands = _program_commands_and_redirects(command)
+    # An ``aws s3 cp <src> -`` is a read only when nothing on the line can put what
+    # it prints into a file: no command redirects its stdout to one, and every other
+    # command is a viewer. ``| gzip > f`` or ``| tee f`` keeps it a write.
+    line_to_file = any(to_file for _words, to_file in commands) or any(
+        words[0] != "aws" and words[0] not in _STDOUT_VIEWERS for words, _to_file in commands
+    )
+    for words, _to_file in commands:
         if any(words[: len(p)] == p for p in prefixes):
             return WRITE
         program = words[0]
@@ -431,7 +460,7 @@ def classify_command(command: str, extra_write_commands: tuple[str, ...] = ()) -
             return WRITE
         if program == "git" and _git_is_write(words):
             return WRITE
-        if program == "aws" and _aws_is_write(words):
+        if program == "aws" and _aws_is_write(words, line_to_file):
             return WRITE
     return READ
 

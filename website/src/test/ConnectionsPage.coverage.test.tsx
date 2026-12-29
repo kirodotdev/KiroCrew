@@ -910,6 +910,18 @@ describe('a provider that needs attention', () => {
     expect(within(notion).getByRole('button', { name: 'Sign in to Notion' })).toBeEnabled()
   })
 
+  it('offers a new sign-in for a held sign-in the provider refused on a call', async () => {
+    // The gateway's dead-grant record (`authGrantRefused`) outranks a cached `ok`
+    // probe: the stored pair signs nothing in, so the card must not read Connected.
+    mcpServers.mockResolvedValue([server({ status: 'ok', authCrewHeld: true, authGrantRefused: true })])
+    mount()
+
+    const notion = await openPanel('notion')
+    expect(card('notion')).toHaveAttribute('data-state', 'needs-attention')
+    expect(within(card('notion')).getByText('Sign in needed')).toBeInTheDocument()
+    expect(within(notion).getByRole('button', { name: 'Sign in to Notion' })).toBeEnabled()
+  })
+
   it('does not put a provider verdict on a transport timeout', async () => {
     // A probe timeout is transport noise, not a provider statement — the banner
     // must not claim "Notion says…" over it (the copy the user reported seeing

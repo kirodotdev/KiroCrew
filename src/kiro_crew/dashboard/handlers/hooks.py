@@ -1403,5 +1403,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.agent_discovery import _read_agent_spec, list_agents  # noqa: F401
     from kiro_crew.context_assembly.markers import neutralize_restored_context_frame  # noqa: F401
+    from kiro_crew.kiro_hooks_dir_report import rejected_kiro_hooks_dir  # noqa: F401
     from kiro_crew.shell_audit_log import platform_spec_hooks  # noqa: F401
     from kiro_crew.validation import sanitize_string  # noqa: F401
