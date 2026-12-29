@@ -187,7 +187,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # shortcut: a steer that timed out after it was written leaves the hint
     # eligible, so a later refusal may repeat it once; upgrade if the steer
     # helper ever reports written-but-unconfirmed apart from not written.
-    if _parse_hint and await _steer_repeat_loop_notice(client, _parse_hint):
+    if _parse_hint and await _steer_repeat_loop_notice(client, _parse_hint, slot):
         turn._shell_parse_hint.mark_sent()
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
