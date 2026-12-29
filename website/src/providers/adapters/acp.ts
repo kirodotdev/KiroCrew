@@ -14,6 +14,7 @@ import type {
   NormalizedUsage,
   NormalizedProviderHook,
   NormalizedUnsentHook,
+  RejectedHooksDir,
   NormalizedPlugin,
   ModelInfo,
   PermissionMode,
@@ -552,6 +553,13 @@ export class AcpAdapter implements ProviderAdapter {
       command: u.command || '',
       reason: u.reason || '',
     }))
+  }
+
+  async fetchRejectedHooksDir(): Promise<RejectedHooksDir | null> {
+    const data = await api.kiroHooks()
+    // Absent when the folder is used, and from an older gateway.
+    const dir = data.rejected_dir as { path?: string; code?: string; reason?: string; read_from?: string } | undefined
+    return dir ? { path: dir.path || '', code: dir.code || '', reason: dir.reason || '', readFrom: dir.read_from || '' } : null
   }
 
   async rescanProviderHooks(): Promise<boolean> {

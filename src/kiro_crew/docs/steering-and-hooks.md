@@ -910,8 +910,12 @@ it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
-`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
-without `..`, to use the configured folder.
+`~/.kiro/hooks` folder instead and logs a warning. The Hooks page and
+`kirocrew doctor` name the unused folder and the reason. Write an encodable path to a folder,
+without `..`, to use the configured folder. Change the setting with
+`kirocrew config edit`: `kirocrew config set` does not change
+`agent.kiro_hooks_dir`, `agent.kiro_hooks` or
+`agent.kiro_hooks_autoimport`.
 A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
 from the new folder at its next turn, but its sandbox keeps sealing the folder it
 started with, so start a new chat after you change the setting.
