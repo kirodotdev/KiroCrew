@@ -60,6 +60,10 @@ NOT_PUSHED: dict[tuple[str, str], str] = {
         "no open chat: one run's own resp- slot (_dashboard_card_exempt), removed when "
         "the run ends"
     ),
+    ("dashboard/openai_compat.py", "api_completions"): (
+        "no open chat: the unpushed append is for a slot this request made (no chat "
+        "named, or a new one); a named existing chat is pushed"
+    ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "drawn on open: a fresh plan or review tab; the caller opens it from this "
         "response and reads the row from slot detail"

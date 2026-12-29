@@ -952,9 +952,22 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # `POST /api/chat`, so a regenerate of a one-message request keeps the
         # agent's limits too.
         row_meta = {**(row_meta or {}), TURN_ACTOR_META_KEY: "crew"}
-    # The caller is a program, not this dashboard's composer, so an open chat of this
-    # session is sent the row now.
-    append_and_surface(state, slot, "user", prompt, "msg msg-u", meta=row_meta, broadcast_user=True)
+    if freshly_created:
+        # A slot of this request alone: no chat shows it, so the row goes nowhere live.
+        slot.append("user", prompt, "msg msg-u", meta=row_meta)
+    else:
+        # A named chat may be open, and the caller is a program, not its composer: the
+        # row is sent now, with the display redaction (it can repeat model output).
+        append_and_surface(
+            state,
+            slot,
+            "user",
+            prompt,
+            "msg msg-u",
+            meta=row_meta,
+            broadcast_user=True,
+            display_redacted=True,
+        )
 
     # SEL audit for tool invocation visibility
     sel().log_api_access(

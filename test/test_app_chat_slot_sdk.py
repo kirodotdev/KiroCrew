@@ -118,6 +118,10 @@ class _State:
         self.pushes = 0
         self.titles: list[tuple[str, str]] = []
         self.created: list[tuple[str, str]] = []
+        self.frames: list[tuple[str, dict[str, Any]]] = []
+
+    def broadcast_ws(self, kind: str, payload: dict[str, Any]) -> None:
+        self.frames.append((kind, payload))
 
     def get_slot(self, key: str) -> _Slot | None:
         return self._slots.get(key)
@@ -535,12 +539,29 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert runner.spawned == [(state, slot)] and state.pushes == 1
 
 
-def test_the_apps_user_row_is_pushed_to_an_open_chat(runner):
-    """No composer drew the app's row, so an open chat is sent it, not only a reload."""
+def test_the_apps_own_row_reaches_an_open_chat_with_the_display_redaction(runner):
+    """No composer drew the app's row: one live frame, redacted; the stored row is as sent."""
+    slot = _Slot()
+    state = _State(slot)
+    secret = github_classic(seed=7)
+
+    async def _go():
+        await _sdk().send(state, slot, f"build it with {secret}")
+
+    _run(_go())
+    (frame,) = [p for kind, p in state.frames if kind == "chat_message"]
+    assert (slot.rows[0][1], "build it" in frame["content"], secret in frame["content"]) == (
+        f"build it with {secret}",
+        True,
+        False,
+    )
+
+
+def test_a_row_a_person_typed_in_the_app_is_pushed_as_typed(runner):
     slot = _Slot()
 
     async def _go():
-        await _sdk().send(_State(slot), slot, "build it")
+        await _sdk().send(_State(slot), slot, "build it", user_origin=True, typed=True)
 
     _run(_go())
     assert slot.pushed == ["build it"]
