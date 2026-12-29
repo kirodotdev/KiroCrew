@@ -177,6 +177,15 @@ def _sandbox_cannot_be_built(monkeypatch: pytest.MonkeyPatch):
 
 _NO_MAPPING = "no target mapping for server 'demo-mcp'"
 
+#: Only sharing is refused here: the server is still mapped and approved, so
+#: the pre-flight reply lets a stub that lost its backend start its own copy.
+_SHARING_ONLY = {
+    _loader_variable,
+    _no_sandbox_applies,
+    _sandbox_drops_a_declared_key,
+    _sandbox_cannot_be_built,
+}
+
 
 def _reason(scenario: Scenario, wire: str, *, logged: str = "", drift: bool = False, id: str):
     """One raise site: the reply's reason, what the warning says of it (the same
@@ -237,13 +246,19 @@ _PATHS = [
     pytest.param(
         {"type": "ensure_backend"},
         "ensure_backend: ",
-        lambda reason: {"type": "rejected", "reason": reason, "class": "compat", "fallback": True},
+        lambda reason, late: {
+            "type": "rejected",
+            "reason": reason,
+            "class": "compat",
+            "fallback": True,
+            **({"late_fallback": True} if late else {}),
+        },
         id="pre-flight",
     ),
     pytest.param(
         {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
         "lazy-spawn: ",
-        lambda reason: {"type": "rejected", "reason": reason},
+        lambda reason, late: {"type": "rejected", "reason": reason},
         id="lazy-spawn",
     ),
 ]
@@ -324,7 +339,7 @@ async def test_the_warning_names_the_reason_of_its_raise_site(
     drift: bool,
     next_frame: dict[str, Any],
     opening: str,
-    reply: Callable[[str], dict[str, Any]],
+    reply: Callable[[str, bool], dict[str, Any]],
 ) -> None:
     _replies, _audits, warning = await _refused(monkeypatch, caplog, scenario, next_frame)
     assert warning.startswith(opening)
@@ -348,11 +363,11 @@ async def test_the_reply_and_its_audit_reason_are_the_refusal_s_own_text(
     drift: bool,
     next_frame: dict[str, Any],
     opening: str,
-    reply: Callable[[str], dict[str, Any]],
+    reply: Callable[[str, bool], dict[str, Any]],
 ) -> None:
     """Fallback-eligible at the pre-flight and terminal on the lazy spawn, for
     every reason, with the whole reason on the wire and in the audit row."""
     replies, audits, _warning = await _refused(monkeypatch, caplog, scenario, next_frame)
-    frame = reply(wire_reason)
+    frame = reply(wire_reason, scenario in _SHARING_ONLY)
     assert replies == [json.dumps(frame, separators=(",", ":")).encode("utf-8") + b"\n"]
     assert audits == [("fallback" if frame.get("fallback") else "rejected", wire_reason)]

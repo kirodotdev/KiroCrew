@@ -23,6 +23,7 @@ from kiro_crew.mcp_gateway.backend import BackendSandboxRefused
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.launch import (
     OwnerPortUnproven,
+    _SharingRefused,
     _target_spec,
     _TargetUnknown,
     resolvable_target_stems,
@@ -184,11 +185,15 @@ class _Rejection:
     cls: str
     fallback: bool
     retry_after_secs: Optional[int] = None
+    #: A stub already past ``initialize`` may start its own copy (``_SharingRefused``).
+    late_fallback: bool = False
 
     def frame(self, reason: str) -> dict[str, Any]:
         frame: dict[str, Any] = {"type": "rejected", "reason": reason, "class": self.cls}
         if self.fallback:
             frame["fallback"] = True
+        if self.late_fallback:
+            frame["late_fallback"] = True
         if self.retry_after_secs is not None:
             frame["retry_after_secs"] = self.retry_after_secs
         return frame
@@ -220,7 +225,8 @@ def _classify_rejection(exc: BaseException, *, exclusive: bool) -> Optional[_Rej
     refusal may fork.
     """
     if isinstance(exc, _TargetUnknown):
-        return _Rejection(REJECT_CLASS_COMPAT, fallback=True)
+        late = isinstance(exc, _SharingRefused)
+        return _Rejection(REJECT_CLASS_COMPAT, fallback=True, late_fallback=late)
     if isinstance(exc, _CAPACITY_FAILURES):
         if isinstance(exc, SpawnGateClosed):
             retry_after_secs = 5

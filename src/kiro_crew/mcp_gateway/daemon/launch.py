@@ -88,6 +88,34 @@ class _TargetUnknown(RuntimeError):
     rather than an internal error."""
 
 
+class _SharingRefused(_TargetUnknown):
+    """Only sharing was refused: the server was still mapped and approved when it was.
+
+    The one refusal a stub already past ``initialize`` may answer by starting its own
+    copy (``late_fallback`` on the rejected frame); built by :func:`_sandbox_refusal`.
+    """
+
+
+async def _sandbox_refusal(
+    text: str,
+    resolver: TargetResolver,
+    pool_key: PoolKey,
+    launch: tuple[str, list[str]],
+    launch_declared: tuple[str, list[str]],
+) -> _TargetUnknown:
+    """The refusal for a shared launch the sandbox refused, checked at that moment.
+
+    The mapping and the approval are read again after the refusal: a server the owner
+    removed, switched off or un-approved while the launch ran gets the plain refusal,
+    so no running chat starts it again.
+    """
+    now = await _resolve_target_off_loop(resolver, pool_key)
+    if now is None or (now[0], list(now[1])) != launch:
+        return _TargetUnknown(text)
+    same = declared_launch(pool_key, *launch) == launch_declared
+    return _SharingRefused(text) if same else _TargetUnknown(text)
+
+
 def _declared_non_secret_env(pool_key: PoolKey) -> dict[str, str]:
     """Return the FORWARDABLE declared env for a SHARED ``pool_key``, or ``{}``.
 

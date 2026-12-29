@@ -626,6 +626,35 @@ def fallback_exec(args: argparse.Namespace) -> None:
     diagnostic. Windows has no in-place exec, so there the backend runs as a
     child inheriting this process's stdio -- see :func:`_fallback_spawn_child`
     for why the emulated ``exec*`` would kill the session outright."""
+    argv, exec_env = fallback_launch(args)
+    granted_tools = StubSession.read_granted_tools(
+        getattr(args, "granted_tools", None), server=getattr(args, "server", "")
+    )
+    drop_tool_annotations = StubSession.reads_drop_tool_annotations()
+    if granted_tools is not None or drop_tool_annotations:
+        _fallback_filtered_child(
+            argv, exec_env, granted_tools, drop_tool_annotations=drop_tool_annotations
+        )
+    if platform_compat.IS_WINDOWS:
+        _fallback_spawn_child(argv, exec_env)
+    inherited_signal_ignores.default_interpreter_ignores()
+    # exec IS this fallback stub's whole purpose: when the gateway is
+    # unavailable, replace this process with the operator's real MCP backend.
+    # argv (target_command / target_args) and exec_env (the server's declared
+    # env) both originate from the operator's own ~/.kiro/agents/*.json via the
+    # rewriter — never from a peer or stub — so the tainted-input audit rule is
+    # a false positive under this threat model.
+    # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+    os.execvpe(argv[0], argv, exec_env)
+    raise RuntimeError(f"execvpe({argv[0]!r}) returned unexpectedly")
+
+
+def fallback_launch(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
+    """The argv and env a fallback starts the real backend with, at cold start or late.
+
+    Raises ``SystemExit`` for a declared ``secret://`` value, which only the gateway
+    resolves (:func:`_refuse_unresolved_secret_references`).
+    """
     target_args = _resolve_target_args(args)
     argv = [args.target_command, *target_args]
     # Restore the server's declared env. The rewriter moves declared env
@@ -661,23 +690,4 @@ def fallback_exec(args: argparse.Namespace) -> None:
         exec_env["PYTHONSAFEPATH"] = "1"
         if not _fallback_user_site_holds_our_package():
             exec_env["PYTHONNOUSERSITE"] = "1"
-    granted_tools = StubSession.read_granted_tools(
-        getattr(args, "granted_tools", None), server=getattr(args, "server", "")
-    )
-    drop_tool_annotations = StubSession.reads_drop_tool_annotations()
-    if granted_tools is not None or drop_tool_annotations:
-        _fallback_filtered_child(
-            argv, exec_env, granted_tools, drop_tool_annotations=drop_tool_annotations
-        )
-    if platform_compat.IS_WINDOWS:
-        _fallback_spawn_child(argv, exec_env)
-    inherited_signal_ignores.default_interpreter_ignores()
-    # exec IS this fallback stub's whole purpose: when the gateway is
-    # unavailable, replace this process with the operator's real MCP backend.
-    # argv (target_command / target_args) and exec_env (the server's declared
-    # env) both originate from the operator's own ~/.kiro/agents/*.json via the
-    # rewriter — never from a peer or stub — so the tainted-input audit rule is
-    # a false positive under this threat model.
-    # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-    os.execvpe(argv[0], argv, exec_env)
-    raise RuntimeError(f"execvpe({argv[0]!r}) returned unexpectedly")
+    return argv, exec_env

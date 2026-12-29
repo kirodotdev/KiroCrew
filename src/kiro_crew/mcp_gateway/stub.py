@@ -52,6 +52,7 @@ from kiro_crew.mcp_gateway.stub_fallback import (
     alog_fallback,
     fallback_exec,
 )
+from kiro_crew.mcp_gateway.stub_late_fallback import serve_late_fallback
 from kiro_crew.mcp_gateway.stub_link import (
     _ADMIT_CLOSED,
     _ADMIT_REJECTED,
@@ -301,6 +302,7 @@ _STUB_OWNERS: tuple[str, ...] = (
     "kiro_crew.mcp_gateway.stub_register",
     "kiro_crew.mcp_gateway.stub_fallback",
     "kiro_crew.mcp_gateway.stub_link",
+    "kiro_crew.mcp_gateway.stub_late_fallback",
 )
 for _owner in _STUB_OWNERS:
     _importlib.import_module(_owner)
@@ -961,6 +963,11 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             poolable=bool(args.poolable),
             pool_label=pool_label,
         )
+        if attached is None and session.late_fallback:
+            await alog_fallback("late_fallback", stub_uuid, pool_label, args)
+            late_rc = await serve_late_fallback(session, stop_event, args, pool_label=pool_label)
+            if late_rc is not None:
+                return late_rc
         if attached is None:
             logger.warning(
                 "stub could not re-attach to the gateway after %s; this session "
@@ -1003,6 +1010,11 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             "This MCP server was replaced by one that answers differently, so "
             "this session's tools for it are stale and the call was not sent. "
             "Start a new session to load its current tools."
+        )
+    elif session.late_fallback:
+        message = (
+            "This MCP server stopped for this session, so the call was "
+            "stopped. Start a new session to use the server again."
         )
     elif session.target_withdrawn:
         message = (

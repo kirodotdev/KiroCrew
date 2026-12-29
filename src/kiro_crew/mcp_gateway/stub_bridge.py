@@ -225,10 +225,14 @@ class StubSession:
         #: What this session's engine takes of one tool answer, told to a shared server
         #: with each call (:mod:`kiro_crew.mcp_reply_limit`). Empty for no limit.
         self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
-        #: Ids of the ``tools/list`` requests forwarded and not yet answered;
-        #: filled only while :attr:`granted_tools` is set or
-        #: :attr:`drop_tool_annotations` is on.
+        #: Ids of the ``tools/list`` requests forwarded and not yet answered.
         self._tools_list_ids: set = set()
+        #: The tool list this session was last told, as JSON, or ``None`` when it
+        #: was never told one whole (:meth:`note_tools_seen`).
+        self.tools_seen: Optional[str] = None
+        #: Set when a reconnect was refused because only sharing the server was
+        #: refused (``late_fallback``): the stub may then start its own copy.
+        self.late_fallback: bool = False
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
         #: Request IDs still unanswered when that bridge ended.
@@ -309,9 +313,7 @@ class StubSession:
             # more machinery than the recovery is worth while replaying
             # subscriptions is still a follow-up.
             self._subscribed = True
-        elif method == "tools/list" and (
-            self.granted_tools is not None or self.drop_tool_annotations
-        ):
+        elif method == "tools/list":
             # A request id is a string or a number; anything else (a bool reads
             # as a number in a set) is a request no answer can be matched to.
             req_id = msg.get("id")
@@ -335,11 +337,26 @@ class StubSession:
         if isinstance(req_id, bool) or req_id not in self._tools_list_ids:
             return line
         self._tools_list_ids.discard(req_id)
-        granted = self.granted_tools
         result = msg.get("result")
         tools = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(result, dict) or not isinstance(tools, list):
             return line
+        kept = self.narrow_tools(tools)
+        self.note_tools_seen({**result, "tools": kept})
+        if kept == tools:
+            return line
+        narrowed = {**msg, "result": {**result, "tools": kept}}
+        return json.dumps(narrowed, separators=(",", ":")).encode("utf-8") + b"\n"
+
+    def note_tools_seen(self, result: dict) -> None:
+        """Remember *result* as the tool list this session holds; a paged one is unknown."""
+        tools = result.get("tools")
+        whole = isinstance(tools, list) and "nextCursor" not in result
+        self.tools_seen = json.dumps(tools, sort_keys=True) if whole else None
+
+    def narrow_tools(self, tools: list) -> list:
+        """*tools* as this session is told them: :attr:`granted_tools` and annotations."""
+        granted = self.granted_tools
         kept = (
             tools
             if granted is None
@@ -354,19 +371,16 @@ class StubSession:
         annotated = self.drop_tool_annotations and any(
             isinstance(tool, dict) and "annotations" in tool for tool in kept
         )
-        if len(kept) == len(tools) and not annotated:
-            return line
-        if annotated:
-            kept = [
-                (
-                    {k: v for k, v in tool.items() if k != "annotations"}
-                    if isinstance(tool, dict)
-                    else tool
-                )
-                for tool in kept
-            ]
-        narrowed = {**msg, "result": {**result, "tools": kept}}
-        return json.dumps(narrowed, separators=(",", ":")).encode("utf-8") + b"\n"
+        if not annotated:
+            return kept
+        return [
+            (
+                {k: v for k, v in tool.items() if k != "annotations"}
+                if isinstance(tool, dict)
+                else tool
+            )
+            for tool in kept
+        ]
 
     def has_live_subscriptions(self) -> bool:
         """Has this session asked for resource subscriptions a restart loses?

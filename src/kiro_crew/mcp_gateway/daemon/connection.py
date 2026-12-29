@@ -1157,9 +1157,11 @@ async def _handle_connection(
                     return
                 if recovered is None:
                     # Genuinely unrecoverable (no captured init, circuit
-                    # breaker open / capacity, or prime failed): fall back to
-                    # the terminal error so the stub can do a clean
-                    # per-session exec rather than churn against a dead server.
+                    # breaker open / capacity, or prime failed): answer with the
+                    # terminal error rather than churn against a dead server.
+                    # The stub cannot exec (``initialize`` was read): it
+                    # reconnects, and only a refusal of sharing alone lets it
+                    # start its own copy (``stub_late_fallback``).
                     await _write_json_line(writer, _jsonrpc_error(msg, f"backend gone: {exc}"))
                     return
                 # Calls the dead backend held for this stub while this frame

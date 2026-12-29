@@ -193,9 +193,9 @@ async def _respawn_backend_for_stub_unrecorded(
     Returns ``(new_backend, new_inbox, new_writer_task)`` on success, or
     ``None`` when recovery is impossible / undesirable (no captured
     initialize to replay, circuit breaker open, capacity, or the prime
-    handshake failed) — the caller then falls back to the terminal error so
-    the stub can do a clean per-session exec instead of the gateway churning
-    spawns against a broken backend.
+    handshake failed) — the caller then answers with the terminal error
+    instead of the gateway churning spawns against a broken backend; the stub
+    reconnects (``stub_late_fallback`` for when it may start its own copy).
 
     The replacement is admitted like any other spawn (``admission``): it waits
     in the spawn gate up to the daemon's queue budget, during which the caller

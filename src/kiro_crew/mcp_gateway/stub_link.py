@@ -1158,9 +1158,13 @@ async def _reconnect(
                     # ``compat`` / ``isolation`` (or an old daemon's terminal
                     # rejection): the target, not the moment. ``initialize`` is
                     # long consumed, so the cold-start exec is not available;
-                    # refuse this generation.
+                    # refuse this generation. Only a refusal of sharing alone lets
+                    # the stub start its own copy (``stub_late_fallback``).
                     session.target_withdrawn = TARGET_UNKNOWN_REASON in str(
                         (verdict or {}).get("reason") or ""
+                    )
+                    session.late_fallback = session.target_withdrawn and (
+                        (verdict or {}).get("late_fallback") is True
                     )
                     logger.warning(
                         "stub reconnect: gateway rejected ensure_backend (%s: %s); "

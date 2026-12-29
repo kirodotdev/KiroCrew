@@ -314,6 +314,8 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _read_declared_env_sidecar,
     _resolve_once_home,
     _resolve_target_off_loop,
+    _sandbox_refusal,
+    _SharingRefused,
     _target_spec,
     _target_unknown_reason,
     _TargetUnknown,
@@ -1723,9 +1725,14 @@ async def _acquire_backend(
             )
         except BackendSandboxRefused as exc:
             # Answered as a missing target, so the stub runs the server per chat
-            # inside that chat's sandbox (``stub_link.target_unknown``).
-            raise _TargetUnknown(
-                f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: {exc}"
+            # inside that chat's sandbox (``stub_link.target_unknown``); one still
+            # mapped and approved now may also start late (``_sandbox_refusal``).
+            raise await _sandbox_refusal(
+                f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: {exc}",
+                resolver,
+                pool_key,
+                (command, list(args)),
+                launch_declared,
             ) from exc
         # Security note: resolved secrets exist ONLY in the local spawn_env
         # dict passed to the child via Popen(env=...).  They are NEVER written
