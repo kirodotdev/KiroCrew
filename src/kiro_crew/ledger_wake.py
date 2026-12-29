@@ -36,7 +36,7 @@ from typing import Any
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
-from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, WORK_WAKE_STATUSES, wake_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -538,13 +538,14 @@ def previous_report(events: list[Any], index: int) -> Any:
     are things the conductor already knows, so a worker saying the same wait on
     either side of one has still said nothing new. A ``bind`` ends the search: it
     starts a new worker's run (a bind needs a released item), and that worker's first
-    wait is news even when the worker before it said the same.
+    wait is news even when the worker before it said the same. So does a person's answer
+    to the approval the worker waited on: a wait after it is a new one.
     """
     for prior in reversed(events[:index]):
         kind = (getattr(prior, "kind", "") or "").strip()
         if kind in WORKER_EVENT_KINDS:
             return prior
-        if kind == "bind":
+        if kind == "bind" or getattr(prior, "text", "") == APPROVAL_ANSWERED_TEXT:
             return None
     return None
 
