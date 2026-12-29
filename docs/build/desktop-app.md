@@ -85,9 +85,11 @@ The electron-builder configuration lives in
   last usable value, so a later start without a usable one keeps it while that
   file stays executable.
   An AppImage whose own path contains `=` is started through `/usr/bin/sh -c`,
-  because `env` would read that path as an assignment. The full paths of `env`
+  because `env` would read that path as an assignment. One whose path contains
+  `%` is started through `/usr/bin/env` too, with or without the variable: GLib
+  refuses an entry whose program has a `%`. The full paths of `env`
   and `sh` come from the fixed system folders, never from the `PATH`; when one
-  that the line needs is not there, the launcher is written without the variable.
+  that the line needs is not there, the line starts with the AppImage itself.
 - `deb.depends` declares alternatives (`libgtk-3-0 | libgtk-3-0t64`) because
   Ubuntu 24.04's 64-bit `time_t` transition renamed several libraries.
   ALSA lists the t64 package first, `libasound2t64 | libasound2 (>= 1.0.17)`:
