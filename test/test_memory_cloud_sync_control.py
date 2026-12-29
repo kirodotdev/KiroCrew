@@ -243,7 +243,7 @@ async def test_the_policy_answer_is_not_the_owners_setting(home, monkeypatch) ->
 
 def test_the_all_settings_list_links_to_the_memory_page_switch() -> None:
     from kiro_crew.config.schema import SCHEMA_REGISTRY
-    from kiro_crew.dashboard.handlers import config_all_settings
+    from kiro_crew.dashboard import config_all_settings
 
     entry = next(e for e in SCHEMA_REGISTRY if e.path == control.SETTING)
 
