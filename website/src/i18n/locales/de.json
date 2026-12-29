@@ -11399,7 +11399,7 @@
         "stopped_session_close": "Gestoppt, als die Sitzung des Chats endete",
         "stopped_shutdown": "Gestoppt, als Kiro beendet wurde",
         "stopped_memory": "Gestoppt, weil es zu viel Speicher belegte",
-        "stopped_trust_expired": "Gestoppt, weil die Vertrauensfreigabe dafür abgelaufen ist",
+        "stopped_trust_expired": "Gestoppt, weil der YOLO-Modus, der sie erlaubt hat, beendet ist",
         "stopped_time_limit": "Gestoppt, weil das 2-Stunden-Limit erreicht war",
         "stopped_run_deadline": "Gestoppt, weil die Ausführung beendet war oder ein Limit erreicht hat",
         "waiting_for_approval": "Wartet auf deine Genehmigung",

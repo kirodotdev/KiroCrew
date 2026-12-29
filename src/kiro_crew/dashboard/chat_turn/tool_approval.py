@@ -672,7 +672,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # adapted harness (claude, for one) forwards no spec grant, so its calls come here.
     _card_turn = turn._card_origin
     from kiro_crew import mate_held_rules, person_ask
-    from kiro_crew.dashboard import session_approvals
+    from kiro_crew.dashboard import background_grant_end, session_approvals
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     # What the owner's mode and earlier yes answer of the holds below: nothing on a turn
@@ -685,14 +685,15 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _held = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
-    if _mode == "yolo":
-        _held = []
-    elif _mode:
+    if _mode:
         _held = [
             limit
             for limit in _held
             if not session_approvals.covers(slot, session_approvals.limit_kind(limit))
         ]
+    _yolo_took_limit = _mode == "yolo" and bool(_held)
+    if _mode == "yolo":
+        _held = []
     # A call no rule may approve on its own (``person_ask``): an LTS organisation's
     # ``ask`` rule on a KAS web term; the AWS access tool's first use of an identity,
     # which a mode answers; or a cloud command that cannot be undone
@@ -706,6 +707,14 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     )
     person_ask.answered_by_mode(event, _mode)
     turn._web_ask = person_ask.term_past_mode(_term, _mode)
+    await background_grant_end.note_trusted_call(
+        slot,
+        event,
+        mode=turn._grant,
+        held=_yolo_took_limit or bool(_held),
+        term=turn._web_ask,
+        allowed=turn._session_allowed,
+    )
     if slot.unattended:
         await _soft_confirm.audit_unattended(
             event, session_key=session_key, agent=slot.agent or "", surface="unattended"
@@ -920,6 +929,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     detail=deny_key_description(_override_key),
                     stop=_stop,
                 )
+                background_grant_end.note_denied_call(
+                    slot, event.tool_call_id, _override_key, _stop
+                )
                 if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
                     _bg().note_timed_grant_call(event, _by == "yolo", _bg().grant_chat(slot, turn))
                     done = await _answer_override_by_grant(turn, event, turn._deny_override, _by)
@@ -927,7 +939,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         return done
                     # It also breaks a rule that needs its own yes, so that rule's card
                     # decides, and the note of what passed the first goes.
-                    _bg().call_finished(event.tool_call_id)
+                    _bg()._GRANT_CALLS.pop(event.tool_call_id, None)
                     _bg().note_card_call(event, slot.key)
                     return None
                 if slot_takes_chat_mode(slot):
@@ -1761,7 +1773,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows)
+        _trusted = slot_trusted and (
+            turn._grant != "yolo" or background_grant_end.trusts_call(event.tool_call_id)
+        )
+        _yolo_only = yolo_active and not (_trusted or afm_allows)
         _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.

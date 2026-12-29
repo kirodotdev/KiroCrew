@@ -11655,7 +11655,7 @@
         "stopped_session_close": "Se detuvo al cerrarse la sesión del chat",
         "stopped_shutdown": "Se detuvo al apagarse Kiro",
         "stopped_memory": "Se detuvo porque usaba demasiada memoria",
-        "stopped_trust_expired": "Se detuvo porque caducó el permiso de confianza que la permitía",
+        "stopped_trust_expired": "Se detuvo porque terminó el modo YOLO que la permitía",
         "stopped_time_limit": "Se detuvo al alcanzar el límite de 2 horas",
         "stopped_run_deadline": "Se detuvo porque la ejecución terminó o alcanzó un límite",
         "waiting_for_approval": "Espera tu aprobación",
