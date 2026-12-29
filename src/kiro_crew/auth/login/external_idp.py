@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-from kiro_crew.auth.login.endpoints import DEFAULT_TOKEN_TTL_SECS, USER_AGENT
+from kiro_crew.auth.login.endpoints import _REGION_RE, DEFAULT_TOKEN_TTL_SECS, USER_AGENT
 from kiro_crew.auth.store import KasToken
 from kiro_crew.connections.l0_probe import _https_url, _validate_issuer, same_issuer
 from kiro_crew.dashboard.upstream_read import read_capped_response
@@ -85,7 +85,9 @@ class PortalIdpHandoff:
     """What the Kiro portal's external_idp callback leg names: the org's IdP client.
 
     The leg carries no code and no endpoints. The endpoints come from the issuer's
-    own discovery document (:func:`discover`), never from the redirect.
+    own discovery document (:func:`discover`), never from the redirect. ``region`` is
+    the Region the portal found the organization in, kept when it has no control plane
+    so its partition can still be checked, ``""`` when it names none.
     """
 
     issuer_url: str
@@ -93,6 +95,7 @@ class PortalIdpHandoff:
     scopes: str
     login_hint: str | None = None
     audience: str | None = None
+    region: str = ""
 
 
 # Upper bound on any URL or identifier taken from the portal leg or the discovery
@@ -126,12 +129,14 @@ def handoff_from_callback(query: Mapping[str, str]) -> PortalIdpHandoff:
     for name, value in (("login_hint", login_hint), ("audience", audience)):
         if value is not None and len(value) > _MAX_FIELD_LEN:
             raise ExternalIdpAuthError(f"portal callback {name} is too long")
+    region = (query.get("external_idp_region") or "").strip().lower()
     return PortalIdpHandoff(
         issuer_url=issuer_url,
         client_id=client_id,
         scopes=scope_list or "openid",
         login_hint=login_hint,
         audience=audience,
+        region=region if _REGION_RE.fullmatch(region) else "",
     )
 
 
