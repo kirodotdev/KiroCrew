@@ -36,6 +36,7 @@ import { useSelectInstance } from '../../hooks/useSelectInstance'
 import { visibleInstanceTabs } from '../../components/InstanceTabBar'
 import { ROW_BOX_CLS, ROW_IDLE_CLS, ROW_STATUS_CLS } from '../../components/listShell'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
 import { crewBadge } from '../../hooks/useInstanceSessions'
 import { matchesSearch, rowLabel } from './rosterFilter'
 
@@ -128,12 +129,12 @@ export default function OtherCrewsBots({ search }: { search: string }) {
         className="mt-4 border-t border-border"
         data-testid="other-crews-bots"
       >
-        <button
+        <Btn
           type="button"
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={toggle}
-          className="w-full flex items-center gap-1.5 px-3.5 pt-3 pb-1 text-left text-[11.5px] font-semibold text-muted select-none"
+          className="w-full flex justify-start gap-1.5 rounded-none border-0 bg-transparent hover:bg-transparent active:scale-100 px-3.5 pt-3 pb-1 text-left text-[11.5px] font-semibold text-muted select-none"
         >
           <ChevronRight
             size={13}
@@ -144,7 +145,7 @@ export default function OtherCrewsBots({ search }: { search: string }) {
           {!botsQuery.isError && !botsQuery.isPending && !unknown && (
             <span className="shrink-0 font-normal" data-testid="other-crews-count">{fmtNumber(botCount)}</span>
           )}
-        </button>
+        </Btn>
       </li>
       {/* The rows are siblings in the page's flat list, so the toggle points at this empty marker. */}
       <li id={bodyId} hidden aria-hidden="true" />
