@@ -51,6 +51,8 @@ const openSpend = async () => {
 
 describe('ChatSpendSection', () => {
   beforeEach(() => {
+    // A one-shot answer a test queues is cleared only by a reset.
+    vi.resetAllMocks()
     vi.spyOn(api, 'sessionCrewLogProjections').mockResolvedValue(emptyLog)
     vi.spyOn(api, 'usageChatSpend').mockResolvedValue(spend())
   })
