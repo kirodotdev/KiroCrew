@@ -65,7 +65,7 @@ LESSON_FOLD_MODES = ("off", "enforce")
 PINNED_MEMORY_MODES = ("off", "enforce")
 
 #: ``memory.rule_authority_order`` values; :mod:`kiro_crew.memory_rule_authority` says what each does.
-RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
+RULE_AUTHORITY_ORDER_MODES = ("off", "enforce", "newest_first")
 #: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
 #: Any other stored value, ``shadow`` included, reads as the default (``relevance_rule_mode_from``).
 RELEVANCE_RULE_MODES = ("off", "enforce")
@@ -826,7 +826,10 @@ class MemoryConfig:
             "How the session-start rule block orders its rules. 'enforce' (default) "
             "lists rules saved as yours (learn_add, dashboard, CLI) first, then rules "
             "inferred from sessions; inside each group the relevance order holds. "
-            "'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. "
+            "'off' keeps the relevance order. 'newest_first' is 'enforce' with your "
+            "5 most recently saved or changed standing rules at the head of the "
+            "block, newest first; the other rules keep their order. "
+            "A stored 'shadow' reads as 'enforce'. "
             "With memory.lesson_origin_gate at 'off', a learn_add an agent made "
             "on its own counts as yours. The rule "
             "budget is unchanged and no stored lesson is changed.",
