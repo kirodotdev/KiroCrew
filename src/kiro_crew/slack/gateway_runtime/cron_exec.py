@@ -678,6 +678,8 @@ async def _post_to_launch_channel(
     profile rather than intersect with it. No owner-DM fallback and no thread
     claim: a command job runs no model, so a reply there must never reach ``cron:<id>``.
     """
+    from kiro_crew.slack.retry import post_after_rate_limit
+
     actor = f"cron:{job.id}"
     slack = self.slack
     if slack is None:
@@ -707,11 +709,28 @@ async def _post_to_launch_channel(
                 return
             # Last, after the mrkdwn conversion that could rebuild one: a broadcast
             # mention in the output or the job name is shown, never sent as one.
-            posted_ts = await slack.post_message(launch_channel, display_safe(part), thread_ts)
+            posted_ts = await post_after_rate_limit(
+                lambda text=display_safe(part), thread=thread_ts: slack.post_message(
+                    launch_channel, text, thread
+                ),
+                context=f"Cron '{job.name}'",
+            )
             # Overflow parts continue in the launch thread, else under the first post.
             thread_ts = thread_ts or posted_ts or None
-    except Exception:
+    except Exception as post_exc:
         logger.warning("Cron '%s': channel post stopped", job.name, exc_info=True)
+        if self.dashboard_state:
+            # The bell says it, as for an agent job (``_deliver_cron_response``). The run
+            # keeps its status: the command itself succeeded.
+            try:
+                self.dashboard_state.notify(
+                    "cron",
+                    redact(job.name),
+                    f"Warning: Job completed but Slack delivery failed: {redact(str(post_exc))}",
+                    meta={"job_id": job.id},
+                )
+            except Exception:
+                logger.warning("Cron '%s': could not ring for it", job.name, exc_info=True)
 
 
 async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | None:

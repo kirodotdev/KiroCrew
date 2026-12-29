@@ -4,7 +4,8 @@ ONE bounded-retry implementation for every DM sender (today: cron delivery
 in the Slack gateway) so retryability classification and backoff cannot
 drift between callers.  ``open_dm`` is the transient-failure-prone step
 (rate limits, 5xx, network blips); ``post_message`` deliberately stays
-single-shot at each call site to avoid duplicate DMs.
+single-shot at each call site to avoid duplicate DMs, except after a 429,
+which posted nothing (:func:`post_after_rate_limit`).
 """
 
 from __future__ import annotations
@@ -12,13 +13,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Mapping
-from typing import Any, Optional
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, Optional, TypeVar
 
 import aiohttp
 from slack_sdk.errors import SlackApiError
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Transient-failure classes worth retrying. AsyncWebClient rides on aiohttp,
 # whose DNS/connector failures surface as aiohttp.ClientError subclasses (NOT
@@ -130,3 +133,20 @@ async def open_dm_with_retry(
             else:
                 raise
     return None  # unreachable but satisfies type checker
+
+
+async def post_after_rate_limit(post: Callable[[], Awaitable[_T]], *, context: str) -> _T:
+    """Send with *post*, and once more when Slack answers a rate limit (429).
+
+    A 429 is Slack's word that it took nothing, so the second send cannot double the
+    message. Any other failure may have been posted, so it is raised at once.
+    """
+    try:
+        return await post()
+    except SlackApiError as exc:
+        if getattr(getattr(exc, "response", None), "status_code", None) != 429:
+            raise
+        delay = min(max(1.0, _retry_after_secs(exc) or 0.0), _MAX_RETRY_AFTER_SECS)
+        logger.warning("%s: Slack rate limit, posting again in %.1fs", context, delay)
+    await asyncio.sleep(delay)
+    return await post()

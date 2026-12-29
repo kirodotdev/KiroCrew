@@ -519,3 +519,56 @@ async def test_a_one_shot_whose_post_is_denied_is_still_removed(monkeypatch):
     gw.slack.post_message.assert_not_awaited()
     gw.cron_svc.remove_job_async.assert_awaited_once()
     assert gw.cron_svc.remove_job_async.await_args.args == (job.id,)
+
+
+class _SlackAnswer:
+    """What ``SlackApiError.response`` carries, as the retry reads it."""
+
+    def __init__(self, status_code, headers=None):
+        self.status_code = status_code
+        self.headers = headers or {}
+
+
+@pytest.mark.asyncio
+async def test_a_post_slack_refuses_rings_the_bell_with_why(monkeypatch):
+    from cron_gateway_integration_helpers import _make_command_job
+    from slack_sdk.errors import SlackApiError
+
+    gw, _ = _posting_gw(monkeypatch)
+    gw.slack.post_message = AsyncMock(
+        side_effect=SlackApiError("channel_not_found", _SlackAnswer(200))
+    )
+    job = _make_command_job(channel="C1")
+
+    await gw._cron_run_command(job)
+
+    assert job.last_status == "ok"
+    gw.slack.post_message.assert_awaited_once()
+    output, failure = gw.dashboard_state.notify.call_args_list
+    assert "disk-ok" in output.args[2]
+    assert "Slack delivery failed" in failure.args[2]
+    assert "channel_not_found" in failure.args[2]
+    assert failure.kwargs["meta"] == {"job_id": job.id}
+    gw._alert_cron_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limited_post_is_sent_once_more_after_the_wait(monkeypatch):
+    from cron_gateway_integration_helpers import _make_command_job
+    from slack_sdk.errors import SlackApiError
+
+    from kiro_crew.slack import retry
+
+    slept = AsyncMock()
+    monkeypatch.setattr(retry, "asyncio", MagicMock(sleep=slept))
+    gw, _ = _posting_gw(monkeypatch)
+    limited = SlackApiError("ratelimited", _SlackAnswer(429, {"Retry-After": "7"}))
+    gw.slack.post_message = AsyncMock(side_effect=[limited, "900.1"])
+    job = _make_command_job(channel="C1")
+
+    await gw._cron_run_command(job)
+
+    slept.assert_awaited_once_with(7.0)
+    first, second = _posts(gw)
+    assert first == second
+    gw.dashboard_state.notify.assert_called_once()
