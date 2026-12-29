@@ -149,6 +149,21 @@ async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_a_quiet_time_answer_says_that_it_repeats(setup: Any) -> None:
+    async def said(rule: dict[str, int]) -> str:
+        args = {"text": "check", **rule}
+        call = {"op": "schedule", "tool": "schedule", "args": args}
+        return (await _call(_state(Wakes()), call))[1]["text"]
+
+    quiet = await said({"idle_seconds": 60})
+    assert "it repeats: again 60 s after each wake-up's turn ends" in quiet
+    assert "at most 24 times and within 4 hours" in quiet and "use in_seconds" in quiet
+    assert "repeats" not in await said({"in_seconds": 60})
+    assert "wakes once" in await said({"idle_seconds": 7200})
+    assert "it repeats" in await said({"idle_seconds": 7199})
+
+
+@pytest.mark.asyncio
 async def test_a_call_the_turn_did_not_make_sets_an_untrusted_schedule(setup: Any) -> None:
     setup["its_call"] = False
     wakes = Wakes()
