@@ -1277,7 +1277,8 @@ This writes `/etc/apparmor.d/kirocrew-launcher`, granting the same single
 kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
-`kirocrew sandbox remove-profile` unloads and removes it.
+`kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
+run `install-profile` anyway: it prints one command for an administrator to run.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
@@ -1292,7 +1293,9 @@ grant keyed on a path:
 - **A world-writable location** (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, or any
   directory in the path whose permissions let others write). Anyone with a local
   account could put their own file at that path and inherit the grant. Keep the
-  AppImage somewhere durable such as `~/Applications`. This also rules out the
+  AppImage somewhere durable such as `~/Applications`. On Ubuntu a file or folder
+  you make is group-writable, so the command refuses both and prints the one
+  `chmod go-w` line that clears them. This also rules out the
   AppImage's own `/tmp/.mount_XXXXXX` runtime directory, which is a fresh random
   path on every launch and could never match twice.
 - **A shared interpreter** such as `/usr/bin/python3`. That would grant

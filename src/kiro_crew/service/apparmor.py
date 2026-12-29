@@ -564,12 +564,23 @@ def install(
     )
 
 
-def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
-    """What a user whom sudo refused is told where the profile is needed; "" if there is one.
+def _administrator_command(parser: str, profile_path: Path, text: str) -> str:
+    """The shell line that writes *text* to *profile_path* and loads it, for an administrator.
 
-    The command, pasted maybe much later, runs no file of this user, replaces no file, and
-    leaves none when it fails, so that it can be pasted again.
+    Pasted maybe much later, it runs no file of this user, replaces no file, and leaves
+    none when it fails, so that it can be pasted again.
     """
+    # -r, as in install(): a profile of this name that is loaded with no file on disk
+    # is an old one of ours. -a would refuse then, and leave this launcher without one.
+    return (
+        """sudo /bin/sh -c 'umask 022; set -C; : > "$0" || exit; printf %s "$2" >| "$0" """
+        """&& "$1" -r -W "$0" || { /bin/rm "$0"; exit 1; }' """
+        f"{shlex.join([str(profile_path), parser, text])}"
+    )
+
+
+def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
+    """What a user whom sudo refused is told where the profile is needed; "" if there is one."""
     ours = any(map(os.path.lexists, (PROFILE_PATH, LAUNCHER_PROFILE_PATH)))
     if ours or conflicting_attachment(Path(os.path.realpath(exec_path))):
         return ""
@@ -584,13 +595,9 @@ def without_sudo_advice(exec_path: str, expected_uid: int) -> str:
         parser = parser_path() or ""
         valid, problem = validate(parser, text)
         if valid:
-            # -r, as in install(): a profile of this name that is loaded with no file on disk
-            # is an old one of ours. -a would refuse then, and leave this launcher without one.
             return (
                 f"{head}   An administrator must run this one command (copy all of it):\n\n"
-                """sudo /bin/sh -c 'umask 022; set -C; : > "$0" || exit; printf %s "$2" >| "$0" """
-                """&& "$1" -r -W "$0" || { /bin/rm "$0"; exit 1; }' """
-                f"{shlex.join([str(PROFILE_PATH), parser, text])}\n\n"
+                f"{_administrator_command(parser, PROFILE_PATH, text)}\n\n"
                 "   After that, restart the gateway. Without a service, keep it under tmux or screen."
             )
     return f"{head}   {problem}"
@@ -831,32 +838,14 @@ def _substitutable_by_others(
         return f"{resolved} could not be inspected (its path could not be walked component by component)"
     if walked[-1] != resolved:
         return f"{resolved} could not be inspected (the path resolved inconsistently)"
+    writable: list[tuple[Path, os.stat_result]] = []
     for component in reversed(walked):
         try:
             info = component.stat()
         except OSError as exc:
             return f"{component} could not be inspected ({exc})"
-        mode = info.st_mode
-        if mode & 0o022:
-            what = "file" if component == resolved else "directory"
-            if expected_uid is None:  # the AppImage launcher case
-                remedy = (
-                    "Move the AppImage under a directory only you and root can write "
-                    f"to (for example ~/Applications), or tighten the permissions on {component}."
-                )
-            else:  # the service case: a venv launcher
-                remedy = (
-                    "If the venv was made under umask 002 (pip and `python -m venv` "
-                    "follow the umask), run `chmod -R g-w <venv>` on the venv that "
-                    f"holds {resolved}; otherwise tighten the permissions on {component}. "
-                    "Then re-run `kirocrew service install`."
-                )
-            return (
-                f"the {what} {component} is group- or world-writable (mode "
-                f"{mode & 0o7777:04o}), so another local user could put their own "
-                f"executable at {resolved} and inherit the unprivileged userns "
-                f"grant this profile carries. {remedy}"
-            )
+        if info.st_mode & 0o022:
+            writable.append((component, info))
         # A directory's OWNER can rename or replace entries inside it no matter
         # what the 0o022 bits say — owner-write is a different bit, and the walk
         # above only rules out group/other write. So an ancestor owned by some
@@ -866,7 +855,7 @@ def _substitutable_by_others(
         # file. Root-owned ancestors are trusted for the same reason the
         # root-owned system chain under / and /home is: root can already edit
         # /etc/apparmor.d directly.
-        if (
+        elif (
             component != resolved
             and check_uid is not None
             and info.st_uid not in (0, check_uid)
@@ -880,7 +869,49 @@ def _substitutable_by_others(
                 "inherit the unprivileged userns grant this profile carries. "
                 "Move the executable under a chain owned by you and root only."
             )
-    return None
+    return _writable_problem(resolved, writable, check_uid, launcher=expected_uid is None)
+
+
+def _writable_problem(
+    resolved: Path,
+    writable: list[tuple[Path, os.stat_result]],
+    check_uid: int | None,
+    *,
+    launcher: bool,
+) -> str | None:
+    """Every component others can write, in one refusal with one fix; None when none.
+
+    All at once: under umask 0002 (stock Ubuntu) both an AppImage and the folder made
+    for it are group-writable, and one at a time costs a run of the command each.
+    """
+    if not writable:
+        return None
+    named = [
+        f"the {'file' if path == resolved else 'directory'} {path}" for path, _info in writable
+    ]
+    modes = [f"(mode {info.st_mode & 0o7777:04o})" for _path, info in writable]
+    more = "".join(f", and so is {name} {mode}" for name, mode in zip(named[1:], modes[1:]))
+    if not launcher:  # the service case: a venv launcher
+        remedy = (
+            "If the venv was made under umask 002 (pip and `python -m venv` "
+            "follow the umask), run `chmod -R g-w <venv>` on the venv that "
+            f"holds {resolved}; otherwise tighten the permissions on "
+            f"{' and '.join(str(path) for path, _info in writable)}. "
+            "Then re-run `kirocrew service install`."
+        )
+    elif all(info.st_uid == check_uid for _path, info in writable):
+        paths = shlex.join(str(path) for path, _info in writable)
+        remedy = f"Run `chmod go-w {paths}`, then install the profile again."
+    else:  # somebody else's shared folder: not this user's to change
+        remedy = (
+            "Move the AppImage under a directory only you and root can write "
+            "to (for example ~/Applications)."
+        )
+    return (
+        f"{named[0]} is group- or world-writable {modes[0]}{more}, so another local "
+        f"user could put their own executable at {resolved} and inherit the "
+        f"unprivileged userns grant this profile carries. {remedy}"
+    )
 
 
 def validate_exec_path(raw: str, expected_uid: int | None = None) -> tuple[Path | None, str]:
@@ -1322,15 +1353,27 @@ def install_launcher(
         )
 
     conflict = conflicting_attachment(resolved)
+    written = False
     try:
         sudo_install_file(text, LAUNCHER_PROFILE_PATH)
+        written = True
         sudo_run(parser, "-r", "-W", str(LAUNCHER_PROFILE_PATH))
     except Exception as exc:  # noqa: BLE001 - any failure here is non-fatal
+        # An administrator's command replaces no file: one that is there already (the app
+        # has moved) gets the reason alone.
+        there = written or conflict or os.path.lexists(LAUNCHER_PROFILE_PATH)
+        advice = (
+            ""
+            if there
+            else " Without sudo rights, ask an administrator to run this one command (copy "
+            "all of it), then restart the app:\n\n"
+            f"{_administrator_command(parser, LAUNCHER_PROFILE_PATH, text)}\n"
+        )
         return ProfileOutcome(
             False,
             f"AppArmor profile could not be installed ({exc}). The app will still "
             "start, but the agent sandbox cannot be built, so spawns will fail "
-            "closed until this is resolved.",
+            f"closed until this is resolved.{advice}",
             ok=False,
         )
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import os
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from service_helpers import (  # noqa: F401 -- fixtures are found by name
     durable_dir_fixture,
 )
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # The whole feature is Linux-only (one Ubuntu kernel restriction), but the backend
 # test suite also runs on Windows, where these POSIX paths are not absolute, do
 # not resolve, and render with backslashes.
@@ -31,8 +34,13 @@ posix_only = pytest.mark.skipif(
 )
 
 
-def _trust_ancestors_above(monkeypatch, base, *, extra=None):
-    """Pin ancestor owners while preserving fixture ownership and permission bits."""
+def _trust_ancestors_above(monkeypatch, base, *, extra=None, tight=False):
+    """Pin ancestor owners while preserving fixture ownership and permission bits.
+
+    *tight* also takes the group and world write bits off the folders above *base*
+    (a temp root is 1777), so that only the fixture's own modes are judged.
+    """
+    above = set(base.resolve().parents) if tight else set()
     owners = dict.fromkeys(base.resolve().parents, 0)
     owners.update(extra or {})
     real_stat = Path.stat
@@ -44,6 +52,7 @@ def _trust_ancestors_above(monkeypatch, base, *, extra=None):
 
         class AncestorStat:
             st_uid = owners[self]
+            st_mode = info.st_mode & ~0o022 if self in above else info.st_mode
 
             def __getattr__(self, name):
                 return getattr(info, name)
@@ -269,11 +278,55 @@ class TestATakeoverOfTheAttachedPathIsRefused:
         monkeypatch.setattr(aa, "_UNSAFE_EXEC_PARENTS", ())
         monkeypatch.setattr(aa, "_substitutable_by_others", aa._substitutable_by_others)
 
+        _trust_ancestors_above(monkeypatch, tmp_path)
+
         problem = aa._substitutable_by_others(app.resolve())
 
         assert problem is not None
         assert "group- or world-writable" in problem
-        assert "Move the AppImage" in problem and "umask" not in problem
+        assert "umask" not in problem
+
+    def test_one_refusal_names_every_path_and_one_chmod_that_clears_them(
+        self, tmp_path, monkeypatch
+    ):
+        """Under umask 0002 the AppImage and its new folder are both 0775."""
+        from kiro_crew.service import apparmor as aa
+
+        folder = tmp_path / "My Apps"
+        folder.mkdir()
+        app = folder / "kirocrew.AppImage"
+        app.write_text("#!/bin/sh\n")
+        for path in (app, folder):
+            os.chmod(path, 0o775)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- group-writable IS the fixture: what umask 0002 leaves.  # noqa: E501  # fmt: skip
+        monkeypatch.setattr(aa, "_UNSAFE_EXEC_PARENTS", ())
+        _trust_ancestors_above(monkeypatch, tmp_path, tight=True)
+
+        resolved, problem = aa.validate_exec_path(str(app))
+
+        assert resolved is None
+        assert f"the file {app.resolve()} is group- or world-writable (mode 0775)" in problem
+        assert f"and so is the directory {folder.resolve()} (mode 0775)" in problem
+        assert "Applications" not in problem, "it may be in that very folder"
+        chmod = problem.split("`")[1]
+        assert chmod.startswith("chmod go-w ")
+        subprocess.run(["/bin/sh", "-c", chmod], check=True, timeout=FALLBACK_TIMEOUT_SECS)
+        assert aa.validate_exec_path(str(app)) == (app.resolve(), "")
+
+    def test_a_writable_folder_of_another_account_says_to_move_the_app(self, tmp_path, monkeypatch):
+        """A chmod there is not this user's to run."""
+        from kiro_crew.service import apparmor as aa
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        app = shared / "kirocrew.AppImage"
+        app.write_text("#!/bin/sh\n")
+        os.chmod(app, 0o755)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
+        os.chmod(shared, 0o777)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- the shared folder IS the fixture.  # noqa: E501  # fmt: skip
+        _trust_ancestors_above(monkeypatch, tmp_path, extra={shared.resolve(): 0}, tight=True)
+
+        problem = aa._substitutable_by_others(app.resolve())
+
+        assert "Move the AppImage" in problem and "chmod" not in problem
 
     def test_a_writable_ancestor_is_enough_to_refuse(self, tmp_path, monkeypatch):
         """Renaming a writable parent re-points the same absolute path."""
@@ -982,6 +1035,43 @@ class TestLauncherInstallIsFailSoftAndHonest:
 
         assert outcome.ok is False
         assert "fail closed" in outcome.message
+
+    @pytest.mark.parametrize("there", [False, True])
+    def test_a_refused_sudo_prints_the_command_for_an_administrator(
+        self, monkeypatch, durable_dir, there
+    ):
+        """The command writes the same profile; it replaces none, so a file there gets no command."""
+        from kiro_crew.service import apparmor as aa
+
+        self._ready(monkeypatch, aa)
+        loaded, parser = durable_dir / "loaded", durable_dir / "my parser"
+        parser.write_text(f'#!/bin/sh\necho "$@" > "{loaded}"\n', encoding="utf-8")
+        parser.chmod(0o755)
+        monkeypatch.setattr(aa, "parser_path", lambda: str(parser))
+        monkeypatch.setattr(aa, "LAUNCHER_PROFILE_PATH", durable_dir / "kirocrew-launcher")
+        if there:
+            aa.LAUNCHER_PROFILE_PATH.write_text("an older one\n", encoding="utf-8")
+        app = self._app(durable_dir)
+
+        def refused(*_a, **_k):
+            raise RuntimeError("sudo: a password is required")
+
+        message = aa.install_launcher(
+            refused, lambda *_a: None, lambda *_a: (0, ""), 1000, 1000, str(app)
+        ).message
+
+        if there:
+            assert "sudo /bin/sh" not in message
+            return
+        command = message[message.index("sudo /bin/sh") :]
+        subprocess.run(
+            ["/bin/sh", "-c", 'sudo() { "$@"; }\n' + command],
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+            env={"PATH": "/nonexistent"},
+        )
+        assert aa.installed_attachment() == str(app.resolve())
+        assert loaded.read_text(encoding="utf-8") == f"-r -W {aa.LAUNCHER_PROFILE_PATH}\n"
 
     def test_does_not_claim_success_when_enforcement_is_unconfirmed(self, monkeypatch, durable_dir):
         from kiro_crew.service import apparmor as aa
