@@ -17,7 +17,7 @@ import ChatInput from '../components/ChatInput'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { api } from '../api/client'
 import type { RootState } from '../store'
-import { sseChatMessage } from '../store/chatSlice'
+import { resolveApprovalRow, sseChatMessage } from '../store/chatSlice'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 
 // A security-rule override card: the server refused the command by
@@ -380,6 +380,7 @@ describe('ChatInput security-rule override card', () => {
     expect(screen.getByTestId('deny-override-menu')).toBeInTheDocument()
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: curl x', meta: { approval_id: 'ap-2', mid: 'mid-2', tool_input: '{"command":"curl x"}', is_shell: '1', tool_call_id: 'tc-2', deny_override_rule: 'curl .*', deny_override_reason: 'Blocked by security policy: curl .*', deny_override_command: 'curl x' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-1', slot: 'slot-1', mid: 'mid-1' }, decision: 'approved' }))
     })
     expect(screen.getByTestId('deny-override-command')).toHaveTextContent('curl x')
     expect(screen.queryByTestId('deny-override-menu')).not.toBeInTheDocument()

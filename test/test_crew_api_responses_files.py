@@ -227,7 +227,7 @@ def test_an_unreadable_file_store_is_503(tmp_path, monkeypatch) -> None:
 
 
 def test_capabilities_report_text_and_file_inputs() -> None:
-    assert instance._agent()["input_modalities"] == ["text", "file"]
+    assert instance._agent(True)["input_modalities"] == ["text", "file"]
 
 
 @pytest.mark.asyncio

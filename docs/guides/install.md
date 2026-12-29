@@ -660,10 +660,12 @@ updates** on the About page), which hands the package to `dpkg` / `rpm`. That ne
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
 manager doing the write, not the app. If that install fails, the app
 quits without installing and without a message (updates never pop up). The
-`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
 hand is written to `gateway-launch.log` in the app's log folder
 (`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
-offered again at the next launch. `sudo apt remove kirocrew` /
+offered again at the next launch. A copy that an older version restarted after an update
+cannot ask for the password: About then says to quit the app and open it from the
+applications menu before you install. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -1344,7 +1346,8 @@ sandbox probe names the failing step so you can tell them apart:
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
-| `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` (token `no_user_ns`) | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` on WSL (token `wsl_no_user_ns`) | WSL 1 has no user namespaces, or a WSL 2 custom kernel was built without `CONFIG_USER_NS` | WSL 1: back up your files, then run `wsl --set-version <distribution name> 2` in Windows PowerShell, with the name `wsl -l -v` lists. WSL 2 custom kernel: use one built with `CONFIG_USER_NS` |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
 | Both `unshare` steps pass, `mount(MS_REC\|MS_PRIVATE)` on `/` fails `EACCES` (or `EPERM`) | The container runtime's default AppArmor profile (`deny mount`), or a seccomp filter without `mount`; the Kubernetes default on AppArmor nodes | `--security-opt apparmor=unconfined` / Pod `appArmorProfile: Unconfined` plus a seccomp profile permitting `unshare` and `mount`, or `agent.sandbox_allow_unsandboxed_exec=true` — see [Kubernetes and AppArmor](docker.md#kubernetes-and-apparmor) |
 | RHEL/Fedora/Rocky/AL2023 | SELinux, not AppArmor | userns is enabled there; the profile is inert |
@@ -1361,7 +1364,7 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
 `apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
-`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+`no_user_ns`, `wsl_no_user_ns` or `mount_denied`, which is the row of the table above that applies
 to you.
 
 ## Troubleshooting

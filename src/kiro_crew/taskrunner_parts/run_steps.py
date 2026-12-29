@@ -39,7 +39,7 @@ from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
-from kiro_crew.workflow_memory import inherited_step_agent
+from kiro_crew.workflow_memory import TaskSnapshotError, inherited_step_agent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -223,7 +223,7 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
         for t in resolved:
             if t.result and len(t.result) > _RESULT_MEM_CAP:
                 t.result = t.result[:_RESULT_MEM_CAP]
-        await self._apersist_runs()  # persist after each group so crash recovery preserves progress
+        await self._apersist_runs()  # the group-end save: trimmed results, and a lasting fault is raised
 
 
 async def _build_task_prompt(self: TaskRunner, run: Project, task: Task, attempt: int = 1) -> str:
@@ -388,6 +388,15 @@ async def _execute_single_task(
                 await handle.cancel_async(task.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
+    if success:
+        # Saved per step, not only when its group ends: a crash while a sibling or a
+        # revised plan's next step runs would bring this step back as pending, and the
+        # resume would carry it out twice.
+        try:
+            await self._apersist_runs()
+        except TaskSnapshotError:
+            # The step did pass; the save that ends its group reports a lasting fault.
+            logger.warning("Could not save that task %d passed", task.index, exc_info=True)
     # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
     # a denied approval) and Resume runs it again under the same agent id, so it
     # gets no ``agent_finished``, like a step a pause or a restart cut. So does a

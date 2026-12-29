@@ -243,7 +243,7 @@ def _record_unowned_file(mate_id: str) -> bool:
             if owner is not None:
                 return owner == _this_home()
             owners[mate_id] = _this_home()
-            atomic_write(_owners_path(), _owners_bytes(owners), mode=0o600)
+            atomic_write(_owners_path(), _owners_bytes(owners), fsync=True, mode=0o600)
     except (OSError, OwnerRecordFull) as exc:
         logger.warning("could not record Bot file %r as this instance's: %s", mate_id, exc)
         return False
@@ -659,7 +659,7 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
             elif not path.is_file() or path.read_bytes() != old:
                 atomic_write(path, old, fsync=True, mode=0o600)
             if record is not None:
-                atomic_write(_owners_path(), record, mode=0o600)
+                atomic_write(_owners_path(), record, fsync=True, mode=0o600)
             published = mate_id in loader_snapshots._MATERIALIZED_MATE_ONLY
             if published and not prior["published"]:
                 retract_mate_agent(mate_id)
@@ -776,7 +776,7 @@ def write_mate_spec(
             else:
                 atomic_write(path, text, fsync=True, mode=0o600)
             if record is not None:
-                atomic_write(_owners_path(), record, mode=0o600)
+                atomic_write(_owners_path(), record, fsync=True, mode=0o600)
     except OSError as exc:
         raise MateConfigError(
             f"could not write Bot config for {mate_id!r} at {path}: {exc}"

@@ -400,9 +400,15 @@ class _Session:
     owner_opened: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
+    #: The prompt that goes on from a failed wake runs, or is about to (``slack.failed_wake``).
+    wake_prompt: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
+
+    def unattended(self) -> bool:
+        """Whether a job's wake turn, or the prompt that goes on from a failed one, runs."""
+        return self.wake_running or self.wake_prompt
 
 
 def _holds_wake(sess: _Session) -> bool:
@@ -410,7 +416,7 @@ def _holds_wake(sess: _Session) -> bool:
     (a native Slack thread's) awaits one a job ended for under :data:`WAKE_GRACE_SECS` ago."""
     ended = sess.ended_awaiting_wake
     return (
-        sess.wake_running
+        sess.unattended()
         or bool(sess.wakes)
         or bool(
             ended
@@ -713,8 +719,15 @@ class BackgroundTaskStore:
         if sess is not None:
             sess.wake_running = running
 
+    def note_wake_prompt(self, session_id: str, running: bool) -> None:
+        """The prompt that goes on from *session_id*'s failed wake opens (*running*) or ended."""
+        sess = self._records.get(session_id)
+        if sess is not None:
+            sess.wake_prompt = running
+
     def unattended_wake_keys(self) -> frozenset[str]:
-        """The native Slack session keys a job's wake turn runs on now, unattended.
+        """The native Slack session keys a job's wake turn, or the prompt that goes on
+        from a failed one, runs on now, unattended.
 
         Only a native Slack thread's own key (``slack:<thread ts>``): a dashboard chat's
         job-end turn keeps main's rules. Read by the owner-data gate
@@ -723,7 +736,7 @@ class BackgroundTaskStore:
         return frozenset(
             sess.session_key
             for sess in list(self._records.values())
-            if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
+            if sess.unattended() and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
 
     def note_opener(self, session_key: str, *, owner: bool) -> None:
@@ -1095,7 +1108,7 @@ class BackgroundTaskStore:
         return frozenset(
             s.session_key
             for sid, s in self._records.items()
-            if sid in live or s.wake_running or self.wake_may_follow(sid)
+            if sid in live or s.unattended() or self.wake_may_follow(sid)
         )
 
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
@@ -1228,10 +1241,10 @@ class BackgroundTaskStore:
             )
             if victim is None:
                 victim = next(
-                    (k for k, s in others if not s.running() and not s.wake_running), None
+                    (k for k, s in others if not s.running() and not s.unattended()), None
                 )
             if victim is None:
-                victim = next((k for k, s in others if not s.wake_running), others[0][0])
+                victim = next((k for k, s in others if not s.unattended()), others[0][0])
             if jobs := len(self._records[victim].running()):
                 logger.warning("background tasks: dropped a session with %d running jobs", jobs)
             self._drop(victim)

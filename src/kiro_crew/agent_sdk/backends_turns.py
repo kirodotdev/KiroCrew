@@ -175,9 +175,10 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT``: the verb is chosen per session, by the
 # advertisement, and the steer keeps this set's capability rows.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.10.0, driven through
-# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
-# has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
+# pi is a member on a LIVE capture against pi-acp 0.0.36 over pi 1.11.0, driven through
+# Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. Crew
+# sends pi-acp no steer request (0.0.36 advertises ``_session/steering``, which Crew
+# does not send pi), and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
 # adapter. ``AcpClient`` writes it as a file sealed for Crew's gate extension inside
 # pi (``acp.harness.pi_steer``: owner-only directory the sandbox mounts read-only,
@@ -320,13 +321,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.10.0, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.36 over pi 1.11.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13405 -> 25423 -> 37441 -> 49460. A ``/compact`` prompt then answered pi's own
+# 13437 -> 25481 -> 37526 -> 49570. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13467, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13518, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -791,12 +792,16 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # ``tool-calls/renderer.js`` ``toolCall`` 134, ``refinement`` 160,
 # ``partialRefinement`` 178). Both are standard ACP frames; the shapes are pinned by
 # ``test/fixtures/acp_frames/claude/builtins-bash-edit-webfetch-live.jsonl`` and
-# ``read-image.jsonl``. kiro-cli stays out: its first ``tool_call`` already names
-# the call, and the ``tool_call_update`` that ends a failed call titles it with the
-# bare tool name (``write``, ``use_aws``, ``knowledge`` in the
+# ``read-image.jsonl``. pi is a member from pi-acp 0.0.36: its ``tool_call`` names a
+# ``bash`` call ``bash``, and the ``pending`` ``tool_call_update`` after it carries the
+# command as the ``title`` (``test/fixtures/acp_frames/pi/permission-request-live.jsonl``,
+# ``steering-live.jsonl``, ``zero-tools-refused-live.jsonl``); no pi capture has an
+# update whose title is worse than the call's first one. kiro-cli stays out: its first
+# ``tool_call`` already names the call, and the ``tool_call_update`` that ends a failed
+# call titles it with the bare tool name (``write``, ``use_aws``, ``knowledge`` in the
 # ``acp_frames/kiro/`` captures), which would replace the better title on the card.
 # So does every harness no capture shows refining a generic first title.
-ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_TOOL_TITLE_REFINEMENT = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_PI})
 
 # Backends whose ``tool_call`` can be the call's whole report, so a ``tool_call`` that
 # already carries a terminal status is read as the call's result too, by ``AcpClient``

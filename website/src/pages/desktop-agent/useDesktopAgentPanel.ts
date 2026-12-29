@@ -172,8 +172,9 @@ function summonAnsweredInTime(summon: Promise<boolean>): Promise<boolean> {
 
 /** Report the panel live to the shell, and resolve whether the shell applied
  *  that report within `LIVE_ACK_TIMEOUT_MS`. Only an answer of true counts: no
- *  bridge, a refusal, a throw or no answer in time is false. Never rejects. */
-export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: boolean): Promise<boolean> {
+ *  bridge, a refusal, a throw or no answer in time is false. Never rejects. *show*: the app
+ *  brings a hidden panel up with it. */
+export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: boolean, show = false): Promise<boolean> {
   if (!bridge) return Promise.resolve(false)
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), LIVE_ACK_TIMEOUT_MS)
@@ -182,7 +183,7 @@ export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: bo
       resolve(took)
     }
     try {
-      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest' })).then(took => answer(took === true), () => answer(false))
+      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest', ...(show ? { show } : {}) })).then(took => answer(took === true), () => answer(false))
     } catch {
       answer(false)
     }
@@ -1043,6 +1044,13 @@ export function useDesktopAgentPanel() {
   const pause = useCallback(() => control(() => api.pauseDesktopAgent()), [control])
   const resume = useCallback(() => control(() => api.resumeDesktopAgent()), [control])
 
+  // New waits for the person's request. A run that starts meanwhile is a routine's, in a chat of
+  // its own: the panel shows it.
+  const wasLive = useRef(live)
+  useEffect(() => {
+    if (live && !wasLive.current && fresh && !sendingRef.current) setFresh(false)
+    wasLive.current = live
+  }, [live, fresh])
   const startNew = useCallback(() => {
     setFresh(true)
     setText('')
@@ -1270,6 +1278,8 @@ export function useDesktopAgentPanel() {
   useEffect(() => bridge?.onShellStop(stopLocally), [bridge, stopLocally])
   useEffect(() => bridge?.onPanelHidden?.(onPanelHidden), [bridge, onPanelHidden])
 
+  const [reports, setReports] = useState(0)
+  const reportAgain = useCallback(() => setReports(n => n + 1), [])
   // What the panel is doing, for the tray Stop item, the shortcut's meaning
   // and the menu bar item's face. A send reports live itself first, for the
   // shell's answer (`shellTookLive`); this report follows every change behind
@@ -1277,7 +1287,7 @@ export function useDesktopAgentPanel() {
   // that send is over.
   useEffect(() => {
     void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray, ...(helpersOnly && !stopping && !listening && !runOpen ? { askFirst: true } : {}) })).catch(() => false)
-  }, [bridge, live, sendsHeard, listening, tray, helpersOnly, stopping, runOpen])
+  }, [bridge, live, sendsHeard, listening, tray, helpersOnly, stopping, runOpen, reports])
   // The panel can go while its page stays (its feature preview was turned off): no
   // control is left for a reply being read or a recording, so a start that still waits
   // for the microphone's answer, or for the microphone, records nothing (`wanted`).
@@ -1336,27 +1346,31 @@ export function useDesktopAgentPanel() {
   /** Why, when its provider cannot run: its own words, or ours when its check failed. */
   const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
-  /** Settings > Voice, in the main window: this window keeps its one chat. Any
+  // By the stream's code: the message is text in the language it failed in.
+  const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const liveVoiceNotReady = voice.voice.errorCode === 'duplex_not_ready'
+  const voiceNeedsSettings = voiceModelMissing || liveVoiceNotReady || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
+
+  /** Settings > Voice, or Computer Use when Live conversation lacks a step, in
+   *  the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
    *  raises that window. The panel steps aside unless a run would lose its Stop. */
   const openVoiceSettings = useCallback(() => {
     setVoiceSetupOpen(false)
-    forwardToMain({ path: settingsPath({ tab: 'voice' }) })
+    forwardToMain({ path: settingsPath({ tab: liveVoiceNotReady && !voice.setup.open ? 'computer-use' : 'voice' }) })
     if (!liveRef.current) bridge?.hidePanel()
-  }, [setVoiceSetupOpen, bridge])
-
-  // By the stream's code: the message is text in the language it failed in.
-  const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
-  const voiceNeedsSettings = voiceModelMissing || [CODE_PROVIDER_UNAVAILABLE, 'stt_custom_model_unusable'].includes(voice.voice.errorCode)
+  }, [setVoiceSetupOpen, bridge, liveVoiceNotReady, voice.setup.open])
 
   return {
     state,
+    reportAgain,
     stateFailed,
     refetchState,
     slot,
     run,
     cardsEnded,
     live,
+    helpersOnly,
     listening,
     sendsHeard,
     speaking,

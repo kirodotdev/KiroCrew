@@ -214,6 +214,37 @@ class TestHostSandboxReadiness:
             command and f"{shlex.quote(str(launcher))} {command}"
         )
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("env,expected", [("Ubuntu", "Ubuntu"), ("My Distro", "")])
+    async def test_a_wsl_remedy_carries_the_distribution_name(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        env: str,
+        expected: str,
+    ) -> None:
+        """The dashboard fills `wsl --set-version` in with this name; one that is
+        not a plain name is dropped, so the copy button never pastes shell syntax."""
+        from kiro_crew import sandbox
+
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        monkeypatch.setenv("WSL_DISTRO_NAME", env)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(sandbox, "unavailable_kind", lambda: "no_backend")
+        monkeypatch.setattr(sandbox, "unavailable_remedy", lambda: sandbox.REMEDY_WSL_NO_USER_NS)
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(
+            platform_name="linux",
+            environ={"HOME": str(tmp_path), "PATH": ""},
+            home=tmp_path,
+            audit_writer=_no_audit,
+        )
+        status = await service.snapshot(force=True)
+        assert status["sandbox_remedy"] == "wsl_no_user_ns"
+        assert status["wsl_distro_name"] == expected
+
 
 class TestKiroPrerequisiteHelpers:
     def test_identity_file_lockdown_precedes_content(

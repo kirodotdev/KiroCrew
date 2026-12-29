@@ -284,15 +284,14 @@ def read_tab_notices(
 ) -> tuple[list[str], Callable[[bool], None]] | None:
     """The sub-agent notices queued on the tab that shows *session_key*, for its turn.
 
-    The builder's ``tab_notices_for_session``: a turn started in a channel
-    conversation's own thread builds its prompt in ``build_message``, never in
-    ``_turn_build_prompt``, so this is how it reads the queue a turn in the
-    conversation's tab drains. Returns a copy of the notices and the call the turn's
-    settle makes. They stay queued until that call says the turn landed, which takes
-    them off the front and writes their delivery debts, so a turn that never landed,
-    or never settled, leaves them for the next one. ``None`` when nothing is queued.
-    The tab is the open one showing the session (``_displaying_slot``), so a Task
-    Runner result chat and a workflow result tab drain their notices too. A note about an
+    The builder's ``tab_notices_for_session``: a turn started in a channel conversation's own
+    thread builds its prompt in ``build_message``, never in ``_turn_build_prompt``, so this is how
+    it reads the queue a turn in the conversation's tab drains. Returns a copy of the notices and
+    the call the turn's settle makes. They stay queued until that call says the turn landed, which
+    takes each one it read off the queue by identity, not by place, and writes their delivery
+    debts, so a turn that never landed, or never settled, leaves them for the next one. ``None``
+    when nothing is queued. The tab is the open one showing the session (``_displaying_slot``), so
+    a Task Runner result chat and a workflow result tab drain their notices too. A note about an
     approval card says nothing of the call: the reader is the channel's sender.
     """
     from kiro_crew.dashboard.approval_news import for_turn
@@ -313,10 +312,12 @@ def read_tab_notices(
     notices = pending[:]
 
     def _settle(landed: bool) -> None:
-        # Still at the front unless a turn in the tab drained them, which settles them.
-        if landed and pending[: len(notices)] == notices:
-            del pending[: len(notices)]
-            settle_drained_subagent_notices(state, slot, notices)
+        taken: list[str] = []
+        for one in notices if landed else ():
+            if (at := next((i for i, left in enumerate(pending) if left is one), -1)) >= 0:
+                taken.append(pending.pop(at))
+        if taken:
+            settle_drained_subagent_notices(state, slot, taken)
 
     return for_turn(notices, chats_own=False), _settle
 
@@ -738,9 +739,11 @@ async def _start_next_queued_turn(
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
     # Imported here: this module's functions run on the composing module's globals.
-    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import bot_restart_hold
 
-    if slot._queue and crew_pause.holds_slot(slot):
+    # While that Resume still owes the stopped turn, automatic entries wait behind it.
+    # A restart giving the chat a new engine holds its queue the same way until it ends.
+    if slot._queue and bot_restart_hold.holds_queue(slot):
         return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
@@ -918,7 +921,7 @@ async def _start_next_queued_turn(
     # Asked again after the parked-work probes above: a Pause all published
     # during them holds this drain too, with the queue left as it is. So does a close
     # that began during them.
-    if slot.is_closing or (slot._queue and crew_pause.holds_slot(slot)):
+    if slot.is_closing or (slot._queue and bot_restart_hold.holds_queue(slot)):
         return False
 
     try:
@@ -1256,12 +1259,17 @@ async def _start_next_queued_turn(
         or is_automation_steer
         or is_gateway_prompt
     )
+    # A requeued steered resource wake is the exception to the same-role rule: its
+    # old row is the steer's `nudge` row and this drain writes the queued wake's
+    # `inject` row, which draws the same wake, so the old row is retired too.
+    _steer_row_role = "nudge" if is_automation_steer or is_resource_wake else "user"
     superseded_steer_row = (
-        _requeued_steer_row(slot, consumed, next_msg, "nudge" if is_automation_steer else "user")
+        _requeued_steer_row(slot, consumed, next_msg, _steer_row_role)
         # A cron's unread steer (requeued as a cron card) drains in place of its
         # steer row; typed text that only opens with the cron prefix keeps its own.
         if _drains_as_user
         or is_automation_steer
+        or is_resource_wake
         or (is_cron and all(item.get("kind") == CRON_NOTIFICATION_KIND for item in consumed))
         else None
     )

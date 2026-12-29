@@ -83,6 +83,9 @@ export interface CronJob {
   /** A Crew API schedule: its run reads none of the chat, model, approval,
    * minimal-context or channel settings. Absent on an older gateway. */
   crew_api_schedule?: boolean
+  /** A routine that works in the person's apps: it is on Normal or on Trust, never on
+   * Reads. Absent on an older gateway. */
+  works_in_apps?: boolean
   /** True when the USER paused the job, and also on a one-shot its own run
    * parked (the store writes the same flags); `parked_after_run` tells them apart. */
   user_paused?: boolean

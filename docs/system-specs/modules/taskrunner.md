@@ -43,7 +43,9 @@ no user-level spec (neither `agent.session_agent_spec_path` nor the linked reade
 spec read looks, or two differing specs claim it with no pin: a name only a
 checkout's `.kiro/agents` declares may resolve to nothing in the run's own
 working directory) and no carrier give `""`, the
-configured default agent. An explicit `agent` still wins.
+configured default agent. An explicit `agent` still wins. A request that carries
+an installed app's claim and names no agent is refused before that default
+applies (see the app caller's rule below).
 
 The inherited agent is resolved per run, each time one of those sessions opens:
 a step or review reads `run.execution_context`, and decompose (a replan too)
@@ -70,7 +72,7 @@ allow/deny rules, application permissions and owner-only aggregate controls rema
 independent. Cancellation resolves a canonical task ID once and operates on that
 same task. Member scope itself is not a confidentiality permission.
 
-The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 6 focused helper modules under `src/kiro_crew/`:
+The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 7 focused helper modules under `src/kiro_crew/`:
 
 ```
 taskrunner.py        (orchestrator: the TaskRunner class)
@@ -78,6 +80,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_models.py   (data models + constants)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
+├── task_model_retry.py (asks the planner or reviewer again after a throttle)
 ├── task_review_verdict.py (how a self-review reply's verdict is read)
 ├── task_test_program.py (the test command's pre-spawn check)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
@@ -90,6 +93,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_model_retry.py` | `retried_when_throttled()` | Asks the planner or the reviewer again, on a fresh session, after a throttle or another transient backend error |
 | `task_review_verdict.py` | `read_review_verdict()`, `no_diff_review_prompt()`, `rejected_step_hint()` | Reads the verdict of a self-review reply, asks for one when there is no diff, and tells a rejected step's re-run what is already done (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
 | `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
@@ -410,7 +414,10 @@ Every `decompose_yaml` audit event carries the run's provenance — `source` and
 `spec_name` in its metadata, and the source as its caller identity (`dashboard` for
 unsourced runs), so a denial is attributed to the surface that started the run.
 
-An LLM decomposition that fails returns an empty plan (`run()`: `Failed to decompose spec
+A planning turn, a replan's included, that ends on a throttle or another transient
+backend error is asked again on a fresh session, up to `TRANSIENT_RETRIES` times
+(`task_model_retry.retried_when_throttled`). `plan()`'s own 180 s limit covers the waits.
+An LLM decomposition that fails for good returns an empty plan (`run()`: `Failed to decompose spec
 into tasks`; `plan()`: `Could not generate a plan. Try rephrasing.`; a replan: `Re-plan
 failed after task N`). A sandbox refusal (`SandboxUnavailableError` or
 `SandboxCeilingUnsealable` from a run's decompose) gives the same failure, through
@@ -752,6 +759,18 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 
 Parallel groups are throttled to prevent resource exhaustion from simultaneous kiro-cli cold starts. Each kiro-cli cold start spawns MCP server child processes, so concurrent tasks multiply startup pressure.
 
+The planning prompt asks for steps numbered from 1, each with its own `step` number, and
+`depends_on` lists those numbers. A model may still count from 0, and that count read as
+one from 1 drops the first dependency and moves the others back by one step.
+`parse_tasks` therefore decides the count for the whole reply (`_first_step_number`): a
+step that depends on the number just before its own position counts from 1, since from 0
+it would wait for itself; else a dependency on 0 counts from 0; else the reply's `step`
+numbers decide when they agree; else 1. Only what the parser itself reads takes part: an
+entry without a title, the first step's own dependencies, a boolean and a fraction name no
+step and decide nothing. The stored `Task.index` and `depends_on` always count from
+1, and so do plan edits, which are not re-read this way (pinned by
+`test/test_plan_reply_step_numbers.py`).
+
 A parsed plan (LLM or YAML) goes through `task_planner.normalize_cross_group_deps`: a
 step that depends on any member of an earlier wave also gets that wave's other members
 whose index is below its own, and keeps every dependency it declared. A wave member at
@@ -957,8 +976,18 @@ keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app
 again under its start reservation and raises `AgentTurnRefused` on a mismatch, answered the same
 way. Each such request files one `app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`):
 `denied` as a refused spawn's is, `allowed` with the agent named (on execute in one `finally`,
-whatever way the request ends). A request that names no agent and a caller with no app claim are not
-judged there.
+whatever way the request ends). A caller with no app claim is not judged there.
+
+A request that names no agent (absent, `""` or `null`) would run on the owner's default agent, so one
+that carries an installed app's claim is refused `403 app_agent_required`, with one `denied`
+`app_isolation` row and before fair admission, the inline spec write and the runner: on start and
+plan always, and on execute and retry (`taskrunner.retry`; retry takes no agent) when the run keeps
+no agent (`_run_agent`). A run that keeps an agent runs it, and a reference to no run is the
+runner's to answer. So a `task_run` call, which posts no agent, starts nothing when it carries an
+installed app's claim. A request whose claim starts with `local-grant:` (a Crew API grant's
+session) or `owner-remote:` (the owner's remote credential) is not judged for naming none: it is
+answered as before. The rule reads the app claim the request carries; how that claim is set is
+not part of it.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
@@ -1400,7 +1429,7 @@ run: the death carries `ambiguous_delivery` (a stdin stall the live child may
 still read past), or the attempt had already produced output or a tool call. A
 mid-stream compaction after output sets it too, since it can end in a session
 reset that restates the step. A review rejection sets it for the step's re-run when no
-commit was there to revert, with the review's issue in it
+commit was undone (none was there, or the revert conflicted), with the review's issue in it
 (`task_review_verdict.rejected_step_hint`): what the step did, inside or outside the work
 folder, is still there and must not be done twice. A verbatim retry would run its tools again, and the death keeps the attempt
 number, so the hint cannot ride on the attempt > 1 guard. It is cleared ONLY
@@ -1423,8 +1452,9 @@ Review by the run's own agent in a separate session (`taskrunner:{task_id}:revie
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or a git run whose commit failed. It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
+- A review that ends on a throttle or another transient backend error is asked again on a fresh session, up to `TRANSIENT_RETRIES` times on the same waits as an interactive turn (`task_model_retry.retried_when_throttled`), with `stream_and_collect`'s own retry off so that the two do not multiply; only the last try's error counts below
 - **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit (with none to revert, or a revert that did not undo it, set `resume_hint`, see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
@@ -1615,7 +1645,11 @@ the status payload does return, and its `created_at`, `started_at` and
 `finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
-excluded from this registry. Restored records reuse their captured identity,
+excluded from this registry. The registry is saved as soon as each step passes
+(`_execute_single_task`), in a parallel group and in a revised plan too, so a crash
+while another step runs does not carry the passed one out again; a save that fails
+there is logged, the step stays passed, and the save after its group reports a
+lasting fault. Restored records reuse their captured identity,
 rather than reconstructing membership from a task name or the current selection.
 
 The event loop snapshots its owned registry; a worker writes it with

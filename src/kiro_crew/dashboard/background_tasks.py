@@ -40,6 +40,7 @@ from kiro_crew.agent_sdk.background_settle import run_key
 from kiro_crew.dashboard import background_grant_end as grant_end
 from kiro_crew.dashboard import background_job_relief, background_job_swap_watch
 from kiro_crew.dashboard import background_stop_notices as stop_notices
+from kiro_crew.dashboard import crash_jobs
 from kiro_crew.dashboard.background_grant_end import trust_holds
 
 if TYPE_CHECKING:
@@ -183,6 +184,7 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
             reg["slot_by_sid"].pop(previous, None)
             if bt.STORE.forget(previous):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
+                crash_jobs.keep(state)
         elif not previous:
             # A list read before the chat had a session offered no action (Move to
             # background included); its first session's actions need a new read.
@@ -313,6 +315,7 @@ def crew_stop(
             # relief does not ask to stop it again (the RSS recycle then runs), and the
             # chat is told.
             bt.STORE.clear_crew_stop(session_id, task.id)
+            crash_jobs.keep(state)
             background_job_swap_watch.release(session_id, task.id)
             if told is not None:
                 await asyncio.wait({told})  # the thread's last word is that it still runs
@@ -357,6 +360,7 @@ def _record_and_tell(
 ) -> tuple[Callable[..., asyncio.Task[Any] | None], asyncio.Task[Any] | None]:
     """Mark *task* stopped for *reason* and tell its chat *notice*; the teller and its post."""
     bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
+    crash_jobs.keep(state)
     slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
     channel = ""
     if slot_key not in state._slots:
@@ -418,8 +422,11 @@ def _on_any_change(state: Any, limit: RunTimeLimit | None = None) -> bt.Listener
                 # time during the run.
                 notice = grant_end.notice(task)
                 crew_stop(state, session_id, task, bt.STOP_TRUST_EXPIRED, notice)
-        if bt.STORE.first_running(session_id, task.id) and limit is not None:
+        started = bt.STORE.first_running(session_id, task.id)
+        if started and limit is not None:
             limit.arm()
+        if started or not running:
+            crash_jobs.keep(state)
 
     return heard
 
@@ -1371,6 +1378,21 @@ def wake_withholds_grants(slot: Any) -> bool:
         return True
 
 
+def wake_hold_reason(slot: Any) -> str:
+    """Which case of :func:`wake_withholds_grants` holds a job's wake in *slot*, or ``""``.
+
+    ``wake_outside_turn`` (``_wake_card_wrote``) or ``wake_shared_crew`` (a foreign
+    write under the preview), for the approval card and audit row that explain the
+    hold. Read for that only: the hold itself is decided by :func:`wake_takes_no_grant`.
+    Never raises.
+    """
+    if not wake_withholds_grants(slot):
+        return ""
+    if getattr(slot, "_wake_card_wrote", False) is True:
+        return "wake_outside_turn"
+    return "wake_shared_crew"
+
+
 async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
     """Post :data:`WAKE_DECLINE_NOTICE` into *slot*'s linked Slack thread, if any. Never raises.
 
@@ -1579,6 +1601,7 @@ __all__ = [
     "wake_withholds_grants",
     "end_outside_mark",
     "wake_takes_no_grant",
+    "wake_hold_reason",
     "creator_vouches",
     "wake_mark_is_clean",
     "watch",

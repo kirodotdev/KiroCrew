@@ -295,9 +295,9 @@ def _user_safe_failure_reason(exc: BaseException) -> str | None:
     bound, or a backend failure Kiro Crew worded for a person
     (``is_user_worded_failure``) yields a reason: its message is already
     user-facing and actionable (e.g. names the models the account does
-    include), and the generic "please try again" placeholder would be actively
-    wrong for it. Every other failure keeps the retry wording, including a
-    non-retryable ``AcpError`` whose text is the provider's own fallback
+    include, or says a throttle needs a wait), and the generic "please try
+    again" placeholder would hide it. Every other failure keeps the retry
+    wording, including an ``AcpError`` whose text is the provider's own fallback
     message — arbitrary internal errors must never leak into chat (CWE-209).
 
     The text is untrusted output: credentials/exfil URLs and local filesystem

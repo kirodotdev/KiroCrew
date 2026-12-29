@@ -55,6 +55,7 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.client_transport import _ends_agent_started_turn, _starts_agent_turn
 from kiro_crew.acp.disposed_session import answer_late_permission_on_handle
 from kiro_crew.acp.engine_fallback import normalize_kiro_v2
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.liveness import (
     EVIDENCE_ESTABLISHED_FLAT,
     EVIDENCE_PLATFORM_LIMITED,
@@ -424,6 +425,8 @@ async def _dispatch_events(
                 )
                 if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
                     own_turn(getattr(self, "_session_key", ""), msg)
+                if getattr(self, "_kas_compact_turn", False) and self._hold_job_wake_frame(msg):
+                    continue
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None
@@ -887,8 +890,6 @@ async def _dispatch_events(
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
                     # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
                     _error: Any = msg.error
                     if self._runtime.acp_backend in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR:
                         # codex-acp's bare answer names no cause: raise it as
@@ -896,7 +897,8 @@ async def _dispatch_events(
                         _bare = codex_bare_turn_failure(_error)
                         self._codex_bare_failure = _bare
                         _error = _bare or _error
-                    raise_turn_error(
+                    # Under Crew's sign-in one is checked before it reads as signed out.
+                    await raise_prompt_error(
                         self._runtime,
                         _error,
                         self._advertised_model_ids(),
