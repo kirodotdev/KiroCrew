@@ -376,7 +376,7 @@ async def ensure_fresh(
                 except RefreshError as exc:
                     if exc.status is not None and _is_kept_status(exc.status):
                         _hold_failure(current, exc.status)
-                        # A stale marker would let the next sign-in delete this kept slot.
+                        # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
                     raise
                 # store.save does blocking file IO (owner-only lockdown included) — off-loop.

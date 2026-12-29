@@ -1,0 +1,141 @@
+"""Of two sign-ins that overlap, the one approved last is the one in use.
+
+The sign-in service is a loopback server, so the wire calls, the status rules, the
+store and the refresh lock run as in production. No test reaches Kiro.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from test_kas_login_loopback import (  # noqa: F401 - loopback_shape is a fixture
+    _hit_callback,
+    _state_from,
+    loopback_shape,
+)
+
+from kiro_crew import cli_kas_login
+from kiro_crew.auth.service import KasLoginService
+from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import resolve_signed_in
+
+_ARN = "arn:aws:codewhisperer:us-east-1:1:profile/x"
+
+
+class _Service:
+    """A sign-in service whose code is approved at the first poll."""
+
+    def __init__(self) -> None:
+        self.poll: dict = {
+            "status": "authorized",
+            "accessToken": "at-code",
+            "refreshToken": "rt-code",
+            "profileArn": _ARN,
+            "identityProvider": "google",
+            "expiresIn": 3600,
+        }
+        self.exchange: tuple[int, object] = (200, {})
+        self.on_poll = None
+
+    async def start(self, _request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "deviceCode": "dc",
+                "userCode": "ABCD-EFGH",
+                "verificationUri": "https://app.kiro.dev/account/device",
+                "verificationUriComplete": "https://app.kiro.dev/account/device?user_code=A",
+            }
+        )
+
+    async def answer_poll(self, _request: web.Request) -> web.Response:
+        if self.on_poll is not None:
+            self.on_poll()
+        return web.json_response(self.poll)
+
+    async def answer_exchange(self, _request: web.Request) -> web.Response:
+        status, body = self.exchange
+        return web.json_response(body, status=status)
+
+
+@pytest_asyncio.fixture
+async def social(monkeypatch):
+    svc = _Service()
+    app = web.Application()
+    app.router.add_post("/oauth/device/authorization", svc.start)
+    app.router.add_post("/oauth/device/poll", svc.answer_poll)
+    app.router.add_post("/oauth/token", svc.answer_exchange)
+    server = TestServer(app)
+    await server.start_server()
+    monkeypatch.setenv("KIRO_AUTH_SERVICE_URL", str(server.make_url("")).rstrip("/"))
+    try:
+        yield svc
+    finally:
+        await server.close()
+
+
+def _builder_id() -> KasToken:
+    return KasToken(
+        access_token="at-builder",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        provider="BuilderId",
+        identity="builder_id",
+        refresh_token="rt-builder",
+        client_id="cid",
+        client_secret="cs",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_shell_sign_in_that_finishes_last_is_the_one_in_use(
+    tmp_path, social, monkeypatch, capsys
+):
+    """`kirocrew kas login --provider google` waits for its code while the dashboard
+    signs in with Builder ID. The code is approved last, so Google is the account."""
+    store = TokenStore(tmp_path)
+    monkeypatch.setattr(cli_kas_login, "POLL_INTERVAL_SECS", 0)
+    assert store.resolve() is None  # nothing to replace when the command starts
+
+    def _dashboard_lands_first() -> None:
+        store.bump_signin_generation()
+        store.save(_builder_id())
+
+    social.on_poll = _dashboard_lands_first
+    code = await cli_kas_login._run_device_login(
+        store, provider="google", start_url="", region="", replaces=""
+    )
+    said = capsys.readouterr()
+    assert code == 0
+    assert "Signed in to Kiro Crew with Google." in said.out
+    assert resolve_signed_in(store).provider == "Google"
+    assert "could not be removed" not in said.err
+
+
+@pytest.mark.asyncio
+async def test_a_browser_sign_in_saved_late_never_replaces_a_newer_one(
+    tmp_path, social, loopback_shape  # noqa: F811
+):
+    """The browser finished with Google, but its dashboard tab was hidden and polled
+    only after a Builder ID sign-in had landed. Builder ID is the newer one."""
+    social.exchange = (200, {"accessToken": "at-g", "expiresIn": 3600, "profileArn": _ARN})
+    store = TokenStore(tmp_path)
+    service = KasLoginService(store)
+    try:
+        begun = await service.begin_loopback("google")
+        page = await _hit_callback(
+            begun["port"],
+            {"login_option": "google", "code": "c", "state": _state_from(begun["auth_url"])},
+        )
+        assert "Login complete" in page
+        await service._pending[begun["login_id"]].task
+        store.bump_signin_generation()
+        store.save(_builder_id())
+        result = await service.poll_device(begun["login_id"])
+    finally:
+        await service.close()
+    assert result == {"status": "error", "code": "signed_in_during_login"}
+    assert store.resolve().identity == "builder_id"
+    assert store.load("social") is None

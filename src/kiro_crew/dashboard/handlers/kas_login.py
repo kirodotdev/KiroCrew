@@ -431,11 +431,11 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             status=409,
         )
     if result.get("code") == "signed_in_during_login":
-        # A profile pick came after another sign-in finished: that one is kept,
-        # and the card ends this sign-in the same way.
+        # A profile pick, or the save of a browser sign-in, came after another sign-in
+        # finished: that one is kept, and the card ends this sign-in the same way.
         return web.json_response(
             {
-                "error": "Another sign-in finished while this one waited for a profile.",
+                "error": "Another sign-in finished while this one was waiting.",
                 "code": "signed_in_during_login",
             },
             status=409,
