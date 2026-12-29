@@ -5146,8 +5146,18 @@ with background jobs on read such a turn. Design record:
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
   reports, unless the task itself asks for a detached daemon; to start independent
-  ones at once and go on with work that does not need their results; and that each
-  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
+  ones that take more than a few seconds in one step, each as its own job, because from
+  KAS 0.66.179 the calls of one step run one after the other, each waiting for the end of
+  the one before it (up to 0.66.157 they started together), and never joined in one
+  command, since a joined command matches no remembered grant and fails the read-only
+  check, so it would ask for an approval that each command alone does not need; to go on
+  with work that does not need their results; and that each result arrives by itself,
+  between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
+  something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
+  end, a sub-agent's result, a watch); a run does
+  not, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch. An outside
+  system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
