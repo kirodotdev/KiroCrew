@@ -1777,9 +1777,7 @@ async def self_review(
             agent=agent or None,
             cwd=str(run.work_dir) if run.work_dir else None,
         )
-        # Wall clock for the review turn (see execute_task): the acp provider
-        # reports no duration, so this local measurement is the fallback. Bracket
-        # ONLY the model stream, not open_task_session / diff fetch / prompt build.
+        # Wall clock of the model stream ONLY (see execute_task).
         _review_t0 = _time.monotonic()
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
@@ -1795,10 +1793,10 @@ async def self_review(
                 on_event=person_only_directive_refuser(review_key, []),
                 spec_hooks=SessionSpecGate(client, review_key),
                 parse=read_review_verdict,
+                retry_transient=False,  # retried_when_throttled asks again
             )
         except AcpTimeoutError as exc:
-            # A review cut before it finished gives no verdict, but it was billed:
-            # raised once its usage row is written.
+            # No verdict, but it was billed: raised once its usage row is written.
             unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──

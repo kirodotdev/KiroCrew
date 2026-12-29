@@ -2,9 +2,9 @@
 
 A step waits out a throttle by itself (``task_executor.execute_task``). The planning and
 review turns answer a failed turn with "no plan" or "not verified" instead, and each of
-those can end a run whose work is done. ``stream_and_collect`` retries a turn only while
-no tool ran in it, which a review that reads files is soon past, and planning does not
-go through it.
+those can end a run whose work is done. ``stream_and_collect``'s own retry covers a turn
+only while no tool ran in it, which a review that reads files is soon past, so the review
+turns that one off, and planning does not go through it.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from kiro_crew.llm_helpers import (
     throttle_retry_delay,
     transient_retry_delay,
 )
+from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +31,12 @@ _Fn = TypeVar("_Fn", bound=Callable[..., Any])
 
 
 def passes_with_time(exc: BaseException) -> bool:
-    """True for a throttle or another transient backend error, not a dead agent process."""
+    """True for a throttle or another transient backend error, not a dead agent process.
+
+    A sandbox refusal is one of this host, whatever words the path in its message holds.
+    """
+    if isinstance(exc, (SandboxUnavailableError, SandboxCeilingUnsealable)):
+        return False
     return acp_error_is_transient(exc) and not acp_error_is_pipe_death(exc)
 
 
