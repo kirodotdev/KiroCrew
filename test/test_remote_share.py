@@ -1794,3 +1794,26 @@ def test_ending_a_session_is_never_refused_for_want_of_body_budget(servers):
     s.share.held_bytes = remote_share.MAX_HELD_BYTES  # every byte reserved
     bridge.close()  # the runtime ends: DELETE of its downstream session
     assert caller.closed and not s.share._callers
+
+
+def test_an_unreachable_server_is_answered_with_a_json_rpc_error(servers):
+    import socket
+
+    s = servers()
+    with socket.socket() as probe:  # a loopback port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    async def client():
+        import aiohttp
+
+        return aiohttp.ClientSession()
+
+    s.share = remote_share.SharedRemoteSession(
+        f"http://127.0.0.1:{port}/mcp", "files", Tokens(), client
+    )
+    bridge, out, _err = _runtime(s.share_url)
+    bridge.send(_msg(id=1, method="initialize", params={}))
+    [answer] = _lines(out)
+    assert answer["id"] == 1
+    assert "could not be reached" in answer["error"]["message"]

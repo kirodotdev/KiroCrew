@@ -933,7 +933,7 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
         except _Refused as exc:
             return _relay_refusal(exc)
         except Exception as exc:  # noqa: BLE001 - the server could not be reached
-            return web.json_response(_error(msg["id"], _unreachable(exc), "upstream_unreachable"))
+            return web.json_response(_error(msg["id"], _unreachable(exc)))
         return web.json_response(
             {"jsonrpc": "2.0", "id": msg["id"], "result": result},
             headers={_SESSION_HEADER: sid},
@@ -988,7 +988,7 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
         _drop(caller, frame)
         if request_id is None:
             return _refuse(502, _unreachable(exc), "upstream_unreachable")
-        return web.json_response(_error(request_id, _unreachable(exc), "upstream_unreachable"))
+        return web.json_response(_error(request_id, _unreachable(exc)))
     finally:
         hold.release()  # sent, or answered without being sent: its wait is over
     call = object()  # this call, for the server requests its answer carries
