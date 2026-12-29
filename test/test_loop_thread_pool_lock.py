@@ -12,8 +12,8 @@ which builds every child the gateway loop starts, every pool
 notification log's and member event log's single writers, which a loop-side
 notification delivery and member row submit to, and the two thread pools inside the
 path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
-pipe reads use, and those of cron tool calls, sub-agent replays, chat searches and
-crew-log primes.
+pipe reads use, and those of cron tool calls, sub-agent replays, chat searches,
+crew-log primes and each terminal's reads.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -28,6 +28,7 @@ import atexit
 import concurrent.futures.thread as stdlib_thread
 import contextlib
 import inspect
+import queue
 import sys
 import threading
 from collections.abc import Iterator
@@ -35,6 +36,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture registers by import
+    _clear_enabled_cache,
+    _make_app,
+    _make_session,
+    _recv_pty_output,
+)
 
 from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
@@ -235,6 +243,48 @@ async def test_a_loop_call_waits_for_no_worker_start(
         )
         atexit.unregister(made.shutdown)  # the cron pool's, which would keep it to the exit
         await _end(made)
+    assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
+
+
+@pytest.mark.asyncio
+async def test_a_terminals_reads_wait_for_no_worker_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not for its own reader's as it opens, and later not for another thread's."""
+    printed: queue.Queue[bytes] = queue.Queue()  # by the shell; ``b""`` is its end
+    shell = SimpleNamespace(pid=None, isalive=lambda: True, terminate=lambda: None)
+    shell.read, shell.exitstatus = lambda _size: printed.get(timeout=default_timeout()), lambda: 0
+    session = _make_session()
+    session.winpty = shell
+    app = _make_app(registry={"s1": session})
+    app["state"].notification_bus = None
+    started: list[threading.Thread] = []
+    starting, loop_went_on = threading.Event(), threading.Event()
+    went_on: list[bool] = []
+    real_start = threading.Thread.start
+
+    def slow_start(thread: threading.Thread) -> None:
+        if thread.name.startswith("mc-pty-reader"):
+            started.append(thread)
+            starting.set()
+            went_on.append(loop_went_on.wait(_HOLD_BOUND_SECS))
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+    async with TestClient(TestServer(app)) as client:
+        try:
+            async with client.ws_connect("/api/ws/terminal/s1") as ws:
+                await async_wait_until(starting.is_set, describe=lambda: "no reader was started")
+                loop_went_on.set()
+                with _held_pool_lock() as held:
+                    for output in (b"first", b"second"):
+                        printed.put(output)
+                        assert await _recv_pty_output(ws) == output
+        finally:
+            loop_went_on.set()
+            printed.put(b"")
+    await async_wait_until(
+        lambda: not any(thread.is_alive() for thread in started),
+        describe=lambda: "the ended terminal kept a thread",
+    )
     assert all(went_on) and not held.timed_out, "the loop waited for a worker start"
 
 

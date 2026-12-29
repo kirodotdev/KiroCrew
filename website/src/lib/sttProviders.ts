@@ -245,6 +245,9 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',
   // The desktop agent panel's duplex voice provider (`lib/duplexVoice.ts`).
   duplex_failed: 'desktopAgent.panel.live_voice_failed',
+  duplex_not_ready: 'desktopAgent.panel.live_voice_not_ready',
+  duplex_no_permission: 'desktopAgent.panel.live_voice_no_permission',
+  duplex_no_answer: 'desktopAgent.panel.live_voice_no_answer',
 }
 
 /**
