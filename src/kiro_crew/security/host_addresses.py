@@ -146,7 +146,7 @@ def _resolver_search_domains() -> "set[str]":
     """
     try:
         if sys.platform == "darwin":
-            scutil = ["scutil", "--dns"]
+            scutil = ["/usr/sbin/scutil", "--dns"]  # absolute: never a PATH lookup
             out = subprocess.run(
                 scutil, capture_output=True, text=True, encoding="utf-8", timeout=5
             ).stdout

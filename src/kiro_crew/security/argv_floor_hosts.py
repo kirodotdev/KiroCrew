@@ -32,7 +32,6 @@ from kiro_crew.atomic_write import on_event_loop as _event_loop_running
 
 from .host_addresses import (
     _darwin_interface_addresses,
-    _is_mdns_name,
     _linux_netlink_addresses,
     _resolver_search_domains,
     _windows_computer_names,
@@ -711,6 +710,10 @@ _OWN_HOST_NAMES_CACHE: "frozenset[str] | None" = None
 _OWN_HOST_RESOLVE_DONE = False
 
 
+# Set once an own-name pass has run ``getfqdn`` and published, complete or not.
+_OWN_FQDN_PASS_ENDED = False
+
+
 _OWN_HOST_RESOLVE_LOCK = threading.Lock()
 
 
@@ -860,12 +863,6 @@ _NETLINK_ADDRS_PUBLISHED: bool = not (
 _SKIP_MDNS_LOOKUPS = not sys.platform.startswith("linux")
 
 
-#: On macOS, where a bare or ``.local`` lookup goes out as mDNS, the worker resolves no
-#: such name's addresses; Windows resolves them, since a ``.local`` domain there is
-#: unicast DNS.
-_SKIP_MDNS_NAME_RESOLVES = sys.platform == "darwin"
-
-
 def _own_fqdn_candidates() -> "frozenset[str]":
     """This machine's fully qualified name candidates, read with no lookup.
 
@@ -975,12 +972,13 @@ def _own_fqdn_pending(host: str, done: bool) -> bool:
     Boot there makes no lookup (``warm_own_host_names``), so until the worker the
     first host check starts has learned this machine's canonical name, a git or
     tar remote host the own set misses could still be that name.  *done* is
-    ``_OWN_HOST_RESOLVE_DONE`` read before that own-set miss, so a pass ending
-    between the two reads is never taken for one that has not.  Off the event
+    ``_OWN_FQDN_PASS_ENDED`` (or the complete-pass latch) read before that own-set
+    miss, so a pass ending between the two reads is never taken for one that has
+    not.  Off the event
     loop such a dotted name that is not an address literal first waits for the
-    running pass, from the per-check budget (``_host_verdict_wait_left``), and a
-    complete pass answers from the own set it published.  Otherwise (on the event
-    loop, or a pass that has not completed) it gets the fail-closed verdict the
+    running pass, from the per-check budget (``_host_verdict_wait_left``), and an
+    ended pass, complete or not, answers from the own set it published.  Otherwise
+    (on the event loop, or no pass has ended) it gets the fail-closed verdict the
     ssh floor uses (``_resolved_host_verdict``): refused on the event loop, waited
     for off it, and judged by where it resolves.
     """
@@ -997,7 +995,7 @@ def _own_fqdn_pending(host: str, done: bool) -> bool:
         if remaining > 0:
             with _OWN_HOST_SETTLED:
                 _OWN_HOST_SETTLED.wait_for(lambda: not _OWN_HOST_RESOLVE_IN_FLIGHT, remaining)
-    if _OWN_HOST_RESOLVE_DONE:
+    if _OWN_FQDN_PASS_ENDED or _OWN_HOST_RESOLVE_DONE:
         return host in _own_host_names()
     return _resolved_host_verdict(host)
 
@@ -1104,10 +1102,8 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
             continue
         except (ValueError, OSError):
             pass
-        if name in guesses or (
-            _SKIP_MDNS_NAME_RESOLVES and ("." not in name or _is_mdns_name(name))
-        ):
-            continue  # another machine's addresses, or an mDNS lookup on macOS
+        if name in guesses:
+            continue  # a search-domain guess may hold another machine's addresses
         try:
             for info in socket.getaddrinfo(name, None):
                 # Drop an IPv6 zone id: ``getaddrinfo`` can return a
@@ -1142,7 +1138,7 @@ def _resolve_own_host_names_into_cache() -> None:
     retry can spawn again.
     """
     global _OWN_HOST_NAMES_CACHE, _OWN_HOST_RESOLVE_DONE, _OWN_HOST_RESOLVE_IN_FLIGHT
-    global _OWN_HOST_RESOLVE_STAMP
+    global _OWN_HOST_RESOLVE_STAMP, _OWN_FQDN_PASS_ENDED
     try:
         resolved, complete = _resolve_own_host_names()
         if resolved:
@@ -1152,6 +1148,9 @@ def _resolve_own_host_names_into_cache() -> None:
             with _OWN_HOST_RESOLVE_LOCK:
                 existing = _OWN_HOST_NAMES_CACHE or frozenset()
                 _OWN_HOST_NAMES_CACHE = existing | resolved
+        # After the names: a pass that ran getfqdn has published the canonical
+        # name, complete or not (``_own_fqdn_pending``).
+        _OWN_FQDN_PASS_ENDED = True
         if complete:
             _OWN_HOST_RESOLVE_DONE = True
             _OWN_HOST_RESOLVE_STAMP = time.monotonic()
@@ -1318,7 +1317,7 @@ def _host_is_self(
     # Read the pass latch BEFORE the names, as the window flag above: the worker
     # publishes the names and then sets the latch, so a True latch read first
     # guarantees the names read next already hold the canonical name.
-    own_pass_done = _OWN_HOST_RESOLVE_DONE
+    own_pass_done = _OWN_FQDN_PASS_ENDED or _OWN_HOST_RESOLVE_DONE
     if host in _own_host_names():
         return True
     # A hostname that survives every textual layer may still be a DNS alias

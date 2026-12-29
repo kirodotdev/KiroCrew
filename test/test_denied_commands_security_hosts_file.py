@@ -186,7 +186,6 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
         # The lookup path on every OS, with no resolver-config read.
         monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", False)
-        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_NAME_RESOLVES", False)
 
     def _big_hosts(self, monkeypatch, text, name="hosts"):
         """A hosts file one byte over the in-call parse cap."""
@@ -250,6 +249,7 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", 0.0)
         # A fixed seed, so a runner whose hostname is a name below cannot match it.
         monkeypatch.setattr(_argv_floor, "_own_host_seed", lambda: frozenset({"127.0.0.1"}))
+        monkeypatch.setattr(_argv_floor_hosts, "_own_fqdn_candidates", frozenset)
         _argv_floor.warm_own_host_names()
         assert self.started == [], "the startup warm started a thread"
         assert path in _argv_floor._HOSTS_FILE_CACHE
