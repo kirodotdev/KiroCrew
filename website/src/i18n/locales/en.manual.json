@@ -874,7 +874,7 @@
       "the_gateway_returned_an_unexpected_error": "The gateway returned an unexpected error.",
       "the_import_did_not_finish_please_try_again": "The import did not finish. Please try again.",
       "came_over": "Came over",
-      "not_new": "Not new",
+      "not_new": "Already known to {{productName}}",
       "not_brought_over": "Not brought over",
       "skills_came_over_one": "{{n}} skill came over.",
       "skills_came_over_other": "{{n}} skills came over.",

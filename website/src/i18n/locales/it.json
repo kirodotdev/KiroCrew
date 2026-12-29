@@ -1690,7 +1690,7 @@
       "resolve_failed_title": "La tua importazione è salvata, ma Mantieni entrambi o Sostituisci la mia non è andato a buon fine. Riprova qui sotto.",
       "your_existing_kirocrew_setup_will_not_be_affecte": "La tua configurazione esistente di {{productName}} non verrà modificata.",
       "came_over": "Trasferiti",
-      "not_new": "Non nuovi",
+      "not_new": "Già noti a {{productName}}",
       "not_brought_over": "Non trasferiti",
       "skills_came_over_one": "È stata trasferita {{n}} skill.",
       "skills_came_over_many": "Sono state trasferite {{n}} skill.",

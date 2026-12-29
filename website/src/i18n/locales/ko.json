@@ -1560,7 +1560,7 @@
       "resolve_failed_title": "가져오기는 저장되었지만 둘 다 유지 또는 내 것 대체가 완료되지 않았습니다. 아래에서 다시 시도하세요.",
       "your_existing_kirocrew_setup_will_not_be_affecte": "기존 {{productName}} 설정은 영향을 받지 않습니다.",
       "came_over": "가져옴",
-      "not_new": "새 항목 아님",
+      "not_new": "{{productName}}이(가) 이미 알고 있음",
       "not_brought_over": "가져오지 않음",
       "skills_came_over_other": "스킬 {{n}}개를 가져왔습니다.",
       "instructions_came_over": "{{tools}}의 지침을 가져왔습니다.",
