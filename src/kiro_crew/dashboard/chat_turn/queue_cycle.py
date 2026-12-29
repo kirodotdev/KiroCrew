@@ -122,7 +122,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         from kiro_crew import crew_pause
 
         # A Pause all or a close that landed after the caller's verdict holds it too, armed.
-        if not slot._pending_synthesis or slot.is_closing or crew_pause.holds_slot(slot):
+        if not slot._pending_synthesis or slot.is_closing or crew_pause.holds_automatic(slot):
             await _finish_queue_cycle(state, slot)
             return
         from kiro_crew.dashboard import stop_report_hold
@@ -142,7 +142,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
             # That drain awaited: a close, a Pause all or a Stop meanwhile holds this too.
-            if slot.is_closing or crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
+            if slot.is_closing or crew_pause.holds_automatic(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -403,7 +403,7 @@ async def _finish_queue_cycle(
             and not teardown_hold_active(state, slot)
             # Conductor mode "Pause all" holds this session: the synthesis stays
             # armed, and the turn end after Resume all (or its Continue) fires it.
-            and not crew_pause.holds_slot(slot)
+            and not crew_pause.holds_automatic(slot)
             # A closing chat starts nothing, as in the queue drain.
             and not slot.is_closing
         )
