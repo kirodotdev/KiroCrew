@@ -682,14 +682,30 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     expect(screen.queryByText(/never started|finished/)).toBeNull()
   })
 
-  it('says a run never started when the person rejected its start', () => {
+  it('says Rejected, and no other word, when the person rejected the start', () => {
     const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
     renderWithProviders(
       <SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />,
       { store: storeWith({ a1: rejected }) },
     )
-    expect(screen.getByText('1 agent never started')).toBeTruthy()
+    // The heading and the glyph's hidden words: the word of the Subagents panel.
+    expect(screen.getAllByText('Rejected')).toHaveLength(2)
+    expect(screen.getByTestId('subagent-card-state').textContent).toBe('Rejected')
+    expect(screen.queryByTestId('subagent-card-rejected')).toBeNull()
+    expect(screen.queryByText(/never started|stopped/i)).toBeNull()
+    expect(screen.getByTestId('subagent-card-glyph-rejected')).toBeTruthy()
+    expect(screen.queryByTestId('subagent-card-stopped')).toBeNull()
     expect(screen.queryByText(/finished/)).toBeNull()
+  })
+
+  it('counts the rejected starts of a wave', () => {
+    const rejected = (id: string) => ({ ...agent(id, 'stopped'), startRejected: true } as SubagentActivity)
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected('a1'), a2: rejected('a2') }) },
+    )
+    expect(screen.getByTestId('subagent-card-rejected').textContent).toBe(' 2 Rejected')
+    expect(screen.queryByTestId('subagent-card-stopped')).toBeNull()
   })
 
   it('counts a rejected start apart from the runs that ran', () => {
@@ -709,8 +725,9 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     )
     expect(screen.getByTestId('subagent-card-glyph-idle')).toBeTruthy()
     expect(screen.queryByTestId('subagent-card-glyph-stopped')).toBeNull()
+    expect(screen.queryByTestId('subagent-card-glyph-rejected')).toBeNull()
     expect(screen.queryByTestId('subagent-card-state')).toBeNull()
-    expect(screen.getByTestId('subagent-card-stopped')).toBeTruthy()
+    expect(screen.getByTestId('subagent-card-rejected')).toBeTruthy()
   })
 
   it.each([
@@ -724,7 +741,8 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     )
     expect(screen.getByText('2 agents')).toBeTruthy()
     expect(screen.queryByText(/agents ran|finished/)).toBeNull()
-    expect(screen.getByTestId('subagent-card-stopped')).toBeTruthy()
+    expect(screen.getByTestId('subagent-card-rejected')).toBeTruthy()
+    expect(!!screen.queryByTestId('subagent-card-stopped')).toBe(other.status === 'stopped')
     expect(!!screen.queryByTestId('subagent-card-failed')).toBe(other.status === 'error')
   })
 

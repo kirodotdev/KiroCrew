@@ -390,6 +390,9 @@ describe('ActivityViewer — subagent card controls', () => {
       />,
     )
     expect(screen.getByText('Rejected')).toBeInTheDocument()
+    // The slashed circle, not the stop sign of a run that was cut off.
+    expect(container.querySelector('.lucide-ban')).not.toBeNull()
+    expect(container.querySelector('.lucide-circle-stop')).toBeNull()
     fireEvent.click(cardHeader(container))
     // Open, or the missing output would prove nothing.
     expect(screen.getByText('Input')).toBeInTheDocument()

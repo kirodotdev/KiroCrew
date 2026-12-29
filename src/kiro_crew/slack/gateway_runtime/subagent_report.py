@@ -322,6 +322,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         output_tokens=info.output_tokens,
         cached_read_tokens=info.cache_read_tokens,
         cached_write_tokens=info.cache_creation_tokens,
+        start_rejected=getattr(info, "start_rejected", False) is True,
     )
 
     if _flush_only:
@@ -448,6 +449,8 @@ def _subagent_wave_digest(
         _partial = info.ending is SubagentEnding.PARTIAL
         if _oc == "stopped":
             bp["stopped"] += 1
+            if getattr(info, "start_rejected", False) is True:
+                bp["start_rejected"] = bp.get("start_rejected", 0) + 1
         elif _oc == "failed":
             bp["err"] += 1
             if (info.error or "").startswith(NEVER_STARTED_MEMORY_PREFIX):
@@ -816,6 +819,7 @@ def _subagent_wave_digest(
                     partial=bp.get("partial", 0),
                     failed=bp["err"],
                     stopped=bp["stopped"],
+                    start_rejected=bp.get("start_rejected", 0),
                     total=bp["total"],
                     # This chunk's members only, not the whole wave.
                     credits=bp.get("chunk_credits", 0.0),

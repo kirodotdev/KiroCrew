@@ -2405,7 +2405,11 @@ YOLO gave it. The `agent.approval_mode` fallback and
    the completion event, `spawn_status`, `spawn_list` and `spawn_sub_agents` say
    that the person rejected the start (`START_REJECTED_NOTE`), and `/api/spawn`
    carries `start_rejected: true`. The dashboard's row reads "Rejected" with no
-   error notice (`SubagentActivity.startRejected`). A host's `False`, an unreachable prompt and a
+   error notice (`SubagentActivity.startRejected`), and so do the launch card, the
+   progress bar's count and the completion card; "Stopped" is only a run cut off
+   after it began. The completion card reads it
+   from `startRejected` in its meta (true on a lone run, a count on a wave's final
+   digest, where those runs stay in `stopped`). A host's `False`, an unreachable prompt and a
    callback that raised keep `error` (`spawn rejected...`) and stay `failed`.
    `HostSpawnDecision` is defined in the leaf module
    `kiro_crew.subagent_host_decision` (re-exported by `kiro_crew.subagent`), so

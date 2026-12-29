@@ -15,7 +15,7 @@
  */
 import { memo } from 'react'
 import { shallowEqual } from 'react-redux'
-import { Bot, Loader2, CheckCircle2, AlertCircle, Clock, Square, Hand } from 'lucide-react'
+import { Bot, Loader2, CheckCircle2, AlertCircle, Ban, CircleStop, Clock, Hand } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
 import { openActivityToTab, selectSubagent, switchSlot, isActiveSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, isSpawnApprovalRetired } from '../../store/chatSlice'
@@ -232,6 +232,8 @@ const SubagentRunCard = memo(function SubagentRunCard({
   const didNotRun = counts.neverStarted + counts.startRejected
   // Stops are all that settled: no run succeeded, so nothing here "finished".
   const onlyStopped = counts.stopped > 0 && counts.done === 0
+  // Stops the person did not make by rejecting the start card.
+  const cutOff = counts.stopped - counts.startRejected
   // True only when every announced member is observable through `launch.ids`.
   // Waves launched by a current backend always are: SubagentManager pre-assigns
   // each queued member's real id at accept time and the drained spawn starts
@@ -242,6 +244,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // since dropped (history reload, "Dismiss done").
   const fullyObservable = launch.ids.length >= total && counts.unknown === 0
   const waveSettled = settled >= total && fullyObservable
+  // One word for a start the person rejected, here, on the completion card and in
+  // the Subagents panel. "Stopped" is a run that was cut off after it began.
+  const allRejected = waveSettled && counts.startRejected >= total
 
   const label = counts.running > 0
     ? i18nT('pages.chat.subagentRunCard.agent_running', { count: counts.running })
@@ -255,7 +260,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
       // "1 of 3 agents finished" would pin a permanently false statement in
       // scrollback, since the unobservable members can never be tallied.
       ? waveSettled
-        ? didNotRun >= total
+        ? allRejected
+          ? i18nT('pages.chat.recoveryCard.approval_answered_no')
+          : didNotRun >= total
           ? i18nT('pages.chat.subagentRunCard.agent_never_started', { count: total })
           // A mixed wave says how many actually ran: "3 agents finished" over
           // one that never started read as if all three had. Only a finished run is
@@ -331,7 +338,7 @@ const SubagentRunCard = memo(function SubagentRunCard({
         : settled > 0
           ? waveSettled
             ? onlyStopped
-              ? i18nT('pages.chat.subagentCompletionCard.stopped')
+              ? i18nT(cutOff > 0 ? 'pages.chat.subagentCompletionCard.stopped' : 'pages.chat.recoveryCard.approval_answered_no')
               : i18nT('pages.chat.subagentRunCard.state_finished')
             : null
           : queued > 0
@@ -360,7 +367,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
                 ? onlyStopped
                   // A member still queued has no row yet, so the wave is not over.
                   ? waveSettled
-                    ? <Square size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                    ? cutOff > 0
+                      ? <CircleStop size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                      : <Ban size={15} className="text-muted" data-testid="subagent-card-glyph-rejected" />
                     : <Bot size={15} className="text-accent/70" data-testid="subagent-card-glyph-idle" />
                   : <CheckCircle2 size={15} className="text-ok" />
                 : queued > 0
@@ -403,10 +412,16 @@ const SubagentRunCard = memo(function SubagentRunCard({
               <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_failed', { count: counts.failed })}</span>
             </span>
           )}
-          {counts.stopped > 0 && (
+          {/* The heading already says it for a lone start. */}
+          {counts.startRejected > 0 && !(allRejected && total === 1) && (
+            <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted" data-testid="subagent-card-rejected">
+              <Ban size={10} aria-hidden /> {counts.startRejected} {i18nT('pages.chat.recoveryCard.approval_answered_no')}
+            </span>
+          )}
+          {cutOff > 0 && (
             <span className="shrink-0 inline-flex items-center gap-1 text-[10px] leading-4 px-1.5 py-0.5 rounded bg-bg-hover border border-border text-muted" data-testid="subagent-card-stopped">
-              <Square size={10} aria-hidden /> <span aria-hidden="true">{counts.stopped}</span>
-              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_stopped', { count: counts.stopped })}</span>
+              <CircleStop size={10} aria-hidden /> <span aria-hidden="true">{cutOff}</span>
+              <span className="sr-only">{i18nT('pages.chat.subagentRunCard.chip_stopped', { count: cutOff })}</span>
             </span>
           )}
         </div>

@@ -315,6 +315,7 @@ class TestTheOtherTwoOutcomesAreUnchanged:
         assert "Do not start it, or another sub-agent for the same work" in report.announce
         assert "failed" not in report.announce and "Error:" not in report.announce
         assert report.sub_meta["outcome"] == "stopped"
+        assert report.sub_meta["startRejected"] is True
         assert _injection_notice_outcome(info) == PERSON_SAID_NO
 
     @pytest.mark.asyncio

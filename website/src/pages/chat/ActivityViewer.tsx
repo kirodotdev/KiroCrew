@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Bot, ChevronDown, ChevronRight, ScrollText, X, Lock, CheckCircle, AlertCircle, Loader as LoaderIcon, Ban, Wrench, MessageCircleQuestionMark, Workflow, BookmarkPlus, Component, GitPullRequest, CircleDot, CircleMinus, Square, RotateCcw, Clock, Search, Link as LinkIcon, ExternalLink } from 'lucide-react'
+import { Bot, ChevronDown, ChevronRight, ScrollText, X, Lock, CheckCircle, AlertCircle, Loader as LoaderIcon, Ban, Wrench, MessageCircleQuestionMark, Workflow, BookmarkPlus, Component, GitPullRequest, CircleDot, CircleMinus, CircleStop, RotateCcw, Clock, Search, Link as LinkIcon, ExternalLink } from 'lucide-react'
 import { api } from '../../api/client'
 import { isBenignSupersededRetry, isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
 import { LogViewer } from '../LogsPage'
@@ -78,7 +78,7 @@ const STATUS = {
   tool: <Wrench size={12} className="text-warn" />,
   done: <CheckCircle size={12} className="text-ok" />,
   error: <AlertCircle size={12} className="text-danger" />,
-  stopped: <Square size={12} className="text-muted" />,
+  stopped: <CircleStop size={12} className="text-muted" />,
 } as const
 
 // Resource-link type ('cr' | 'issue' | 'other', from extractChatLinks) is
@@ -389,7 +389,7 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
             }
           : {})}
       >
-        <span className="shrink-0 flex items-center">{STATUS[a.status]}</span>
+        <span className="shrink-0 flex items-center">{a.status === 'stopped' && a.startRejected ? <Ban size={12} className="text-muted" /> : STATUS[a.status]}</span>
         <span className="text-[13px] font-semibold text-text truncate min-w-0" title={i18nT('pages.chat.activityViewer.subagent', { label: statusLabel })}>{statusLabel}</span>
         {identity && <code className="text-[11px] text-muted/50 bg-bg-hover px-1.5 py-0.5 rounded shrink-[3] min-w-0 max-w-[6.5rem] truncate inline-block align-middle" title={identity}>{identity}</code>}
         {waveTag && <code data-testid="subagent-batch" data-batch={a.batchId} className="text-[11px] text-muted/40 bg-bg-hover px-1.5 py-0.5 rounded shrink-[3] min-w-0 max-w-[6.5rem] truncate inline-block align-middle" title={waveTag}>{waveTag}</code>}
