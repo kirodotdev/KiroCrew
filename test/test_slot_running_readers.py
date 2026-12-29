@@ -380,6 +380,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A conductor's close asks whether the turn that runs answers the person.
+                ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),

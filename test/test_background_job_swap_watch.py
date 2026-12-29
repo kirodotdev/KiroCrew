@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +19,7 @@ from kiro_crew.dashboard import background_job_swap_watch as sw
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import await_until
 
 GIB = 1024**3
 MIB = 1024**2
@@ -495,6 +497,51 @@ def test_a_second_ask_keeps_the_moment_of_the_first(monkeypatch: pytest.MonkeyPa
     clock.advance(9.0)
     background_job_moves.asking(bt.STORE, "call-1")
     assert bt.STORE.hand_moved["call-1"].asked == AT
+
+
+@pytest.mark.parametrize("other", ["ended", "refused"])
+def test_a_move_answered_after_another_ask_for_its_call_keeps_the_commands_own_start(
+    loop_side: _Loop, monkeypatch: pytest.MonkeyPatch, other: str
+):
+    # The button and a steer ask for one call, and KAS answers the ask it did not act on first.
+    clock = ManualClock(AT - 30.0)
+    clock.install(monkeypatch, background_job_moves)
+    observe_frame("s", _card("call-moved", "in_progress"))
+    clock.advance(20.0)
+
+    async def scenario() -> None:
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def moved(_method: str, _params: Any, _timeout: float) -> Any:
+            asked.set()
+            await await_until(answer, what="the other ask to be answered")
+            return {"outcome": "moved", "jobId": "moved"}
+
+        async def not_moved(_method: str, _params: Any, _timeout: float) -> Any:
+            if other == "refused":
+                refused = AcpRuntimeError("no such call")
+                refused.rpc_error = {"code": -32602, "message": "no such call"}
+                raise refused
+            return {"outcome": other}
+
+        def ask(call: Any) -> Any:
+            provider = SimpleNamespace(kas_job_call=call)
+            params = {"toolCallId": "call-moved"}
+            return bt.provider_job_call(provider, bt.METHOD_JOB_MOVE, params, 5.0)
+
+        first = asyncio.create_task(ask(moved))
+        await await_until(asked, what="the first ask to reach the engine")
+        with contextlib.suppress(bt.JobCallError):
+            await ask(not_moved)
+        assert "call-moved" not in bt.STORE.hand_moved
+        answer.set()
+        await first
+
+    asyncio.run(scenario())
+    loop_side.job("moved")
+    assert sw._stoppable_jobs(loop_side.state) == [
+        sw.Job("s", "moved", 50, AT - 30.0, asked=AT - 10.0)
+    ]
 
 
 def test_a_job_whose_first_frame_names_only_its_call_is_moved_by_hand_from_the_ask():

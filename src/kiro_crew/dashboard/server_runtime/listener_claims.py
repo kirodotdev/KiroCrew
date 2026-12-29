@@ -223,13 +223,16 @@ def _register_listener_guard_shutdown(app: web.Application, state: DashboardStat
     still the installed handler. Detaching the primary first therefore restores
     nothing and leaves the secondary's handler installed on the loop for good.
     The entry-port guards are armed between the two
-    (:func:`_arm_entry_listener_guards`), so they are detached between them,
-    newest first.
+    (:func:`_arm_entry_listener_guards`), and after them the trusted-front port's
+    (``trusted_front.arm_listener_guards``, kept on that port's holder on the app),
+    so both are detached between them, newest first.
     """
+    from kiro_crew.dashboard.origin import TRUSTED_FRONT_APP_KEY
 
     async def _listener_guard_shutdown(app_: web.Application) -> None:
         guards = [
             getattr(state, "_secondary_listener_guard", None),
+            *reversed(getattr(app_.get(TRUSTED_FRONT_APP_KEY), "guards", ())),
             *reversed(getattr(state, "_entry_listener_guards", ())),
             getattr(state, "_listener_guard", None),
         ]

@@ -796,6 +796,8 @@ async def steer_into_running_turn(
         # (``update_self``), so the turn counts as one the user did not send.
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
+    elif not channel_origin:
+        slot._turn_person_asked = True
     vouched = not owner_origin and creator_vouches(state, slot, sender_key)
     senders_undo = None
     if not owner_origin:
