@@ -87,7 +87,7 @@ describe('AppDetailPage — approved flag grants', () => {
 
   it('does not say the app can use an approval that may not be in effect', async () => {
     const said = 'The permissions you approved are saved. They may not all be in effect yet.'
-    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', warnings: [said] })
+    enableApp.mockResolvedValue({ ok: true, notice: 'approval_not_in_effect', approval_held: said, warnings: ['skill missing', said] })
     getApp.mockResolvedValue(installedApp({ podsGrant: { approved: false, staged: true } }))
     renderDetail()
     await screen.findByTestId('app-icon')
@@ -95,7 +95,9 @@ describe('AppDetailPage — approved flag grants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     // The approval is saved, so its next step reads as a status and never as a failed enable.
     expect((await screen.findByText(said)).closest('[role="status"]')).not.toBeNull()
-    expect(screen.queryByText(/not every step finished/)).toBeNull()
+    // Another step's warning is still an error, without the approval's words in it.
+    expect(screen.getByText(/not every step finished/).textContent).toContain('skill missing')
+    expect(screen.getByText(/not every step finished/).textContent).not.toContain(said)
     expect(screen.queryByText(/^Approved: /)).toBeNull()
   })
 

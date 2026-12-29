@@ -495,13 +495,15 @@ def enable_app(
 
     if confirmed and (entries := missing_grant(name)) is not None:
         # A success, so the route still does everything else the approval asks for. The
-        # page reads ``notice`` and shows the warning in place of "can use them now".
+        # page shows ``approval_held`` in place of "can use them now".
+        held = _not_in_effect(entries)
         return AppResult(
             ok=True,
             name=name,
             message=f"enabled {name}",
             notice="approval_not_in_effect",
-            warnings=(*warnings, _not_in_effect(entries)),
+            warnings=(*warnings, held),
+            approval_held=held,
         )
 
     logger.info("Enabled app %s", name)

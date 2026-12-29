@@ -1144,6 +1144,15 @@ function resumedAfter(m: ChatMessage, messages: readonly ChatMessage[], index: n
 }
 
 /**
+ * Whether a model turn after this row wrote an answer. `turn_stats` marks one: a
+ * local command's reply, a job's end and a system notice carry none, and a turn
+ * still streaming has none yet.
+ */
+function modelAnsweredAfter(messages: readonly ChatMessage[], index: number): boolean {
+  return messages.slice(index + 1).some(m => m.role === 'assistant' && !!m.meta?.turn_stats && !!m.content?.trim())
+}
+
+/**
  * True for a KAS signed-out row: the one whose fix is Kiro Crew's own sign-in.
  * Not the launcher form, whose fix is kiro-cli's login (no token is stamped).
  */
@@ -1179,8 +1188,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`). Every other family never
- * settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out row once a
+ * later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1193,6 +1202,10 @@ export function resolveGatewayNotice(
   const family: Family = NOTICE_FAMILIES[shape.token]
   if (family.card === 'notice') return { card: 'notice', text: copyOf(shape), tone: family.tone ?? 'info' }
   if (family.card === 'error') {
+    // Kiro answered since, so the sign-in this row asks for is done.
+    if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
+    }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
     if (recovered && resumedAfter(m, messages, index)) {
       return { card: 'notice', text: i18nT(recovered), tone: 'info' }

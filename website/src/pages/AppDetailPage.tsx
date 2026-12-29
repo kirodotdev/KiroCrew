@@ -33,7 +33,7 @@ import { addedBy, updateAskOf, withUpdateAsk, type UpdateAsk } from '../componen
 import { REGISTRY_STALE_MS, registryQueryFn } from './apps/useAppsData'
 import AppSource from '../components/appstore/AppSource'
 import { consentTierFor } from '../components/appstore/registryTier'
-import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, approvalNotInEffect } from '../components/appstore/backendRefused'
+import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, splitApprovalHeld } from '../components/appstore/backendRefused'
 import { botStopAppState, carryState, stopResultOf, useBotChatStop } from '../components/appstore/useBotChatStop'
 import { recordEvent } from '../rum'
 import { useTheme } from '../hooks/useTheme'
@@ -1278,9 +1278,9 @@ export default function AppDetailPage() {
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
                   })
-                  const held = approvalNotInEffect(result)
+                  const { held, rest } = splitApprovalHeld(result)
                   setApprovalHeldMsg(held)
-                  setBackendRefusedMsg(held ? backendRefusedNotice(appDisplayName(app), result) : appActionNotice(appDisplayName(app), result, 'enable'))
+                  setBackendRefusedMsg(appActionNotice(appDisplayName(app), rest, 'enable'))
                   setGrantsApprovedMsg(held ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
                   // The Bot card's own query: `mc:apps-changed` marks it stale without a refetch.

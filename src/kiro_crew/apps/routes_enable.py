@@ -365,6 +365,8 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         resp: dict[str, Any] = result.to_dict()
         if result.warnings:
             resp["warnings"] = [_redact_warning(line) for line in result.warnings]
+        if result.approval_held:
+            resp["approval_held"] = _redact_warning(result.approval_held)
         if grants_consent and grants_consent.get("browserRecipeWatch"):
             # A watch with nothing to run has ended; the new yes starts it again.
             from kiro_crew.dashboard.handlers.browser_media_watch import (  # noqa: PLC0415
