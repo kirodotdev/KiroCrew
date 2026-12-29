@@ -435,8 +435,6 @@ def _no_call_meta_provider_kept(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", None)
     _floor_monkeypatch.setattr(backend_wire, "_CALL_META_FAILED_SAID", False)
-    _floor_monkeypatch.setattr(backend_wire, "_SHARE_ANSWERS", {})
-    _floor_monkeypatch.setattr(backend_wire, "_SHARE_ASKS", {})
 
 
 @per_test_guard

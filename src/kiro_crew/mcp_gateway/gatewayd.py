@@ -114,7 +114,11 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
-from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider, _edition_shares_now
+from kiro_crew.mcp_gateway.backend_wire import (
+    _compose_call_meta_provider,
+    _declares_vault_reference,
+    _edition_shares_now,
+)
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -314,6 +318,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _read_declared_env_sidecar,
     _resolve_once_home,
     _resolve_target_off_loop,
+    _RunsPerChat,
     _target_spec,
     _target_unknown_reason,
     _TargetUnknown,
@@ -1375,9 +1380,10 @@ async def _acquire_backend(
     deadline, or when it changed during every attempt
     to spawn a private backend.
 
-    ``new_attach`` is set only for a chat's first attach. It alone asks the
-    edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
-    :class:`_TargetUnknown`, so that chat runs its own copy.
+    ``new_attach`` is set only for a chat's first attach. It and a prewarm alone
+    ask the edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
+    :class:`_RunsPerChat`, so that chat runs its own copy, unless a declaration
+    holds ``secret://``, which only the gateway resolves.
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1386,10 +1392,10 @@ async def _acquire_backend(
     target = await _resolve_target_off_loop(resolver, pool_key, approval_snapshot)
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
-    if new_attach and not await _edition_shares_now(pool_key.server_name):
-        # A fall-back: this new chat runs its own copy, in its own sandbox. A
-        # respawn or a reconnect of a running chat is not asked: it keeps the gateway.
-        raise _TargetUnknown(f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: runs per chat now")
+    # A respawn or a reconnect of a running chat is not asked: it keeps the gateway.
+    if (new_attach or prewarm) and not _edition_shares_now(pool_key.server_name):
+        if not await asyncio.to_thread(_declares_vault_reference, pool_key.server_name):
+            raise _RunsPerChat(f"the edition runs {pool_key.server_name!r} in each chat now")
     command, args, env, work_dir = target
 
     was_spawned = False

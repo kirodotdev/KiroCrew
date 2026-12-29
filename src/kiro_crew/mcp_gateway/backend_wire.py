@@ -14,7 +14,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import time
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -263,20 +262,11 @@ def _compose_call_meta_provider() -> None:
 
 _NO_LOOKUP = object()
 
-#: The edition's last ``mcp_share_now`` answer per server: (shares, monotonic time).
-_SHARE_ANSWERS: dict[str, tuple[bool, float]] = {}
-#: The ask running for a server, which every attach that comes meanwhile waits on.
-_SHARE_ASKS: dict[str, "asyncio.Future[bool]"] = {}
-#: How long an answer is kept: a "share" 10 minutes, a "per_chat" 60 seconds.
-_SHARE_KEEP_SECS = 600.0
-_PER_CHAT_KEEP_SECS = 60.0
-#: How long an attach waits for the hook; one that does not answer in time runs per chat.
-_SHARE_ASK_SECS = 10.0
 
+def _edition_shares_now(server: str) -> bool:
+    """The edition's ``mcp_share_now(server)``, ``True`` for ``"share"``.
 
-def _ask_share_now(server: str) -> bool:
-    """The edition's ``mcp_share_now(server)``, ``True`` for ``"share"``. Blocking.
-
+    Inline, on the loop, like ``mcp_call_meta``: the edition answers from what it holds.
     A provider that was never composed, or one without the hook, shares, as before. A
     hook that raises or answers anything else runs the server per chat, where the
     chat's own sandbox and sign-in apply.
@@ -294,29 +284,16 @@ def _ask_share_now(server: str) -> bool:
     return answer == "share"
 
 
-async def _edition_shares_now(server: str) -> bool:
-    """Whether the edition lets *server* run in the gateway for a chat attaching now.
+def _declares_vault_reference(server: str) -> bool:
+    """An env of *server* may hold ``secret://``, which only the gateway resolves. BLOCKING.
 
-    Asked off the loop, then kept (:data:`_SHARE_KEEP_SECS`, :data:`_PER_CHAT_KEEP_SECS`)
-    so a probe behind the hook runs once for a burst of chats, not once per chat.
+    A read that missed a declaration answers yes: the gateway can serve either kind.
     """
-    kept = _SHARE_ANSWERS.get(server)
-    if kept is not None:
-        keep = _SHARE_KEEP_SECS if kept[0] else _PER_CHAT_KEEP_SECS
-        if time.monotonic() - kept[1] < keep:
-            return kept[0]
-    ask = _SHARE_ASKS.get(server)
-    if ask is None:
-        ask = asyncio.ensure_future(asyncio.to_thread(_ask_share_now, server))
-        _SHARE_ASKS[server] = ask
-        ask.add_done_callback(lambda _done: _SHARE_ASKS.pop(server, None))
-    try:
-        shares = await asyncio.wait_for(asyncio.shield(ask), _SHARE_ASK_SECS)
-    except asyncio.TimeoutError:
-        logger.warning("mcp-gateway: mcp_share_now(%r) did not answer; running it per chat", server)
-        shares = False
-    _SHARE_ANSWERS[server] = (shares, time.monotonic())
-    return shares
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.folder_use import read_declarations, roots_observed
+
+    read = read_declarations(kiro_agents_dir(), mate_agents_dir())
+    return not read.complete or read.some_unparsed or roots_observed(server, read.vault)
 
 
 def _edition_call_meta(server: str, session_key: str, command_args_hash: str, env_hash: str) -> Any:
