@@ -313,7 +313,12 @@ critical posture never occurs, and the PSI triggers in point 2 are skipped too
 **Population.** Every live session runtime pid in the session manager's map,
 the same map `_rss_threshold_check` reads, **without** its skip of persistent
 and channel sessions: that skip protects a session from being *recycled*, and
-this pass never recycles a session. For each runtime: its descendants
+this pass never recycles a session. A runtime that only sub-agents hold is read too:
+the process of a chat whose session was recycled while its sub-agent worked, or a
+companion. The map does not name it, so it comes from the list the job relief reads
+(`session_memory_guard_hold.session_engines`), and its trees are told to the chat each
+sub-agent with a live claim on it was started from (`SessionManager.memory_guard_chat`).
+One that nobody claims is not read. For each runtime: its descendants
 (`_iter_descendant_pids`, `acp/runtime_process_tree.py`) plus its detached
 leftovers: those that keep the runtime's session id (`find_session_leftovers`,
 `session_pid_rss.py`) and, on Linux, every process in the runtime's own
@@ -466,6 +471,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
    Retry with fewer parallel workers, or wait until memory frees."
    A chat that lives on a channel with no dashboard tab gets the same text in
    its channel conversation, through the governed legs the auto-compact notice uses.
+   A Slack thread the dashboard disconnected, or one whose channel holds a wake reply
+   (off, review or refused by policy), gets nothing (`thread_ready`,
+   `dashboard/background_thread_stop.py`).
 3. **Work-ledger event** when the owning session is a bound worker
    (`read_binding`, `work_ledger_writes.py`): one `report` event on its
    item, written by the gateway through a new `apply_guard_report` beside
@@ -487,7 +495,9 @@ kill, because a stop without them is the silent failure the owner ruled out.
      (`conductor_wake.py`, `_report_stamp` moves).
 
 A stop in a session with no binding (a person's own chat) writes the log line
-and the chat notice only.
+and the chat notice only. So does one on a runtime that only sub-agents hold
+(`Inputs.unheld`): the chat may be bound to another item since it started the
+sub-agent, and a report there would replace that item's status.
 
 **Kernel kills.** When the guard is too late and the kernel's OOM killer ends a
 tool process, the same three things happen (`session_memory_guard_oom.py`).
@@ -656,14 +666,14 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 
 KAS gives no pid for a job, so a job is matched to its processes by start time
 (`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
-so its process may have started 60 s earlier. On macOS a job a person moved is matched
-by its command's own start, and a group no job matched one to one counts for no job in
-`job_sizes` too, so the per-engine memory limit never counts a foreground command against
-a job. On Linux and Windows every job is matched by the start KAS names. The engine of a
-job's session is the runtime pid the guard itself reads for the live sessions and for the
-runtimes no session entry holds, such as a sub-agent's companion runtime
-(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
-found by the engine it runs on.
+so its process may have started 60 s earlier. A job a person moved is matched by its
+command's own start on every platform, and a command no job matched one to one counts for
+no job, so the per-engine memory limit never counts a foreground command against a job.
+On Linux too a command is its process group with the groups its processes started
+(`_job_trees`). The engine of a job's session is the runtime pid the guard itself reads
+for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
+companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
+sub-agent's session is found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 

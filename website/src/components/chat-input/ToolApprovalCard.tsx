@@ -97,22 +97,16 @@ export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced:
   )
 }
 
-/** Where the request stands, in words. The dot breathes only while a decision
- *  is still owed, and holds still for a reader who asked for less motion, who
- *  also gets no shared-layout move. */
+/** Where the request stands, in words. The dot never moves, also while a decision
+ *  is owed: a card can wait for hours. A reader who asked for less motion gets no
+ *  shared-layout move. */
 export function ApprovalStatusPill({ state, layoutId }: { state: ApprovalState; layoutId?: string }) {
   const reduced = useReducedMotion()
-  const still = reduced || state !== 'waiting'
   return (
     // Keyed on the id it holds: Framer Motion reads `layoutId` only at mount, so
     // a pill whose request changes under the same card remounts to take its id.
     <motion.span key={reduced ? 'still' : layoutId} layoutId={reduced ? undefined : layoutId} data-layout-id={reduced ? undefined : layoutId} transition={{ layout: APPROVAL_SETTLE }} className={`inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] leading-4 font-body font-medium ${STATUS_CLASS[state]}`}>
-      <motion.span
-        aria-hidden
-        className="size-1.5 rounded-full bg-current"
-        animate={still ? { opacity: 1 } : { opacity: [1, 0.3, 1] }}
-        transition={still ? { duration: 0 } : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-      />
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
       {i18nT(STATUS_LABEL_KEY[state])}
     </motion.span>
   )
@@ -440,6 +434,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               baseCommand={approvalBaseCommand}
               isShell={approvalIsShell && approvalTrustBaseGrantable}
               hasCommand={approvalTrustCommandGrantable}
+              hasBase={approvalTrustBaseGrantable}
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}

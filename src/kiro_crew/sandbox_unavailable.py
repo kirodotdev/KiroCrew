@@ -185,6 +185,28 @@ def _config_not_read() -> str:
         return CONFIG_UNREADABLE
 
 
+def _config_unread_cause() -> str:
+    """Why the config file does not parse and how to fix it, or ``""`` when it does.
+
+    For wording only, beside :func:`_config_not_read`. Names the first of
+    ``config.json`` and its overlay that is not UTF-8 text or not JSON, as the
+    gateway's own start report does. Blocking: reads both files.
+    """
+    try:
+        from kiro_crew.config.paths import data_home_display  # circular import, as above
+        from kiro_crew.config.syntax_report import find_config_syntax_errors
+
+        found = find_config_syntax_errors()
+        if not found:
+            return ""
+        shown = (
+            found[0].summary().replace(str(found[0].path), data_home_display(found[0].path.name))
+        )
+        return f"{shown} To fix it: {found[0].fix}, then save the file. "
+    except Exception:  # noqa: BLE001 - the refusal keeps its general wording
+        return ""
+
+
 #: Tiers whose sandbox leaves ``~/.ssh`` readable to the agent child. On these
 #: the forward is the default: a child that can already open the private key
 #: files gains nothing new from the agent socket except reach to keys that never

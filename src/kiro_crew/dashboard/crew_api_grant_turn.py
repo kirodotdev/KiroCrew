@@ -11,6 +11,7 @@ Every function here blocks: it reads ``config.json`` and the grant record.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -97,6 +98,37 @@ def may_continue(turn: GrantTurn) -> bool:
     if turn.member_id not in _may_run(turn.grant_id, RESPONSES_WRITE).values():
         return False
     return turn.workspace is None or gives_folder(turn.grant_id, turn.workspace)
+
+
+def standing(turn: GrantTurn) -> Callable[[], bool] | None:
+    """``None`` when *turn* may not run on now (:func:`may_continue`), else a check that
+    answers from memory alone whether that still holds. False once its grant ran out, was
+    stopped or gives something else, or, for an installed App's, once the feature preview
+    is off or the App's record is or was written. Raises as :func:`may_continue` does."""
+    # Deferred: the apps package and the decider's modules import dashboard modules.
+    from kiro_crew.apps.crew_api_grant import record_writes
+    from kiro_crew.dashboard.crew_api_unattended import app_unchanged
+
+    grant_id = turn.grant_id
+    store = local_authorization.gateway_local_authorization()
+    grant = store._working_grant(grant_id) or {}
+    installed = grant.get("kind") == local_authorization.KIND_INSTALLED
+    app = str(grant.get("app", "")) if installed else ""
+    # Both before the read they stand for, so a change during it is seen.
+    writes, then = record_writes(app), store.given_in_memory(grant_id)
+
+    def now() -> bool:
+        given = store.given_in_memory(grant_id)
+        return (
+            then is not None
+            and given is not None
+            and given[1] == then[1]
+            and given[0] > store._clock()
+            and not store.stopped_in_memory(grant_id)
+            and (not installed or app_unchanged(app, writes))
+        )
+
+    return now if may_continue(turn) and now() else None
 
 
 def _app_ticks_unread(grant_id: str) -> bool:

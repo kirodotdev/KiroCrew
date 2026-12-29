@@ -1550,7 +1550,9 @@ class ClaudeHarness(MembershipHarness):
         """None: claude-agent-acp asks Crew for no connection-level callback."""
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty."""
         raise NotImplementedError(
             f"claude harness answers no inbound request, including {method!r}"

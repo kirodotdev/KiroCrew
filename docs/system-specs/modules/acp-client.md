@@ -635,7 +635,13 @@ names a NEW alias, one kiro-cli has not loaded, so `set_mode` never activates a
 copy still carrying the old credential, and two launch contexts with different
 credentials never share an alias. The env keys and the source spec's path are in
 the digest too, so two agent files differing only in env values never share an
-alias. A launcher nonce under a
+alias. A source path that is not valid UTF-8 (a file name the OS hands back with
+surrogates) is spelled with `\xNN` escapes in the digest and the alias's record,
+so that one file never makes the projection raise for every agent (#57911). A
+spec with no `name` in such a file is named by that undecodable stem, which
+kiro-cli cannot be sent: that one agent gets no view and a refusal naming the
+cause, and every other agent keeps its own.
+A launcher nonce under a
 key the set does not know shows up as one view per launch; `kirocrew doctor`
 names each `<server>.<KEY>` whose value differs across one agent's views
 (`census_churning_env_keys`), so the operator can declare it volatile.
@@ -5371,7 +5377,8 @@ with background jobs on read such a turn. Design record:
   that is not a shell command are never asked about, and no call is asked about twice
   by one loop. Nor is a call whose job Kiro Crew's own limits would stop as it starts
   (`bt.STORE.stops_at_once`, answered by `dashboard/background_move_limits.py`: the
-  time-limited grant that approved the call is over): it goes on in its turn. That is read
+  time-limited YOLO that approved the call is over and no Trust of the chat approves it): it goes
+  on in its turn. That is read
   again before each move; however many jobs run, none keeps a command in its turn, and a
   moved command's job has the 2-hour limit of any other. Each steer is noted as its frame
   is written, under
@@ -5404,7 +5411,8 @@ with background jobs on read such a turn. Design record:
   (`BackgroundTaskStore._trim`), and applies the bound again as rows end, the row that
   just ended kept. A Claude Code task has no run-time limit: Kiro Crew cannot stop one.
 - **Whom a stop of Kiro Crew's own reaches.** `dashboard/background_tasks.crew_stop` (the
-  time limit, the memory watchdog, the end of a Trust grant) asks the provider of the
+  time limit, the memory watchdog, the end of the time-limited YOLO that approved the job in
+  a chat whose Trust does not approve it, `dashboard/background_grant_end.py`) asks the provider of the
   chat's slot, of the admitted run, or of the session bound to the job's key when it is
   still the same session (`dashboard/background_thread_stop.bound_provider`), which is
   how a native Slack thread is reached. The notice is a row in the chat, or a message in
@@ -5436,6 +5444,16 @@ with background jobs on read such a turn. Design record:
   check-in (`PendingWakes.note_queued`), since the job may still run. The note's text names
   the job's id, it ends no `wait`, and it holds the cancel up for at most 5 seconds, its
   sending included. A note KAS did not queue is one log line: the stop goes on.
+- **What the model is told past the hourly limit of job turns.** Past the limit
+  (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
+  turn KAS began for a job is cancelled at its first event, and KAS records each client
+  cancel as the person's interruption. So once the first such turn of a pause is over, the
+  session gets one note by the same steer (`background_stop_notices.wake_turn_cut`,
+  `tell_model_turns_paused`): Kiro Crew's limit stopped it, no person did, and what it left
+  undone is still to do at the next message. A turn that a person's Stop ended, or that
+  ended by itself before the cancel, leaves the note to the next cut one, and so does a note
+  KAS did not queue; a fresh session in the same pause gets its own. It starts no turn and
+  changes no limit. The person's notice names the minutes left, rounded up.
 - **A wake turn takes the chat's Trust and YOLO.** A turn KAS starts when a job ends
   is answered by the chat's Trust (a Crew Mode card trust included) and a YOLO that
   reaches the chat, as any other turn of that chat is: an owner's chat, a conductor's
@@ -7589,11 +7607,14 @@ The rewrite is kept only when its sha256 is the pinned result and `node --check`
 accepts it; a pair is pinned only after a full parse shows every such character in a
 regex literal. Any other file, and any failure, leaves the file as shipped and the
 install goes on. Then it publishes the
-version with one rename under `<data home>/engines/kas/<version>/`. Before it
+version with one rename under `<data home>/engines/kas/<version>/`, with the size of
+`acp-server.js` in its install record: a copy whose file has another size (cut off by a
+power loss or a full disk) reads as not installed, and the gateway's start and a KAS spawn
+then replace it; `kirocrew kas install` refuses it and names `--force`. A record without the size is not checked. Before it
 stages, an install removes every `.staging-<version>-*` tree there with nothing in
 it newer than an hour (`sweep_stale_staging`), and `kirocrew kas install` (every
-update's refresh included) runs the same sweep when the version is already there
-and no install runs: an install ended from outside (the refresh's hard-stop
+update's refresh included) and the gateway's start run the same sweep when the
+version is already there and no install runs: an install ended from outside (the refresh's hard-stop
 `os._exit`, the update's 900 s kill) runs no cleanup and left it. A younger tree,
 a link or junction at a listed name, and a `.staging-retired-*` or
 `.staging-lipo-*` tree are kept, and a sweep failure is logged, never fatal. `kirocrew kas
