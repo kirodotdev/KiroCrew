@@ -1006,20 +1006,11 @@ def _ps_array(values: tuple[str, ...]) -> str:
     return "@(" + ",".join(_ps_literal(v) for v in values) + ")"
 
 
-_HELPER_BODY = r"""
+#: The log and the start of the gateway, shared with the script of
+#: :mod:`kiro_crew.platform.desktop_start_after_install`.
+START_GATEWAY_BODY = r"""
 $ErrorActionPreference = 'Stop'
 function Log($m) { try { Add-Content -LiteralPath $LogPath -Value ("{0} {1}" -f (Get-Date -Format o), $m) } catch {} }
-function Finish($ok, $err) {
-  $r = [pscustomobject]@{ version = $Version; ok = $ok; error = $err; finished = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
-  try { $r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "result not written: $_" }
-}
-# Finish overwrites this record, so one still in this phase names a helper that
-# ended without a result (ended_helper_error), unless the installer it names runs.
-function Save-Started($InstallerPid) {
-  $r = [ordered]@{ version = $Version; phase = 'started'; pid = $PID }
-  if ($InstallerPid) { $r['installer'] = $InstallerPid }
-  try { [pscustomobject]$r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "start record not written: $_" }
-}
 function Restart-Gateway {
   if ($RestartArgv.Count -eq 0) { return }
   try {
@@ -1037,7 +1028,23 @@ function Restart-Gateway {
     Log "gateway started again: pid $($p.Id)"
   } catch { Log "gateway did not start again: $_" }
 }
+"""
+
+_HELPER_BODY = r"""
 $proc = $null
+# Names an installer that still runs, for a gateway start that must wait for it.
+function Finish($ok, $err) {
+  $r = [ordered]@{ version = $Version; ok = $ok; error = $err; finished = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+  if ($proc -and -not $proc.HasExited) { $r['installer'] = $proc.Id }
+  try { [pscustomobject]$r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "result not written: $_" }
+}
+# Finish overwrites this record, so one still in this phase names a helper that
+# ended without a result (ended_helper_error), unless the installer it names runs.
+function Save-Started($InstallerPid) {
+  $r = [ordered]@{ version = $Version; phase = 'started'; pid = $PID }
+  if ($InstallerPid) { $r['installer'] = $InstallerPid }
+  try { [pscustomobject]$r | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "start record not written: $_" }
+}
 $RunDir = $null
 # The copy is read-only to everyone, but the right to delete what is in it comes with
 # the directory. Remove-Item asks the file for that right and is refused, and giving
@@ -1156,6 +1163,17 @@ try {
 """
 
 
+def require_safe_restart_argv(argv: tuple[str, ...]) -> None:
+    """Refuse an argument ``Restart-Gateway`` cannot quote.
+
+    It joins the arguments itself: a quote, or a backslash right before the closing
+    quote, would split or merge them.
+    """
+    for arg in argv:
+        if not arg or arg.endswith("\\") or _UNSAFE_ARG_RE.search(arg):
+            raise ValueError(f"unsafe argument for the gateway command line: {arg!r}")
+
+
 def helper_script(plan: HelperPlan) -> str:
     """The helper's PowerShell, with every value as a quoted literal."""
     header = "\n".join(
@@ -1182,27 +1200,28 @@ def helper_script(plan: HelperPlan) -> str:
     if plan.restart_argv:
         if not plan.gateway_output:
             raise ValueError("a restarting helper needs somewhere for the gateway's output")
-        for arg in plan.restart_argv:
-            # Quoted and joined by the helper: a quote, or a backslash right
-            # before the closing quote, would split or merge arguments.
-            if not arg or arg.endswith("\\") or _UNSAFE_ARG_RE.search(arg):
-                raise ValueError(f"unsafe argument for the gateway command line: {arg!r}")
+        require_safe_restart_argv(plan.restart_argv)
     if plan.app_exe not in APP_EXECUTABLES:
         raise ValueError(f"unknown app executable {plan.app_exe!r}")
     if not plan.install_dir or any(ch in plan.install_dir for ch in '"\x00\r\n'):
         raise ValueError(f"unsafe install directory {plan.install_dir!r}")
     if plan.scope not in (SCOPE_ALL_USERS, SCOPE_CURRENT_USER):
         raise ValueError(f"unknown install scope {plan.scope!r}")
-    return header + "\n" + _HELPER_BODY
+    return header + "\n" + START_GATEWAY_BODY + _HELPER_BODY
 
 
 def helper_argv(plan: HelperPlan) -> list[str]:
-    """The helper's command line: the script travels encoded, never as a file.
+    """The helper's command line."""
+    return encoded_script_argv(helper_script(plan))
+
+
+def encoded_script_argv(script: str) -> list[str]:
+    """A command line for *script*, which travels encoded, never as a file.
 
     A script file in a directory the agent can write could be edited between the
     write and the run; an ``-EncodedCommand`` cannot.
     """
-    encoded = base64.b64encode(helper_script(plan).encode("utf-16-le")).decode("ascii")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     return [
         _powershell(),
         "-NoProfile",
@@ -1265,6 +1284,12 @@ def _gateway_output() -> str:
     return str(data_home() / GATEWAY_OUTPUT)
 
 
+def helper_log_path() -> str:
+    from kiro_crew.config.paths import data_home
+
+    return str(data_home() / HELPER_LOG)
+
+
 def _result_path() -> Path:
     from kiro_crew.config.paths import data_home
 
@@ -1282,6 +1307,21 @@ def read_result() -> dict[str, Any] | None:
 
 def clear_result() -> None:
     _unlink_quietly(_result_path())
+
+
+def _record_started(version: str, pid: int) -> None:
+    """Write the helper's start record for it: it needs a second or two to do so itself.
+
+    A gateway started in that moment must see that an install is under way
+    (:mod:`kiro_crew.platform.desktop_start_after_install`).
+    """
+    from kiro_crew.atomic_write import atomic_write
+
+    record = {"version": version, "phase": "started", "pid": pid}
+    try:
+        atomic_write(_result_path(), json.dumps(record), restrict_to_owner=True)
+    except OSError:
+        logger.debug("could not record the installer helper's start", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -1365,6 +1405,25 @@ async def prepare(
     return Prepared(release, installer, publishers, scope, root, app_exe)
 
 
+def successor_env() -> dict[str, str]:
+    """The environment of a script that starts this gateway's successor.
+
+    The successor gets what a re-exec hands on (``platform_compat.kept_for_reexec``,
+    e.g. the ``.env`` ownership record), never put in this process's own environment.
+    """
+    from kiro_crew import platform_compat
+
+    env = {**os.environ, **platform_compat.kept_for_reexec()}
+    # The script runs without PSModulePath (windows_powershell_env), and its
+    # environment becomes the successor's, so this gateway's own value
+    # travels under another name for Restart-Gateway to put back.
+    env.pop(SUCCESSOR_MODULE_PATH_ENV, None)
+    for key, value in list(env.items()):
+        if key.upper() == "PSMODULEPATH":
+            env[SUCCESSOR_MODULE_PATH_ENV] = value
+    return env
+
+
 def hand_off(
     prepared: Prepared,
     *,
@@ -1374,13 +1433,8 @@ def hand_off(
 ) -> int:
     """Start the helper for *prepared*; return its pid. The caller then exits.
 
-    A restarting helper starts this gateway's successor, so it gets what a
-    re-exec hands its successor (``platform_compat.kept_for_reexec``, e.g. the
-    ``.env`` ownership record) in its own environment, never in this process's.
+    A restarting helper starts this gateway's successor (:func:`successor_env`).
     """
-    from kiro_crew import platform_compat
-    from kiro_crew.config.paths import data_home
-
     clear_result()
     plan = HelperPlan(
         wait_pids=wait_pids,
@@ -1393,22 +1447,13 @@ def hand_off(
         install_dir=str(prepared.root),
         app_exe=prepared.app_exe,
         result_path=str(_result_path()),
-        log_path=str(data_home() / HELPER_LOG),
+        log_path=helper_log_path(),
         restart_argv=restart_argv() if restart else (),
         restart_cwd=os.getcwd() if restart else "",
         gateway_output=_gateway_output() if restart else "",
     )
-    env = None
-    if restart:
-        env = {**os.environ, **platform_compat.kept_for_reexec()}
-        # The helper runs without PSModulePath (windows_powershell_env), and its
-        # environment becomes the successor's, so this gateway's own value
-        # travels under another name for Restart-Gateway to put back.
-        env.pop(SUCCESSOR_MODULE_PATH_ENV, None)
-        for key, value in list(env.items()):
-            if key.upper() == "PSMODULEPATH":
-                env[SUCCESSOR_MODULE_PATH_ENV] = value
-    pid = spawn(helper_argv(plan), env=env)
+    pid = spawn(helper_argv(plan), env=successor_env() if restart else None)
+    _record_started(prepared.release.version, pid)
     logger.info(
         "Desktop update %s handed to installer helper pid %d (waits for %s)",
         prepared.release.version,

@@ -118,6 +118,23 @@ describe("describeSandboxProfileNeed", () => {
     assert.equal(need.command.includes("Bob's Apps"), false);
   });
 
+  // The label the kernel gave this process is the one proof that the profile
+  // applies: a file in /etc/apparmor.d may name a path the app has moved from.
+  it("says nothing once this launch runs under the launcher profile", () => {
+    for (const label of ["kirocrew-launcher (unconfined)\n", "kirocrew-launcher (enforce)\n"]) {
+      assert.equal(describeSandboxProfileNeed({ ...restricted, readLabel: () => label }), null);
+    }
+  });
+
+  it("still advises when this launch is not under the launcher profile", () => {
+    const unreadable = () => {
+      throw new Error("EACCES");
+    };
+    for (const readLabel of [() => "unconfined\n", () => "kirocrew-launcher-old (enforce)\n", () => "", unreadable]) {
+      assert.ok(describeSandboxProfileNeed({ ...restricted, readLabel }));
+    }
+  });
+
   it("never throws when the reader blows up", () => {
     assert.equal(
       describeSandboxProfileNeed({

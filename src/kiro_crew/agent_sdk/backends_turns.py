@@ -311,11 +311,11 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # lane's pin): without it a session held at 50k tokens over three turns never
 # compacted.
 #
-# goose is a member on a LIVE capture, measured on goose 1.63.0. Driven over four turns,
-# its ``usage_update.used`` climbed 1172 -> 1248 -> 1324 -> 1400. A ``/compact`` prompt then
-# answered ``Compaction complete`` inside the turn, read ``used: 70``, and returned
+# goose is a member on a LIVE capture, measured on goose 1.64.0. Driven over four turns,
+# its ``usage_update.used`` climbed 1181 -> 1267 -> 1353 -> 1438. A ``/compact`` prompt then
+# answered ``Compaction complete`` inside the turn, read ``used: 64``, and returned
 # ``stopReason: end_turn`` with no status frame after it. The next ORDINARY turn read
-# 1275, below the pre-compact peak. The drive is committed as evidence:
+# 1280, below the pre-compact peak. The drive is committed as evidence:
 # ``test/fixtures/acp_frames/goose/compact-live.jsonl``. Its source agreed before the
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
@@ -1089,7 +1089,8 @@ ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR = frozenset({ACP_BACKEND_CODEX})
 # (``acp.failure_text_hold``). A claude chat on the shared runtime (the ACP
 # runtime sharing preview, off for claude by default) reads membership only to keep
 # that text from marking a steer read, and still shows it as a reply.
-# codex is not a member: its failure text ends the turn on ``end_turn``
+# codex is not a member: its failure text ends the turn on ``end_turn``, or from
+# codex-acp 2.16.1 on a bare ``Codex turn failed.`` read the same way
 # (``ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR``), and it runs on the shared
 # runtime, not on ``AcpClient``.
 # kiro-cli, kas, opencode, goose, deepseek, pi, copilot, strands, mimocode and

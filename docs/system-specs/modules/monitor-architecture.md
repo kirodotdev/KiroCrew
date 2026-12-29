@@ -316,7 +316,9 @@ same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
 summary. A new reason or a re-worded question is news. The worker's previous report is
 looked for after the item's newest `bind` only, so a new worker's first wait
-wakes the conductor even when the released worker before it said the same. A `done` repeat is
+wakes the conductor even when the released worker before it said the same. A person's
+answer to the worker's approval card (`work_vocab.APPROVAL_ANSWERED_TEXT`) ends that
+search too: a `blocked` after it is a new wait. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
@@ -891,6 +893,19 @@ fraction kept; "" while open or when the provider gives none, as Bitbucket does)
 running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
 event's `timestamp` ([mcp](../../architecture/mcp.md)).
 
+#### One read, many previous readings
+
+`build_pull_request_probe_result` works out the parts a previous reading decides (the
+head change, the `checks_settled` and `person_comment` edges, the `checks_settled_head`
+latch and the fingerprint over it) in one step, `_observe`. `with_previous_reading`
+runs that same step on a result built with no previous reading, so `kirocrew-watch`
+can share one read among subscriptions that each compare it with their own last
+reading and get what a read handed that reading would give.
+`previous_reading_view` keeps only the facts those comparisons read, and
+`previous_reading` turns them back into a previous reading. `observation_wire.py`
+writes the observation as JSON without its text and reads it back; the monitor
+loop does not use either.
+
 ### 3. Observation
 
 An observation is a named entry, and the kernel type is now the one this layer
@@ -1008,6 +1023,16 @@ with no bell for a merge, a note at the `system.monitor` channel's priority for 
 close (see [app-notifications](app-notifications.md)). The session that
 armed the watch gets no turn, even though the merge is often the event an agent
 is waiting for.
+
+`monitor_watch` also takes an optional `deliver: "events"`. With
+`mcp_gateway.event_subscriptions.enabled` on, the applier subscribes the calling chat to
+a GitHub pull request on the gateway's `kirocrew-watch` instead of arming a monitor loop
+(`session_directive_apply_monitor._monitor_watch_events`, after the same arm
+authorization, `autonudge_authz.authorize_arm`, the retained-stop rule and the critical
+audit): each change wakes the chat once. The budgets, `wake_on_terminal` and
+`also_wake_on` are refused with it, `objective` is required but not used, and the switch
+off is a refusal. Without `deliver` nothing here changes. See
+[mcp](../../architecture/mcp.md), "Started by the gateway".
 
 `monitor_watch` takes an opt-in `wake_on_terminal` argument (default `false`,
 stored on `MonitorState`, restart-durable — a legacy record without it reads

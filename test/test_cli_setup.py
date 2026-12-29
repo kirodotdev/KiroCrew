@@ -476,6 +476,16 @@ class TestGetAlias:
 
         assert _get_alias() == "testuser"
 
+    def test_a_domain_qualified_user_gives_the_plain_account_name(self, monkeypatch):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        from kiro_crew.cli_setup import _get_alias
+
+        assert _get_alias() == "tester"
+
     def test_falls_back_to_getlogin(self, monkeypatch):
         monkeypatch.delenv("USER", raising=False)
         with patch("os.getlogin", return_value="loginuser"):
@@ -588,6 +598,19 @@ class TestManifest:
             _manifest(alias="bob", output=str(out_file))
         assert out_file.exists()
         assert "KiroCrew-bob" in out_file.read_text(encoding="utf-8")  # brand-ok
+
+    def test_no_alias_names_the_app_for_a_domain_qualified_user(self, monkeypatch, tmp_path):
+        # Win32-OpenSSH sets USER to domain\user for a domain account.
+        monkeypatch.setenv("USER", "contoso\\tester")
+        monkeypatch.setattr(
+            "kiro_crew.snapshot_build._DOMAIN_QUALIFIED_ACCOUNTS", True, raising=False
+        )
+        out_file = tmp_path / "out.yaml"
+        with self._patch_template("name: KiroCrew-{{ALIAS}}\n"):  # brand-ok
+            from kiro_crew.cli_setup import _manifest
+
+            _manifest(output=str(out_file))
+        assert "KiroCrew-tester" in out_file.read_text(encoding="utf-8")  # brand-ok
 
     def test_creates_parent_dirs(self, tmp_path):
         out_file = tmp_path / "deep" / "nested" / "out.yaml"
@@ -1023,6 +1046,20 @@ class TestSetupChannelGating:
         self._run_setup(monkeypatch, tmp_path, agent_only=True)
         assert "✅ Agent installed" in capsys.readouterr().out
 
+    def test_agents_kept_on_old_settings_are_named_with_the_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The default agent was written; the ones built with ``agent.json`` were not."""
+        from kiro_crew import agent
+
+        overrides = tmp_path / "agent.json"
+        overrides.write_text("", encoding="utf-8")
+        monkeypatch.setattr(agent, "_user_overrides_path", lambda: overrides)
+        self._run_setup(monkeypatch, tmp_path, agent_only=True)
+        out = capsys.readouterr().out
+        assert "✅ Agent installed" in out
+        assert f"Some agents keep their last settings: Kiro Crew cannot read {overrides}" in out
+
     def test_slack_flag_opts_into_slack_steps(self, tmp_path, monkeypatch):
         """--slack runs the guided Slack credential + slash-command steps in order."""
         calls = self._run_setup(monkeypatch, tmp_path, slack=True)
@@ -1126,6 +1163,20 @@ class TestSetupAbortNamesUnfinishedSteps:
             cs._setup(**kwargs)
         # A script reading the exit code must not see success for a setup that stopped.
         assert exc.value.code == 1
+
+    def test_a_record_file_it_may_not_open_ends_setup_with_the_repair(self, monkeypatch):
+        import kiro_crew.cli_setup as cs
+        from kiro_crew.host_import_ledger import RecordFilesBlocked
+
+        def _blocked(**_):
+            raise RecordFilesBlocked("this account cannot open a file. Run `chown` in a terminal")
+
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr("kiro_crew.agent.install_agent", _blocked)
+        monkeypatch.setattr(cs, "_ensure_prerequisites", lambda *a, **k: None)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(agent_only=True)
+        assert "Run `chown` in a terminal, then run this command again." in str(exc.value.code)
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")

@@ -36,10 +36,7 @@ import { actAs, type Act } from './desktopAgentActs'
 import { carryAs } from './useFocusCarry'
 
 /** How the ghost moves while nothing else says it. */
-export type GhostLife = 'none' | 'rest' | 'work' | 'call' | 'voice' | 'joy'
-
-/** One call for the person: the wave and the ring's two beats, then a pause. */
-const CALL_S = 1.8
+export type GhostLife = 'none' | 'rest' | 'work' | 'voice' | 'joy'
 
 /** Every move is the one `transform` and lasts as long as its state, so the
  *  compositor plays it and the page's own thread rests. */
@@ -51,8 +48,6 @@ const LIFE: Readonly<Record<GhostLife, readonly MotionPlay[]>> = {
   rest: [still0],
   // Off to work: quicker, and leaning into it.
   work: [loop(['translate(-0.6px, 0.6px) rotate(-4deg)', 'translate(0.8px, -1.6px) rotate(3deg)', 'translate(-0.6px, 0.6px) rotate(-4deg)'], 1.5)],
-  // A wave, twice, then a look whether it was seen.
-  call: [loop(['translateY(0px) rotate(0deg)', 'translateY(-1.5px) rotate(-13deg)', 'translateY(-1px) rotate(9deg)', 'translateY(-1.5px) rotate(-13deg)', 'translateY(-1px) rotate(9deg)', 'translateY(0px) rotate(0deg)', 'translateY(0px) rotate(0deg)'], CALL_S, { times: [0, 0.12, 0.25, 0.38, 0.51, 0.64, 1] })],
   voice: [loop(['translateY(0px) rotate(-1.5deg)', 'translateY(-1px) rotate(1.5deg)', 'translateY(0px) rotate(-1.5deg)'], 2.4)],
   // Done: it ducks, jumps, turns on the way, and lands.
   joy: [{ frames: { transform: [
@@ -254,24 +249,20 @@ const RING_TURN_S: Partial<Record<OrbRingKind, number>> = { sending: 0.7, workin
 const BREATHE_S = 1.8
 /** The done ring draws closed in 0.5 s. */
 const DRAW_S = 0.5
-/** A card's attention ring beats twice, then rests, in step with the wave. */
-const BEAT_SCALE = 0.86
-
 /** What the ring plays: its own motion for each state, or none at all
  *  under reduced motion, where every ring rests in its still form. */
 type RingMotion = OrbRingKind | 'still'
 
 /** The ring's plays for *kind*, one per value, each value set back where
- *  the state does not move it: the arc turns, the attention ring beats, the
- *  listening ring breathes, the done ring draws closed. */
+ *  the state does not move it: the arc turns, the listening ring breathes, the
+ *  done ring draws closed. The attention ring is steady, since a card can wait
+ *  for hours. */
 function ringPlays(kind: RingMotion): MotionPlay[] {
   const turn = kind === 'still' ? undefined : RING_TURN_S[kind]
   return [
     turn
       ? { frames: { transform: ['rotate(0deg)', 'rotate(360deg)'] }, options: { duration: turn, ease: 'linear', repeat: Infinity } }
-      : kind === 'attention'
-        ? { frames: { transform: [1, BEAT_SCALE, 1, BEAT_SCALE, 1, 1].map(by => `scale(${by})`) }, options: { duration: CALL_S, ease: 'easeInOut', times: [0, 0.16, 0.32, 0.48, 0.64, 1], repeat: Infinity } }
-        : { frames: { transform: 'none' }, options: SET_AT_ONCE },
+      : { frames: { transform: 'none' }, options: SET_AT_ONCE },
     kind === 'listening'
       ? { frames: { opacity: [0.55, 1] }, options: { duration: BREATHE_S, ease: 'easeInOut', repeat: Infinity, repeatType: 'reverse' } }
       : { frames: { opacity: 1 }, options: SET_AT_ONCE },

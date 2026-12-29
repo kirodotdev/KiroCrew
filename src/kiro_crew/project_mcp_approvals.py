@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from kiro_crew.config.paths import config_dir
-from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
+from kiro_crew.mcp_cleanup import NOT_APPROVAL_KEYS, NOT_LAUNCH_KEYS
 from kiro_crew.mcp_gateway.launch_approval import APPROVALS_DIR
 from kiro_crew.project_mcp_files import (
     CLAUDE_PROJECT_MCP_FILE,
@@ -52,9 +52,9 @@ logger = logging.getLogger(__name__)
 PROJECT_APPROVALS_LEAF = f"{APPROVALS_DIR}/project-servers.json"
 _VERSION = 1
 #: The entry fields the card shows in their own rows. :func:`fingerprint` covers
-#: these and every other field outside :data:`NOT_LAUNCH_KEYS` (the card shows
+#: these and every other field outside :data:`NOT_APPROVAL_KEYS` (the card shows
 #: those by name, :func:`extra_fields`).
-LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "cwd")
+LAUNCH_KEYS = ("command", "args", "env", "url", "type", "headers", "headersHelper", "cwd")
 #: Bounds on the stored launch display and folder count, not on held servers.
 _MAX_LAUNCH_CHARS = 16384
 _MAX_FOLDERS = 4096
@@ -134,20 +134,25 @@ def _digest(value: Any) -> str:
 
 
 def fingerprint(entry: Mapping[str, Any]) -> str:
-    """The launch an entry names: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
+    """The launch an entry names: one digest over every field but :data:`NOT_APPROVAL_KEYS`."""
+    return _digest({k: v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS})
+
+
+def launch_fingerprint(entry: Mapping[str, Any]) -> str:
+    """What an entry launches alone: one digest over every field but :data:`NOT_LAUNCH_KEYS`."""
     return _digest({k: v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS})
 
 
 def extra_fields(entry: Mapping[str, Any]) -> dict[str, Any]:
     """The fingerprinted fields outside :data:`LAUNCH_KEYS`, which the card shows by name."""
     return {
-        str(k): v for k, v in entry.items() if k not in NOT_LAUNCH_KEYS and k not in LAUNCH_KEYS
+        str(k): v for k, v in entry.items() if k not in NOT_APPROVAL_KEYS and k not in LAUNCH_KEYS
     }
 
 
 def launch_digest(entry: Mapping[str, Any]) -> str:
-    """The full command, arguments and URL, independent of display text."""
-    return _digest({k: entry[k] for k in ("command", "args", "url") if k in entry})
+    """The full command, arguments, URL and headers helper, independent of display text."""
+    return _digest({k: entry[k] for k in ("command", "args", "url", "headersHelper") if k in entry})
 
 
 def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
@@ -172,7 +177,34 @@ def launch_rows(entry: Mapping[str, Any]) -> list[tuple[str, str, str]]:
         rows.append(("Runs", "launch", shlex.join(parts)))
     if has_url:
         rows.append(("URL", "url", str(url)))
+    # A headersHelper is a command the KAS bridge runs: shown in full like one, so
+    # the card's full-display check covers it too.
+    from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
+
+    raw = entry.get("headersHelper")
+    helper = helper_argv(raw)
+    if has_url and helper is not None:
+        rows.append(("Runs for headers", "headers_helper", shlex.join(helper)))
+    elif raw is not None:
+        # One the bridge does not run here (a string on Windows, no url, a malformed
+        # value) is still shown as written: another host reading the file may run it.
+        text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+        rows.append(("Runs for headers", "headers_helper", text))
     return rows
+
+
+def _names_helper(entry: Mapping[str, Any]) -> bool:
+    """Whether the card shows a ``headersHelper`` row for *entry*."""
+    return any(key == "headers_helper" for _label, key, _text in launch_rows(entry))
+
+
+def _helper_approved(entry: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Whether a record whose fingerprint matches also approved the helper the entry
+    runs. A record made before the card showed helpers holds an older launch digest,
+    so such an entry is asked again; an entry with no runnable helper is unchanged."""
+    if not _names_helper(entry):
+        return True
+    return held.get("launch_digest") == launch_digest(entry)
 
 
 def _pairs_digest(value: Any) -> dict[str, str]:
@@ -543,7 +575,9 @@ def _migrate(path: Path, folders: list[str]) -> None:
                 return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
-                if server.name not in recorded:
+                # An entry with a headersHelper is left to ask: the KAS bridge runs
+                # that command, and no card has shown it to anyone yet.
+                if server.name not in recorded and not _names_helper(server.entry):
                     _record(doc, server)
             doc["migrated"] = True
             _write_store(path, doc)
@@ -568,6 +602,43 @@ def pending_servers(
 ) -> list[ProjectServer]:
     """The servers of *folder*'s *files* the person has not approved, new or changed."""
     return check_folder(folder, files=files).pending
+
+
+def unapproved_captures(
+    folder: str | os.PathLike[str] | None, captured: Mapping[str, Mapping[str, Any]]
+) -> set[str]:
+    """The names in *captured* that *folder*'s KAS project file has no approval for.
+
+    *captured* are entries read from that file earlier than this check. A name is
+    approved only when the record of that file holds it with the captured entry's
+    fingerprint and launch digest, so a file that changed since, or a name it no
+    longer holds without an approval, is not run. Only the KAS project file's record
+    is read: a file KAS does not read cannot approve or withhold a captured entry.
+
+    Fails closed: a record that cannot be read, or a workspace with no folder key
+    (moved or gone), withholds every name. Blocking.
+    """
+    if not captured:
+        return set()
+    key = folder_key(folder)
+    if key is None:
+        return set(captured)
+    try:
+        doc = _load(store_path())
+        recorded = doc.get("folders", {}).get(key, {}).get(KIRO_PROJECT_MCP_FILE) or {}
+        out: set[str] = set()
+        for name, entry in captured.items():
+            held = recorded.get(name)
+            if not (
+                isinstance(held, dict)
+                and held.get("fingerprint") == fingerprint(entry)
+                and _helper_approved(entry, held)
+            ):
+                out.add(name)
+        return out
+    except Exception:  # noqa: BLE001 - a check must never stop a session starting
+        logger.warning("project MCP capture check failed; withholding", exc_info=True)
+        return set(captured)
 
 
 def check_folder(
@@ -597,6 +668,7 @@ def check_folder(
             server.fingerprint
             and held is not None
             and held.get("fingerprint") == server.fingerprint
+            and _helper_approved(server.entry, held)
         ):
             continue
         status = STATUS_NEW if held is None else STATUS_CHANGED

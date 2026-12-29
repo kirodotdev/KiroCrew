@@ -53,7 +53,6 @@ from kiro_crew.security.deny_scope import applies_under_yolo
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
     is_read_only_bash,
-    unsafe_bash_reason,
 )
 from kiro_crew.shared_crew.decisions import open_slot_approval
 from kiro_crew.tool_row_prefix import tool_row
@@ -398,7 +397,22 @@ async def _on_permission_prompt(
         and not event.tool_input_redacted
         and not refuses(_full, _shown)
     )
-    if _command_grantable:
+    # A shell grant the name check refuses every time is not offered: the click would be
+    # recorded and the same command would ask again. Imported here: this body runs on the
+    # chat runner module's globals.
+    from kiro_crew.name_grant import grants_never_hold
+
+    _base = _extract_base_command(_trust_key) if event.is_shell else ""
+    _exact_never_holds = _base_never_holds = False
+    if event.is_shell:
+        _exact_never_holds, _base_never_holds = await asyncio.to_thread(
+            grants_never_hold, _trust_key, _base
+        )
+    if _command_grantable and _exact_never_holds:
+        # ``full_command`` is an offer of the exact grant to a client that reads no
+        # ``trust_command_grantable`` (the Mochi panel), so this text only shows.
+        perm_meta["shown_command"] = _safe_full
+    elif _command_grantable:
         perm_meta["full_command"] = _safe_full
         # Authorization authority stays distinct from the
         # wire-compatible display label.  MCP server/tool names may
@@ -449,10 +463,9 @@ async def _on_permission_prompt(
         # model. Not on a deny-rule override card, whose rejection is the rule's
         # own refusal (``_refuse_overridden_call``) and carries no reason.
         perm_meta["rejection_reason_accepted"] = "1"
-    _base = _extract_base_command(_trust_key) if event.is_shell else ""
     _safe_base, _ = redact_exfiltration_urls(_base)
     _safe_base, _ = redact_credentials(_safe_base)
-    if _command_grantable and _base and not refuses(_base, _shown):
+    if _command_grantable and _base and not _base_never_holds and not refuses(_base, _shown):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
@@ -1393,16 +1406,6 @@ async def _on_permission_prompt(
             # the note is steered must not lose the approval's record.
             await _steer_pre_tool_hook_notes(turn)
     else:
-        # Explain WHY when the command tripped the read-only safety
-        # gate, so the pill reads "Cancelled due to unsafe shell
-        # pattern …" instead of the bare adapter default.
-        # unsafe_bash_reason() embeds fragments of the LLM-supplied
-        # command (base name / pipe target), so redact it — and the
-        # title — before it reaches the dashboard or SEL metadata.
-        _safety_reason = unsafe_bash_reason(cmd) if cmd else ""
-        if _safety_reason:
-            _safety_reason, _ = redact_exfiltration_urls(_safety_reason)
-            _safety_reason, _ = redact_credentials(_safety_reason)
         _safe_reject_title, _ = redact_exfiltration_urls(event.title)
         _safe_reject_title, _ = redact_credentials(_safe_reject_title)
         # Audit FIRST, before the rejection goes on the wire (see
@@ -1418,13 +1421,13 @@ async def _on_permission_prompt(
             outcome="rejected_once" if outcome == "rejected_once" else "rejected",
             request_id=event.request_id,
             # A host decline is nobody's answer: the row names the host's cause
-            # (an expired prompt as the headless funnel's does), not the person's
-            # no or the read-only allowlist, which only says why a card was shown.
+            # (an expired prompt as the headless funnel's does). None names the
+            # read-only allowlist, which only says why a card was shown.
             metadata={
                 "reason": (
                     "approval_expired"
                     if _host_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
-                    else _host_deny_cause or _safety_reason or "interactive"
+                    else _host_deny_cause or ("stopped" if _host_stopped else "interactive")
                 )
             },
         )
@@ -1494,15 +1497,14 @@ async def _on_permission_prompt(
             reason=_sent_reason or _host_reason,
         )
         if _host_deny_cause:
-            # The host declined (timeout, no budget, Slack delivery): name that,
-            # not the read-only allowlist, which only says why a card was shown.
+            # The host declined (timeout, no budget, Slack delivery): name that.
             _reject_label = tool_row(
                 "refused", f"{_safe_reject_title} (declined: {_host_deny_reason})"
             )
-        elif _safety_reason:
-            _reject_label = tool_row(
-                "refused", f"{_safe_reject_title} (cancelled — {_safety_reason})"
-            )
+        elif _host_stopped:
+            # Whoever reads this chat, its Bot included, must not take a Stop for a rule. The
+            # chat's own and one of a sub-agent in it both come here.
+            _reject_label = tool_row("refused", f"{_safe_reject_title} (stopped before an answer)")
         elif outcome == "rejected_once":
             _reject_label = tool_row("refused", f"{_safe_reject_title} (rejected — this call only)")
         else:

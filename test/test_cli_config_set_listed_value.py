@@ -24,7 +24,7 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.sections_decisions import NudgeWakeConfig
 from kiro_crew.context import _build_user_profile_section
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
 KEY = "decisions.nudge_wake.provider"
 MODEL_KEY = "decisions.nudge_wake.llm_model"

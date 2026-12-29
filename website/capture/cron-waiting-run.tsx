@@ -12,6 +12,7 @@
  * of the first three; `backoff` is the job list with two failing jobs, one
  * whose failure delay ends while the page is open and one still delayed;
  * `missed` is a paused one-shot whose time passes while the page is open.
+ * A fifth, `executions`, is the Executions view filtered to one job.
  *
  * Theme via query string: ?theme=dark|light
  */
@@ -28,6 +29,7 @@ import { initI18n } from '../src/i18n/all'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import SchedulePage from '../src/pages/SchedulePage'
 import JobLogsView from '../src/components/JobLogsView'
+import ExecutionsView from '../src/components/ExecutionsView'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -88,6 +90,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(href, location.origin).pathname
   if (path === '/api/crons') return json({ jobs: JOBS, server_tz: 'UTC', default_tz: 'UTC', host_tz: 'UTC' })
   if (path === '/api/cron-folders') return json([])
+  if (scene === 'executions' && path === '/api/crons/history') return json({ runs: [1, 2].map(day => ({ job_id: 'idle0001', job_name: 'nightly-digest', run_id: `run-${day}`, started_at: DUE - day * 86400, duration_ms: 42000, status: 'success', trigger: 'scheduled', summary: 'Digest sent' })) })
   if (path.startsWith('/api/crons/') && path.includes('/history')) return json({ runs: [], total: 0 })
   if (path === '/api/approvals') return json([{ id: 'req-1', source: 'cron', job_id: 'appr0001', ts: DUE + 60 }])
   if (path.startsWith('/api/') || path.startsWith('/v1/')) return json({})
@@ -109,6 +112,9 @@ function Scene() {
         <JobLogsView jobId="appr0001" isRunning runningSince={DUE} waitingUntil={null} onCancel={() => {}} />
       </div>
     )
+  }
+  if (scene === 'executions') {
+    return <div className="h-screen bg-bg p-6 text-text"><ExecutionsView job={{ id: 'idle0001', name: 'nightly-digest' }} /></div>
   }
   return <div data-testid="scene-rows" className="h-screen bg-bg text-text"><SchedulePage /></div>
 }

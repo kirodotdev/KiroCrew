@@ -1401,3 +1401,16 @@ async def test_redact_needs_the_owner_and_never_answers_the_relay(viewer, monkey
         assert (await client.post("/api/relay-viewer/redact", json={"reply": 1})).status == 403
         monkeypatch.setattr(rv, "local_enable_locked", lambda control: True)
         assert (await client.post("/api/relay-viewer/redact", json={"reply": 1})).status == 404
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_viewer_credential_refuses_govcloud_without_a_request(viewer):
+    viewer.tunnel.relay_viewer_credential = "vault:viewer-test"
+    viewer.tunnel.relay_viewer_cps_url = "https://management.us-gov-west-1.kiro.dev/"
+    async with _client() as client:
+        for response in (await client.get("/api/relay-viewer/crews"), await _mint(client)):
+            assert response.status >= 400
+            body = await response.json()
+            assert body["code"] == cps.NOT_SET_UP
+            assert viewer.tunnel.relay_viewer_cps_url not in json.dumps(body)
+    assert viewer.calls == []

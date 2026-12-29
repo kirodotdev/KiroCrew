@@ -12,7 +12,7 @@ from typing import Any
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META
+from kiro_crew.config.sections_agent_capacity import CAPACITY_META, DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.config.sections_agent_env import (
     STRANDS_PROVIDER_CHOICES,
     coerce_agent_env,
@@ -1436,6 +1436,10 @@ class AgentConfig:
     subagent_max_credits: float = field(
         default=_DEFAULT_SUBAGENT_MAX_CREDITS,
         metadata=CAPACITY_META["subagent_max_credits"],
+    )
+    subagent_max_depth: int = field(
+        default=DEFAULT_SUBAGENT_MAX_DEPTH,
+        metadata=CAPACITY_META["subagent_max_depth"],
     )
     subagent_stall_idle_secs: int = field(
         default=120,

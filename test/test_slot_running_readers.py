@@ -292,6 +292,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # slot while its bindings are read.
                 ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The context cap's idle check trims only a chat no turn runs in
+                # or has reserved, and reads it again under the switch lock.
+                ("chat_turn/context_cap.py", "_idle_cap_held"),
                 # The launch route lands an owed reset only while no turn holds
                 # or has reserved the chat, as the background start does.
                 ("handlers/kas_workflows.py", "_live_chat_provider"),
@@ -374,6 +377,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A conductor's close asks whether the turn that runs answers the person.
+                ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),

@@ -39,7 +39,8 @@ chat, and the agent answers it there, as if you had come back and told it.
    ```
 
 4. Look at the chat. The message appears under the connection's name, and the
-   agent starts on it.
+   agent starts on it. A Bot's chat shows only what the Bot says to you, so there
+   you see its answer and not the message.
 
 `"started"` means the agent is working on it now. `"queued"` means the chat was
 busy and your message is next in line. The HTTP answer never carries what the
@@ -350,7 +351,8 @@ answered `queued` is then written to disk first, and runs after the restart. If 
 Crew is killed just as such a message's turn starts, the chat shows that turn as
 interrupted and does not run the message again. The chat shows one waiting webhook
 message at a time; the others wait on disk, in order. Cancelling the card, or a hard
-Stop of the chat, drops them for good. A message is also dropped when its connection is
+Stop of the chat, drops them for good. Closing the chat puts the whole text of each
+waiting message in the notification bell, and none of them runs. A message is also dropped when its connection is
 removed, paused or expired before its turn, or when you turn webhooks off. If the
 webhook settings cannot be read at that moment, it waits, the chat says so, and it runs
 once they can be read.
@@ -575,8 +577,10 @@ until you stop it there.
 
 ### Manage connections over HTTP
 
-The Settings page makes these calls. They need your dashboard sign-in and
-are owner-only: any other session gets `403` with `code: "owner_only"`.
+The Settings page makes these calls. They need a dashboard sign-in, and the calls that
+change something are for the owner of this Kiro Crew alone. On a shared Crew a teammate
+can read the list (`GET /api/webhooks`), which never holds a whole token. Any other call
+gets `403` with `code: "owner_only"`.
 
 ```text
 GET    /api/webhooks                          switch, tokens, limits, recent calls
@@ -742,9 +746,10 @@ you chose for it.
   authentication but before the request body is read. Other sources and the
   global switch are unaffected.
 
-Management uses the dashboard-authenticated API. Every route below that changes
-something — and each `/api/hooks*` create, update, toggle and test route — is
-owner-only: any other dashboard session gets `403` with `code: "owner_only"`.
+Management uses the dashboard-authenticated API. Every route below, and each
+`/api/hooks*` create, update, toggle and test route, needs the owner's sign-in. On a
+shared Crew a teammate can use them too, except for the `/api/webhooks/tokens` calls and
+the switch. Any other dashboard session gets `403` with `code: "owner_only"`.
 The inbound `POST /api/hooks/agent` is not a management route and keeps its own
 bearer authentication.
 

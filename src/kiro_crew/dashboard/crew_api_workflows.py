@@ -21,6 +21,8 @@ What these routes serve:
   included. A retry whose first request got no answer names that run while this gateway
   holds it, and is ``404 idempotency_result_gone`` otherwise. A key that cannot be
   written starts nothing (``503``).
+  An app is judged a last time after that write (``_started``): one that lost access
+  starts nothing, and the key keeps nothing.
 * An app's run carries its grant as the app of its execution context
   (``ExecutionContext.app``, ``local-grant:<grant>``, read through
   ``apps.app_workflows.run_app``). Every app run is ``temporary``, reading and
@@ -117,6 +119,10 @@ _STATUSES: Final = {
 
 class _NoSuchRun(Exception):
     """No run of that id that this caller may see."""
+
+
+class _AccessWent(Exception):
+    """The app lost what a start needs before its run started."""
 
 
 class _BadField(_Invalid):
@@ -391,11 +397,18 @@ async def _started(
         ).with_mode(APP_MEMORY_MODE)
     begun: dict[str, Any] = {}
     named = ""
+    refused: web.Response | None = None
 
     async def before_start(run_id: str) -> None:
-        nonlocal named
+        nonlocal named, refused
         await idempotency.keep_first(request, run_id)
         named = run_id
+        if grant_id is not None:
+            # Everything since the check above was awaited, the key's write included: judged
+            # again last. Raising starts no run and gives the admitted slot back.
+            refused = await _start_refusal(request, grant_id)
+            if refused is not None:
+                raise _AccessWent
 
     async def start() -> dict[str, Any]:
         nonlocal begun
@@ -424,6 +437,8 @@ async def _started(
             request_key=False,
         )
     except Exception as exc:
+        if refused is not None:
+            return refused  # No run started: the refusal frees the key as well.
         if "run_id" not in begun:
             logger.warning("Crew API workflow run did not start: %s", type(exc).__name__)
             if named and svc.registry.get(named) is not None:

@@ -279,6 +279,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async method",
             "(self, poll_secs: 'float' = 15.0, wait: 'Callable[[float], Awaitable[None]] | None' = None, *, pending: 'bool' = False, baseline: 'tuple[Any, Any, Any] | None' = None) -> 'None'",
         ),
+        ("_apply_mcp_declarations_now", "async method", "(self) -> 'bool'"),
         (
             "_init_mcp_gateway",
             "async method",
@@ -709,7 +710,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_post_to_launch_channel",
             "async method",
             "(self, job: 'CronJob', message: 'str', launch_channel: 'str',"
-            " launch_thread: 'str') -> 'None'",
+            " launch_thread: 'str', *, failure_meta: 'dict[str, str | float | bool]',"
+            " waits_on_person: 'bool') -> 'None'",
         ),
         ("_cron_run_script", "async method", "(self, job: 'CronJob') -> 'str | None'"),
         ("_live_internal_secret", "method", "(self) -> 'str'"),

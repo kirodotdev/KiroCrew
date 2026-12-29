@@ -234,13 +234,16 @@ def _open_stop_event_card(slot: _ChatSlot, state_label: str) -> str:
     stop_id = stale_id or f"stop-{uuid.uuid4().hex}"
     slot._stop_event_id = stop_id
     now_ts = datetime.now(tz=timezone.utc).isoformat()
-    stop_data = {
+    stop_data: dict[str, Any] = {
         "kind": "stop_event",
         "id": stop_id,
         "state": state_label,
         "outcome": None,
         "ts_start": now_ts,
     }
+    if state_label == "interrupting":
+        # Its state settles as a Stop's does, so what the press was is kept beside it.
+        stop_data["interrupt"] = True
     # cls must be JSON-encoded so parse_cls_meta() populates meta on the wire.
     # content mirrors the data for backward-compat with any consumer that only
     # reads content.
@@ -901,6 +904,28 @@ async def stop_slot_turn(
             # The turn may have ended while the press was on its way: its open cards still
             # belong to the work the person stops.
             _reject_pending_approvals(slot, open_cards_only=True)
+            from kiro_crew.dashboard import failed_job_turns
+            from kiro_crew.dashboard.crew_api_structured_output import claim_stop
+
+            failed_job_turns.drop(state, name)
+            # The Crew API's own stops mark the request itself (``STOP_ASKED``).
+            if source != "crew_api" and claim_stop(slot):
+                # Between the two attempts of a request that wants its answer as data: the
+                # second one does not start.
+                stop_id = _open_stop_event_card(slot, "stopping")
+                _resolve_stop_event(slot, "soft")
+                slot._stop_event_id = None
+                state.push_slots_update()
+                sel().log_tool_invocation(
+                    session_key=_history_key_for(name),
+                    agent=getattr(slot, "agent", "") or "kirocrew",
+                    source="dashboard",
+                    tool_name="dashboard_stop",
+                    tool_kind="command",
+                    outcome="between_attempts",
+                    metadata={"slot": name, "via": source, "force": force, "stop_id": stop_id},
+                )
+                return {"ok": True}
             _info = "not running"
         else:
             _info = "stop already in progress"
@@ -1201,6 +1226,7 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
         state,
         slot,
         person=not request_app,
+        by_agent=request.get("internal_auth") is True,
         cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
         force=force,
         cancel_key=cancel_key,
@@ -1214,6 +1240,7 @@ async def stop_slot_turn_for_person(
     slot: _ChatSlot,
     *,
     person: bool,
+    by_agent: bool = False,
     cron_cancel_of: Callable[[], Awaitable[bool]] | None = None,
     **stop_kwargs: Any,
 ) -> dict[str, Any]:
@@ -1223,9 +1250,11 @@ async def stop_slot_turn_for_person(
     (``handlers/background_tasks._stop_wake``). With *person* the Stop holds a
     Bot thread's next wake and the turn's sub-agent reports, and undoes the
     report hold when the stop did not take; an app's Stop holds neither.
+    *by_agent* is an agent's stop of its own chat, which the route takes as the person's.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
     from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+    from kiro_crew.undelivered_call_watch import person_stops
 
     if person:
         mate_thread_wakes.hold_after_stop(state, slot)
@@ -1238,8 +1267,10 @@ async def stop_slot_turn_for_person(
     # So do the terminal commands the person ran: their ends start no turn.
     runs_held = terminal_run_wake.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
+    stop = stop_slot_turn(state, slot, **stop_kwargs)
     try:
-        answer = await stop_slot_turn(state, slot, **stop_kwargs)
+        # Its conductor, if it has one, hears of a person's Stop at once.
+        answer = await (person_stops(slot, stop) if person and not by_agent else stop)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.

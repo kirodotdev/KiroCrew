@@ -1061,6 +1061,14 @@
       "guidable": true
     },
     {
+      "id": "chat.favorite-sessions",
+      "label": "Favorite sessions",
+      "tab": "chat",
+      "route": "/settings/chat/favorite-sessions?highlight=chat.favorite-sessions",
+      "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+      "guidable": true
+    },
+    {
       "id": "chat.feature-tips",
       "label": "Feature Tips",
       "tab": "chat",
@@ -2129,6 +2137,15 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
       "hint": "Through the Crew API, an installed App can use only the Bots you tick on its page and the Bots it made. Turn this switch off to pause installed Apps' Crew API grants.",
+      "guidable": true
+    },
+    {
+      "id": "developer.link-peeks",
+      "label": "Link peeks",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.link_peeks",
+      "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
+      "configKey": "dashboard.feature_previews.link_peeks",
       "guidable": true
     },
     {

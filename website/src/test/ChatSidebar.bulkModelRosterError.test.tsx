@@ -385,7 +385,7 @@ describe('ChatSidebar — Switch All Sessions buttons keep focus while busy', ()
     expect(mocks.chatSlotsModel).toHaveBeenCalledTimes(1)
 
     await act(async () => { fail(new Error('gateway restarting')) })
-    expect(await screen.findByText('gateway restarting')).toBeTruthy()
+    expect(await screen.findByText('Could not switch the sessions. Check the connection to the gateway, then try again.')).toBeTruthy()
     expect(button.textContent).toBe('Switch 2 sessions')
     expect(button).not.toHaveAttribute('aria-disabled')
     expect(document.activeElement).toBe(button)
