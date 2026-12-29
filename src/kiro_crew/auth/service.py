@@ -1425,12 +1425,9 @@ class KasLoginService:
                     # attempt a refresh (``refresh_blocker``), which those readers
                     # still count as usable. Any slot kept here outranks the new
                     # sign-in, so the poll says the previous one may still win.
-                    # SSO-OIDC refuses a refresh past the client registration's
-                    # own expiry with a bare invalid_client, so that counts too.
-                    lapse = held.client_secret_expires_at
-                    unrenewable = bool(held.refresh_blocker()) or (
-                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
-                    )
+                    # A lapsed client registration is already signed out
+                    # (``KasToken.is_usable``).
+                    unrenewable = bool(held.refresh_blocker())
                     if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
                         return True
                     shadowing = True
