@@ -868,8 +868,11 @@ class TestPromptWriteHardening:
         monkeypatch.setattr(_prompts_mod.os, "fstat", lambda _fd: os.stat(os.devnull))
 
         resp = asyncio.run(api_prompts_create(_create_request({"name": "p", "content": "x"})))
-        assert resp.status == 400 and json.loads(resp.body)["code"] == "invalid_name"
+        assert resp.status == 400 and json.loads(resp.body)["code"] == "reserved_name"
         assert _outcomes(mock_sel)[-1] == "bad_request"
+        assert mock_sel.log_tool_invocation.call_args_list[-1][1]["metadata"]["reason"] == (
+            "reserved_name"
+        )
         assert (tmp_path / ".kiro" / "prompts" / "p.md").read_bytes() == b""
 
     @pytest.mark.parametrize("name", ["con", "CON", " CON ", "con.", "com1", "Lpt9"])
@@ -885,8 +888,11 @@ class TestPromptWriteHardening:
         monkeypatch.setattr(_prompts_mod.Path, "open", _refuse_open)
 
         resp = asyncio.run(api_prompts_create(_create_request({"name": name, "content": "x"})))
-        assert resp.status == 400 and json.loads(resp.body)["code"] == "invalid_name"
+        assert resp.status == 400 and json.loads(resp.body)["code"] == "reserved_name"
         assert _outcomes(mock_sel)[-1] == "bad_request"
+        assert mock_sel.log_tool_invocation.call_args_list[-1][1]["metadata"]["reason"] == (
+            "reserved_name"
+        )
 
     @pytest.mark.parametrize("name", ["com10", "con-1", "nul-md", "lpt0"])
     def test_create_keeps_a_name_that_only_starts_like_a_device(

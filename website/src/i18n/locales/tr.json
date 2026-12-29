@@ -17654,6 +17654,7 @@
         "read_only_failed": "Bu istem yüklenemediğinden burada düzenlenemez.",
         "read_only_lossy": "Bu istem geçerli UTF-8 değil. Burada okunabilir ancak düzenlenemez.",
         "read_only_redacted": "Bu kopya güvenlik için filtrelendi. Burada okunabilir ancak düzenlenemez.",
+        "reserved_name_hint": "Windows bu adı bir aygıt için ayırır, bu yüzden bu ad istem dosya adı olarak kullanılamaz. Başka bir ad seçin.",
         "retry_read": "Yeniden dene",
         "save": "Kaydet",
         "saved_prompts_from": "{{registry}} ve ~/.kiro/prompts/ konumlarından kaydedilmiş istemler. Sohbette @name veya /prompts get name ile çağırın.",

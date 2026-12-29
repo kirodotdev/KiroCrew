@@ -327,10 +327,15 @@ async def api_prompts_create(request: web.Request) -> web.Response:
             {"error": "content exceeds size limit", "code": "content_too_large"}, status=413
         )
     safe_name = re.sub(r"[^a-z0-9\-]", "-", raw_name.lower()).strip("-")
-    if not safe_name or (_IS_WINDOWS and safe_name in WINDOWS_DEVICE_STEMS):
+    if not safe_name:
         _refuse(op, "bad_request", "invalid_name", name=raw_name)
         return web.json_response(
             {"error": "invalid prompt name", "code": "invalid_name"}, status=400
+        )
+    if _IS_WINDOWS and safe_name in WINDOWS_DEVICE_STEMS:
+        _refuse(op, "bad_request", "reserved_name", name=raw_name)
+        return web.json_response(
+            {"error": "reserved prompt name", "code": "reserved_name"}, status=400
         )
     if len(f"{safe_name}.md".encode("utf-8")) > MAX_PROMPT_NAME_BYTES:
         _refuse(op, "bad_request", "name_too_long", name=safe_name, scope=scope)
@@ -371,7 +376,7 @@ async def api_prompts_create(request: web.Request) -> web.Response:
                     # still is the file this call created.
                     st = os.fstat(f.fileno())
                     if not stat.S_ISREG(st.st_mode):
-                        return "invalid_name"
+                        return "reserved_name"
                     created_ident = (st.st_dev, st.st_ino)
                     f.write(content)
             except FileExistsError:
@@ -609,10 +614,10 @@ async def api_prompts_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "prompt directory is a link", "code": "linked_prompt_root"}, status=403
         )
-    if err == "invalid_name":
-        _refuse(op, "bad_request", "invalid_name", name=safe_name, scope=scope)
+    if err == "reserved_name":
+        _refuse(op, "bad_request", "reserved_name", name=safe_name, scope=scope)
         return web.json_response(
-            {"error": "invalid prompt name", "code": "invalid_name"}, status=400
+            {"error": "reserved prompt name", "code": "reserved_name"}, status=400
         )
     if err == "path_too_long":
         # A request-shape refusal, answered and audited like the name bound's.

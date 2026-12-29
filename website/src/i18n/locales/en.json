@@ -7145,6 +7145,7 @@
         "invoke_prompts_in_chat": "Invoke in chat: <sop/> or <get/>. Prompts are loaded on-demand — they don't consume context until invoked.",
         "name_too_long_hint": "The filename may be at most {{max}} bytes and this name makes a longer one. Shorten the name.",
         "invalid_name_hint": "A prompt filename can only use lowercase letters, digits, and hyphens, and this name has none of them. Add at least one letter from a to z, or a digit.",
+        "reserved_name_hint": "Windows reserves this name for a device, so it can't be a prompt filename. Choose another name.",
         "form_name_placeholder": "my-prompt-name",
         "form_scope": "Scope",
         "loading_content": "Loading prompt…",

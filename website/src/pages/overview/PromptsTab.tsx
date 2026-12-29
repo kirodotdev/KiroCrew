@@ -170,9 +170,11 @@ export default function PromptsTab() {
         ? i18nT('pages.overview.promptsTab.content_conflict_hint')
         : code === 'invalid_name'
           ? i18nT('pages.overview.promptsTab.invalid_name_hint')
-          : code === 'name_too_long'
-            ? i18nT('pages.overview.promptsTab.name_too_long_hint', { max: PROMPT_FILENAME_MAX_BYTES })
-            : e.message)
+          : code === 'reserved_name'
+            ? i18nT('pages.overview.promptsTab.reserved_name_hint')
+            : code === 'name_too_long'
+              ? i18nT('pages.overview.promptsTab.name_too_long_hint', { max: PROMPT_FILENAME_MAX_BYTES })
+              : e.message)
   }
 
   // Prefix-invalidates the list AND every cached detail (['prompts', <key>]).
