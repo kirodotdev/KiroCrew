@@ -1660,11 +1660,17 @@ async def _run_chat(
             elif event.kind == EVENT_CLEAR_STATUS:
                 _clear_is_ours = await _on_clear_status(turn, event)
                 if _clear_is_ours:
-                    from kiro_crew.dashboard import stop_report_hold, terminal_run_output
+                    from kiro_crew.dashboard import (
+                        failed_job_turns,
+                        stop_report_hold,
+                        terminal_run_output,
+                    )
 
-                    # The sub-agent reports a Stop held go with the cleared conversation.
+                    # The sub-agent reports a Stop held go with the cleared conversation,
+                    # and so does the hidden turn a failed job turn left waiting for it.
                     stop_report_hold.drop(state, slot)
                     terminal_run_output.drop(state, slot)
+                    failed_job_turns.drop(state, slot.key)
                     # And what a fast desktop run did for the old conversation.
                     slot._desktop_run = ()
                     await _keep_cleared_turns(turn)

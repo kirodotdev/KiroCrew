@@ -216,3 +216,16 @@ async def test_a_reset_conversation_discard_keeps_the_plan_when_it_lands(armed, 
     assert events == ["discard"]
     assert slot.todo_payload() is not None
     assert _todo_updates(sent) == []
+
+
+async def test_a_typed_clear_drops_the_hidden_job_turn_waiting_for_the_old_chat(armed):
+    """A failed job turn's hidden turn waits ~2s; a typed /clear in that wait drops it,
+    so it cannot start in the fresh conversation and speak about the old job."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    state, slot, events = armed
+    waiting = dash_bt._registry(state).setdefault("failed_job_turns", {})
+    waiting[slot.key] = object()  # the ended turn the hidden turn would go on from
+    assert await chat_runner._consume_pending_reset(state, slot, allow_discard=True, own_turn=True)
+    assert events == ["discard"]
+    assert waiting == {}
