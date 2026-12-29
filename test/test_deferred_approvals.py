@@ -624,6 +624,8 @@ async def test_stop_settles_the_card_and_forgets_its_answer(prompts: list) -> No
     assert [card["resolved"] for card in _cards(slot)] == ["rejected"]
     assert not slot._deferred_approvals and not slot._late_answers
     assert prompts == []
+    [note] = slot._pending_subagent_failures
+    assert "closed because the chat was stopped" in note and "did not run" in note
     # The card outlives its turn on every page, so only this frame takes it down.
     [frame] = record.frames("approval_resolved")
     assert (frame.payload["id"], frame.payload["approved"]) == ("req-1", False)

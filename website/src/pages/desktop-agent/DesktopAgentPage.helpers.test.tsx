@@ -3,14 +3,14 @@
  * stays live with its Stop, the field's words join it, and it is done once they are.
  */
 import {
-  bridge, calls, enter, field, fx, mount, openIsland, reply, resetDesktopAgentPageCase, sendDispatched, shellStop, SLOT, state, tool, type, viewIs,
+  bridge, calls, enter, field, fx, mount, openField, openIsland, panelHidden, panelShown, press, reply, resetDesktopAgentPageCase, sendDispatched, shellStop, SLOT, state, summon, tool, type, viewIs,
 } from '../../test/desktopAgentPageSetup'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import type { DesktopAgentRun } from '../../api/client/browserAndComputerUse'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
-import { appendSlotMessage, sseSubagentDone, sseSubagentSpawn } from '../../store/chatSlice'
+import { appendSlotMessage, sseSubagentDone, sseSubagentSpawn, startServerTurn } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 
 const RUNNING = { state: 'running', reason: '', target_app: 'Notes' } as const
@@ -58,6 +58,65 @@ describe('a run whose helpers work on', () => {
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
     expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'desktop-send-1', undefined)
     expect(fx.sendTurn.mock.calls[0][0]).not.toHaveProperty('steer')
+  })
+
+  it('the shortcut opens the run with the field first: the app is told so while it is folded, and only then', async () => {
+    const view = await parentDone({ ...RUNNING, helpers: true })
+    const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
+    await waitFor(() => expect(last()).toMatchObject({ live: true, askFirst: true }))
+    // The Ask app's link, which any program can open, opens no run.
+    act(() => summon())
+    await viewIs('mark')
+    vi.mocked(api.noteDesktopAgentPanelInput).mockClear()
+    calls.length = 0
+    act(() => openField())
+    await viewIs('island')
+    // It reads the app the person is in, as every summon does.
+    expect(calls).toContain('summon')
+    // The press is input on the panel: the run is not paused for it.
+    expect(api.noteDesktopAgentPanelInput).toHaveBeenCalledTimes(1)
+    expect(field()).toHaveFocus()
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    await waitFor(() => expect(last()).not.toHaveProperty('askFirst'))
+    // A helper reported: the chat's own turn acts again, where one press stops.
+    press({ key: 'Escape', code: 'Escape' })
+    await viewIs('mark')
+    await waitFor(() => expect(last()).toHaveProperty('askFirst'))
+    act(() => { view.store.dispatch(startServerTurn({ slot: SLOT, epoch: view.store.getState().chat.runEpoch?.[SLOT] ?? 0 })) })
+    await waitFor(() => expect(last()).not.toHaveProperty('askFirst'))
+    act(() => openField())
+    await viewIs('mark')
+  })
+
+  it('the app is told that a press opens the field until the field is really on screen', async () => {
+    await parentDone({ ...RUNNING, helpers: true })
+    const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
+    await waitFor(() => expect(last()).toHaveProperty('askFirst'))
+    // The opened run waits for the window's room, under the row it leaves.
+    fx.held = true
+    await openIsland()
+    await act(async () => {})
+    expect(last()).toHaveProperty('askFirst')
+    fx.held = false
+    type('x')
+    await waitFor(() => expect(last()).not.toHaveProperty('askFirst'))
+    // The window hides with the run opened: nobody sees the field.
+    act(() => panelHidden())
+    await waitFor(() => expect(last()).toHaveProperty('askFirst'))
+    act(() => panelShown())
+    await waitFor(() => expect(last()).not.toHaveProperty('askFirst'))
+  })
+
+  it('while the panel listens a press stops at once, as before: it would open nothing', async () => {
+    await parentDone({ ...RUNNING, helpers: true })
+    const last = () => vi.mocked(bridge.reportState).mock.lastCall?.[0]
+    await waitFor(() => expect(last()).toHaveProperty('askFirst'))
+    act(() => { fx.setRecording?.(true) })
+    await waitFor(() => expect(last()).toMatchObject({ live: true, listening: true }))
+    expect(last()).not.toHaveProperty('askFirst')
+    act(() => { fx.setRecording?.(false) })
+    await waitFor(() => expect(last()).toHaveProperty('askFirst'))
   })
 
   it('one Stop is one request', async () => {

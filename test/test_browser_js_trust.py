@@ -73,7 +73,9 @@ def _page(url: str) -> None:
 
 def _ran(sup: _Supervisor, op: str) -> bool:
     if op == "js":
-        return any(h == "js" and kw.get("expression") == _JS["expression"] for h, kw in sup.calls)
+        # A script run on a site grant starts with the check of its host.
+        script = _JS["expression"]
+        return any(h == "js" and str(kw.get("expression")).endswith(script) for h, kw in sup.calls)
     return any(h == op for h, _kw in sup.calls)
 
 

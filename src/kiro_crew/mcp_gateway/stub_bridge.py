@@ -155,6 +155,27 @@ async def _safe_close(writer: asyncio.StreamWriter) -> None:
         pass
 
 
+def client_init_line(line: bytes, msg: dict) -> bytes:
+    """*line*, an ``initialize`` answer, with ``tools.listChanged`` on when it has tools.
+
+    The daemon itself sends ``notifications/tools/list_changed`` when it replaces a
+    backend whose tools changed (``daemon.replacement``), and a client ignores that
+    notification from a server that did not declare it. Only the client's copy says so:
+    :attr:`StubSession.init_result` keeps the server's own words, which a reconnect
+    compares with the next daemon's answer.
+    """
+    result = msg.get("result")
+    capabilities = result.get("capabilities") if isinstance(result, dict) else None
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    if not isinstance(result, dict) or not isinstance(capabilities, dict):
+        return line
+    if not isinstance(tools, dict) or tools.get("listChanged") is True:
+        return line
+    declared = {**capabilities, "tools": {**tools, "listChanged": True}}
+    told = {**msg, "result": {**result, "capabilities": declared}}
+    return json.dumps(told, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
 class StubSession:
     """Per-STUB state that must outlive any single gateway connection.
 
@@ -729,6 +750,7 @@ async def run_bridge(
                                 # replayed handshake differently must not be
                                 # passed off as the same server.
                                 session.note_init_result(msg)
+                                line = client_init_line(line, msg)
                             line = session.granted_tools_list_line(line, msg)
                 except (ValueError, TypeError):
                     pass
