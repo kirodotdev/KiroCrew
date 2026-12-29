@@ -28,6 +28,7 @@ from kiro_crew.agent_materialization import (
     conductor_agents,
     default_spec_commit,
     fork_refresh,
+    grant_gate,
     mcp_sources,
     service_agents,
 )
@@ -268,6 +269,7 @@ def _committed(tmp_path: Path) -> list[str]:
         sources=mcp_sources.McpSources({}, {}, {}, set()),
         resolved=mcp_sources.ResolvedServers(set(), {}, {}),
         app_owned_at_start={},
+        gate=grant_gate.Gate(grant_gate.servers_read(), lambda cmd, _env: (cmd, ""), True),
     )
     written = json.loads(path.read_text(encoding="utf-8"))
     (server,) = written["mcpServers"].values()

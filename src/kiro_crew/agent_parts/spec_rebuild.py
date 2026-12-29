@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         build_agent_config,
         default_spec_commit,
         fork_refresh,
+        grant_gate,
         guide_platform,
         heartbeat_tools,
         kiro_agents_dir_path,
@@ -562,9 +563,21 @@ def _tracks_rebuild_outcome(fn: Any) -> Any:
         try:
             # One scope per rebuild: a stuck agent-spec lock is waited out once,
             # not once per install site (see one_spec_lock_wait), and a question
-            # every spec repeats is answered once (see spec_rebuild_memo).
-            with one_spec_lock_wait(), one_rebuild():
-                return fn(*args, **kwargs)
+            # every spec repeats is answered once (see spec_rebuild_memo); grant_gate.SourcesMoved.
+            for final in (False, True):
+                token = grant_gate.FINAL_PASS.set(final)
+                try:
+                    with one_spec_lock_wait(), one_rebuild():
+                        return fn(*args, **kwargs)
+                except grant_gate.SourcesMoved:
+                    pass
+                finally:
+                    grant_gate.FINAL_PASS.reset(token)
+            logger.warning("MCP files changed twice during a rebuild; the spec is kept")
+            for out in (kwargs.get("_wrote_out"), kwargs.get("_held_out")):
+                if out is not None:
+                    out.append(False)
+            return kiro_agents_dir_path() / AGENT_FILENAME
         except BaseException:
             # The rebuild may have written grants derived under an older answer before it
             # raised, so the recorded projection is cleared here, under the lock, rather
@@ -755,7 +768,7 @@ def rebuild_agent_config(
     #
     # The files are fingerprinted BEFORE the merge reads them, so an edit landing
     # while this rebuild runs still differs at the next session start.
-    sources_read = mcp_sources.sources_fingerprint()
+    sources_read, servers_read = mcp_sources.sources_fingerprint(), grant_gate.servers_read()
     sources = mcp_sources.merge_mcp_sources(config)
 
     # Resolve MCP commands to absolute paths and validate.
@@ -915,9 +928,11 @@ def rebuild_agent_config(
     # caller under contention) the re-check still runs and the write proceeds
     # unserialized, because refusing would leave a fresh install with no spec.
     unreadable: _AgentSpecUnreadable | CrewConfigUnreadable | None = None
+    spec_locked = False
     with contextlib.ExitStack() as spec_lock:
         try:
             spec_lock.enter_context(agents_spec_lock(kiro_agents_dir_path()))
+            spec_locked = True
         except OSError:
             logger.debug("default spec written without the agent-spec lock", exc_info=True)
         if _decline_shared_agent_home(audit=False) is not None:
@@ -945,6 +960,7 @@ def rebuild_agent_config(
                     sources=sources,
                     resolved=resolved,
                     app_owned_at_start=_app_owned_at_start,
+                    gate=grant_gate.Gate(servers_read, _resolve_command, spec_locked),
                     mounted=mounted,
                 )
             operator_deny_grants.spec_written()

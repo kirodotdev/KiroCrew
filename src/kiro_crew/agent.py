@@ -397,6 +397,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         name_has_another_claimant,
         require_shared_template_within_ceiling,
     )
+    from kiro_crew.agent_materialization.grant_gate import servers_read  # noqa: F401
     from kiro_crew.agent_materialization.guide_platform import (  # noqa: F401
         grant_guide_platform_once,
         grant_mate_platform_once,
@@ -1148,6 +1149,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "heartbeat_pins",
         "heartbeat_tool_refs",
     ),
+    "kiro_crew.agent_materialization.grant_gate": ("servers_read",),
     "kiro_crew.agent_materialization.mcp_pin": (
         "UNIT_KEYS",
         "Pin",
@@ -1804,6 +1806,7 @@ from kiro_crew.agent_materialization import (  # noqa: E402, F401 -- the owners 
     default_spec_commit,
     first_crewmate,
     fork_refresh,
+    grant_gate,
     guide_platform,
     heartbeat_tools,
     kiro_hooks,

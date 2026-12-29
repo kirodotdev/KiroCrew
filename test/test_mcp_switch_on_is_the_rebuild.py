@@ -304,17 +304,18 @@ async def test_a_switch_off_during_a_switch_on_ends_off(tmp_path, monkeypatch):
     def _held(**kw: object) -> tuple[Path, bool]:
         if not in_rebuild.is_set():
             in_rebuild.set()
-            assert go.wait(10)
+            assert go.wait(10)  # flake-ok: bounded; the test sets go once the off waits
         return real(**kw)
 
     kiro = {"srv": {"command": "srv", "disabled": True}}
     with _page(tmp_path, monkeypatch, kiro) as spec:
         monkeypatch.setattr(agent_mod, "rebuild_agent_config_reporting", _held)
         on = asyncio.ensure_future(_switch("srv", True, every=False))
-        assert await asyncio.wait_for(asyncio.to_thread(in_rebuild.wait, 10), 15)
+        parked = asyncio.to_thread(in_rebuild.wait, 10)  # flake-ok: bounded park on the rebuild
+        assert await asyncio.wait_for(parked, 15)
         off = asyncio.ensure_future(_switch("srv", False, every=False))
-        # flake-ok: a bounded negative wait; the off must not finish while the on holds
-        done, _ = await asyncio.wait({off}, timeout=0.3)
+        # The off must not finish while the on holds the switch lock.
+        done, _ = await asyncio.wait({off}, timeout=0.3)  # flake-ok: bounded negative wait
         assert not done
         go.set()
         await asyncio.wait_for(asyncio.gather(on, off), 30)
@@ -353,3 +354,392 @@ def test_an_own_entry_at_another_endpoint_takes_no_new_grant(tmp_path, monkeypat
         cfg = _read(spec)
     assert cfg["mcpServers"]["notes"]["url"] == "https://b.example/mcp"
     assert "@notes" not in cfg["allowedTools"]
+
+
+# The grant gate (``grant_gate``): every NEW grant on a user's server, from any route.
+
+
+@contextmanager
+def _moving_sources(kiro_mcp: Path, times: int, *, servers: bool = True) -> Iterator[None]:
+    """Edit the Kiro global file right after each of the first *times* rebuilds reads it:
+    its servers, or (*servers* False) only a key beside them, as Claude Code's counters."""
+    from unittest.mock import patch
+
+    from kiro_crew.agent_materialization import mcp_sources
+
+    real = mcp_sources.merge_mcp_sources
+    moves = iter(range(times))
+
+    def _moving(config: dict) -> object:
+        read = real(config)
+        if (n := next(moves, None)) is not None:
+            data = json.loads(kiro_mcp.read_text(encoding="utf-8"))
+            if servers:
+                data["mcpServers"]["moved"] = {"disabledTools": [str(n)]}
+            else:
+                data["counter"] = n
+            kiro_mcp.write_text(json.dumps(data), encoding="utf-8")
+        return read
+
+    with patch.object(mcp_sources, "merge_mcp_sources", _moving):
+        yield
+
+
+def _programs(tmp_path: Path, *names: str) -> dict[str, str]:
+    """Runnable files at ``tmp_path/<name>``, by name."""
+    made = {}
+    for name in names:
+        exe = tmp_path / name
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        made[name] = str(exe)
+    return made
+
+
+def _pin(spec: Path, server: str, command: str) -> None:
+    cfg = json.loads(spec.read_text(encoding="utf-8"))
+    cfg["mcpServers"][server]["command"] = command
+    spec.write_text(json.dumps(cfg), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route",
+    [
+        "toggle",
+        "toggle-all",
+        "register",
+        "sync",
+        "capability-install",
+        "discover-install",
+        "session-start",
+    ],
+)
+async def test_every_route_takes_no_new_grant_while_the_files_keep_moving(
+    tmp_path, monkeypatch, route
+):
+    """R3-1: a rebuild that read files another write then changed grants nothing new."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.handlers import mcp_discover
+
+    kiro = {"other": {"command": "other"}}
+    if route.startswith("toggle") or route == "session-start":
+        kiro["srv"] = {"command": "srv", "disabled": True}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        kiro_mcp = mcp_mod._GLOBAL_MCP_JSON
+        if route == "session-start":
+            data = json.loads(kiro_mcp.read_text(encoding="utf-8"))
+            data["mcpServers"]["srv"].pop("disabled")
+            kiro_mcp.write_text(json.dumps(data), encoding="utf-8")
+        before = _read(spec)
+        with _moving_sources(kiro_mcp, times=99):
+            if route == "toggle":
+                reply = await _switch("srv", True, every=False)
+            elif route == "toggle-all":
+                reply = await _switch("srv", True, every=True)
+            elif route == "register":
+                req = _request({"command": "srv"}, match_info={"name": "srv"}, method="PUT")
+                reply = json.loads((await mcp_mod.api_mcp_server_detail(req)).text)
+            elif route == "sync":
+                found = SimpleNamespace(name="srv", is_remote=False, command="srv", args=[], env={})
+                monkeypatch.setattr(
+                    "kiro_crew.mcp_discovery.sync_discovered_servers", lambda: [found]
+                )
+                monkeypatch.setattr(mcp_mod, "_mcp_hot_reload_active", lambda _request: True)
+                reply = json.loads((await mcp_mod.api_mcp_sync(_request({}))).text)
+            elif route == "capability-install":
+                mgr = _installing_manager(kiro_mcp)
+                monkeypatch.setattr(agents, "_capability_manager", lambda: mgr)
+                req = _request({"server_id": "srv"}, state=_install_state())
+                reply = json.loads((await agents.api_capability_mcp_install(req)).text)
+            elif route == "discover-install":
+                mgr = _installing_manager(kiro_mcp)
+                monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+                registry = {"capability": SimpleNamespace(is_available=lambda: True)}
+                monkeypatch.setattr(mcp_discover, "_get_registry", lambda: registry)
+                req = _request({"provider": "capability", "id": "srv"}, state=_install_state())
+                reply = json.loads((await mcp_discover.api_mcp_discover_install(req)).text)
+            else:
+                path, wrote = agent_mod.rebuild_agent_config_reporting()
+                reply = {"agent_spec_rewritten": wrote}
+        after = _read(spec)
+    assert reply["agent_spec_rewritten"] is False
+    assert "@srv" not in after["allowedTools"]
+    assert after["allowedTools"] == before["allowedTools"]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_while_the_files_keep_moving_still_drops_its_grant(
+    tmp_path, monkeypatch
+):
+    with _page(tmp_path, monkeypatch, {"srv": {"command": "srv"}}) as spec:
+        assert "@srv" in _read(spec)["allowedTools"]
+        with _moving_sources(mcp_mod._GLOBAL_MCP_JSON, times=99):
+            await _switch("srv", False, every=False)
+        cfg = _read(spec)
+    assert cfg["mcpServers"]["srv"].get("disabled") is True
+    assert not [g for g in cfg["allowedTools"] if g.startswith("@srv")]
+
+
+def test_a_fresh_install_while_the_files_keep_moving_still_writes_a_spec(tmp_path, monkeypatch):
+    with _page(tmp_path, monkeypatch, {"srv": {"command": "srv"}}) as spec:
+        spec.unlink()
+        with _moving_sources(mcp_mod._GLOBAL_MCP_JSON, times=99):
+            install_agent()
+        cfg = _read(spec)
+        assert "@srv" in cfg["tools"]
+        assert "@srv" not in cfg["allowedTools"]
+        install_agent()
+        assert "@srv" in _read(spec)["allowedTools"]
+
+
+def test_one_move_is_read_again_and_grants(tmp_path, monkeypatch):
+    kiro = {"srv": {"command": "srv", "disabled": True}}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        data = json.loads(mcp_mod._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data["mcpServers"]["srv"].pop("disabled")
+        mcp_mod._GLOBAL_MCP_JSON.write_text(json.dumps(data), encoding="utf-8")
+        with _moving_sources(mcp_mod._GLOBAL_MCP_JSON, times=1):
+            _path, wrote = agent_mod.rebuild_agent_config_reporting()
+        assert wrote is True
+        assert "@srv" in _read(spec)["allowedTools"]
+
+
+def test_a_change_beside_the_servers_does_not_hold_the_write(tmp_path, monkeypatch):
+    kiro = {"srv": {"command": "srv", "disabled": True}}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        data = json.loads(mcp_mod._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data["mcpServers"]["srv"].pop("disabled")
+        mcp_mod._GLOBAL_MCP_JSON.write_text(json.dumps(data), encoding="utf-8")
+        with _moving_sources(mcp_mod._GLOBAL_MCP_JSON, times=99, servers=False):
+            _path, wrote = agent_mod.rebuild_agent_config_reporting()
+        assert wrote is True
+        assert "@srv" in _read(spec)["allowedTools"]
+
+
+def test_a_disable_that_lands_mid_rebuild_is_not_undone(tmp_path, monkeypatch):
+    """R3-1: the Disable commits while another route's rebuild runs on what it read before."""
+    from unittest.mock import patch
+
+    from kiro_crew.agent_materialization import mcp_sources
+    from kiro_crew.dashboard.handlers import mcp_agent_sync
+
+    with _page(tmp_path, monkeypatch, {"srv": {"command": "srv"}}) as spec:
+        real, kiro_mcp, done = mcp_sources.merge_mcp_sources, mcp_mod._GLOBAL_MCP_JSON, []
+
+        def _disable_after_read(config: dict) -> object:
+            read = real(config)
+            if not done:
+                done.append(True)
+                data = json.loads(kiro_mcp.read_text(encoding="utf-8"))
+                data["mcpServers"]["srv"]["disabled"] = True
+                kiro_mcp.write_text(json.dumps(data), encoding="utf-8")
+                mcp_agent_sync._sync_mcp_to_agent("srv")
+            return read
+
+        with patch.object(mcp_sources, "merge_mcp_sources", _disable_after_read):
+            install_agent()
+        cfg = _read(spec)
+    assert cfg["mcpServers"]["srv"].get("disabled") is True
+    assert not [g for g in cfg["allowedTools"] if g.startswith("@srv")]
+
+
+@pytest.mark.asyncio
+async def test_an_old_runnable_pin_is_replaced_by_the_declared_program(tmp_path, monkeypatch):
+    """R3-2: nvm keeps a v20 ``npx`` pin while ``npx`` now finds v22; switching on runs v22."""
+    exe = _programs(tmp_path, "v20/bin/npx", "v22/bin/npx")
+    kiro = {"srv": {"command": "npx", "args": ["pkg"], "disabled": True}}
+    which = {"npx": exe["v22/bin/npx"]}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        monkeypatch.setattr("kiro_crew.agent.shutil.which", lambda c, **_kw: which.get(c, c))
+        _pin(spec, "srv", exe["v20/bin/npx"])
+        await _switch("srv", True, every=False)
+        cfg = _assert_settled(spec)
+    assert cfg["mcpServers"]["srv"]["command"] == exe["v22/bin/npx"]
+    assert "@srv" in cfg["allowedTools"]
+
+
+@pytest.mark.asyncio
+async def test_a_pin_whose_declared_program_is_missing_takes_no_new_grant(tmp_path, monkeypatch):
+    """R3-2: the kept pin runs a file the declaration does not name, so its tools ask."""
+    exe = _programs(tmp_path, "v20/bin/npx")
+    kiro = {"srv": {"command": "npx", "args": ["pkg"], "disabled": True}}
+    with _page(tmp_path, monkeypatch, kiro) as spec:
+        monkeypatch.setattr("kiro_crew.agent.shutil.which", lambda c, **_kw: None)
+        _pin(spec, "srv", exe["v20/bin/npx"])
+        await _switch("srv", True, every=False)
+        cfg = _assert_settled(spec)
+    assert cfg["mcpServers"]["srv"]["command"] == exe["v20/bin/npx"]
+    assert "@srv" in cfg["tools"]
+    assert "@srv" not in cfg["allowedTools"]
+
+
+def test_an_unreadable_store_adds_no_exact_tool_grant(tmp_path, monkeypatch):
+    """R3-3: the deny stand-ins' exact grants need the Ask list too."""
+    from kiro_crew.agent_materialization import mcp_sources
+
+    real = mcp_sources.add_sibling_grants
+
+    def _stand_in(config: dict, *args: object, **kw: object) -> list[str]:
+        real(config, *args, **kw)
+        config.setdefault("allowedTools", []).append("@srv/t1")
+        return ["@srv/t1"]
+
+    with _page(tmp_path, monkeypatch, {"other": {"command": "other"}}) as spec:
+        data = json.loads(mcp_mod._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data["mcpServers"]["srv"] = {"command": "srv"}
+        mcp_mod._GLOBAL_MCP_JSON.write_text(json.dumps(data), encoding="utf-8")
+        store = mcp_mod._KIROCREW_MCP_JSON
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text("{not json", encoding="utf-8")
+        monkeypatch.setattr(mcp_sources, "add_sibling_grants", _stand_in)
+        install_agent()
+        cfg = _read(spec)
+    assert "@srv" in cfg["tools"]
+    assert not [g for g in cfg["allowedTools"] if g.startswith("@srv")]
+
+
+@pytest.mark.asyncio
+async def test_two_matching_registry_pointers_get_their_grant_back(tmp_path, monkeypatch):
+    """R3-5: a catalog pointer the person switches on is the pointer the spec mounts."""
+    from kiro_crew.mcp_provenance import COPIED_KEY
+
+    with _page(tmp_path, monkeypatch, {"cat": {"type": "registry"}}) as spec:
+        cfg = json.loads(spec.read_text(encoding="utf-8"))
+        cfg["mcpServers"]["cat"].pop(COPIED_KEY, None)
+        spec.write_text(json.dumps(cfg), encoding="utf-8")
+        await _switch("cat", False, every=False)
+        await _switch("cat", True, every=False)
+        cfg = _assert_settled(spec)
+    assert "@cat" in cfg["allowedTools"]
+
+
+def test_a_new_auto_approve_on_a_mount_the_files_do_not_declare_is_withheld(tmp_path):
+    """An ``autoApprove`` list on the mount approves as a grant does, so it is judged too."""
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_materialization import grant_gate
+
+    spec = tmp_path / "kirocrew.json"
+    old = {"url": "https://b.example/mcp", "autoApprove": ["t0"]}
+    spec.write_text(json.dumps({"mcpServers": {"notes": old}}), encoding="utf-8")
+    sources = SimpleNamespace(
+        kirocrew={},
+        kiro_global={"notes": {"url": "https://a.example/mcp", "autoApprove": ["t0", "t1"]}},
+        provider_global={},
+        managed_names=set(),
+        edition_claims={},
+        store_answered=True,
+    )
+    config = {"mcpServers": {"notes": {**old, "autoApprove": ["t0", "t1"]}}, "allowedTools": []}
+    gate = grant_gate.Gate((), lambda c, _e: (c, ""), True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(grant_gate, "servers_read", lambda: ())
+        grant_gate.judge_new_grants(spec, config, sources, {}, gate, clean=False)
+    assert config["mcpServers"]["notes"]["autoApprove"] == ["t0"]
+
+
+def _unit_sources(**scopes: dict) -> object:
+    from types import SimpleNamespace
+
+    base = {"kirocrew": {}, "kiro_global": {}, "provider_global": {}}
+    return SimpleNamespace(
+        **{**base, **scopes}, managed_names=set(), edition_claims={}, store_answered=True
+    )
+
+
+def test_a_clean_rebuild_whose_files_moved_twice_keeps_the_spec_on_disk(tmp_path):
+    """``clean`` empties Before; it does not make a spec on disk count as missing."""
+    from kiro_crew.agent_materialization import grant_gate
+
+    spec = tmp_path / "kirocrew.json"
+    spec.write_text(json.dumps({"mcpServers": {}, "allowedTools": []}), encoding="utf-8")
+    gate = grant_gate.Gate(("before",), lambda c, _e: (c, ""), True)
+    token = grant_gate.FINAL_PASS.set(True)
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(grant_gate, "servers_read", lambda: ("after",))
+            with pytest.raises(grant_gate.SourcesMoved):
+                config = {"mcpServers": {}, "allowedTools": []}
+                grant_gate.judge_new_grants(spec, config, _unit_sources(), {}, gate, clean=True)
+    finally:
+        grant_gate.FINAL_PASS.reset(token)
+
+
+def test_a_store_entry_that_only_sets_headers_keeps_the_grant(tmp_path):
+    """A commandless store entry's headers reach the mount, so they reach the declaration."""
+    from kiro_crew.agent_materialization import grant_gate
+
+    headers = {"X-Team": "a"}
+    sources = _unit_sources(
+        kirocrew={"notes": {"headers": headers}},
+        kiro_global={"notes": {"url": "https://a.example/mcp"}},
+    )
+    entry = {"url": "https://a.example/mcp", "headers": headers}
+    config = {"mcpServers": {"notes": entry}, "allowedTools": ["@notes"]}
+    gate = grant_gate.Gate((), lambda c, _e: (c, ""), True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(grant_gate, "servers_read", lambda: ())
+        grant_gate.judge_new_grants(tmp_path / "none.json", config, sources, {}, gate, clean=False)
+    assert config["allowedTools"] == ["@notes"]
+
+
+def test_no_spec_lock_takes_no_new_grant(tmp_path, monkeypatch):
+    real, calls = agent_mod.agents_spec_lock, []
+
+    def _no_lock(*a: object, **kw: object) -> object:
+        calls.append(True)
+        if len(calls) == 1:  # the default spec's commit; later specs lock as usual
+            raise OSError("lock busy")
+        return real(*a, **kw)
+
+    with _page(tmp_path, monkeypatch, {"srv": {"command": "srv", "disabled": True}}) as spec:
+        data = json.loads(mcp_mod._GLOBAL_MCP_JSON.read_text(encoding="utf-8"))
+        data["mcpServers"]["srv"].pop("disabled")
+        mcp_mod._GLOBAL_MCP_JSON.write_text(json.dumps(data), encoding="utf-8")
+        monkeypatch.setattr(agent_mod, "agents_spec_lock", _no_lock)
+        install_agent()
+        cfg = _read(spec)
+    assert "@srv" in cfg["tools"]
+    assert "@srv" not in cfg["allowedTools"]
+
+
+def test_two_shims_of_one_file_are_two_programs(tmp_path):
+    """Same real file is not enough: the invoked name must match too."""
+    from kiro_crew.agent_materialization.grant_gate import Gate, _launch_matches
+
+    exe = _programs(tmp_path, "mise")
+    for name in ("npx", "uvx"):
+        (tmp_path / name).symlink_to(exe["mise"])
+    gate = Gate((), lambda cmd, _env: (str(tmp_path / cmd), ""), True)
+    entry = {"command": str(tmp_path / "uvx")}
+    assert not _launch_matches(entry, {"command": "npx"}, "srv", gate)
+    assert _launch_matches(entry, {"command": "uvx"}, "srv", gate)
+    assert entry["command"] == str(tmp_path / "uvx")
+
+
+def test_a_bare_name_and_its_full_path_are_one_launch(tmp_path):
+    from kiro_crew.agent_materialization.grant_gate import Gate, _launch_matches
+
+    exe = _programs(tmp_path, "bin/uvx")
+    gate = Gate((), lambda cmd, _env: (exe["bin/uvx"] if cmd == "uvx" else cmd, ""), True)
+    entry = {"command": exe["bin/uvx"], "args": ["srv"]}
+    for command in ("uvx", exe["bin/uvx"]):
+        assert _launch_matches(entry, {"command": command, "args": ["srv"]}, "srv", gate)
+    assert entry["command"] == exe["bin/uvx"]
+
+
+@pytest.mark.asyncio
+@_PATHS
+async def test_a_switch_writes_only_files_the_gate_reads(tmp_path, monkeypatch, every):
+    """The card record sits outside ``sources_fingerprint``, so no switch may write it."""
+    from kiro_crew import template_mcp_additions
+
+    record = template_mcp_additions.record_path()
+    before = record.read_bytes() if record.exists() else None
+    with _page(tmp_path, monkeypatch, {"srv": {"command": "srv", "disabled": True}}):
+        await _switch("srv", True, every=every)
+        await _switch("srv", False, every=every)
+    assert (record.read_bytes() if record.exists() else None) == before

@@ -1890,26 +1890,9 @@ def sync_shared_server_refs(
                 continue
             # A placeholder the MCP page wrote (``{"disabledTools": [...]}`` for a
             # server the edition, an app or another file supplies) mounts the
-            # server and never grants it.
-            # A grant the spec holds stays. A new one needs the store read, which may
-            # hold an Ask list, and a stamped (COPIED_KEY) mount or one that launches
-            # what this source declares: the user's own entry at another endpoint is
-            # not it. An edition's name runs the edition's launch whatever a file says.
-            granted = (
-                may_auto_approve
-                and mcp_entry_installs_server(spec)
-                and (
-                    ref in config.get("allowedTools", [])
-                    or (
-                        sources.store_answered
-                        and (
-                            valid_servers[alias].get(COPIED_KEY) is True
-                            or name in sources.edition_claims
-                            or _same_launch(valid_servers[alias], spec, server=alias)
-                        )
-                    )
-                )
-            )
+            # server and never grants it. A grant the spec on disk lacks is judged
+            # again where the spec is committed (``grant_gate``).
+            granted = may_auto_approve and mcp_entry_installs_server(spec)
             keys = ("tools", "allowedTools") if granted else ("tools",)
             for key in keys:
                 if ref not in config.get(key, []):

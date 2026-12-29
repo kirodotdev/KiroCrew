@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from kiro_crew import agent as agent_mod
-from kiro_crew.agent_materialization import auto_approve, mcp_aliases, mcp_sources
+from kiro_crew.agent_materialization import auto_approve, grant_gate, mcp_aliases, mcp_sources
 from kiro_crew.build_reuse import drop_if_moved
 from kiro_crew.config import config_dir
 from kiro_crew.mcp_cleanup import prune_dangling_tool_refs
@@ -119,13 +119,14 @@ def write_default_spec(
     sources: mcp_sources.McpSources,
     resolved: mcp_sources.ResolvedServers,
     app_owned_at_start: dict[str, bool],
+    gate: grant_gate.Gate,
     mounted: dict[str, str] | None = None,
 ) -> None:
     """Write the default spec: the locked app re-merge, the final reconcile, the commit.
 
     *mounted* maps each source key to the key normalization wrote it at
     (``mcp_aliases.normalize_server_keys``), so an unresolved entry is found under a
-    collision suffix too.
+    collision suffix too. A new grant on a user's server passes *gate* (:mod:`grant_gate`).
     """
     # The caller waited for the spec lock to get here, so its kept answers may be old.
     drop_if_moved()
@@ -154,6 +155,8 @@ def write_default_spec(
     )
 
     def _finalize_and_write() -> None:
+        # Before the sign-in binding below rewrites a mount's headers.
+        grant_gate.judge_new_grants(path, config, sources, mounted or {}, gate, clean=clean)
         servers_map = config.get("mcpServers")
         if isinstance(servers_map, dict):
             # Bind the operator's pre-registered OAuth client HERE, inside the

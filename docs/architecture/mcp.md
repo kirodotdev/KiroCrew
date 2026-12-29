@@ -5384,10 +5384,21 @@ change card, and the server is written to the template's additions record
   (`mcp_sources.sync_shared_server_refs`), so the spec after a switch is the spec
   the next session start would write. Your own server switched off and on gets its
   whole-server grant back; a stamped, an app's, the edition's or a muted mount does
-  not. Every rebuild, the session start's too, adds no new whole-server grant while
-  the dashboard store cannot be read (it may hold an Ask list), nor for your own
-  unstamped entry whose launch differs from the source that declares the server
-  (`mcp_sources._same_launch`); a grant the spec already holds stays. A rebuild that
+  not. Every rebuild, the session start's too, passes each NEW grant on a user's
+  server (an `allowedTools` ref, whole-server or one tool, or a mount `autoApprove`
+  tool the spec on disk lacks) through one gate where it commits
+  (`grant_gate.judge_new_grants`): the agent-spec lock is held, the dashboard store
+  was read (it may hold an Ask list), the server maps in the MCP files are as the
+  rebuild read them (a change beside them, such as a counter, does not count), and
+  the mount launches what a file declares; a managed or an edition name skips only
+  that last test, since its owner supplies the launch. Equal is the same args, env and
+  endpoint, and the same program: the same file under the same name, so two shims
+  of one version manager differ. A mount that differs only in a same-named program
+  (an old `npx` pin) takes the program the declaration resolves to; one whose
+  declared program does not resolve keeps its mount and gets no new grant. Two
+  registry pointers of one type are equal. Files that moved are read again once; a
+  second move keeps the spec on disk, unless there is none. A grant the spec already
+  holds stays. A rebuild that
   fails or declines leaves no new grant: it is logged, the reply says
   `agent_spec_rewritten: false`, and the server's tools ask until the next rebuild.
   Removing the server removes the stamp with it; to approve the whole server, remove it
