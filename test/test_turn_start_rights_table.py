@@ -147,6 +147,9 @@ SITES: dict[str, str] = {
     "dashboard/chat_api/chat_send.py::_api_chat_send::queue_append": "route:send",
     "dashboard/chat_delivery.py::queue_for_next_turn::queue_append": "route:queued",
     "dashboard/cron_inject.py::queue_cron_notification::queue_append": "no person: a schedule",
+    "dashboard/crash_wake.py::wake_for_notices::queue_append": (
+        "no person: a wake after a crash for a sub-agent notice"
+    ),
     "dashboard/handlers/side.py::api_side_turn::queue_append": (
         "no person: a side question's answer queued back"
     ),

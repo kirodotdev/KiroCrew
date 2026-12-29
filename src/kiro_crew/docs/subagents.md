@@ -189,6 +189,16 @@ again. A finished, stopped or parentless run, one with a live child of its own,
 one on a shared crew, and one already resumed twice in the last day get the usual
 interrupted-run notice with its `spawn_continue` hint instead.
 
+When a start can tell that the gateway before it stopped unexpectedly (a crash or a
+kill, within the last 30 minutes, after that gateway had finished its own start), it
+continues the runs that gateway started, by the same rules, with no record. Any other
+start resumes only what a planned restart recorded. Until each one is continued or turned down, its chat's
+Resume button answers that sub-agents are running. A chat whose own turn had ended,
+and which now holds notices of cut runs, gets one turn of its own to read them, at
+most twice a day. A chat whose own turn was cut keeps its Resume button for that
+turn until a continued run reports back.
+A Resume all press while those turns start waits for them, then runs by itself.
+
 ## Limits
 
 - **Max concurrent**: free memory bounds how many start (each start must leave `agent.spawn_min_memory_gb` free); the count is a high ceiling, `agent.subagent_auto_max` = 32 by default (`agent.max_subagents = 0`); set a positive integer (3 or more) to pin a fixed cap. See [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md)
