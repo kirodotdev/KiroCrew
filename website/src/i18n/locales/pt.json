@@ -16946,6 +16946,7 @@
         "update_error_install_unknown": "Algo deu errado ao instalar a atualização.",
         "update_error_gateway_still_running": "O gateway em segundo plano que o {{productName}} iniciou antes ainda está usando os arquivos que esta atualização substitui. Para instalar a atualização, feche o {{productName}}, execute o comando abaixo no Terminal e abra o {{productName}} novamente. O comando para apenas esse gateway em segundo plano; seus chats e configurações são mantidos.",
         "update_error_disk_space": "A atualização precisa de cerca de 2 GB de espaço livre em disco. Libere espaço e tente novamente.",
+        "update_error_reopen_first": "Esta janela não pode pedir sua senha. Saia do aplicativo, abra-o pelo menu de aplicativos e instale novamente.",
         "update_error_integrity": "O download não passou na verificação de integridade e foi descartado.",
         "update_error_misconfigured": "Esta compilação não consegue verificar atualizações. Reinstale para corrigir.",
         "update_error_no_release": "Nenhuma atualização foi publicada para este canal ainda.",

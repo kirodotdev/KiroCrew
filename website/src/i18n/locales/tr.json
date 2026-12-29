@@ -18230,6 +18230,7 @@
         "update_error_misconfigured": "Bu derleme güncellemeleri denetleyemiyor. Düzeltmek için yeniden yükleyin.",
         "update_error_no_release": "Bu kanal için henüz bir güncelleme yayımlanmadı.",
         "update_error_offline": "Güncelleme sunucusuna ulaşılamadı. Bağlantınızı denetleyin.",
+        "update_error_reopen_first": "Bu pencere parolanızı isteyemiyor. Uygulamadan çıkın, uygulama menüsünden açın, sonra yeniden yükleyin.",
         "update_error_server": "Güncelleme sunucusu bir hata döndürdü.",
         "update_error_server_status": "Güncelleme sunucusu bir hata döndürdü (HTTP {{status}}).",
         "update_error_stage_invalidated": "Bu güncelleme geri çekildi veya yerini yenisi aldı. En son sürümü almak için güncellemeleri denetleyin.",
