@@ -69,6 +69,7 @@ from kiro_crew.history_metadata_line import (  # noqa: F401 - facade surface
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
     parse_metadata_line,
+    wait_out_hold,
 )
 from kiro_crew.history_projection_contract import (
     _HISTORY_LOGGER,

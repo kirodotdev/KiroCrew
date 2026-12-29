@@ -28,6 +28,7 @@ from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
+EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 
 
 class Wakes:
@@ -120,11 +121,11 @@ async def test_off_and_no_running_turn_are_said(setup: Any) -> None:
         ("list", {}, handler._OFF),
         ("schedule", {"text": "x", "in_seconds": 60}, handler._OFF),
         ("cancel", {"id": "abc"}, handler._OFF),
-        ("list", {"kind": "subscriptions"}, handler._EVENTS_OFF),
-        ("list", {"kind": "sources"}, handler._EVENTS_OFF),
-        ("list", {"kind": "event", "server": "s", "event": "e"}, handler._EVENTS_OFF),
-        ("subscribe", {"server": "s", "event": "e", "text": "t"}, handler._EVENTS_OFF),
-        ("cancel", {"id": "evs_1"}, handler._EVENTS_OFF),
+        ("list", {"kind": "subscriptions"}, EVENTS_OFF),
+        ("list", {"kind": "sources"}, EVENTS_OFF),
+        ("list", {"kind": "event", "server": "s", "event": "e"}, EVENTS_OFF),
+        ("subscribe", {"server": "s", "event": "e", "text": "t"}, EVENTS_OFF),
+        ("cancel", {"id": "evs_1"}, EVENTS_OFF),
     ],
 )
 async def test_with_no_chat_inbox_each_call_says_which_is_off(
@@ -145,6 +146,21 @@ async def test_a_schedule_is_set_from_the_checked_copy(setup: Any) -> None:
     assert wakes.calls == [
         ("schedule", ("check", {"cron_expr": "0 9 * * *", "timezone": "Asia/Tokyo"}, True))
     ]
+
+
+@pytest.mark.asyncio
+async def test_only_a_quiet_time_answer_says_that_it_repeats(setup: Any) -> None:
+    async def said(rule: dict[str, int]) -> str:
+        args = {"text": "check", **rule}
+        call = {"op": "schedule", "tool": "schedule", "args": args}
+        return (await _call(_state(Wakes()), call))[1]["text"]
+
+    quiet = await said({"idle_seconds": 60})
+    assert "it repeats: again 60 s after each wake-up's turn ends" in quiet
+    assert "at most 24 times and within 4 hours" in quiet and "use in_seconds" in quiet
+    assert "repeats" not in await said({"in_seconds": 60})
+    assert "wakes once" in await said({"idle_seconds": 7200})
+    assert "it repeats" in await said({"idle_seconds": 7199})
 
 
 @pytest.mark.asyncio
@@ -274,10 +290,12 @@ def _orch(state: Any) -> Any:
 
 @pytest.mark.asyncio
 async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    notes: list[str] = []
-    state = SimpleNamespace(get_slot=lambda key: None, notify=lambda *a, **k: notes.append(a[1]))
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    notes: list[Any] = []
+    bell = SimpleNamespace(push=notes.append)
+    state = SimpleNamespace(get_slot=lambda key: None, notification_bus=bell)
 
     async def closed(*a: Any, **k: Any) -> NotNow:
         return NotNow(inbox_worker.NOT_OPEN)

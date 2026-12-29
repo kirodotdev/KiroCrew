@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.background_compaction import (
         _start_background_summary,
     )
+    from kiro_crew.dashboard.chat_turn.context_cap import _schedule_idle_context_cap
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
     from kiro_crew.dashboard.chat_turn.model_fallback import _backfill_canonical_model
@@ -1359,6 +1360,10 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
     # threshold check, so a chat this hands back to today's compaction (a private
     # chat) is compacted by that check at this same turn end.
     _start_background_summary(state, slot, session_key, client)
+    # A capped chat over its line is checked again once it has been idle past the
+    # cache life (context_cap), so the trim and its new session are not this chat's
+    # next turn's to wait on.
+    _schedule_idle_context_cap(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:

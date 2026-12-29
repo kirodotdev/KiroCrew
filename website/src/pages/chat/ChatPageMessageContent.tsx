@@ -10,7 +10,7 @@ import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { LocalMedia, localMediaUrl, reservedImageClass, reservedImageStyle } from '../../components/markdown/ImgWithFallback'
 import { getImageDims } from '../../utils/imageDims'
-import { ReadOnlyCodeCtx } from '../../components/markdown/contexts'
+import { LiteralHtmlCtx, ReadOnlyCodeCtx } from '../../components/markdown/contexts'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import PastedChip from '../../components/PastedChip'
 import { i18nT } from '../../i18n/t'
@@ -169,11 +169,14 @@ export function renderUserContent(opts: UserContentRenderOpts) {
   //
   // Fenced code in a user's message is copy-only: Edit & resend is the
   // message's edit. The context reaches every renderer below, an expanded
-  // paste chip included.
+  // paste chip included. HTML the person typed shows as typed, the way the
+  // agent read it.
   return (
     <MessageErrorBoundary rawContent={opts.content}>
       <ReadOnlyCodeCtx.Provider value={true}>
-        {renderUserContentInner(opts)}
+        <LiteralHtmlCtx.Provider value={true}>
+          {renderUserContentInner(opts)}
+        </LiteralHtmlCtx.Provider>
       </ReadOnlyCodeCtx.Provider>
     </MessageErrorBoundary>
   )
