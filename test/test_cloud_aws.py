@@ -800,6 +800,9 @@ def test_no_cli_outlives_a_timed_out_deploy_call(monkeypatch, tmp_path):
 
     class _Spawn(real_popen):  # in a session of its own, so its members are what still runs
         def __init__(self, argv, **k):
+            if script not in argv:  # another thread's spawn: left as it is
+                super().__init__(argv, **k)
+                return
             with unblocked_signals():
                 super().__init__(argv, cwd=tmp_path, start_new_session=True, **k)
             procs.append(self)
@@ -831,6 +834,30 @@ def test_no_cli_outlives_a_timed_out_deploy_call(monkeypatch, tmp_path):
             wait_until(lambda: not members(procs[0].pid))
         for fd in fds.values():
             os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("linux", "launcher", "ends_the_tree"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+def test_only_a_linux_launcher_call_ends_the_tree(monkeypatch, tmp_path, linux, launcher, ends_the_tree):
+    seen = []
+
+    def _run_limited(argv, **kwargs):
+        seen.append(kwargs.get("end_on_timeout"))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    cleanup = str(tmp_path / "launcher") if launcher else ""
+    monkeypatch.setattr(engine, "IS_LINUX", linux)
+    monkeypatch.setattr(engine, "_aws", lambda a, p: ["aws", *a])
+    monkeypatch.setattr(engine, "wrap_argv", lambda a, **k: (a, cleanup))
+    monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(engine, "aws_spawn_command", lambda argv: argv)
+    monkeypatch.setattr(engine, "aws_spawn_env", lambda head: {})
+    monkeypatch.setattr(engine, "launch_refused_pipe", lambda env, path: (None, ()))
+    monkeypatch.setattr(engine, "run_limited", _run_limited)
+    assert engine.run_aws(["sts", "get-caller-identity"], "", timeout=5) == (0, "", "")
+    assert seen == [engine.end_timed_out_aws if ends_the_tree else None]
 
 
 @pytest.mark.parametrize(
