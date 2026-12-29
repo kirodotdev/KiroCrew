@@ -125,6 +125,11 @@ made for, and a Bot under another data home then refuses to save a change.
 Both commands say so when `config`, which carries the Bots themselves, is in the bundle or
 the restore.
 
+No component carries webhook connections, their tokens or your watches (`webhooks/`),
+and both commands say so too. On a new machine make the connections and watches again,
+and give each program that posts to a connection its new token, and its new signing
+secret if the connection asks for signatures.
+
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
 Chats from before this release record the schedule's id instead. A restore that
