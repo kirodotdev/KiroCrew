@@ -4372,7 +4372,8 @@ spec the same way kiro-cli v2 does where the wire allows it:
   reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
   the clipped `resources` keeps every name; a listed target refused for
   what its own file holds also logs one warning line with its reason (the own-agents
-  mount logs it at info). The session-start notice names
+  mount logs it at info, except a file that could not be used or an
+  unexpected error, which warns on both mounts). The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
   its own limits. A target past either limit is denied the same way, since the
   engine's loader would run it just as it runs a refused one.

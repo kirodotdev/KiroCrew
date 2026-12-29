@@ -663,11 +663,13 @@ def project_subagent_targets(
         if isinstance(projected, str):
             missed[name] = projected.format(parent=parent) if projected == _OWN_HOOKS else projected
             # The notice gives a person the reason in plain words; the log keeps this
-            # one, at warning (``gateway.log``'s floor) for a listed name the tool is denied,
-            # with the cause, and a trace for an unexpected error.
+            # one, at warning (``gateway.log``'s floor) for a listed name the tool is denied
+            # and for a file that could not be used, on either mount, with the cause, and
+            # a trace for an unexpected error.
             denied = _denied_when_refused(projected)
             trace = cause if cause is not None and not isinstance(cause, _Unusable) else None
-            log = logger.warning if (denied and not every_agent) or trace else logger.info
+            loud = (denied and not every_agent) or cause is not None
+            log = logger.warning if loud else logger.info
             why = f"{missed[name]} ({cause})" if cause is not None else missed[name]
             log("sub-agent %r of %r is not registered: %s", name, parent, why, exc_info=trace)
             if refused_out is not None and denied:

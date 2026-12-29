@@ -331,11 +331,83 @@ async def test_a_file_that_cannot_be_used_gets_one_warning_with_its_cause(
     extras = await _extras()
 
     assert "reviewer" in _denied(extras)
-    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert [m for m in warned if "'reviewer'" in m] == [
+    warned = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.kas_subagent_targets" and r.levelno >= logging.WARNING
+    ]
+    assert [m for m in warned if m.startswith("sub-agent 'reviewer' ")] == [
         "sub-agent 'reviewer' of 'delegator' is not registered: "
         "its agent file could not be used (an absolute prompt path)"
     ]
+
+
+#: Each way a helper is left out, on each mount, with the level main logs it at:
+#: no line here may be quieter than main's.
+_LEFT_OUT_LEVELS = [
+    # (way, the default agent's mount, main's level)
+    ("its-hooks", False, logging.INFO),
+    ("its-hooks", True, logging.INFO),
+    ("an-unusable-file", False, logging.WARNING),
+    ("an-unusable-file", True, logging.WARNING),
+    ("an-unexpected-error", False, logging.WARNING),
+    ("an-unexpected-error", True, logging.WARNING),
+]
+
+
+@pytest.mark.parametrize(
+    "way, every_agent, main_level",
+    _LEFT_OUT_LEVELS,
+    ids=[f"{w}-{'default' if e else 'custom'}" for w, e, _ in _LEFT_OUT_LEVELS],
+)
+def test_a_left_out_helper_is_logged_no_quieter_than_on_main(
+    agents_dir, caplog, monkeypatch, way, every_agent, main_level
+):
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.acp import kas_subagent_targets as kst
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    real = kas_harness.resolve_projected_spec
+    errors = {
+        "an-unusable-file": kas_agents.KasAgentTranslationError("an absolute prompt path"),
+        "an-unexpected-error": RuntimeError("boom"),
+    }
+
+    def resolve(_dir, name, *_a, **_k):
+        if name == "reviewer" and way in errors:
+            raise errors[way]
+        return real(_dir, name, *_a, **_k)
+
+    monkeypatch.setattr(kas_harness, "resolve_projected_spec", resolve)
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
+    parent = _delegator("reviewer")
+    _write(agents_dir, parent)
+    _write(agents_dir, _agent("reviewer", **({"hooks": _HOOK} if way == "its-hooks" else {})))
+
+    kst.project_subagent_targets(
+        "delegator",
+        parent,
+        [{"id": "delegator"}],
+        None,
+        stub_server_names=frozenset(),
+        session_key="s",
+        withheld_out={},
+        engine_features=frozenset(),
+        refused_out=set(),
+        every_agent=every_agent,
+    )
+
+    lines = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.kas_subagent_targets"
+        and r.getMessage().startswith("sub-agent 'reviewer' of 'delegator' is not registered")
+    ]
+    assert len(lines) == 1, [r.getMessage() for r in lines]
+    # A refusal the person listed warns; on the default mount a normal skip stays at
+    # main's INFO; a file that could not be used warns on both, as on main.
+    loud = main_level == logging.WARNING or not every_agent
+    assert lines[0].levelno == (logging.WARNING if loud else logging.INFO)
 
 
 @pytest.mark.asyncio
