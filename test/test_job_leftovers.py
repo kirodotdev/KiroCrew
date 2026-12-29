@@ -633,3 +633,85 @@ def test_cancel_and_scan_share_one_deadline(monkeypatch, session_id, manual_cloc
     asyncio.run(run())
     assert limits == ([budget] if exhausted else [budget, budget / 2])
     assert len(scans) == (0 if exhausted else 1)
+
+
+def test_the_listener_tells_each_stopped_kas_job_once(monkeypatch):
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    heard: list = []
+    spawned: list[tuple[str, str]] = []
+    monkeypatch.setattr(jl, "checks_here", lambda: True)
+    monkeypatch.setattr(
+        bt.STORE, "add_global_listener", lambda fn: heard.append(fn) or (lambda: None)
+    )
+
+    def spawn(state, coro):
+        coro.close()
+        spawned.append(("spawned", ""))
+
+    monkeypatch.setattr(dash_bt, "_spawn", spawn)
+    monkeypatch.setattr(bjl, "_tell", lambda state, sid, task: _closed_coro(spawned, sid, task.id))
+    bjl.install(object())
+    (listener,) = heard
+
+    def job(job_id: str, **fields: Any) -> bt.BackgroundTask:
+        base = {"backend": bt.BACKEND_KAS, "status": bt.STATUS_CANCELLED, "stop_reason": "model"}
+        return bt.BackgroundTask(id=job_id, **{**base, **fields})
+
+    async def drive() -> None:
+        listener("s", job("j1"))
+        listener("s", job("j1"))  # told once
+        listener("s", job("j2", status=bt.STATUS_RUNNING))
+        listener("s", job("j3", stop_reason=bt.STOP_SESSION_CLOSE))
+        listener("s", job("j4", backend=bt.BACKEND_CLAUDE))
+        listener("s", job("j5", status=bt.STATUS_TIMED_OUT, stop_reason=None))
+
+    asyncio.run(drive())
+    assert [s for s in spawned if s[0] == "spawned"] == [("spawned", ""), ("spawned", "")]
+    # Off the loop the listener posts nothing.
+    listener("s", job("j6"))
+    assert len([s for s in spawned if s[0] == "spawned"]) == 2
+
+
+async def _closed_coro(record: list, sid: str, job_id: str) -> None:
+    record.append((sid, job_id))
+
+
+def test_the_listener_is_not_installed_off_linux(monkeypatch):
+    monkeypatch.setattr(jl, "checks_here", lambda: False)
+    called: list = []
+    monkeypatch.setattr(bt.STORE, "add_global_listener", lambda fn: called.append(fn))
+    bjl.install(object())()
+    assert called == []
+
+
+def test_a_row_without_a_check_is_left_as_it_is():
+    row = {"job_id": "j", "confirmed": True}
+    bjl.mark_row(row, None)
+    bjl.mark_row(row, jl.LeftCheck(True))
+    assert row == {"job_id": "j", "confirmed": True}
+
+
+def test_a_stop_that_left_nothing_tells_no_one(monkeypatch, session_id):
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    told: list = []
+    monkeypatch.setattr(jl, "check_jobs", lambda p, sid, jobs, **kw: {"j1": jl.LeftCheck(True)})
+    monkeypatch.setattr(dash_bt, "_provider_for", lambda state, sid: None)
+    monkeypatch.setattr(dash_bt, "chat_teller", lambda state, sid: (told.append, True))
+    task = bt.BackgroundTask(id="j1", backend=bt.BACKEND_KAS, status=bt.STATUS_CANCELLED)
+    asyncio.run(bjl._tell(object(), session_id, task))
+    assert told == []
+
+
+def test_a_failed_read_is_logged_and_not_raised(monkeypatch, session_id, caplog):
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    def boom(*_a, **_kw):
+        raise RuntimeError("no proc")
+
+    monkeypatch.setattr(jl, "check_jobs", boom)
+    monkeypatch.setattr(dash_bt, "_provider_for", lambda state, sid: None)
+    task = bt.BackgroundTask(id="j1", backend=bt.BACKEND_KAS, status=bt.STATUS_CANCELLED)
+    asyncio.run(bjl._tell(object(), session_id, task))
+    assert "was not told" in caplog.text
