@@ -13,6 +13,7 @@ and this module is never loaded.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.liveness import (
@@ -59,6 +60,10 @@ class DispatchFabric:
             self._steady_run = 0
             return False
         if now < self._working_recheck_at and not self._tracked_child_gone():
+            # The reading this wake stands on still vouches for the turn: session health
+            # reads one older than ``_WORKING_VOUCHES_SECS`` as nobody asking any more.
+            if self._steady_kind == VERDICT_WORKING:
+                self._handle._working_seen_ts = time.monotonic()
             return True
         if tool_idle > min(wd.tool_stall_suspect_secs, wd.tool_stall_hard_cap_secs):
             self._handle._oracle._scan_done_at = float("inf")  # type: ignore[attr-defined]

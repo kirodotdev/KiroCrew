@@ -26,7 +26,14 @@ from test_acp_liveness_darwin import FakeBackend
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
-from kiro_crew.acp import liveness, liveness_proc, session_handle
+from kiro_crew.acp import (
+    fabric_session_handle_dispatch,
+    liveness,
+    liveness_proc,
+    session_handle,
+    session_handle_class,
+    session_handle_watchdog,
+)
 from kiro_crew.acp.fabric_liveness import DispatchLoopOracle
 from kiro_crew.acp.liveness import VERDICT_UNKNOWN, VERDICT_WORKING, LivenessOracle, ToolCallState
 from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
@@ -250,6 +257,41 @@ async def test_a_tracked_shell_child_is_asked_once_per_check_after_secs(clock, p
     assert {v for _, v in turn.readings} == {VERDICT_WORKING}
     assert turn.consults == _paced(600.0)
     assert len(turn.consults) == 10
+
+
+@pytest.mark.asyncio
+async def test_a_paced_working_tool_vouches_for_its_turn_on_every_wake(clock, proc, monkeypatch):
+    """Session health reads a verdict older than its limit as nobody asking: a turn
+    whose next consult the pace put off is still one the watchdog holds off for."""
+    for module in (session_handle_class, session_handle_watchdog, fabric_session_handle_dispatch):
+        monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=clock))
+    _add_child(proc)
+    seen: list[str] = []
+    turn = _Turn(
+        clock,
+        proc,
+        settings=WatchdogSettings(check_after_secs=120.0),
+        events=[
+            (lambda t: t > 120.0 + _POLL, lambda: seen.append(turn.handle.last_liveness_verdict))
+        ],
+    )
+
+    await turn.run(600.0)
+
+    assert len(turn.consults) == 5
+    assert len(seen) > 90
+    assert set(seen) == {VERDICT_WORKING}
+
+
+@pytest.mark.asyncio
+async def test_a_paced_unmatched_shell_child_does_not_vouch_for_its_turn(clock, proc):
+    _add_child(proc, cmdline="some other program")
+    turn = _Turn(clock, proc)
+
+    await turn.run(200.0)
+
+    assert VERDICT_WORKING not in {v for _, v in turn.readings}
+    assert turn.handle.last_liveness_verdict == ""
 
 
 @requires_symlinks
