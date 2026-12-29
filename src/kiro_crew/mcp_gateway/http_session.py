@@ -181,7 +181,10 @@ def granted_frame(stub_session_token: str) -> dict[str, Any]:
 
 
 def grant_lost(stub_session_token: str) -> bool:
-    """Whether the start running here was granted and *stub_session_token* holds no grant."""
+    """Whether the start running here was granted and *stub_session_token* holds no grant.
+
+    True for a session that never held one too: the caller knows whether it did.
+    """
     return bool(_START_GRANTS.get()) and stub_session_token not in _GRANTED
 
 

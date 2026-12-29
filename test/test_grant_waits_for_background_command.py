@@ -19,7 +19,7 @@ from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import grant_reinject_fabric as owed
 from kiro_crew.dashboard import continue_mcp_grant, queue_edit_hold
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, finished
 
 KEY = "worker-1"
 JOB = "job-1"
@@ -121,7 +121,7 @@ async def test_servers_a_turn_has_loaded_are_not_said_to_wait_for_its_command():
     w.runtime.load_session.assert_awaited_once()
     _job()  # it leaves a command behind it
     w.provider._handle.is_turn_active = False
-    await asyncio.gather(*w.state._background_tasks)
+    await finished(asyncio.gather(*w.state._background_tasks), "the notice")
     assert w.slot.told == [TEXT]
 
 
@@ -150,21 +150,22 @@ async def test_a_turn_that_is_still_loading_them_is_not_said_to_have_loaded_them
     monkeypatch.setattr(reinject, "_apply_pending_mcp_reinjection", _apply)
     inner.mark_mcp_config_changed()
     turn = asyncio.ensure_future(inner.apply_pending_mcp_reinjection())
-    await begun.wait()
-    await _looked_again(w)
-    assert w.slot.told == [waits]
-
-    go.set()
-    await turn
+    try:
+        await finished(begun.wait(), "the load's start")
+        await _looked_again(w)
+        assert w.slot.told == [waits]
+    finally:
+        go.set()
+        await finished(turn, "the turn's load")
     if loads:
-        await asyncio.gather(*w.state._background_tasks)
+        await finished(asyncio.gather(*w.state._background_tasks), "the notice")
         assert w.slot.told == [waits, TEXT + grant.LOADED_TEXT]
         return
     await _looked_again(w)
     assert w.slot.told == [waits]
     _job(bt.STATUS_COMPLETED)
     _reported()
-    await asyncio.gather(*w.state._background_tasks)
+    await finished(asyncio.gather(*w.state._background_tasks), "the notice")
     assert w.slot.told == [waits, TEXT + grant.LOADED_TEXT]
 
 
@@ -229,7 +230,7 @@ async def test_a_grant_taken_back_while_it_waits_is_not_told():
     await _looked_again(w)
     grant._take_back(w.state, w.slot)
     w.provider._handle.is_turn_active = False
-    await asyncio.gather(*w.state._background_tasks)
+    await finished(asyncio.gather(*w.state._background_tasks), "the notice")
     assert w.slot.told == []
 
 
@@ -239,7 +240,7 @@ async def test_two_grants_while_the_worker_is_busy_are_each_told_once():
     await _grant(w)
     await _grant(w, other)
     w.provider._handle.is_turn_active = False
-    await asyncio.gather(*w.state._background_tasks)
+    await finished(asyncio.gather(*w.state._background_tasks), "the notice")
     assert w.slot.told == [TEXT, other]
     assert grant._owed_notices(w.state) == {}
 
@@ -249,7 +250,7 @@ async def test_a_worker_that_closes_ends_the_wait():
     await _grant(w)
     await _looked_again(w)
     w.state._slots.clear()
-    await asyncio.gather(*w.state._background_tasks)
+    await finished(asyncio.gather(*w.state._background_tasks), "the notice")
     assert w.slot.told == []
 
 

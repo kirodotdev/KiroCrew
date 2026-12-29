@@ -341,7 +341,7 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                     )
 
                     stub_token = getattr(old, "stub_session_token", "")
-                    fingerprint = unless_grant_lost(fingerprint, stub_token)
+                    fingerprint = unless_grant_lost(fingerprint, recorded, stub_token)
                 if fingerprint == recorded:
                     return False
                 if background_tasks.provider_jobs_held(self) and only_adds_servers(

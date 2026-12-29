@@ -304,6 +304,21 @@ async def test_a_lost_grant_waits_for_no_job(world, monkeypatch, change) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_the_first_server_on_the_front_waits_for_a_background_job(world, monkeypatch) -> None:
+    """The session had nothing on the front, so it held no grant that could be lost."""
+    world.pooled = [_user_http()]
+    await world.start()
+    assert http_session._GRANTED == {}
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    _server_added(world)
+
+    await world.reinject()
+
+    assert world.sent == [] and world.provider._mcp_reinject_pending is True
+
+
+@pytest.mark.asyncio
 async def test_fabric_off_reaches_no_grant_code(world, monkeypatch) -> None:
     # Unset even under a run that forces the fabric on for every test.
     monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)

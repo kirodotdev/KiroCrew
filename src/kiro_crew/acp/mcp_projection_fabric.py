@@ -59,14 +59,18 @@ def _compared(carried: dict[str, Any], served: dict[str, Any]) -> Any:
     return _without_servers(_parts({**carried, "httpFront": {"mcpServers": served}}), off)
 
 
-def unless_grant_lost(composed: str, stub_token: str) -> str:
+def unless_grant_lost(composed: str, recorded: str, stub_token: str) -> str:
     """*composed*, or when the resident session's front grant was lost, equal to no digest.
 
     Such a session reloads to get a grant. None of its servers on the front answers till
     then, so it waits for no background job, whatever else the load changes: a digest
-    without parts never reads as servers added.
+    without parts never reads as servers added. A session whose *recorded* set had nothing
+    on the front had no grant to lose, so the first server it gets there may wait.
     """
-    return "http front grant lost" if grant_lost(stub_token) else composed
+    front = (getattr(recorded, "parts", None) or {}).get("httpFront") or {}
+    if front.get("mcpServers") and grant_lost(stub_token):
+        return "http front grant lost"
+    return composed
 
 
 __all__ = ["digest", "unless_grant_lost"]
