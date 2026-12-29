@@ -8,7 +8,6 @@ process group; the others read what the stop asks for off doubles.
 from __future__ import annotations
 
 import asyncio
-import functools
 import subprocess
 import threading
 from pathlib import Path
@@ -33,11 +32,8 @@ _SHELL_WITH_A_STUBBORN_WORKER = "(trap '' TERM; echo ready; exec sleep 600 >/dev
 @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="reads a POSIX process group")
 @pytest.mark.asyncio
 async def test_a_stop_ends_a_running_group_and_its_run_reads_interrupted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(
-        cron_script, "end_children", functools.partial(procs.end_children, grace=0.2)
-    )
     started: list[subprocess.Popen] = []
 
     async def on_job(job: CronJob) -> str:
