@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -185,6 +186,61 @@ def unattributed_terminal_error(texts: list[str]) -> dict[str, Any] | None:
         return None
     distinct = list(dict.fromkeys(_service_error_detail(t.strip()) for t in texts))
     return {"code": -32603, "message": "Internal error", "data": "; ".join(distinct)}
+
+
+#: codex-acp's text for a failed turn it has no message for.
+_CODEX_TURN_FAILED = "Codex turn failed."
+
+
+def codex_bare_turn_failure(error: object) -> dict[str, Any] | None:
+    """*error* as plain text when it is codex-acp's bare answer to a failed turn, else ``None``.
+
+    Two shapes, both the adapter's: ``getTurnFailure``'s ``{code: -32603, message:
+    "Codex turn failed."}`` for a failed turn whose error has no message, and, from
+    2.16.1 on an ACP v1 client that declared no typed session failures,
+    ``finishPromptTurn``'s ``-32603`` whose ``data`` is ``{message: "Codex turn
+    failed.", codexErrorInfo}`` for every failed turn. Neither names the cause, so
+    the result keeps the one fact the frame holds, an HTTP status under any
+    ``codexErrorInfo`` variant, in the wording ``unattributed_terminal_error`` uses,
+    which the 5xx classifier reads as transient.
+    """
+    if not isinstance(error, dict) or error.get("code") != -32603:
+        return None
+    data = error.get("data")
+    if data is None and error.get("message") == _CODEX_TURN_FAILED:
+        info: object = None
+    elif isinstance(data, dict) and data.get("message") == _CODEX_TURN_FAILED:
+        info = data.get("codexErrorInfo")
+    else:
+        return None
+    text = _CODEX_TURN_FAILED
+    if isinstance(info, dict):
+        statuses = [
+            v.get("httpStatusCode")
+            for v in info.values()
+            if isinstance(v, dict) and type(v.get("httpStatusCode")) is int
+        ]
+        if statuses:
+            text = f"{text} (HTTP {statuses[0]})"
+    return {"code": -32603, "message": "Internal error", "data": text}
+
+
+def with_codex_status(written: dict[str, Any], bare: dict[str, Any]) -> dict[str, Any]:
+    """*written* (the turn's held error text) with the HTTP status *bare* carries.
+
+    codex-acp's text may name only the provider's message (``Bad Gateway``) while
+    its bare answer holds the status; the status is what the 5xx classifier reads,
+    so it is kept, once, in the same ``(HTTP N)`` wording.
+    """
+    status = re.search(r" \(HTTP (\d+)\)$", str(bare.get("data", "")))
+    data = str(written.get("data", ""))
+    if status is None:
+        return written
+    code = status.group(1)
+    # Bare digits (``502 Bad Gateway``) are not a status the 5xx classifier reads.
+    if re.search(rf"\b(?:HTTP|status)\s*{code}\b", data, re.IGNORECASE):
+        return written
+    return {**written, "data": f"{data} (HTTP {code})"}
 
 
 #: How many launch labels one session's record keeps for the recycle notice. A
