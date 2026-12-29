@@ -15067,7 +15067,7 @@
         "switch_all": "Cambia tutti",
         "sign_in": "Accedi",
         "sign_in_authorize": "Autorizza {{name}}",
-        "sign_in_link_owner_only": "Accedi come proprietario della dashboard per vedere il link di approvazione.",
+        "sign_in_link_owner_only": "Il link di approvazione è stato trattenuto perché questa scheda non aveva eseguito l’accesso come proprietario della dashboard.",
         "sign_in_mint_failed": "Impossibile avviare l’accesso. Riprova.",
         "sign_in_preparing": "Preparazione dell’accesso…",
         "sign_in_again": "Accedi di nuovo",

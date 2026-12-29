@@ -14331,7 +14331,7 @@
         "switch_all": "一括切り替え",
         "sign_in": "サインイン",
         "sign_in_authorize": "{{name}} を承認",
-        "sign_in_link_owner_only": "承認リンクを表示するには、ダッシュボードの所有者としてサインインしてください。",
+        "sign_in_link_owner_only": "このタブはダッシュボードの所有者としてサインインしていなかったため、承認リンクは表示されませんでした。",
         "sign_in_mint_failed": "サインインを開始できませんでした。もう一度お試しください。",
         "sign_in_preparing": "サインインを準備しています…",
         "sign_in_again": "再度サインイン",

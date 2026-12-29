@@ -15067,7 +15067,7 @@
         "switch_all": "Alternar todos",
         "sign_in": "Entrar",
         "sign_in_authorize": "Autorizar {{name}}",
-        "sign_in_link_owner_only": "Entre como proprietário do painel para ver o link de aprovação.",
+        "sign_in_link_owner_only": "O link de aprovação foi retido porque esta aba não estava conectada como proprietário do painel.",
         "sign_in_mint_failed": "Não foi possível iniciar o login. Tente novamente.",
         "sign_in_preparing": "Preparando o login…",
         "sign_in_again": "Entrar novamente",

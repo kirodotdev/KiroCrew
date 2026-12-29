@@ -15067,7 +15067,7 @@
         "switch_all": "Tout basculer",
         "sign_in": "Se connecter",
         "sign_in_authorize": "Autoriser {{name}}",
-        "sign_in_link_owner_only": "Connectez-vous en tant que propriétaire du tableau de bord pour voir le lien d’approbation.",
+        "sign_in_link_owner_only": "Le lien d’approbation a été retenu, car cet onglet n’était pas connecté en tant que propriétaire du tableau de bord.",
         "sign_in_mint_failed": "Impossible de démarrer la connexion. Réessayez.",
         "sign_in_preparing": "Préparation de la connexion…",
         "sign_in_again": "Se reconnecter",
