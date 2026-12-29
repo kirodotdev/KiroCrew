@@ -418,7 +418,7 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     return result_text
 
 
-def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
+def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "", jobs_note: str = "") -> str:
     """Why a cron agent turn did not finish, or ``""`` when it did.
 
     ``stream_and_collect`` returns the text of a turn the engine ended at its
@@ -435,10 +435,19 @@ def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
     the reaper already took is theirs to record: its completion (an
     ``error: cancel unacked`` answering the teardown's own cancel) is not read
     as a failure, and the run ends as it does today.
+
+    *jobs_note* is what the run's wait for its background jobs ended with
+    (``background_settle.read_wakes``). A run that ended before its jobs did carries
+    ``WAKE_UNFINISHED``, which is Kiro Crew's own mark and not the engine's, so its
+    reason is that note.
     """
     stop = classify_stop_reason(stop_reason)
     if teardown in ("cancelled", "reaped") or stop.is_success or stop.name == STOP_CLASS_CANCELLED:
         return ""
+    from kiro_crew.agent_sdk.background_settle import WAKE_UNFINISHED
+
+    if stop.stop_reason == WAKE_UNFINISHED:
+        return f"Stopped early: {jobs_note or 'a turn of its background jobs was not read.'}"
     if stop.stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
         why = f"it hit {STEP_LIMIT_WHAT}"
     elif stop.stop_reason == STOP_REASON_MAX_TOKENS:

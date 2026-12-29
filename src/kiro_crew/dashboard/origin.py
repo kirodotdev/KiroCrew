@@ -302,6 +302,20 @@ def is_https_request(request: web.Request) -> bool:
     return False
 
 
+def caller_origin(request: web.Request) -> str:
+    """The gateway's ``scheme://host[:port]`` as the client that sent *request* reaches it.
+
+    For an address shown to a person. ``https`` when :func:`is_https_request` says so, which
+    alone decides whether a forwarded header counts. A proxy that rewrites ``Host`` to this
+    listener's own loopback address leaves the address that works here, plain HTTP, as it is.
+    """
+    origin = request.url.origin()
+    own = is_loopback(origin.host or "") and names_its_own_port(request)
+    if is_https_request(request) and not own:
+        origin = origin.with_scheme("https")
+    return str(origin)
+
+
 # ---------------------------------------------------------------------------
 # Per-request origin check
 # ---------------------------------------------------------------------------
