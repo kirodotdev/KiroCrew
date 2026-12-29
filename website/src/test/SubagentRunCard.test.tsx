@@ -677,6 +677,28 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     renderWithProviders(<SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />, { store })
     expect(screen.getByTestId('subagent-card-glyph-stopped')).toBeTruthy()
     expect(screen.getByTestId('subagent-card-state').textContent).toBe('Stopped')
+    // It had started, so the heading says stopped and never that it did not run.
+    expect(screen.getAllByText('1 agent stopped')).toHaveLength(2)
+    expect(screen.queryByText(/never started|finished/)).toBeNull()
+  })
+
+  it('says a run never started when the person rejected its start', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1'], announced: 1 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected }) },
+    )
+    expect(screen.getByText('1 agent never started')).toBeTruthy()
+    expect(screen.queryByText(/finished/)).toBeNull()
+  })
+
+  it('counts a rejected start apart from the runs that ran', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected, a2: agent('a2', 'done') }) },
+    )
+    expect(screen.getByText('1 of 2 agents ran')).toBeTruthy()
   })
 
   it('names the awaiting chip and the glyph for a parked wave', () => {

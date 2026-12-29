@@ -152,7 +152,7 @@ function slotSubagents(s: RootState, slot: string): Record<string, SubagentActiv
 
 /** Terminal statuses, tallied across the launch's own ids only. */
 function tally(agents: (SubagentActivity | undefined)[]) {
-  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, unknown = 0
+  let running = 0, awaiting = 0, done = 0, failed = 0, stopped = 0, startRejected = 0, unknown = 0
   let neverStarted = 0, neverStartedPressure = 0, neverStartedLaneShare = 0
   for (const a of agents) {
     if (!a) { unknown++; continue }
@@ -177,10 +177,14 @@ function tally(agents: (SubagentActivity | undefined)[]) {
       if (kind === 'memory_pressure') neverStartedPressure++
       if (kind === 'lane_share') neverStartedLaneShare++
     }
-    else if (a.status === 'stopped') stopped++
+    else if (a.status === 'stopped') {
+      stopped++
+      // The person said no to its start card, so it never ran.
+      if (a.startRejected) startRejected++
+    }
     else unknown++
   }
-  return { running, awaiting, done, failed, stopped, unknown, neverStarted, neverStartedPressure, neverStartedLaneShare }
+  return { running, awaiting, done, failed, stopped, startRejected, unknown, neverStarted, neverStartedPressure, neverStartedLaneShare }
 }
 
 const SubagentRunCard = memo(function SubagentRunCard({
@@ -225,6 +229,9 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // reach the header, so this does not over-count them.
   const total = launch.announced || launch.ids.length
   const settled = counts.done + counts.failed + counts.stopped
+  const didNotRun = counts.neverStarted + counts.startRejected
+  // Stops are all that settled: no run succeeded, so nothing here "finished".
+  const onlyStopped = counts.stopped > 0 && counts.done === 0
   // True only when every announced member is observable through `launch.ids`.
   // Waves launched by a current backend always are: SubagentManager pre-assigns
   // each queued member's real id at accept time and the drained spawn starts
@@ -247,16 +254,18 @@ const SubagentRunCard = memo(function SubagentRunCard({
       // "1 of 3 agents finished" would pin a permanently false statement in
       // scrollback, since the unobservable members can never be tallied.
       ? settled >= total && fullyObservable
-        ? counts.neverStarted >= total
+        ? didNotRun >= total
           ? i18nT('pages.chat.subagentRunCard.agent_never_started', { count: total })
           // A mixed wave says how many actually ran: "3 agents finished" over
           // one that never started read as if all three had.
-          : counts.neverStarted > 0
+          : didNotRun > 0
             ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', {
-              count: total - counts.neverStarted,
+              count: total - didNotRun,
               total,
             })
-            : i18nT('pages.chat.subagentRunCard.agent_finished', { count: total })
+            : onlyStopped && counts.failed === 0
+              ? i18nT('pages.chat.subagentRunCard.chip_stopped', { count: total })
+              : i18nT('pages.chat.subagentRunCard.agent_finished', { count: total })
         : i18nT('pages.chat.subagentRunCard.agent_launched', { count: total })
       : queued > 0
         // Whole wave still behind the cap: "0 agents running" is technically
@@ -305,9 +314,6 @@ const SubagentRunCard = memo(function SubagentRunCard({
       ? i18nT('pages.chat.subagentRunCard.never_started_low_memory', { count: neverStartedLowMemory })
       : null,
   ].filter((note): note is string => note !== null)
-
-  // Stops are all that settled: no run succeeded, so nothing here "finished".
-  const onlyStopped = counts.stopped > 0 && counts.done === 0
 
   // The state glyph and the chip icons are aria-hidden (lucide's default), so a
   // screen reader would hear only bare numbers. Each one carries sr-only words,
