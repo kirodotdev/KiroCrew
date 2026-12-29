@@ -25,6 +25,7 @@ import {
   SETUP_POLL_MAX_MS,
   SETUP_POLL_MS,
   SETUP_STATES,
+  ASK_LABEL,
   STEP_ACTION_LABEL,
   permissionStep,
   type GrantStep,
@@ -799,6 +800,17 @@ describe('ComputerUseSetupDialog', () => {
       expect(line).toHaveTextContent('macOS is asking now.')
     })
 
+    it('has the desktop app ask for Screen Recording on its step, so the app opens the pane with its guide', async () => {
+      const ask = vi.fn(async () => 'asked')
+      withAsk(ask)
+      renderDialog(AT_CHECK, { cfg: cfgWith('granted', 'missing') })
+      const askBtn = await screen.findByTestId('cu-permission-ask-screen_recording')
+      expect(actionLabels()).toEqual(['Open System Settings', 'Ask macOS for Screen Recording'])
+      fireEvent.click(askBtn)
+      expect(ask).toHaveBeenCalledWith('screen_recording')
+      expect(await screen.findByTestId('cu-permission-grant-answer')).toHaveTextContent('macOS is asking now.')
+    })
+
     it("names the dialog's own button when the click did not reach the app, and keeps the ask", async () => {
       withAsk(vi.fn(async () => 'no_click'))
       renderDialog(AT_CHECK, { cfg: cfgWith('missing', 'granted') })
@@ -1065,7 +1077,8 @@ describe('ComputerUseSetupDialog', () => {
     // asks for a restart comes with Close alone, and only Run check runs the check.
     describe('the permission step table, rendered', () => {
       // Each button's words from the one registry the card and the dialog label from.
-      const label = (action: PermissionAction) => i18nT(STEP_ACTION_LABEL[action])
+      const label = (step: GrantStep, action: PermissionAction) =>
+        i18nT(action === 'ask' ? ASK_LABEL[step === 'screen_recording' ? step : 'accessibility'] : STEP_ACTION_LABEL[action])
       const ANSWERS = [
         { kind: 'terminal', name: 'Terminal' },
         { kind: 'this_app', name: 'Kiro Crew' },
@@ -1092,11 +1105,11 @@ describe('ComputerUseSetupDialog', () => {
           await tick()
         }
         expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'permission')
-        // The ask is offered on a gateway the desktop app started, for Accessibility.
-        const want = permissionStep(step, responsible, ask && step === 'accessibility')
+        // The ask is offered on a gateway the desktop app started, for both grants.
+        const want = permissionStep(step, responsible, ask)
         const restartTitle = want.need !== 'grant'
         expect(screen.getByRole('heading', { level: 3 }).textContent).toMatch(restartTitle ? /^(Quit and reopen|Start) / : /^Turn on /)
-        const labels = [want.secondary, want.primary].filter((a): a is PermissionAction => a !== null).map(label)
+        const labels = [want.secondary, want.primary].filter((a): a is PermissionAction => a !== null).map(a => label(step, a))
         expect(actionLabels()).toEqual(labels)
         if (restartTitle) expect(labels).toEqual(['Close'])
         expect(hintText()).toBe(want.hint === null ? null : want.hint.endsWith('_unknown') ? HOLDER_HINT_UNKNOWN : HOLDER_HINT)

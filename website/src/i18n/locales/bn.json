@@ -17204,6 +17204,7 @@
         "holder_hint": "macOS এই অনুমতি দেয় সেই অ্যাপকে, যেটি {{productName}} চালু করেছে।",
         "holder_hint_unknown": "macOS এই অনুমতি দেয় সেই অ্যাপকে, যেটি {{productName}} চালু করেছে, যেমন টার্মিনাল বা ডেস্কটপ অ্যাপ।",
         "ask_accessibility": "macOS-এর কাছে সহজগম্যতার অনুমতি চাও",
+        "ask_screen_recording": "macOS-এর কাছে স্ক্রিন রেকর্ডিংয়ের অনুমতি চাও",
         "grant_asked": "macOS এখন জিজ্ঞেস করছে।",
         "grant_already_granted": "আগে থেকেই অনুমতি আছে।",
         "grant_already_asked": "আগেই জিজ্ঞেস করা হয়েছে। সিস্টেম সেটিংসে চালু করো।",

@@ -18082,6 +18082,7 @@
         "holder_hint": "macOS выдаёт это разрешение приложению, которое запустило {{productName}}.",
         "holder_hint_unknown": "macOS выдаёт это разрешение приложению, которое запустило {{productName}}, например Терминалу или приложению для компьютера.",
         "ask_accessibility": "Запросить у macOS универсальный доступ",
+        "ask_screen_recording": "Запросить у macOS запись экрана",
         "grant_asked": "macOS сейчас спрашивает.",
         "grant_already_granted": "Уже разрешено.",
         "grant_already_asked": "Уже спрашивали. Включи это в Системных настройках.",

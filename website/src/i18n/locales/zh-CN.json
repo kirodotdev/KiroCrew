@@ -16765,6 +16765,7 @@
         "holder_hint": "macOS 会把此权限授予启动了 {{productName}} 的应用。",
         "holder_hint_unknown": "macOS 会把此权限授予启动了 {{productName}} 的应用，例如终端或桌面应用。",
         "ask_accessibility": "向 macOS 请求辅助功能权限",
+        "ask_screen_recording": "向 macOS 请求屏幕录制权限",
         "grant_asked": "macOS 正在询问。",
         "grant_already_granted": "已经允许。",
         "grant_already_asked": "已经询问过。在系统设置中开启。",

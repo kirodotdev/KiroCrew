@@ -100,6 +100,8 @@ class FakeHitTest:
         self.display_error = 0
         #: ``CGMouseButton`` numbers reported as held.
         self.held: set[int] = set()
+        #: Buttons held over Screen Sharing: the combined session state alone has them.
+        self.held_remotely: set[int] = set()
         #: Every system-wide element handed out, and every element a hit test copied out.
         self.system_wide: list[int] = []
         self.copies: list[int] = []
@@ -196,7 +198,7 @@ class FakeHitTest:
 
     def _button_state(self, state: Any, button: Any) -> bool:
         self.calls.append(("CGEventSourceButtonState", (_value(state), _value(button))))
-        return _value(button) in self.held
+        return _value(button) in (self.held | (self.held_remotely if _value(state) == 0 else set()))
 
 
 class PointFacts:

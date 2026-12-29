@@ -18866,6 +18866,7 @@
         "holder_hint": "macOS bu izni {{productName}} uygulamasını başlatan uygulamaya verir.",
         "holder_hint_unknown": "macOS bu izni {{productName}} uygulamasını başlatan uygulamaya, örneğin Terminal'e veya masaüstü uygulamasına verir.",
         "ask_accessibility": "macOS'ten Erişilebilirlik izni iste",
+        "ask_screen_recording": "macOS'ten Ekran Kaydı izni iste",
         "grant_asked": "macOS şu anda soruyor.",
         "grant_already_granted": "Zaten izin verildi.",
         "grant_already_asked": "Zaten soruldu. Sistem Ayarları'ndan açın.",

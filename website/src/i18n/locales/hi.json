@@ -17204,6 +17204,7 @@
         "holder_hint": "macOS यह अनुमति उस ऐप को देता है जिसने {{productName}} शुरू किया।",
         "holder_hint_unknown": "macOS यह अनुमति उस ऐप को देता है जिसने {{productName}} शुरू किया, जैसे टर्मिनल या डेस्कटॉप ऐप।",
         "ask_accessibility": "macOS से सुगम्यता की अनुमति माँगो",
+        "ask_screen_recording": "macOS से स्क्रीन रिकॉर्डिंग की अनुमति माँगो",
         "grant_asked": "macOS अभी पूछ रहा है।",
         "grant_already_granted": "पहले से अनुमति है।",
         "grant_already_asked": "पहले ही पूछा जा चुका है। सिस्टम सेटिंग्स में चालू करो।",

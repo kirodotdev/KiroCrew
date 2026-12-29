@@ -17643,6 +17643,7 @@
         "holder_hint": "macOS accorde cette autorisation à l’app qui a lancé {{productName}}.",
         "holder_hint_unknown": "macOS accorde cette autorisation à l’app qui a lancé {{productName}}, comme Terminal ou l’app de bureau.",
         "ask_accessibility": "Demander l’Accessibilité à macOS",
+        "ask_screen_recording": "Demander l’Enregistrement de l’écran à macOS",
         "grant_asked": "macOS le demande maintenant.",
         "grant_already_granted": "Déjà autorisé.",
         "grant_already_asked": "Déjà demandé. Active-le dans Réglages Système.",

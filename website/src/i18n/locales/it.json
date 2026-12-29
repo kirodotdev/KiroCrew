@@ -17643,6 +17643,7 @@
         "holder_hint": "macOS concede questo permesso all’app che ha avviato {{productName}}.",
         "holder_hint_unknown": "macOS concede questo permesso all’app che ha avviato {{productName}}, come Terminale o l’app desktop.",
         "ask_accessibility": "Chiedi Accessibilità a macOS",
+        "ask_screen_recording": "Chiedi Registrazione dello schermo a macOS",
         "grant_asked": "macOS lo sta chiedendo ora.",
         "grant_already_granted": "Già consentito.",
         "grant_already_asked": "Già chiesto. Attivalo in Impostazioni di Sistema.",
