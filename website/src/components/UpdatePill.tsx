@@ -21,7 +21,7 @@ import { containerImageUpdateDue } from '../utils/releaseVersion'
  * mere presence is the signal, the way a browser's update pill works. It then
  * carries the lifecycle:
  * "Update" while one is available, live percent while the desktop build
- * downloads, "Preparing the update." while Windows unpacks it, "Restart to update"
+ * downloads, "Preparing the update." while it is unpacked, "Restart to update"
  * once it is staged.
  *
  * Clicking always deep-links to Settings → About — the one surface with every
@@ -106,7 +106,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   let label = i18nT('components.updatePill.update_available')
   let Icon = Download
   if (desktop?.state === 'downloading' && desktop.stage === 'preparing') {
-    // The bytes are here and Windows unpacks them, in the About card's own words.
+    // The bytes are here and the app unpacks them, in the About card's own words.
     label = i18nT('pages.settings.aboutPanel.install_stage_preparing')
     Icon = RefreshCw
   } else if (desktop?.state === 'downloading') {

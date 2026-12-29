@@ -276,6 +276,8 @@ jobs:
               - 'website/electron/gateway-socket.js'
               # Loaded by the feed lane: a Restart now is a relaunch, not a Quit.
               - 'website/electron/relaunch-intent.js'
+              # Loaded by the feed lane: how the Mac app comes back after a quit.
+              - 'website/electron/opened-behind.js'
               # gateway-stop.js loads it to pick the shutdown secret.
               - 'website/electron/local-token.js'
               - 'website/electron/bundle-location.js'
