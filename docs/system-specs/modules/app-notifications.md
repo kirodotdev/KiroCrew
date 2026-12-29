@@ -393,7 +393,8 @@ names an entry of `SYSTEM_NOTE_TITLE_KEY` and `SYSTEM_NOTE_BODY_KEY` in
 `components.notifications.systemNote` (`en.manual.json`; a body that repeats its
 transcript row's sentence names that row's `pages.chat.gatewayNotice` key), and the string and
 number values of `params` fill their placeholders through `i18nT`, which shows
-each value literally. A `heartbeat_result` note has a title entry only: its
+each value literally. A numeric `due` param is epoch seconds: `noteText` writes it as a
+date and time in the reader's own time zone and language. A `heartbeat_result` note has a title entry only: its
 body is the user's task and the agent's result, shown as stored. A producer passes it as `state.notify(..., i18n=...)`. It
 is a schema field in `_RESERVED_NOTE_KEYS`, so neither an app push nor an agent's
 `meta` can name a gateway copy. It is not validated: a malformed one reads as no
@@ -423,6 +424,9 @@ and the note that an update left an enabled app with permissions waiting for app
 a link to its detail page and the "Review permissions" link label);
 and the two Team Crew notes on `system.relay` (`relay_crew_added`, `relay_crews_available`);
 and the low-battery note on `system.battery` (`low_battery`, `dashboard/low_battery_notice.py`, with the charge as its `n` param);
+and the note about a chat's own wake-up whose chat is not open (`wake_waits`, `wake_waits_named`,
+their `_event` forms and `wake_chat_deleted`, `channel_host/wake_notes.py`, with the reminder's
+`text`, the `chat` name and the time as its `due` param);
 and the conductor mode migration notes, chats that stayed on their own agent
 (`crew_mode_chats_not_moved`) and an `agent.crew_mode_agent` that names no agent
 template (`crew_mode_agent_unusable`), in `dashboard/crew_mode_migration.py::NOTE_COPY`;

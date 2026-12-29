@@ -741,21 +741,24 @@ class Batcher:
         """Start one turn with every event of *turn*: signed, one trust class, no job's.
         The answer, and the rows it covers."""
         from kiro_crew.channel_host import inbox_worker
-        from kiro_crew.channel_host.wake_receiver import wake_line
+        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         chat, now = self._chat, time.time()
         crew = turn[0].trusted
         ids = tuple(row.id for row in turn)
-        text = _SEPARATOR.join(
+        lines = [
             wake_line(Message(row.id, row.sender, row.event), crew=crew, now=now) for row in turn
-        )
+        ]
+        header = f"[{len(turn)} events waited for this chat, oldest first]"
+        text = _SEPARATOR.join([header, *lines])
         answer = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
             "",
             {},
             replace(first, delivery_id=ids[0]),
-            own_text=f"[{len(turn)} events waited for this chat, oldest first]\n\n{text}",
+            own_text=text,
+            row_meta=row_meta(text, lines),
             signed=True,
             crew=crew,
             tab=chat.tab,
