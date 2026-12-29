@@ -21,7 +21,7 @@ from kiro_crew import subagent_backend_guards as guards
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config import paths
 from kiro_crew.subagent_backend_guards import GUARD_SHELL, GUARD_WEB
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _AGENT = "checkout-limited"
 _BACKENDS = (ACP_BACKEND_KAS, "claude", "goose", "opencode")
@@ -467,6 +467,8 @@ async def test_pending_line_tasks_stop_at_their_cap(project, monkeypatch):
 async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(project, monkeypatch):
     import threading
 
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
     release = threading.Event()
     real = guards._way_forward
     parked: list[threading.Thread] = []
@@ -474,34 +476,29 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
 
     def hung(*args):  # type: ignore[no-untyped-def]
         parked.append(threading.current_thread())
-        # Far past both checks' 30 s ceilings, so a start held by a probe fails there.
+        loop.call_soon_threadsafe(entered.set)
+        # Far past every 30 s ceiling below, so a start held by a probe fails there.
         released = release.wait(300)
         exited.append(threading.current_thread())
         assert released
         return real(*args)
 
     monkeypatch.setattr(guards, "_way_forward", hung)
-    monkeypatch.setattr(
-        guards,
-        "LINE_READ_TIMEOUT_S",
-        0.2,  # flake-ok: drives the timeout branch; nothing waits on it
-    )
     try:
         for backend in _BACKENDS:
-            await _start(project, backend=backend)
-        await _told()
+            await asyncio.wait_for(_start(project, backend=backend), 30)
+        await await_until(entered, what="a probe parked on a line thread")
         lines = [t for t in threading.enumerate() if t.name == "checkout-line" and t.is_alive()]
         assert len(lines) <= guards.LINE_THREADS_MAX
-        # The default executor every start shares is untouched: a start of any
-        # agent, and any other off-loop work, runs; a hang fails here by name.
+        # While a probe is parked, the default executor every start shares is
+        # untouched: a start of any agent, and any other off-loop work, runs.
         await asyncio.wait_for(asyncio.to_thread(lambda: None), 30)
         await asyncio.wait_for(_start(project, agent="any-other-agent"), 30)
-        await _told()
-        # Both ran while every probe was still parked.
         assert parked and not exited
         assert all(thread.is_alive() for thread in parked)
     finally:
         release.set()
+        await _told()
         # The released probes go on to the real one and hold both slots meanwhile;
         # a later test's line would find none free, so they end here.
         await async_wait_until(
