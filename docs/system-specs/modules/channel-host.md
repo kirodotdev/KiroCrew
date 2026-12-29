@@ -837,10 +837,11 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
 - **An upload's comment renders like a message.** `files.completeUploadExternal` fails
   with `internal_error` on a `markdown` block, so both Slack servers post the comment as
   its mrkdwn `text` (`initial_comment`), then edit the post by its `message_id` into the
-  same `markdown` block `update_message` sends (`format_comment`). The grant and the
-  conversation policy are asked again before that edit, and it gets at most 10 s. A null
-  `message_id`, a comment past 12,000 characters or a failed edit leaves the text; the
-  upload still succeeds, and a failed edit is logged as `file_comment_plain`.
+  same `markdown` block `update_message` sends (`format_comment`). A null `message_id` or a comment past
+  12,000 characters leaves the text unchanged. Otherwise the upload waits at most 10 s
+  for the edit, including the grant and conversation policy checks and any retries.
+  If the edit is not confirmed, both servers log `file_comment_edit_unconfirmed` with
+  `error` and return the successful upload. Slack may have applied an unconfirmed edit.
 - **The account passes the policy's posture.** The host sets `CHANNEL_POSTURE_GATE`
   to `python -P -m kiro_crew.channel_host posture --member <channel_type>`
   (`channel_host/posture_gate.py`). Once the server knows which account its token

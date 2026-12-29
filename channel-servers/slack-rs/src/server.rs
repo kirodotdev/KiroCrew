@@ -322,8 +322,7 @@ impl App {
     ///
     /// `files.completeUploadExternal` takes `blocks` but fails on a `markdown` one
     /// (slackapi/python-slack-sdk#1756) with `internal_error`, after which the file may
-    /// or may not be up, so the block is never sent there. The file is up by now: a
-    /// failure here leaves the comment as text.
+    /// or may not be up, so the block is never sent there. The upload has already succeeded.
     async fn format_comment(&self, bot: &str, conv: &str, ts: &str, mut body: Map<String, Value>) {
         body.insert("channel".into(), json!(conv));
         body.insert("ts".into(), json!(ts));
@@ -342,7 +341,7 @@ impl App {
             Err(_) => "timeout".into(),
         };
         log(
-            "file_comment_plain",
+            "file_comment_edit_unconfirmed",
             json!({"conversation": conv, "error": error}),
         );
     }

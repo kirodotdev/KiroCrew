@@ -60,6 +60,7 @@ import urllib.parse
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +145,8 @@ _CONNECTION_ERRORS = frozenset({"URLError", "ConnectionResetError", "RemoteDisco
 #: How long an upload waits for the edit that formats its comment. Short, since a call
 #: that outlives the bot's own timeout reads as a failed upload and is sent again.
 _COMMENT_EDIT_S = 10.0
+# Only the optional edit may stop waiting for an in-flight policy or SDK call.
+_COMMENT_EDIT = ContextVar("slack_comment_edit", default=False)
 #: Why a further write in one call is refused: the grant or the conversation is gone.
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
@@ -226,7 +229,9 @@ class SlackApi:
         drops, is resent here, and only while *may* (Kiro Crew's policy) still says yes."""
         rate, conn = 0, 0
         while True:
-            r = await anyio.to_thread.run_sync(lambda: self._post(method, body))
+            r = await anyio.to_thread.run_sync(
+                self._post, method, body, abandon_on_cancel=_COMMENT_EDIT.get()
+            )
             error = r.get("error")
             if method not in _POST_METHODS or r.get("ok"):
                 break
@@ -390,7 +395,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # Every conversation a bot names on real Slack is asked of the posture's
         # allowed_channel_ids, as the built-in Slack asks of each read and write.
         (
-            (lambda conv: anyio.to_thread.run_sync(posture.conversation, conv))
+            (
+                lambda conv: anyio.to_thread.run_sync(
+                    posture.conversation, conv, abandon_on_cancel=_COMMENT_EDIT.get()
+                )
+            )
             if posture is not None
             else None
         ),
@@ -699,11 +708,11 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
 
         ``files.completeUploadExternal`` takes ``blocks`` but fails on a ``markdown`` one
         (slackapi/python-slack-sdk#1756) with ``internal_error``, after which the file may
-        or may not be up, so the block is never sent there. The file is up by now: a
-        failure here leaves the comment as text.
+        or may not be up, so the block is never sent there. The upload has already succeeded.
         """
         error = "timeout"
         with anyio.move_on_after(_COMMENT_EDIT_S):
+            token = _COMMENT_EDIT.set(True)
             try:
                 if not await posting.may_write(bot, conversation):
                     raise ToolError(_REVOKED)
@@ -717,7 +726,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 return
             except ToolError as exc:
                 error = str(exc)
-        log("file_comment_plain", conversation=conversation, error=error)
+            finally:
+                _COMMENT_EDIT.reset(token)
+        log("file_comment_edit_unconfirmed", conversation=conversation, error=error)
 
     @mcp.tool(
         description="Upload a file into a Slack conversation, or into a thread when thread_id "
