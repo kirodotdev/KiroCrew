@@ -727,6 +727,13 @@ def _left_out_names(provider: Any) -> set[str]:
     return set(getattr(_session_mcp_report(provider), "crew_left_out", ()))
 
 
+def _reported_names(provider: Any, bucket: str) -> set[str]:
+    """The servers the session's MCP report lists under *bucket* now."""
+    report = _session_mcp_report(provider)
+    payload = report.payload() if report is not None else None
+    return set((payload or {}).get(bucket) or ())
+
+
 def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
     """Republish this slot's MCP report each time the session's servers move it.
 
@@ -734,9 +741,13 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     those moves (a server that simply connects) yield no turn event. Called at
     turn admission, after the report was published once: the hook belongs to the
     session's current report, so each turn sets it on the report it will read.
-    A server Crew learns it left out after that gets its row here.
+    A server Crew learns it left out after that gets its row here, and one that
+    connects after it waited for a sign-in gets its Authorize card marked
+    completed: the user finishes most sign-ins after the turn that offered them,
+    when no turn reads the event that says so.
     """
     told = _left_out_names(provider)
+    waiting = _reported_names(provider, "awaiting_auth")
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -748,6 +759,12 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
             if left_out - told:
                 _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
                 told.update(left_out)
+            # Only a server seen waiting: a connected one can be asking for a
+            # sign-in too (a 401 mid-session), and its open card must stay.
+            for name in waiting & _reported_names(provider, "ready"):
+                _mark_mcp_oauth_completed(state, slot, name, success=True)
+            waiting.clear()
+            waiting.update(_reported_names(provider, "awaiting_auth"))
 
     provider.set_mcp_report_changed_hook(republish)
 

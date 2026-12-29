@@ -19,6 +19,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     EVENT_MCP_SERVER_INITIALIZED,
+    METHOD_KAS_MCP_STATUS,
     METHOD_MCP_SERVER_INIT_FAILURE,
     METHOD_MCP_SERVER_INITIALIZED,
     JsonRpcMessage,
@@ -35,6 +36,13 @@ from kiro_crew.testing.clock import ManualClock
 
 def _ready_frame(name: str) -> JsonRpcMessage:
     return JsonRpcMessage(method=METHOD_MCP_SERVER_INITIALIZED, params={"serverName": name})
+
+
+def _status_frame(name: str, *, waiting: bool) -> JsonRpcMessage:
+    entry: dict[str, object] = {"name": name, "status": "connected", "tools": []}
+    if waiting:
+        entry.update(status="failed", failedAuthorization=True)
+    return JsonRpcMessage(method=METHOD_KAS_MCP_STATUS, params={"servers": [entry]})
 
 
 def _failed_frame(name: str, error: str) -> JsonRpcMessage:
@@ -442,6 +450,24 @@ class TestChangeHookPublishes:
         state.broadcast_ws.assert_called_once_with(
             "mcp_report_update", {"slot": "s1", "mcp_report": payload}
         )
+
+    @pytest.mark.parametrize("waited", [True, False])
+    def test_a_sign_in_finished_between_turns_completes_its_card(self, waited):
+        """Only a server that waited: a connected one asks for a sign-in mid-session too."""
+        slot, _, report, _ = self._watched()
+        report.fold_frame(_status_frame("notion", waiting=waited))
+        slot.append(
+            "mcp_oauth",
+            "Authorize notion",
+            "msg msg-warn",
+            meta={"server_name": "notion", "oauth_url": "https://auth.example.com/authorize"},
+        )
+
+        report.fold_frame(_status_frame("notion", waiting=False))
+        report.fold_frame(_ready_frame("slack-mcp"))
+
+        (card,) = [m for m in slot.messages if m["role"] == "mcp_oauth"]
+        assert bool(card["meta"].get("completed")) is waited
 
     def test_a_frame_after_the_slot_was_reset_brings_nothing_back(self):
         slot, state, report, _ = self._watched()
