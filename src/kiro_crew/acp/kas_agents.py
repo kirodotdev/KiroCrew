@@ -1181,12 +1181,6 @@ def to_client_custom_agent(
     if uncarried and not (denies and denies["deniedCommands"]):
         base = denies or {"builtins": [], "commands": [], "deniedCommands": [], "deniedPaths": []}
         denies = {**base, "deniedCommands": uncarried}
-    elif uncarried and denies:
-        # The refusal row reads the leading entries on a budget of their own
-        # (`spec_denied_gate.REFUSAL_GROUP`), so the ones it refuses lead.
-        held = set(uncarried)
-        rest = [raw for raw in denies["deniedCommands"] if raw not in held]
-        denies = {**denies, "deniedCommands": [*uncarried, *rest]}
     if denies:
         out[CREW_SPEC_DENIES_KEY] = denies
     # `toolsSettings.shell.denyByDefault`: the only commands the shell may run.

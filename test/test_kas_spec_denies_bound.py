@@ -132,19 +132,45 @@ def test_the_count_item_is_recognized_only_whole() -> None:
         assert not is_denies_over_limit_item(other), other
 
 
-def test_entries_the_gate_refuses_lead_the_record() -> None:
-    """The refusal row reads the leading entries on a budget of their own, so once
-    KAS misses an entry, the ones the row refuses come first, in written order."""
-    redirects = [f"echo{i} .* > /etc/hosts" for i in range(100)]
-    refused = [rf"job{i}\s+push( .*)?" for i in range(20)]
-    _, grant = _project(toolsSettings=_settings([*redirects, *refused]))
-    assert grant is not None
-    assert list(grant.denied_commands) == [*refused, *redirects]
+def _redirects(count: int) -> list[str]:
+    """Entries Crew reads that the refusal row does not refuse on its own."""
+    return [f"echo{i} .* > /etc/hosts" for i in range(count)]
 
 
-def test_the_leading_entries_refuse_on_their_own_budget(monkeypatch) -> None:
-    """A judge that runs out on a long list still refuses what a leading entry
-    names: the leading entries are matched apart from the rest."""
+def test_the_record_keeps_the_written_order() -> None:
+    denied = [*_redirects(100), *(rf"job{i}\s+push( .*)?" for i in range(20))]
+    _, grant = _project(toolsSettings=_settings(denied))
+    assert grant is not None and list(grant.denied_commands) == denied
+
+
+def test_a_list_within_the_group_is_matched_as_written() -> None:
+    """Up to ``GROUP`` entries are one group in written order, so no entry is
+    matched behind another it was not behind before."""
+    from kiro_crew.platform.spec_denied_gate import refusal_groups
+
+    denied = (*_redirects(GROUP - 1), "job\\s+push")
+    assert refusal_groups(denied) == (denied,)
+
+
+def test_a_longer_list_is_matched_in_groups_no_larger_than_one() -> None:
+    from kiro_crew.platform.spec_denied_gate import refusal_groups
+
+    refused = tuple(rf"job{i}\s+push" for i in range(GROUP + 1))
+    denied = (*_redirects(GROUP), *refused)
+    assert refusal_groups(denied) == (denied[:GROUP], refused[:GROUP], denied[GROUP:])
+
+
+@pytest.mark.parametrize(
+    ("denied", "names"),
+    [
+        (_denies(LIMIT), (0, GROUP - 1)),
+        ([*_redirects(200), *_denies(20)], (0, 19)),
+    ],
+    ids=["leading", "refusable-behind-redirects"],
+)
+def test_entries_refuse_on_a_budget_of_their_own(monkeypatch, denied, names) -> None:
+    """A judge that runs out on any group longer than ``GROUP`` still refuses
+    what the leading entries, or the first entries the row refuses, name."""
     from kiro_crew.platform import spec_denied_gate
 
     assert spec_denied_gate.REFUSAL_GROUP == GROUP
@@ -154,7 +180,7 @@ def test_the_leading_entries_refuse_on_their_own_budget(monkeypatch) -> None:
         return None if len(patterns) > GROUP else real(patterns, command)
 
     monkeypatch.setattr(spec_denied_gate, "shell_denies_match", judge)
-    out, grant = _project(toolsSettings=_settings(_denies(LIMIT)))
-    for i in (0, GROUP - 1):
+    out, grant = _project(toolsSettings=_settings(denied))
+    for i in names:
         verdict = _judge(_shell(f"tool{i} push img"), out, grant)
         assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), i

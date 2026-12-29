@@ -34,11 +34,9 @@ if TYPE_CHECKING:
 #: kiro-cli's shell and write names, as :func:`gate_spec_tiers._spec_builtin_names` gives them.
 _SHELL_NAMES = frozenset({"execute_bash", "execute_pwsh"})
 
-#: How many leading ``deniedCommands`` entries the refusal row matches on a match
-#: budget of their own before it matches the rest on another, so a long list never
-#: leaves them less budget than a list of this length has. When KAS misses an
-#: entry, the projection puts the ones this row refuses first, in written order
-#: (``kas_spec_denies.uncarried_denied_commands``).
+#: How many ``deniedCommands`` entries the refusal row matches on one match budget
+#: (:func:`refusal_groups`), so a longer list never leaves an entry less budget
+#: than a list of this length gives it.
 REFUSAL_GROUP = 64
 _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
@@ -367,6 +365,30 @@ def _first_word(text: str) -> tuple[str, str]:
     return word, space + rest
 
 
+def refusable_deny(raw: object) -> bool:
+    """Whether the refusal row can refuse what the ``deniedCommands`` entry *raw*
+    names (``kas_spec_denies._refusable_deny`` says why): Crew reads it as wide as
+    kiro-cli and it writes no ``allowed_commands.UNGRANTABLE_COMMAND_CHARS``."""
+    pattern = allowed_commands.parse_deny(raw)
+    return pattern is not None and not pattern.writes_ungrantable
+
+
+def refusal_groups(denied: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """The groups of *denied* the refusal row matches, each on a budget of its own.
+
+    A list of :data:`REFUSAL_GROUP` entries or fewer is one group, in written
+    order. A longer one is three: its first entries as written, its first
+    :func:`refusable_deny` entries (the ones refused on their own when KAS misses
+    an entry, ``kas_spec_denies.uncarried_denied_commands``), and the rest. Each
+    entry a shorter list refused is then matched among at most as many entries,
+    in the same order, so the extra entries never spend its budget."""
+    if len(denied) <= REFUSAL_GROUP:
+        return (denied,)
+    refusable = tuple(raw for raw in denied if refusable_deny(raw))[:REFUSAL_GROUP]
+    groups = (denied[:REFUSAL_GROUP], refusable, denied[REFUSAL_GROUP:])
+    return tuple(group for group in groups if group)
+
+
 def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     """Why the ``spec-denies`` row refuses *call*, or ``None``: its spec's checked
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
@@ -384,9 +406,8 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
         return None
     prefix = "Blocked by this agent's spec: "
     if grant.denied_commands and call.is_shell and _SHELL_NAMES.intersection(names):
-        denied = grant.denied_commands
-        groups = (denied[:REFUSAL_GROUP], denied[REFUSAL_GROUP:])
-        if any(group and shell_denies_match(group, call.command) is True for group in groups):
+        groups = refusal_groups(grant.denied_commands)
+        if any(shell_denies_match(group, call.command) is True for group in groups):
             return prefix + "the command matches its deniedCommands"
     if grant.denied_write_paths and _is_write(call, names):
         if _write_denied(call, grant) is True:

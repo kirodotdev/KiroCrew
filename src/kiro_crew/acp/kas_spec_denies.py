@@ -42,7 +42,7 @@ from kiro_crew.acp.kas_permissions import (
     withhold_answered_under_authored_rules,
 )
 from kiro_crew.platform import allowed_commands, allowed_paths
-from kiro_crew.platform.spec_denied_gate import url_literal
+from kiro_crew.platform.spec_denied_gate import refusable_deny, url_literal
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
 from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 
@@ -388,9 +388,8 @@ def _refusable_deny(raw: object) -> bool:
     a chain only as a whole (``ls\\s.*touch`` names ``ls x; touch``), which the
     row's whole-line read refuses. A grouped alternation's own ``|`` writes no
     character, so ``(echo|printf) y`` is refusable. One reader for the record and
-    the notice, so they cannot disagree."""
-    pattern = allowed_commands.parse_deny(raw)
-    return pattern is not None and not pattern.writes_ungrantable
+    the notice, so they cannot disagree (``spec_denied_gate.refusable_deny``)."""
+    return refusable_deny(raw)
 
 
 def uncarried_denied_commands(tools_settings: Any, policy: Any) -> list[str]:
