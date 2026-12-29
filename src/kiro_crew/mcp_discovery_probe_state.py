@@ -27,7 +27,6 @@ from typing import Any
 from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
 from kiro_crew.env import MCP_PATH_HINT, describe_search_path
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, redact_mcp_error
-from kiro_crew.mcp_error_hint import hint_for
 from kiro_crew.mcp_gateway.hashing import hash_command, hash_effective_env
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -641,6 +640,8 @@ def _cache_probe(server: McpServerInfo) -> None:
     differ: a round that started before an edit ends after it, and what the old key
     got would replace what the new one just did.
     """
+    from kiro_crew.mcp_error_hint import hint_for
+
     server.probed_at = time.time()
     identity, keys = _probe_identity(server), _probe_keys(server)
     prior = _probe_cache.get(server.name)
