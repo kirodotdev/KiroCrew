@@ -90,7 +90,9 @@ function GlobalChatSearchBody() {
     return () => { mountedRef.current = false }
   }, [])
 
-  const query = useDebouncedValue(q.trim(), DEBOUNCE_MS)
+  const inputQuery = q.trim()
+  const query = useDebouncedValue(inputQuery, DEBOUNCE_MS)
+  const queryPending = inputQuery !== query
   // Read once per settled query, so a "Today" search started before midnight
   // keeps asking for the same day.
   const since = useMemo(() => sinceFor(when, Date.now()), [when, query]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -120,7 +122,7 @@ function GlobalChatSearchBody() {
   const openHit = (item: FlatHit | undefined) => {
     // One open at a time: the dialog stays up while the resume runs, and the
     // thunk drops a repeat as a rejection, which would read as a failed open.
-    if (!item || openingRef.current) return
+    if (queryPending || !item || openingRef.current) return
     // Asked before the resume, as the ⌘⇧T reopen asks: a page holding unsaved
     // work keeps it unless the user agrees to leave, and nothing is resumed then.
     guardedLeave(() => startOpen(item), '/chat')
@@ -286,10 +288,16 @@ function GlobalChatSearchBody() {
               const isActive = mine === active
               const id = `${result.key}:${hit.index}`
               return (
-                <div key={id} className="relative">
+                <div
+                  key={id}
+                  className="relative"
+                  // Disabled buttons skip mousedown, so keep focus in the search field on pointerdown.
+                  onPointerDown={e => { if (queryPending && e.button === 0) e.preventDefault() }}
+                >
                   <button
                     type="button"
                     role="option"
+                    disabled={queryPending}
                     aria-selected={isActive}
                     data-active={isActive}
                     onMouseEnter={() => setActive(mine)}
@@ -305,6 +313,7 @@ function GlobalChatSearchBody() {
                   {hit.ts && (
                     <button
                       type="button"
+                      disabled={queryPending}
                       // Keeps the search field focused: ↑ ↓ and Enter still work after a copy.
                       onMouseDown={e => e.preventDefault()}
                       onClick={() => copyLink({ result, hit })}
