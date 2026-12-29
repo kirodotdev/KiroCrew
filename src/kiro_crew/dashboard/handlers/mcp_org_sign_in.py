@@ -206,7 +206,7 @@ async def api_mcp_org_sign_in_start(request: web.Request) -> web.Response:
         # Unknown presence (an unreadable vault, or a cancel's write still settling)
         # answers as the row does: no sign-in starts against it.
         if mint_kas_idp.writes_settling() or (
-            await asyncio.to_thread(mint_kas_idp.session_presence, config) is None
+            await asyncio.to_thread(mint_kas_idp.session_state, config) is None
         ):
             return await _status_response()
         await mint_kas_idp.start(config)
@@ -322,7 +322,7 @@ async def api_mcp_org_sign_in_setup(request: web.Request) -> web.Response:
         # replacement) refuses here, before anything changes, not after the save.
         target = {"issuer": issuer.strip(), "clientId": client_id.strip()}
         if (
-            await asyncio.to_thread(mcp_grant_kas.stored_entries) is None
+            await asyncio.to_thread(mcp_grant_kas.kas_vault_names) is None
             or await asyncio.to_thread(mint_kas_idp.session_state, target) is None
         ):
             return web.json_response(

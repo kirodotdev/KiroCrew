@@ -221,16 +221,6 @@ def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
     return None if entries is None else frozenset(entries)
 
 
-def stored_entries(store_root: Path | None = None) -> dict[str, object] | None:
-    """The grant vault's entry map by name, ``{}`` with no vault yet, ``None`` when unknowable.
-
-    Unknowable: a linked ``kas``/``mcp-grants``/``.vault`` directory, or an envelope
-    that cannot be read or parsed. Names and ciphertext only; the key file is never
-    opened. Blocking.
-    """
-    return _store_entries(store_root)
-
-
 def _store_entries(store_root: Path | None) -> dict[str, object] | None:
     """:func:`_vault_entries` for any url: the store half of that read."""
     if store_root is None:

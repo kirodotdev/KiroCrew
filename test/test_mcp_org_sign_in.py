@@ -461,7 +461,7 @@ async def test_a_sign_out_does_not_wait_on_the_sign_in_request_itself(engine, mo
 async def test_an_unreadable_vault_is_not_reported_signed_out(monkeypatch):
     """Unknown presence is a 503, and no sign-in starts against that vault."""
     _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
-    monkeypatch.setattr(mcp_grant_kas, "stored_entries", lambda: None)
+    monkeypatch.setattr(mcp_grant_kas, "kas_vault_names", lambda **_k: None)
     started: list[Any] = []
 
     async def start(config):
@@ -1165,7 +1165,7 @@ async def test_setup_writes_nothing_when_the_vault_cannot_be_read(monkeypatch):
     """Its answer reads the vault, so an unreadable one refuses before the write
     rather than reporting a failure for a setup it saved."""
     _write({"mcpServers": {}})
-    monkeypatch.setattr(mcp_grant_kas, "stored_entries", lambda: None)
+    monkeypatch.setattr(mcp_grant_kas, "kas_vault_names", lambda **_k: None)
 
     resp = await handler.api_mcp_org_sign_in_setup(
         _request({"issuer": _ISSUER, "clientId": _CLIENT_ID})

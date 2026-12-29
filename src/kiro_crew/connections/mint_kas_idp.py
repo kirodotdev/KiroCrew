@@ -144,15 +144,6 @@ def validate_setup(issuer: Any, client_id: Any, name: Any) -> str:
     return ""
 
 
-def session_presence(config: dict[str, str] | None) -> bool | None:
-    """Whether the vault holds a live organization sign-in of *config*. Blocking.
-
-    None when unknowable (no usable config, or a vault that cannot be read).
-    """
-    state = session_state(config)
-    return None if state is None else state == "signed_in"
-
-
 def session_state(config: dict[str, str] | None) -> str | None:
     """``"signed_in"``, ``"expired"`` or ``"none"`` for *config*'s saved sign-in. Blocking.
 
@@ -164,7 +155,7 @@ def session_state(config: dict[str, str] | None) -> str | None:
     """
     if not config or "issuer" not in config:
         return None
-    entries = mcp_grant_kas.stored_entries()
+    entries = mcp_grant_kas.kas_vault_names()
     if entries is None:
         return None
     name = mcp_grant_kas.kas_idp_session_entry_name(config["issuer"], config["clientId"])
@@ -205,7 +196,7 @@ def forget_session(config: dict[str, str]) -> bool | None:
     it restarts; send ``_kiro/mcp/identityProvider/signOut`` to each live KAS engine
     when the pool can be walked from here.
     """
-    if mcp_grant_kas.stored_entries() is None:
+    if mcp_grant_kas.kas_vault_names() is None:
         return None
     name = mcp_grant_kas.kas_idp_session_entry_name(config["issuer"], config["clientId"])
     from kiro_crew.secrets import SecretVault
