@@ -20,6 +20,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
+from kiro_crew.dashboard.chat_utils import STEER_POSSIBLY_DELIVERED_META
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
         logger,
         spawn_guarded_turn,
     )
-    from kiro_crew.dashboard.chat_turn.queue_drain import _mark_turn_end
+    from kiro_crew.dashboard.chat_turn.queue_drain import _is_own_recovery, _mark_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 #: The crew-log actor of a turn the agent started (``crew_log.emit_turn.ACTORS``).
@@ -264,10 +265,11 @@ def _spawn_agent_turn(state: DashboardState, slot: _ChatSlot) -> None:
     state.push_slots_update()
 
 
-def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> tuple[str, int] | None:
-    """Which job's turn waits unread on *slot*'s live KAS session: its session id and number.
+def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> object | None:
+    """The turn a background job began on *slot*'s live KAS session, while it waits unread.
 
-    None with none, and when it cannot be told: the queue then goes on. Never raises.
+    Its first frame, which is one object for as long as it waits. None with none, and when
+    it cannot be told: the queue then goes on. Never raises.
     """
     from kiro_crew.agent_sdk import background_tasks as _bg
     from kiro_crew.dashboard import background_tasks as _bg_dash
@@ -276,15 +278,28 @@ def _waiting_job_wake(state: DashboardState, slot: _ChatSlot) -> tuple[str, int]
         if not _bg_dash.is_kas_wake_slot(state, slot):
             return None
         provider = state.sessions.get_provider(effective_session_key(slot))
-        if not _agent_turn_still_pending(provider):
-            return None
-        return _bg.provider_session(provider)[0], _bg.provider_job_wake_seq(provider)[0]
+        return _bg.provider_waiting_turn(provider) if _agent_turn_still_pending(provider) else None
     except Exception:  # noqa: BLE001
         logger.debug("a waiting job's turn could not be read", exc_info=True)
         return None
 
 
-def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: str) -> bool:
+#: Process-local key on the retry of a turn that a job's turn ran before: that turn's
+#: actor and id. Never persisted: a kinded entry is not durable.
+_AFTER_JOB_TURN_KEY = "_after_job_turn"
+
+
+def _goes_on_after_job_turn(slot: _ChatSlot, ended: tuple[str, str]) -> tuple[str, str]:
+    """Which turn's end drains *slot*'s queue: *ended*, or the one it only ran in between.
+
+    After a job's turn, with the retry it ran before still at the head, that is the turn
+    the retry goes on with (:func:`_start_waiting_job_wake`).
+    """
+    kept = slot._queue[0].get(_AFTER_JOB_TURN_KEY) if slot._queue else None
+    return kept if kept and ended[0] == AGENT_STARTED_ACTOR else ended
+
+
+def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: tuple[str, str]) -> bool:
     """Read the turn KAS began for a background job before *slot*'s queue starts a prompt.
 
     True when that turn was started; its own end drains the queue. KAS runs the turn
@@ -292,16 +307,26 @@ def _start_waiting_job_wake(state: DashboardState, slot: _ChatSlot, ended: str) 
     waiting out its delay): the next prompt would cancel it, and the step the agent
     takes once the job ended would never happen. Once per wake: one whose turn ended
     with its frames unread (its admission was refused) does not hold the queue again.
-    *ended* names the actor of the turn whose end drains the queue, "" with none: that
-    end is marked before the wake's rows.
+
+    *ended* is the actor and the id of the turn whose end drains the queue, empty with
+    none. That end is marked here, unless the head is that turn's own retry: it still goes
+    on (:func:`_goes_on_after_job_turn`), so a caller's stream stays open for the retry's
+    answer. The engine can still hold the prompt, and the agent answers it in the job's turn, so
+    the retry goes out with ``STEER_POSSIBLY_DELIVERED_NOTE`` before its text.
     """
     if not slot._queue:
         return False
     wake = _waiting_job_wake(state, slot)
-    if wake is None or wake == slot._job_wake_read:
+    if wake is None or wake is slot._job_wake_read:
         return False
     slot._job_wake_read = wake
-    if ended:
+    # Closes the reply on open pages: this turn's text would go on in the same bubble.
+    state.broadcast_ws("chat_segment", {"slot": slot.key})
+    if _is_own_recovery(slot._queue[:1], *ended):
+        retry = slot._queue[0]
+        retry[_AFTER_JOB_TURN_KEY] = ended
+        retry["meta"] = {**retry["meta"], STEER_POSSIBLY_DELIVERED_META: True}
+    elif ended[0]:
         _mark_turn_end(slot)
     _spawn_agent_turn(state, slot)
     return True

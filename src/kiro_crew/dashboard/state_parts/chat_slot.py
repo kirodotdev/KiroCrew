@@ -951,7 +951,7 @@ class _ChatSlot:
     # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
     _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
     #: The job's wake the queue last let go first (``chat_turn.agent_started``).
-    _job_wake_read: "tuple[str, int] | None"
+    _job_wake_read: "object | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool

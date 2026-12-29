@@ -46,7 +46,11 @@ if TYPE_CHECKING:
         title_then_refresh,
         turn_credit_cap,
     )
-    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR, _waiting_job_wake
+    from kiro_crew.dashboard.chat_turn.agent_started import (
+        AGENT_STARTED_ACTOR,
+        _goes_on_after_job_turn,
+        _waiting_job_wake,
+    )
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
@@ -685,6 +689,9 @@ async def _hand_off_queue(
             and await synthesis_fire_verdict(state, slot) == SYNTHESIS_CLEAR
         )
         state.push_slots_update()
+        predecessor_actor, predecessor_turn_id = _goes_on_after_job_turn(
+            slot, (predecessor_actor, predecessor_turn_id)
+        )
         if await _start_next_queued_turn(
             state,
             slot,

@@ -5292,15 +5292,21 @@ with background jobs on read such a turn. Design record:
   `session/prompt`: the step that needed the result would never happen. So before the queue
   starts any prompt on a KAS session with jobs on, a job's turn that waits unread runs
   first (`chat_turn/agent_started._start_waiting_job_wake`), and its end drains the queue.
-  One wake holds the queue once (`slot._job_wake_read`): a turn that ends without reading
-  its frames does not start again. A sub-agent synthesis waits for that turn's end in the
-  same way (`_finish_queue_cycle`). `discard_unanswered_prompt` sends no rewind while that
-  turn waits (KAS refuses one in a running turn) and raises, so the prompt stays in the
-  history that turn reads. The model usually answers it there, so what is queued behind it
-  is the continuation (`_POSTTOKEN_RECOVER_MSG`), not the same prompt again
-  (`recovery._queue_unanswered_attempt`). The wait before the first fallback model does the
-  same. Not covered: the retry loops of a `spawn_run` run and a native Slack thread, which
-  send their prompt again themselves.
+  One wake holds the queue once (`slot._job_wake_read`, that turn's first frame): a turn
+  that ends without reading its frames does not start again. A sub-agent synthesis waits
+  for that turn's end in the same way (`_finish_queue_cycle`).
+  `discard_unanswered_prompt` sends no rewind while that turn waits (KAS refuses one in a
+  running turn) and raises, so the prompt stays in the history that turn reads, and the
+  model often answers it there. The retry still goes out with the prompt's own text and
+  marks, since a missing one cannot be told from a kept one after a rewind that timed out:
+  the entry carries `STEER_POSSIBLY_DELIVERED_META`, so the model input opens with the note
+  that the text may already have been acted on. The failed turn goes on through the job's
+  turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, so an
+  app's stream stays open, and its retry budgets are not reset. The wait before the first
+  fallback model does the same. Not covered: a job that ends after the retry left the
+  queue and before its prompt is sent, an explicit "Run now" of a queued card, and the
+  retry loops of a `spawn_run` run and a native Slack thread, which send their prompt again
+  themselves.
 - **A job a chat's close stops.** A job ends with its session. The close counts the
   chat's running KAS jobs at its point of no return
   (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's

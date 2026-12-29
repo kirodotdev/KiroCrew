@@ -743,8 +743,6 @@ async def _start_next_queued_turn(
 
     if slot._queue and bot_restart_hold.holds_queue(slot):
         return False
-    if not required_queue_id and _start_waiting_job_wake(state, slot, predecessor_actor):
-        return True
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below
@@ -918,11 +916,13 @@ async def _start_next_queued_turn(
     if not slot._queue:
         return False
 
-    # Asked again after the parked-work probes above: a Pause all published
-    # during them holds this drain too, with the queue left as it is. So does a close
-    # that began during them.
+    # Asked again after the parked-work probes above: a Pause all published during them
+    # holds this drain too, with the queue left as it is. So does a close begun then.
     if slot.is_closing or (slot._queue and bot_restart_hold.holds_queue(slot)):
         return False
+    ended = (predecessor_actor, predecessor_turn_id)
+    if not required_queue_id and _start_waiting_job_wake(state, slot, ended):
+        return True
 
     try:
         from kiro_crew.config import load_memo
