@@ -784,7 +784,8 @@ config, where Kiro Crew writes its discovered servers
 (`mcp_discovery.register_servers_for_cc`). The chat then
 raises one `mcp.project_server` card per held server
 (`dashboard.project_mcp_cards`, a gateway-resolved kind no agent can propose). It
-shows the file, the launch and, for a changed server, the change; Apply posts
+shows the file, the launch and, for a changed server, the change; in a Bot's worker's chat on
+Claude Code its reason adds that the worker doesn't use the file (`strictMcpConfig`). Apply posts
 `/api/mcp/project-servers/approve` (owner only, a change-card hooked route), which
 records the launch only while the file still holds the one the card showed (409
 otherwise), then restarts every open chat (`reset_sessions`). The approve and the
