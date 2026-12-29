@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { api, ApiError, checkSessionExpired, __resetAuthRecoveryStateForTests } from '../api/client'
 import { isPermissionRefusal } from '../api/apiError'
+import { MINT_STATE_CALLER_CHANGE } from '../api/callerChannel'
 
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
 
@@ -218,6 +219,36 @@ describe('a mint the owner gate let through', () => {
     await settle(api.connectionsMint('notion'))
     fetchMock.mockClear()
     await settle(api.connectionsMintState('notion'))
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('another tab says only the mint-state reads may answer another caller', () => {
+  beforeEach(() => {
+    __resetAuthRecoveryStateForTests()
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    __resetAuthRecoveryStateForTests()
+  })
+
+  it('drops the kept mint-state refusals and keeps every other one', async () => {
+    fetchMock.mockImplementation(refusal('owner_only'))
+    await settle(api.connectionsMintState('notion'))
+    await settle(api.sharedCrewPeople())
+    const other = new BroadcastChannel('kirocrew-caller-changed')
+    other.postMessage(MINT_STATE_CALLER_CHANGE)
+    other.close()
+    await vi.waitFor(async () => {
+      fetchMock.mockClear()
+      await settle(api.connectionsMintState('notion'))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+    fetchMock.mockClear()
+    await settle(api.sharedCrewPeople())
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

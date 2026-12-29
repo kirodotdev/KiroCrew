@@ -138,7 +138,7 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
     // names the row THIS tab started, so a sibling tab's terminal state cannot be
     // mistaken for ours.
     const started = await api.connectionsMint(provider.slug)
-    ownMintStarted()
+    ownMintStarted(provider.slug)
     setDismissedOAuth(current => without(current, [provider.slug]))
     setLocallyWaiting(current => ({
       ...current,

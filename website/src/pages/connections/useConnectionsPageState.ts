@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { replaceEqualDeep, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, api, type ConnectionMintState } from '../../api/client'
-import { CALLER_CHANGED_EVENT } from '../../api/callerChannel'
+import { CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGED_EVENT } from '../../api/callerChannel'
 import { frontUntilRead } from '../../api/readGate'
 import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
 import { i18nT } from '../../i18n/t'
@@ -231,58 +231,60 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
     }
     return [...slugs].sort()
   }, [locallyWaiting, statusBySlug])
-  /** The owner gate refused the feed, and the slugs that were waiting then. The
-   *  gate's answer is about who this tab's caller is, so asking again every two
-   *  seconds would only be refused (and audited) again: the feed stops. It asks
-   *  again only on a sign-in that may have changed the caller (`mc-caller-changed`),
-   *  on this tab's own Connect (the POST passed the same gate), and, after a 403
-   *  only, once when a new sign-in starts. Never on a timer. */
-  const [mintFeedRefused, setMintFeedRefused] = useState<{
-    by: 'owner_only' | 'stale'; slugs: readonly string[]
-  } | null>(null)
-  const mintFeedRefusedRef = useRef(mintFeedRefused)
-  mintFeedRefusedRef.current = mintFeedRefused
+  /** The providers whose state read the owner gate refused with a 403, and
+   *  whether it refused this session as stale (401). The gate's answer is about
+   *  who this tab's caller is, so asking again every two seconds would only be
+   *  refused (and audited) again: the feed stops asking those reads. A 403 stops
+   *  that provider's read alone, since the api client keeps each refused read by
+   *  URL; a stale session stops them all, as it is the session that is refused.
+   *  The feed asks again on a sign-in that may have changed the caller (either
+   *  caller-change event), for the provider whose own Connect passed the gate
+   *  (the POST passed the same gate), and, for a 403, once when that provider's
+   *  sign-in waits again. Never on a timer. */
+  const [refusedMintReads, setRefusedMintReads] = useState<BySlug<true>>({})
+  const [mintFeedStale, setMintFeedStale] = useState(false)
+  const askingSlugs = useMemo(
+    () => (mintFeedStale ? [] : waitingSlugs.filter(slug => !refusedMintReads[slug])),
+    [mintFeedStale, waitingSlugs, refusedMintReads],
+  )
   /** Caller changes heard while mounted: a refusal answered to a read that a
    *  caller change overtook was meant for the old caller, so it stops nothing. */
   const callerChangesRef = useRef(0)
-  const askMintFeedAgain = useCallback(() => {
-    // Marked stale first, so the feed asks at once when it is enabled again
-    // instead of waiting for its next interval (the page's reads never go stale).
-    void queryClient.invalidateQueries({ queryKey: ['connections-mint'], refetchType: 'none' })
-    setMintFeedRefused(null)
-  }, [queryClient])
   useEffect(() => {
     const callerChanged = () => {
       callerChangesRef.current += 1
-      if (mintFeedRefusedRef.current) askMintFeedAgain()
+      setRefusedMintReads(current => (Object.keys(current).length ? {} : current))
+      setMintFeedStale(false)
     }
     window.addEventListener(CALLER_CHANGED_EVENT, callerChanged)
-    return () => window.removeEventListener(CALLER_CHANGED_EVENT, callerChanged)
-  }, [askMintFeedAgain])
-  /** This tab's own Connect was let through the owner gate, so its caller passes now. */
-  const ownMintStarted = useCallback(() => {
-    if (mintFeedRefusedRef.current) askMintFeedAgain()
-  }, [askMintFeedAgain])
-  // After a 403 only, a sign-in that starts later (a slug that was not waiting
-  // when the gate refused, or one that stopped waiting and waits again) asks once.
-  // A stale session's 401 is cured only by a sign-in, which the event above hears.
-  useEffect(() => {
-    if (mintFeedRefused?.by !== 'owner_only') return
-    if (waitingSlugs.some(slug => !mintFeedRefused.slugs.includes(slug))) {
-      askMintFeedAgain()
-    } else if (mintFeedRefused.slugs.some(slug => !waitingSlugs.includes(slug))) {
-      setMintFeedRefused({ ...mintFeedRefused, slugs: mintFeedRefused.slugs.filter(slug => waitingSlugs.includes(slug)) })
+    window.addEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
+    return () => {
+      window.removeEventListener(CALLER_CHANGED_EVENT, callerChanged)
+      window.removeEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
     }
-  }, [mintFeedRefused, waitingSlugs, askMintFeedAgain])
+  }, [])
+  /** This tab's own Connect for *slug* was let through the owner gate, so its
+   *  caller passes now: that provider's read asks again (the api client dropped
+   *  its kept refusal), and a stale-session stop ends. */
+  const ownMintStarted = useCallback((slug: string) => {
+    setRefusedMintReads(current => without(current, [slug]))
+    setMintFeedStale(false)
+  }, [])
+  // A provider that stops waiting forgets its 403, so its next sign-in asks once.
+  useEffect(() => {
+    const gone = Object.keys(refusedMintReads).filter(slug => !waitingSlugs.includes(slug))
+    if (gone.length) setRefusedMintReads(current => without(current, gone))
+  }, [refusedMintReads, waitingSlugs])
   const { data: mintByServer = {} } = useQuery<BySlug<ConnectionMintState>>({
-    queryKey: ['connections-mint', waitingSlugs],
+    queryKey: ['connections-mint', askingSlugs],
     queryFn: async () => {
       const callerChanges = callerChangesRef.current
       const states = await Promise.all(
-        waitingSlugs.map(slug => api.connectionsMintState(slug).catch((error: unknown) => {
+        askingSlugs.map(slug => api.connectionsMintState(slug).catch((error: unknown) => {
           const by = ownerGateRefusal(error)
           if (by && callerChanges === callerChangesRef.current) {
-            setMintFeedRefused(current => current ?? { by, slugs: waitingSlugs })
+            if (by === 'stale') setMintFeedStale(true)
+            else setRefusedMintReads(current => ({ ...current, [slug]: true }))
           }
           return undefined
         })),
@@ -291,7 +293,7 @@ export function useConnectionsPageState(servicesEnabled: boolean) {
       for (const state of states) if (state) next[state.slug] = state
       return next
     },
-    enabled: waitingSlugs.length > 0 && !mintFeedRefused,
+    enabled: askingSlugs.length > 0,
     refetchInterval: MINT_POLL_MS,
     // A mint row is only valid for the attempt that produced it. Cached across an
     // inactive window it would be replayed on the next Connect for the same

@@ -189,6 +189,43 @@ describe('the mint feed for a session the owner gate refuses', () => {
     expect(link()).not.toBeNull()
   })
 
+  it('after a 403 on one provider, Connect on another asks that provider only and keeps its poll', async () => {
+    const caller = { owner: false }
+    const githubWaits = { open: false }
+    gateway({
+      connectionsStatus: async () => ({
+        schema_version: 1,
+        connections: [
+          { slug: 'notion', status: 'awaiting_consent', grantPresent: false },
+          { slug: 'github', status: githubWaits.open ? 'awaiting_consent' : 'not_connected', grantPresent: false },
+        ],
+      }),
+      connectionsMint: async () => {
+        if (!caller.owner) throw REFUSALS['a 403 owner_only']()
+        githubWaits.open = true
+        return { ok: true, slug: 'github', state: 'minting', token: 'tokG' }
+      },
+      connectionsMintState: async (slug: unknown) => {
+        // The api client answers notion from the refusal it kept for 60 s.
+        if (!caller.owner || slug === 'notion') throw REFUSALS['a 403 owner_only']()
+        return { slug: 'github', state: 'waiting', oauth_url: 'https://example.com/g', token: 'tokG' }
+      },
+    })
+    mount()
+    await step(100)
+    expect(mintStateCalls()).toBe(1)
+    caller.owner = true
+    fireEvent.click(within(card('github')).getByRole('button', { name: SIGN_IN }))
+    await step(100)
+    await step(100)
+    const asked = () => calls.filter(name => name === 'connectionsMintState').length
+    const atConnect = asked()
+    await step(10_000)
+    // github polls every 2 s; notion is not asked again.
+    expect(asked() - atConnect).toBe(5)
+    expect(within(card('github')).queryByRole('link', { name: /Open again|Open the page/ })).not.toBeNull()
+  })
+
   it('after a 403, asks once when another sign-in starts, and stops again on its refusal', async () => {
     const window_ = { open: true }
     gateway({
