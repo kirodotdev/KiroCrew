@@ -14,7 +14,7 @@ import uuid
 import weakref
 from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 try:  # Windows-only module; absent on POSIX.
     import msvcrt
@@ -189,18 +189,22 @@ def _commit_lock(run: Project) -> asyncio.Lock:
     return lock
 
 
-async def mark_step_start(run: Project, step: Task) -> bool:
+async def mark_step_start(
+    run: Project, step: Task, stopping: Callable[[], bool] | None = None
+) -> bool:
     """Record where the run's branch (``start_sha``) and files (``start_tree``) are.
 
     False, with *run* failed, when the worktree is not on the run's branch: *step* must not
-    start there. An earlier step, or its review, left it so.
+    start there. An earlier step, or its review, left it so. While the gateway is *stopping*
+    the run is not failed: the stop can end git too, and the restart runs the step.
     """
     step.start_sha = step.start_tree = ""
     if not run.branch_name or not _git_runs_in_own_worktree(run):
         return True
     if not await on_run_branch(run):
-        run.status = "failed"
-        run.error = f"Task {step.index} did not start. {_off_branch(run)}"
+        if stopping is None or not stopping():
+            run.status = "failed"
+            run.error = f"Task {step.index} did not start. {_keep_off_branch(run)}"
         return False
     step.start_tree = await snapshot(run)
     try:
@@ -226,22 +230,34 @@ async def on_run_branch(run: Project) -> bool:
     return head.strip() == f"refs/heads/{run.branch_name}"
 
 
-def _off_branch(run: Project) -> str:
+def _keep_off_branch(run: Project) -> str:
+    """What to say about a folder off the run's branch, and the mark that it is kept.
+
+    One git call that failed looks the same, and works again when :func:`finalize` asks. The
+    mark keeps the folder that this text names.
+    """
+    run.keep_worktree = True
     return (
-        "The run's folder is not on the run's git branch, so what was made there is not in "
-        f"the result. It is in {run.worktree_path}"
+        "The run's folder is not on the run's git branch, or git could not tell, so what was "
+        f"made there is not in the result. It is in {run.worktree_path}"
     )
 
 
-async def left_run_branch(run: Project, step: Task) -> bool:
+async def left_run_branch(
+    run: Project, step: Task, stopping: Callable[[], bool] | None = None
+) -> bool:
     """True, with *step* and *run* failed, when *step* left the run's branch.
 
     Asked before each commit and each reset. The run ends, so no later step works there.
+    While the gateway is *stopping* only the step fails (see :func:`mark_step_start`).
     """
     if not run.branch_name or await on_run_branch(run):
         return False
-    step.status, run.status = TaskStatus.FAILED, "failed"
-    step.error = _off_branch(run)
+    step.status = TaskStatus.FAILED
+    if stopping is not None and stopping():
+        return True
+    run.status = "failed"
+    step.error = _keep_off_branch(run)
     run.error = f"Task {step.index} failed: {step.error}"
     return True
 
@@ -314,7 +330,8 @@ async def commit_step(run: Project, step: Task) -> str:
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark.
+    commit that succeeds, or finds nothing to commit, clears every mark, the run's
+    ``keep_worktree`` too.
     One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
@@ -340,6 +357,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         raise
     for task in run.tasks:
         task.uncommitted_work = False
+    run.keep_worktree = False
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
@@ -690,8 +708,9 @@ def keeps_worktree(run: Project) -> bool:
 async def finalize(run: Project) -> str:
     """Clean up worktree if used. Return branch name.
 
-    Kept: one that :func:`keeps_worktree` names, and one that is not on the run's branch,
-    whatever ended the run, since what was made there may be nowhere else.
+    Kept: one that :func:`keeps_worktree` names, and one that is not on the run's branch or
+    was found so before (``run.keep_worktree``), whatever ended the run, since what was made
+    there may be nowhere else.
     """
     if keeps_worktree(run):
         logger.warning(
@@ -699,10 +718,13 @@ async def finalize(run: Project) -> str:
             run.task_id,
             run.worktree_path,
         )
-    elif await asyncio.to_thread(_is_folder, run.worktree_path) and not await on_run_branch(run):
-        logger.warning("run %s: keeping its worktree. %s", run.task_id, _off_branch(run))
+    elif await asyncio.to_thread(_is_folder, run.worktree_path) and (
+        run.keep_worktree or not await on_run_branch(run)
+    ):
+        said = _keep_off_branch(run)
+        logger.warning("run %s: keeping its worktree. %s", run.task_id, said)
         if run.status != "completed" and run.worktree_path not in run.error:
-            run.error = f"{run.error} {_off_branch(run)}".strip()
+            run.error = f"{run.error} {said}".strip()
     elif run.worktree_path:
         try:
             await _git_effect(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
@@ -1114,6 +1136,19 @@ async def _is_off_branch_worktree(run: Project) -> bool:
     )
 
 
+async def _folder_with_branch(run: Project) -> str:
+    """The folder that has the run's branch checked out, or ""."""
+    try:
+        listed = await _git(run.repo_root, "worktree", "list", "--porcelain", errors="replace")
+    except (RuntimeError, OSError):
+        return ""
+    for entry in listed.split("\n\n"):
+        folder, *facts = entry.splitlines() or [""]
+        if f"branch refs/heads/{run.branch_name}" in facts:
+            return folder.removeprefix("worktree ")
+    return ""
+
+
 async def reinit_workspace_for_retry(run: Project) -> bool:
     """Recreate a lost worktree before resuming a retried run.
 
@@ -1154,7 +1189,7 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
     if await _is_off_branch_worktree(run):
         # Its files, its HEAD and its registration stay as they are: work somewhere else.
         wt_dir = f"{wt_dir}-{uuid.uuid4().hex[:6]}"
-        logger.warning("run %s goes on in %s. %s", run.task_id, wt_dir, _off_branch(run))
+        logger.warning("run %s goes on in %s. %s", run.task_id, wt_dir, _keep_off_branch(run))
     elif run.worktree_path:
         path_exists = await asyncio.to_thread(os.path.exists, run.worktree_path)
         if path_exists and not await _leftover_dir_is_ours(run):
@@ -1279,14 +1314,16 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
             )
     try:
         await _git_effect(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
-    except Exception as exc:
-        # git's own words: they name the folder that has the branch checked out, if one has.
-        run.error = str(exc).rpartition(" failed: ")[2].strip()
-        logger.debug("worktree re-add on retry failed", exc_info=True)
+    except Exception:
+        # git's own text stays in the log: a checkout filter or a hook can put a secret in it.
+        logger.warning("worktree re-add on retry failed", exc_info=True)
+        if folder := await _folder_with_branch(run):
+            run.error = f"its branch {run.branch_name} is checked out in {folder}"
         return False
     run.work_dir = wt_dir
     run.worktree_path = wt_dir
     run.git_enabled = True
+    run.keep_worktree = False
     # Validate the worktree that ``worktree add`` actually produced, not the
     # one the prechecks reasoned about. Every check so far ran BEFORE the add,
     # so a branch force-updated inside that window would be checked out here

@@ -431,7 +431,7 @@ async def execute_single_task(
     if success:
         # Before the first await: another step's save must not record this one as passed.
         task.status = TaskStatus.REVIEWING
-        if await git_coord.left_run_branch(run, task):
+        if await git_coord.left_run_branch(run, task, stopping):
             success, review_unverified = False, True
     if success:
         committed = commit_failed = False
@@ -454,7 +454,7 @@ async def execute_single_task(
             task.status = TaskStatus.FAILED
             success = False
             review_unverified = True
-        elif not review_ok and await git_coord.left_run_branch(run, task):
+        elif not review_ok and await git_coord.left_run_branch(run, task, stopping):
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
@@ -482,7 +482,7 @@ async def execute_single_task(
             )
             if success and run.branch_name:
                 task.status = TaskStatus.REVIEWING
-                if await git_coord.left_run_branch(run, task):
+                if await git_coord.left_run_branch(run, task, stopping):
                     success, review_unverified = False, True
             if success and run.branch_name:
                 again = ""

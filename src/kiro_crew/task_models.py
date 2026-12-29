@@ -196,6 +196,11 @@ class Project:
     commit_hashes: list[str] = field(default_factory=list)
     worktree_path: str = ""
     repo_root: str = ""  # original repo root (for worktree cleanup)
+    # The worktree was found off the run's branch, or git could not tell, and the user was
+    # told that the work is in it: git_coord.finalize keeps it. Cleared by the next commit
+    # there (git_coord.commit_step) and by a new worktree. Persisted: a retry ends with
+    # finalize, also after a restart.
+    keep_worktree: bool = False
     git_enabled: bool = (
         True  # False when the workspace is not a git repo (run in place, no git ops)
     )

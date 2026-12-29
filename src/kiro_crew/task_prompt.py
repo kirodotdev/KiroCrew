@@ -115,6 +115,8 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
             "Do NOT create files in ~/Downloads, ~/Desktop, or any other directory.\n"
             f"Use absolute paths starting with `{wd}/` for every file operation.\n"
             "Changes outside this directory will NOT be committed to git.\n"
+            f"Stay on the git branch `{run.branch_name}` in this directory: do not check out "
+            "another branch or commit there, or the run fails.\n"
             "Execute this task. Make the required code changes or run commands.\n"
             "Be precise and complete.\n"
         )

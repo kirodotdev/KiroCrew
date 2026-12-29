@@ -23,9 +23,10 @@ import pytest
 
 from conftest import requires_git
 from kiro_crew import context as context_mod
-from kiro_crew import git_coord, task_executor, task_review_verdict
+from kiro_crew import git_coord, shutdown_event, task_executor, task_review_verdict
 from kiro_crew.task_executor import build_task_prompt
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 Turn = Callable[[Step], Awaitable[bool | None]]
 Judge = Callable[[str], dict]
@@ -498,6 +499,104 @@ async def test_a_folder_off_the_runs_branch_is_kept_whatever_ends_the_run(
     assert saved.await_count == (0 if how == "review" else 1)
 
 
+def _fail_head_read(monkeypatch: pytest.MonkeyPatch, nth: int, then: Callable[[], None]) -> None:
+    """git fails at its *nth* question about ``HEAD``, as when a signal ends it."""
+    real_git, asked = git_coord._git, []
+
+    async def once(work_dir: str, *args: str, **kwargs: object) -> str:
+        if args[0] == "symbolic-ref":
+            asked.append(args)
+            if len(asked) == nth:
+                then()
+                raise RuntimeError("git symbolic-ref failed: ")
+        return await real_git(work_dir, *args, **kwargs)
+
+    monkeypatch.setattr(git_coord, "_git", once)
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nth", [2, 3], ids=["before the commit", "before the next step"])
+async def test_a_folder_an_error_names_is_kept_when_git_failed_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nth: int
+) -> None:
+    a = Step(index=1, title="write a", description="a.txt")
+    b = Step(index=2, title="write b", description="b.txt")
+    run = await _git_run(tmp_path, a, b)
+    _fail_head_read(monkeypatch, nth, lambda: None)
+
+    async def turn(at: Step) -> None:
+        (Path(run.work_dir) / f"{'ab'[at.index - 1]}.txt").write_text("made")
+
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+
+    assert run.status == "failed" and run.worktree_path in run.error
+    assert b.status is StepStatus.PENDING
+    runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    runner._runs[run.task_id] = run
+    await runner._apersist_runs()
+    await runner._finalize_git(run)
+    assert (Path(run.worktree_path) / "a.txt").exists()
+
+    # A retry after a restart ends with finalize too, also when it fails again.
+    again = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    again._load_runs()
+    run = again._runs[run.task_id]
+    assert await again._ensure_resumable_workspace(run, "retry")
+    await again._finalize_git(run)
+    assert (Path(run.worktree_path) / "a.txt").exists()
+
+    # The next commit takes what is there, so the folder can go.
+    await git_coord.commit_step(run, run.tasks[0])
+    await again._finalize_git(run)
+    assert not Path(run.worktree_path).exists()
+    assert "a.txt" in await _branch_files(run)
+
+
+@requires_git
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nth", [2, 3], ids=["before the commit", "before the next step"])
+async def test_a_gateway_stop_that_ends_git_leaves_the_run_to_the_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nth: int
+) -> None:
+    a = Step(index=1, title="write a", description="a.txt")
+    b = Step(index=2, title="write b", description="b.txt")
+    run = await _git_run(tmp_path, a, b)
+    _fail_head_read(monkeypatch, nth, shutdown_event.set)
+    turns: list[int] = []
+
+    async def turn(at: Step) -> None:
+        turns.append(at.index)
+        (Path(run.work_dir) / f"{'ab'[at.index - 1]}.txt").write_text("made")
+
+    try:
+        await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+    finally:
+        shutdown_event.clear()
+
+    assert run.status == "running" and run.error == ""
+    assert turns == [1] and b.status is StepStatus.PENDING
+    assert (Path(run.worktree_path) / "a.txt").exists()
+
+    stopped = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    stopped._runs[run.task_id] = run
+    await stopped._apersist_runs()
+    started = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    started._load_runs()
+    run = started._runs[run.task_id]
+    assert run.status == "paused"
+    assert await started._ensure_resumable_workspace(run, "resume")
+    for step in run.tasks:  # as ``execute_plan`` does
+        if step.status is not StepStatus.PASSED:
+            step.status = StepStatus.PENDING
+    run.status = "running"
+    await _execute(monkeypatch, tmp_path, run, turn, lambda _p: {"ok": True})
+    assert [step.status for step in run.tasks] == [StepStatus.PASSED] * 2
+    assert turns == ([1, 1, 2] if nth == 2 else [1, 2])
+    assert {"a.txt", "b.txt"} <= await _branch_files(run)
+    await git_coord.finalize(run)
+
+
 @requires_git
 @pytest.mark.asyncio
 async def test_a_retry_names_the_folder_that_has_the_runs_branch(tmp_path: Path) -> None:
@@ -510,7 +609,33 @@ async def test_a_retry_names_the_folder_that_has_the_runs_branch(tmp_path: Path)
     assert not await runner._ensure_resumable_workspace(run, "retry")
 
     assert run.status == "failed" and "could not be restored before retry" in run.error
-    assert elsewhere.name in run.error and run.branch_name in run.error
+    assert run.error.endswith(
+        f"its branch {run.branch_name} is checked out in {elsewhere.as_posix()}"
+    )
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_what_git_printed_on_a_failed_retry_is_not_in_the_runs_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A checkout filter's output is part of what git says, and the error is shown and sent."""
+    run = await _git_run(tmp_path, Step(index=1, title="write a", description="a.txt"))
+    await git_coord.finalize(run)
+    token = github_classic()
+    attributes = Path(run.repo_root) / ".git" / "info" / "attributes"
+    attributes.parent.mkdir(exist_ok=True)
+    attributes.write_text("* filter=remote\n")
+    for key, value in (("required", "true"), ("smudge", f"echo cannot use {token} >&2; exit 1 #")):
+        await git_coord._git(run.repo_root, "config", f"filter.remote.{key}", value)
+    runner = TaskRunner(sessions=MagicMock(), work_dir=tmp_path)
+    notified = AsyncMock()
+    monkeypatch.setattr(runner, "_notify", notified)
+
+    assert not await runner._ensure_resumable_workspace(run, "retry")
+
+    assert run.error.endswith("could not be restored before retry")
+    assert notified.await_args.args[1] == "Workspace could not be restored"
 
 
 @requires_git
@@ -660,3 +785,4 @@ async def test_the_step_prompt_says_parallel_only_when_steps_run_together(
     run.tasks = [Step(index=i, title=f"S{i}", description="d") for i in (1, 2)]
     prompt = await build_task_prompt(run, run.tasks[0], 1, tmp_path)
     assert ("### Group 1 (parallel)" in prompt) is not bool(branch)
+    assert ("Stay on the git branch `kirocrew/task/x` in this directory" in prompt) is bool(branch)
