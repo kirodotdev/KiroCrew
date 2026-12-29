@@ -30,6 +30,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.dashboard import chat_runner, deferred_approvals
 from kiro_crew.dashboard.approval_opener import OpenerMarks
+from kiro_crew.dashboard.chat_turn import approval_defer
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -191,7 +192,13 @@ async def test_a_turn_that_only_asks_lets_the_next_one_use_the_yes(read: bool) -
 
 
 @pytest.mark.asyncio
-async def test_the_yes_stays_held_as_it_is_passed_on(tmp_path: Path) -> None:
+async def test_the_yes_stays_held_as_it_is_passed_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The card's own turn still runs and would take a steer, which it may end without reading.
+    steer = AsyncMock(return_value=True)
+    monkeypatch.setattr(approval_defer, "steer_notice_into_refused_turn", steer)
+    monkeypatch.setattr(approval_defer, "opener_of", lambda _slot, _turn: "")
     state = _make_state(tmp_path)
     slot = _ChatSlot("chat-1")
     state._slots[slot.key] = slot
@@ -201,12 +208,13 @@ async def test_the_yes_stays_held_as_it_is_passed_on(tmp_path: Path) -> None:
     yes = _held(slot, passing=True)
     entry = MagicMock(key="k", asked_by=OpenerMarks(), saves_nothing=False)
     passing = asyncio.ensure_future(
-        chat_runner._pass_on_answer(MagicMock(_over=True), state, slot, entry, yes, "news")
+        chat_runner._pass_on_answer(MagicMock(_over=False), state, slot, entry, yes, "news")
     )
     await asyncio.sleep(0)  # it waits for the running turn now
     slot.task = queued  # as ``_start_next_queued_turn``, inside the turn that ends
     running.set_result(None)
     await passing
+    steer.assert_not_awaited()
     assert [item["content"] for item in slot._queue] == ["news"]
     assert deferred_approvals.is_waiting(slot, "k"), "the queued turn was not told"
     queued.cancel()
@@ -233,26 +241,23 @@ async def _late_yes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("steered", [True, False])
 async def test_a_sub_agents_late_yes_says_it_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steered: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = tmp_path / "notes.txt"
     late, client, answer = await _late_yes(file, monkeypatch)
-    heard: list[str] = []
-
-    async def steer(_client: Any, text: str) -> bool:
-        with pytest.raises(ApprovalDeferred):  # not used before it is told
-            await late.ask(_write(str(file)), client, "card", AsyncMock(), bool)
-        heard.append(text)
-        return steered
-
+    # The prompt that runs would take a steer, which it may end without reading.
+    steer = AsyncMock(return_value=True)
     monkeypatch.setattr(deny_notice, "steer_notice_into_refused_turn", steer)
     file.write_text("the person's")
     answer.set_result(True)
-    then = await late.next_prompt()
-    assert str(file) in heard[0].split(_TOLD)[1]
-    assert then == (None if steered else heard[0]), "told once"
+    await async_wait_until(late._to_tell)
+    with pytest.raises(ApprovalDeferred):  # not used before it is told
+        await late.ask(_write(str(file)), client, "card", AsyncMock(), bool)
+    told = await late.next_prompt() or ""
+    assert str(file) in told.split(_TOLD)[1]
+    steer.assert_not_awaited()
+    assert await late.next_prompt() is None, "told once"
     # The person's yes is still there for the same call.
     assert await late.ask(_write(str(file)), client, "card", AsyncMock(), bool) is True
 

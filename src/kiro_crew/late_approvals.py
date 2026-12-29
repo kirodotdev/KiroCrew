@@ -164,8 +164,6 @@ class _News:
     key: _Key
     yes: _Yes | None
     told: bool = False
-    #: Told once, whether the agent then makes the call or not: it was told to ask first.
-    once: bool = False
 
 
 class LateApprovals:
@@ -357,9 +355,11 @@ class LateApprovals:
         told = answer_text(
             card.named, approved, expired=expired, by_person=by_person, made=card.made
         )
-        news = _News(told, card.key, yes, once=bool(card.made))
+        news = _News(told, card.key, yes)
         self._news.append(news)
-        if self.prompt_runs:
+        # A prompt can take a steer and end without reading it: what the agent must hear
+        # before it uses the yes is told by the next prompt alone.
+        if self.prompt_runs and not card.made:
             steer = asyncio.ensure_future(self._tell(card.client, news))
             self._steers.add(steer)
             steer.add_done_callback(self._steers.discard)
@@ -368,8 +368,6 @@ class LateApprovals:
         from kiro_crew.deny_notice import steer_notice_into_refused_turn
 
         news.told = await steer_notice_into_refused_turn(client, news.text)
-        if news.told and news.yes is not None:
-            news.yes.unheard = False
 
     def counted(self, event: Any, client: Any) -> bool:
         """Whether *event*, the first request of a call, makes again a call approved late,
@@ -471,8 +469,7 @@ class LateApprovals:
         return [
             item.text
             for item in self._news
-            if not item.told
-            or (not item.once and item.yes is not None and self._yeses.get(item.key) is item.yes)
+            if not item.told or (item.yes is not None and self._yeses.get(item.key) is item.yes)
         ]
 
     def close(self) -> None:

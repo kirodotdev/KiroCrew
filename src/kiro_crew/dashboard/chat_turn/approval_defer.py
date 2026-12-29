@@ -526,15 +526,15 @@ async def _pass_on_answer(
         text = approval_news.ask_for_report(state, slot, text)
     asked_by = entry.asked_by
     task = slot.task
-    told = asks = False
+    told = False
     answers = slot._late_answers
     try:
         if task is not None and not task.done():
-            if not turn._over and opener_of(slot, turn) == asked_by.opener:
+            # A turn can take a steer and end without reading it, so what the agent must hear
+            # before it uses the yes (``answer.unheard``) opens a turn of its own instead.
+            tells = not answer.unheard and not turn._over
+            if tells and opener_of(slot, turn) == asked_by.opener:
                 told = await steer_notice_into_refused_turn(slot._acp_client, text)
-                if told and answer.unheard:
-                    # It asks the person now, and their reply is the next turn.
-                    asks, answer.unheard = True, ""
             await asyncio.wait({task})
     finally:
         answer.passing = False
@@ -544,7 +544,7 @@ async def _pass_on_answer(
             del answers[entry.key]
     if not waits and not (answer.dropped and slot._late_answers is answers):
         return
-    if told and (asks or not answer.allowed):
+    if told and not answer.allowed:
         return
     if slot.is_closing or state._slots.get(slot.key) is not slot:
         return
