@@ -168,10 +168,11 @@ test("Mochi asks its own gateway with the window level, and a crew's as a shell 
     },
   };
   const { APP_LIST_PATH } = require("../../app-window-host-rules");
+  const { tunnelOrigin } = require("../../app-window-gateways");
   const run = vm.runInNewContext(
     `${cut("async function remoteMochiEnabled(")}\n${cut("async function mochiEnabledState(")}\n({ remoteMochiEnabled, mochiEnabledState })`,
     {
-      http, requestGateway: http.request, APP_LIST_PATH, BACKEND_URL: "http://localhost:5476", encodeURIComponent, Date,
+      http, requestGateway: http.request, APP_LIST_PATH, tunnelOrigin, BACKEND_URL: "http://localhost:5476", encodeURIComponent, Date,
       remoteEnabledCache: new Map(), REMOTE_ENABLED_TTL_MS: 0, remoteEnabledState: (v) => v, probeLog() {},
       gatewayToken: async () => ({ value: "tok" }),
       withGatewayAuth: (url, auth) => ({ url: `${url}&token=${auth.value}`, headers: {} }),
@@ -182,6 +183,6 @@ test("Mochi asks its own gateway with the window level, and a crew's as a shell 
   assert.deepStrictEqual(asked, [
     "http://localhost:5476/api/apps?window_level=2&token=tok",
     // No level: a crew whose Mochi declares five windows still answers "on", without them.
-    "http://localhost:7801/api/apps?token=their",
+    "http://127.0.0.1:7801/api/apps?token=their",
   ]);
 });
