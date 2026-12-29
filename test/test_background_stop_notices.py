@@ -14,6 +14,7 @@ from kiro_crew.agent_sdk import background_settle as settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.dashboard import background_job_limits as limits
+from kiro_crew.dashboard import background_stop_notices as stop_notices
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import interrupted_job_turns
 
@@ -228,10 +229,9 @@ async def test_a_slack_thread_is_told_that_its_jobs_were_lost(make_state, monkey
             bt.STORE, "runtime_exited", lambda _tag, _why: {SID: bt.STORE.running(SID)}
         )
         dash_bt._on_runtime_death(state)(object(), SimpleNamespace(expected=True))
-        await asyncio.gather(*state._background_tasks)
     else:
-        # Every stop path calls it, and it returns only once the line is out.
         await interrupted_job_turns.record_stop(state, restart=True)
+    await asyncio.gather(*asyncio.all_tasks() - {asyncio.current_task()})
     assert [key for key, _text in state.posts] == [THREAD]
     text = state.posts[0][1]
     assert "Run again any of the 1 background job(s)" in text
@@ -246,8 +246,53 @@ async def test_a_thread_whose_jobs_all_ended_or_that_is_disconnected_is_told_not
     dash_bt.gateway_stopping(state)
     state.paused.clear()
     dash_bt.gateway_stopping(state)  # nothing runs now
-    await dash_bt.threads_told(state, 5.0)
+    await stop_notices.threads_told(state, 5.0)
     assert state.posts == []
+
+
+@pytest.mark.parametrize("watched", [False, True], ids=["bound-in-slack-only", "watched-tab"])
+@pytest.mark.asyncio
+async def test_a_disconnected_threads_open_tab_is_told_once(make_state, monkeypatch, watched):
+    state = make_state("chat-1")
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.memory_guard_events.notice_tab", lambda s, _key: s.get_slot("chat-1")
+    )
+    _bind(THREAD)
+    state.paused.add(THREAD)
+    if watched:
+        dash_bt._registry(state)["slot_by_sid"][SID] = "chat-1"
+    dash_bt.gateway_stopping(state)
+    await stop_notices.threads_told(state)
+    assert [row[0] for row in state.rows] == ["chat-1"]
+    assert state.posts == []
+
+
+@pytest.mark.asyncio
+async def test_a_slow_slack_never_delays_the_record_of_a_stop(make_state, monkeypatch):
+    """The chats a stop cuts are recorded next: a held Slack post must not cost them."""
+    monkeypatch.setattr(dash_bt, "save_interrupted", lambda _snapshot=None: None)
+    state = make_state()
+    state._shutdown_is_restart = False
+    _bind(THREAD)
+    sent = asyncio.Event()
+
+    async def held(*_a: Any, **_k: Any) -> None:
+        await sent.wait()
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_compaction_notice.deliver_channel_text", held)
+    waits: list[Any] = []
+    real_wait = asyncio.wait
+
+    async def wait(posts: Any, **kwargs: Any) -> Any:
+        waits.append(posts)
+        return await real_wait(posts, **kwargs)
+
+    monkeypatch.setattr(stop_notices.asyncio, "wait", wait)
+    await interrupted_job_turns.record_stop(state, restart=True)
+    assert waits == [] and len(state._lost_job_posts) == 1
+    sent.set()
+    await stop_notices.threads_told(state)
+    assert len(waits) == 1 and not state._lost_job_posts
 
 
 @pytest.mark.asyncio
@@ -262,10 +307,10 @@ async def test_a_slow_slack_never_holds_a_stop_past_its_limit(make_state, monkey
     monkeypatch.setattr("kiro_crew.dashboard.chat_compaction_notice.deliver_channel_text", stuck)
     dash_bt.gateway_stopping(state)
     with caplog.at_level(logging.WARNING):
-        await dash_bt.threads_told(state, 0.01)
+        await stop_notices.threads_told(state, 0.01)
     assert "1 Slack thread(s) not told in time" in caplog.text
     sent.set()
-    await dash_bt.threads_told(state, 5.0)
+    await stop_notices.threads_told(state, 5.0)
 
 
 def test_a_reply_that_streams_keeps_its_text_whole_above_the_notice(make_state, provider):

@@ -29,6 +29,10 @@ STOP_NOTICE_KIND = "background_job_stop"
 #: How long the note may hold up the stop itself, the time to send it included.
 _NOTE_TIMEOUT_SECS = 5.0
 
+#: Most time a stop waits for the lines native Slack threads get, out of the whole
+#: shutdown's budget (``gateway_shutdown_budget``).
+_POSTS_SECS = 2.0
+
 #: Most characters of the person's notice in the note: a whole notice, job name included.
 _NOTICE_MAX = 600
 
@@ -106,6 +110,46 @@ async def post_to_channel(state: Any, key: str, text: str) -> None:
         logger.warning("background job notice not posted to %s", key, exc_info=True)
 
 
+def _posts(state: Any) -> set[asyncio.Task[None]]:
+    """The lines :func:`tell_slack_thread` still posts."""
+    posts = getattr(state, "_lost_job_posts", None)
+    if not isinstance(posts, set):
+        posts = state._lost_job_posts = set()
+    return posts
+
+
+def tell_slack_thread(state: Any, session_id: str, text: str) -> str:
+    """Post *text* in the native Slack thread whose own session *session_id* is, if it is one.
+
+    A thread the dashboard disconnected gets none: the key of the open tab that shows it is
+    returned, else ``""``.
+    """
+    from kiro_crew.constants import SLACK_NAMESPACE
+
+    if not bt.STORE.session_key_of(session_id).startswith(f"{SLACK_NAMESPACE}:"):
+        return ""
+    tab, thread = stop_place(state, session_id)
+    if thread:
+        post = asyncio.get_running_loop().create_task(post_to_channel(state, thread, text))
+        posts = _posts(state)
+        posts.add(post)
+        post.add_done_callback(posts.discard)
+    return tab
+
+
+async def threads_told(state: Any, timeout: float = _POSTS_SECS) -> None:
+    """Wait, at most *timeout* seconds, for the lines :func:`tell_slack_thread` still posts.
+
+    A stop calls it after its last record is saved: a slow Slack must not cost one.
+    """
+    if state is None:
+        return
+    if posts := set(_posts(state)):
+        _sent, late = await asyncio.wait(posts, timeout=timeout)
+        if late:
+            logger.warning("background jobs: %d Slack thread(s) not told in time", len(late))
+
+
 # ── the model: a note on the job's session ──
 
 
@@ -156,4 +200,6 @@ __all__ = [
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_slack_thread",
+    "threads_told",
 ]

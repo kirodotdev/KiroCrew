@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING, Any, Callable, TypeGuard
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk.background_settle import run_key
-from kiro_crew.constants import SLACK_NAMESPACE
 from kiro_crew.dashboard import background_grant_end as grant_end
 from kiro_crew.dashboard import background_job_relief, background_job_swap_watch
 from kiro_crew.dashboard import background_stop_notices as stop_notices
@@ -125,7 +124,6 @@ def _registry(state: Any) -> dict[str, Any]:
             "crash_turns": {},
             "crash_turn_tasks": {},
             "owed_turns": {},
-            "thread_posts": set(),
         }
         state._background_tasks_registry = reg
     return reg
@@ -232,26 +230,12 @@ def _notice(state: Any, slot_key: str, text: str, meta: dict[str, object] | None
 
 
 def _tell_jobs_lost(state: Any, session_id: str, text: str) -> None:
-    """Tell *text* in the chat of *session_id*, whose jobs were lost, and in its Slack
-    thread when it is a native thread's own session, a tab open on it or none."""
-    reg = _registry(state)
-    if slot_key := reg["slot_by_sid"].get(session_id, ""):
-        _notice(state, slot_key, text, _STOP_ROW)
-    if not bt.STORE.session_key_of(session_id).startswith(f"{SLACK_NAMESPACE}:"):
-        return
-    _tab, channel = stop_notices.stop_place(state, session_id)
-    if channel:
-        post = _spawn(state, stop_notices.post_to_channel(state, channel, text))
-        reg["thread_posts"].add(post)
-        post.add_done_callback(reg["thread_posts"].discard)
-
-
-async def threads_told(state: Any, timeout: float) -> None:
-    """Wait, at most *timeout* seconds, for the lines :func:`_tell_jobs_lost` still posts."""
-    if posts := set(_registry(state)["thread_posts"]):
-        _sent, late = await asyncio.wait(posts, timeout=timeout)
-        if late:
-            logger.warning("background tasks: %d Slack thread(s) not told in time", len(late))
+    """Tell *text* in the chat of *session_id*, whose jobs were lost, and in its native
+    Slack thread, a tab open on it or none."""
+    slot_key = _registry(state)["slot_by_sid"].get(session_id, "")
+    tab = stop_notices.tell_slack_thread(state, session_id, text)
+    for key in {slot_key, tab} - {""}:
+        _notice(state, key, text, _STOP_ROW)
 
 
 def _provider_for(state: Any, session_id: str) -> Any:
@@ -1136,6 +1120,7 @@ def wake_has_no_asker(slot: Any) -> bool:
     if is_bot_slot(slot):
         return True
     try:
+        from kiro_crew.constants import SLACK_NAMESPACE
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
         return effective_session_key(slot).startswith(f"{SLACK_NAMESPACE}:")

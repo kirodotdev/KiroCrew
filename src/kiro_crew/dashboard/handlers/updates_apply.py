@@ -31,6 +31,7 @@ from kiro_crew import (
 )
 from kiro_crew.cron import stop_cron_before_restart
 from kiro_crew.dashboard import (
+    background_stop_notices,
     interrupted_job_turns,
     kept_wake_marks,
     restart_resume,
@@ -374,6 +375,7 @@ async def _restart_gateway(
         # also preloads it for the gateway's update restart.
         step("recording running chats")
         await restart_resume.record_running_slots(state)
+        await background_stop_notices.threads_told(state)
         # Bounded, and the bound holds against a task that outlives its cancel:
         # close_all shuts turn admission first, and only the exec below ends
         # this image.

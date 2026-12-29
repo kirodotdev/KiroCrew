@@ -97,11 +97,6 @@ Job = tuple[str, str]
 _UNWIND_SECS = 60.0
 
 
-#: Most time a stop waits for the lines native Slack threads get, out of the whole
-#: shutdown's budget (``gateway_shutdown_budget``).
-_POSTS_SECS = 2.0
-
-
 class Owed(NamedTuple):
     """A turn owed to one chat. Build it with :func:`_owe`, which bounds the jobs."""
 
@@ -459,8 +454,6 @@ async def record_stop(state: Any, *, restart: bool) -> None:
     except Exception:  # noqa: BLE001 -- on a stop path: never raise
         reg["cut_wakes_saved"] = None
         logger.warning("interrupted jobs: the stop was not fully recorded", exc_info=True)
-    finally:
-        await dash_bt.threads_told(state, _POSTS_SECS)
 
 
 def _record_body(waiting: dict[str, Owed], restart: bool) -> dict[str, Any] | None:
