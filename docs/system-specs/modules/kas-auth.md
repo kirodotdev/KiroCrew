@@ -113,7 +113,10 @@
 > the key seat's balance with the key (`handlers/kiro_usage_api_key.py`, sent only to the
 > control-plane hosts a sign-in token goes to) and keeps it under the same account key; when Kiro
 > gives no reading for the key it reports `reason: api_key` (no balance), and the chat's `/usage`
-> says the same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card has
+> says the same. When every host asked refuses the key it reports `api_key_no_credits`, kept
+> under that key's account key, and both name the key's account and say that credits aren't
+> available for this key. A host that could not answer may know the key, so
+> that one stays `api_key`. The key is never tried on a GovCloud host. The key is not a stored sign-in, so no Sign out turns it off: the Settings card has
 > its own Remove key (below), and `kirocrew kas logout` prints the line to set
 > `agent.kas_api_key_sign_in` to false and restart when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
