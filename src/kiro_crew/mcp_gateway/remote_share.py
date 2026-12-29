@@ -780,10 +780,12 @@ def _client_factory(url: str) -> ClientFactory:
 # -- the route ---------------------------------------------------------------
 
 
-def _refuse(status: int, error: str) -> Any:
+def _refuse(status: int, error: str, code: str) -> Any:
     from aiohttp import web
 
-    return web.json_response({"error": error}, status=status, headers={REFUSAL_HEADER: "1"})
+    return web.json_response(
+        {"error": error, "code": code}, status=status, headers={REFUSAL_HEADER: "1"}
+    )
 
 
 def _relay_refusal(exc: _Refused) -> Any:
@@ -804,8 +806,8 @@ def _refusal_for(exc: _Refused, bound: Optional[str]) -> Any:
         return _relay_refusal(exc)
     if exc.local:
         if bound is None:
-            return _refuse(404, "session_not_found")
-        return _refuse(410, "the session that asked for this answer has ended")
+            return _refuse(404, "session_not_found", "session_not_found")
+        return _refuse(410, "the session that asked for this answer has ended", "session_ended")
     return _relay_refusal(_Refused(502, exc.headers, exc.body))
 
 
@@ -825,14 +827,14 @@ async def handle(request: Any) -> Any:
     if request.get("internal_auth") is not True or not (
         request_is_unix_socket(request) or platform_compat.IS_WINDOWS
     ):
-        return _refuse(403, "internal unix-socket caller required")
+        return _refuse(403, "internal unix-socket caller required", "unix_socket_required")
     if not await _peer_is_owner(request):
-        return _refuse(403, "caller is not the gateway owner")
+        return _refuse(403, "caller is not the gateway owner", "not_gateway_owner")
     share = admit(
         request.headers.get(SHARE_HEADER, ""), request.headers.get(SHARE_TOKEN_HEADER, "")
     )
     if share is None:
-        return _refuse(403, "this share bridge is not registered")
+        return _refuse(403, "this share bridge is not registered", "share_not_registered")
     return await serve(share, request)
 
 
@@ -899,7 +901,9 @@ async def serve(share: SharedRemoteSession, request: Any) -> Any:
         return web.Response(status=204)
     hold = _BodyHold(share, request)
     if not hold.admitted:
-        return _refuse(503, "the gateway holds too many large calls waiting; try again")
+        return _refuse(
+            503, "the gateway holds too many large calls waiting; try again", "too_many_large_calls"
+        )
     try:
         return await _serve(share, request, hold)
     finally:
@@ -914,14 +918,14 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
     sid = request.headers.get(_SESSION_HEADER, "")
     body = await _read_all(request.content, MAX_MESSAGE_BYTES)
     if body is None:
-        return _refuse(413, "message too large")
+        return _refuse(413, "message too large", "payload_too_large")
     try:
         msg = json.loads(body)
     except (ValueError, UnicodeDecodeError, RecursionError):
-        return _refuse(400, "not JSON")
+        return _refuse(400, "not JSON", "invalid_json")
     del body  # the decoded message is what is kept until it is sent
     if not isinstance(msg, dict):
-        return _refuse(400, "one JSON-RPC message per request")
+        return _refuse(400, "one JSON-RPC message per request", "batch_not_supported")
     method = msg.get("method")
     if method == "initialize" and "id" in msg:
         try:
@@ -929,14 +933,14 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
         except _Refused as exc:
             return _relay_refusal(exc)
         except Exception as exc:  # noqa: BLE001 - the server could not be reached
-            return web.json_response(_error(msg["id"], _unreachable(exc)))
+            return web.json_response(_error(msg["id"], _unreachable(exc), "upstream_unreachable"))
         return web.json_response(
             {"jsonrpc": "2.0", "id": msg["id"], "result": result},
             headers={_SESSION_HEADER: sid},
         )
     caller = share.caller(sid)
     if caller is None:
-        return _refuse(404, "session_not_found")
+        return _refuse(404, "session_not_found", "session_not_found")
     if method == "notifications/initialized":
         return web.Response(status=202)
     progress: dict[str, Any] = {}
@@ -961,7 +965,7 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
         # and only on the session that asked it.
         key = _id_key(msg["id"])
         if key not in caller.asked:
-            return _refuse(403, "no request of this session has that id")
+            return _refuse(403, "no request of this session has that id", "unknown_request_id")
         own, bound, _call = caller.asked.pop(key)
         frame = {**msg, "id": own}
     else:
@@ -983,8 +987,8 @@ async def _serve(share: SharedRemoteSession, request: Any, hold: _BodyHold) -> A
     except Exception as exc:  # noqa: BLE001 - the server could not be reached
         _drop(caller, frame)
         if request_id is None:
-            return _refuse(502, _unreachable(exc))
-        return web.json_response(_error(request_id, _unreachable(exc)))
+            return _refuse(502, _unreachable(exc), "upstream_unreachable")
+        return web.json_response(_error(request_id, _unreachable(exc), "upstream_unreachable"))
     finally:
         hold.release()  # sent, or answered without being sent: its wait is over
     call = object()  # this call, for the server requests its answer carries

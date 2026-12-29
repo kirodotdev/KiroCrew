@@ -667,7 +667,9 @@ def test_the_gateways_own_refusal_is_reported_as_kiro_crews():
         from aiohttp.test_utils import TestServer
 
         async def refuse(request):
-            return remote_share._refuse(404, "this share bridge is not registered")
+            return remote_share._refuse(
+                404, "this share bridge is not registered", "share_not_registered"
+            )
 
         app = web.Application()
         app.router.add_post("/share", refuse)
