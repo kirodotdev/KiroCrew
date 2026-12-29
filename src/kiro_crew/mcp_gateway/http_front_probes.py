@@ -149,6 +149,31 @@ def _retreated(register: dict[str, Any]) -> Optional[bool]:
         return None
 
 
+async def _ask_edition(
+    built: dict[str, Optional[dict[str, Any]]], frame: Mapping[str, Any]
+) -> dict[str, Optional[dict[str, Any]]]:
+    """*built*, with each server the edition runs per chat now (``mcp_share_now``) not poolable.
+
+    The daemon asks the edition at a stub's first attach, and a refused stub runs the
+    server in its chat. A front session has nothing to fall back to, so its grant asks and
+    the session never does: such a server gets the chat's own copy, or its stub where no
+    copy can be made (:func:`_kept_per_chat`). A re-grant is not asked, since its chat is
+    attached already, and Kiro Crew's own servers are always shared here. A server that may
+    declare ``secret://`` stays shared, as at the attach.
+    """
+    from kiro_crew.mcp_gateway import backend_wire, http_rule
+
+    if frame.get("regrant") is True:
+        return built
+    for name, register in built.items():
+        if register is None or name in http_rule.CREW_NAMES or register.get("poolable") is not True:
+            continue
+        if not backend_wire._edition_shares_now(name):
+            if not await asyncio.to_thread(backend_wire._declares_vault_reference, name):
+                register["poolable"] = False
+    return built
+
+
 def _per_chat_keys(
     name: str, register: dict[str, Any], launch: Any
 ) -> Optional[tuple[str, str, Any]]:
@@ -270,12 +295,13 @@ def _backend_up(register: dict[str, Any]) -> bool:
     """Whether the backend *register* would attach to is already up, asked without waiting.
 
     False when no probe is installed or the probe cannot tell: the session then
-    keeps that server's stub, as it would with no front at all.
+    keeps that server's stub, as it would with no front at all. False too for a launch
+    that does not share: another chat's shared backend is not one it may attach to.
     """
     from kiro_crew.mcp_gateway import http_front as front
 
     probe = front._STATE.get("backend_up")
-    if probe is None:
+    if probe is None or register.get("poolable") is False:
         return False
     try:
         return bool(probe(register))

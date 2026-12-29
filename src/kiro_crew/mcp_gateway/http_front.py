@@ -125,6 +125,7 @@ from kiro_crew.mcp_gateway.http_front_events import (
     sized,
 )
 from kiro_crew.mcp_gateway.http_front_probes import (  # noqa: F401
+    _ask_edition,
     _await_starts,
     _backend_up,
     _kept_per_chat,
@@ -410,7 +411,7 @@ async def prepare_per_chat(
     if owner_pid <= 0 or peer_pid != owner_pid:
         return {}
     out: dict[str, Any] = {"arrived": next(http_rule.ARRIVALS)}  # before the first await
-    out["registers"] = await asyncio.to_thread(_build_registers, frame)
+    out["registers"] = await _ask_edition(await asyncio.to_thread(_build_registers, frame), frame)
     out["own"] = await _own_servers(out["registers"])
     if frame.get("ready") is True:
         return out
