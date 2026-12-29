@@ -40,7 +40,12 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
     """
     from kiro_crew.mcp_gateway.mate_overlays import MATE_IDENTITY_PREFIX, MATE_WORKER_AGENT
     from kiro_crew.mcp_gateway.session_servers import pooled_session_servers
-    from kiro_crew.mcp_gateway.stub import _launch_fields, read_stub_flags
+    from kiro_crew.mcp_gateway.stub import (
+        _asks_to_share,
+        _declared_env,
+        _launch_fields,
+        read_stub_flags,
+    )
 
     agent = spec.register.get("agent_name")
     if not isinstance(agent, str) or not agent:
@@ -63,12 +68,14 @@ def with_current_launch(spec: HolderSpec, overlay_dir: Path) -> HolderSpec:
         if flags.env_file:
             # Read as no env at all below when it is damaged, which is not an edit.
             json.loads(Path(flags.env_file).read_text(encoding="utf-8"))
-        launch, _fingerprint = _launch_fields(flags)
+        env_pairs = _declared_env(flags)
+        launch, _fingerprint = _launch_fields(flags, env_pairs)
+        poolable = _asks_to_share(flags, env_pairs)
     except Exception:  # noqa: BLE001 - the Register it has is still the best answer
         logger.warning("event holder: the launch of %r could not be read", spec.server)
         return spec
     if any(spec.register.get(field) != launch[field] for field in _SAME_SERVER_FIELDS):
         return spec
     # An env that now needs a credential takes the server out of the shared backends.
-    now = {**spec.register, **launch, "poolable": bool(flags.poolable)}
+    now = {**spec.register, **launch, "poolable": poolable}
     return spec if now == spec.register else dataclasses.replace(spec, register=now)

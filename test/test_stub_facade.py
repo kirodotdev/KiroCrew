@@ -69,6 +69,7 @@ class _Run:
         self.payload_error: BaseException | None = None
         self.recaller_started = asyncio.Event()
         self.reconnect_payloads: list[dict[str, Any]] = []
+        self.reconnect_poolable: list[bool] = []
         #: Every payload ``build_register_payload`` returned, a fresh object each time.
         self.built: list[dict[str, Any]] = []
         self.argv = [
@@ -97,7 +98,7 @@ class _Run:
             if self.payload_error is not None and any(e[0] == "bridge" for e in events):
                 raise self.payload_error
             events.append(("payload", args.server))
-            self.built.append(dict(self.payload))
+            self.built.append({"poolable": args.poolable, **self.payload})
             return self.built[-1]
 
         async def handshake(socket_path: str, payload: dict[str, Any]) -> tuple[Any, ...]:
@@ -150,9 +151,10 @@ class _Run:
             return 5
 
         async def reconnect_while_draining(
-            socket_path, payload, session, stop, *, poolable, pool_label
+            socket_path, payload, session, stop, *, poolable, pool_label, refresh
         ):
             events.append(("reconnect", session.reason))
+            self.reconnect_poolable.append(poolable)
             self.reconnect_payloads.append(payload)
             for name, value in self.reconnect_marks.items():
                 setattr(session, name, value)
@@ -421,6 +423,17 @@ async def test_a_payload_rebuild_failure_keeps_the_previous_payload(run: _Run) -
     assert run.reconnect_payloads == [run.built[0]]
     assert run.reconnect_payloads[0] is run.built[0]
     assert ("bridge", "reader-2", False) in run.events
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_is_checked_for_the_backend_its_register_asks_for(run: _Run) -> None:
+    """An env edited while the chat was open can withdraw ``--poolable``."""
+    run.argv.append("--poolable")
+    run.bridges = [{"reason": "socket_eof", "init": b'{"id": 1}\n'}, {"reason": "stdin_eof"}]
+    run.reattach = [("reader-2", "writer-2", {"capabilities": ["poolable_ack"]}, "uuid-2")]
+    run.payload["poolable"] = False
+    assert await run() == 0
+    assert run.reconnect_poolable == [False]
 
 
 @pytest.mark.asyncio

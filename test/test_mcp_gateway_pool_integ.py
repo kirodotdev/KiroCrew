@@ -93,6 +93,7 @@ async def _spawn_stub(
     poolable: bool = True,
     session_key: str = "",
     env_json: str = "",
+    env_file: Path | None = None,
     target: Path = _FAKE_SERVER,
 ) -> asyncio.subprocess.Process:
     """Launch a REAL stub process, exactly as the rewriter's overlay would.
@@ -105,6 +106,7 @@ async def _spawn_stub(
     this process (the stub's runtime) before the stub registers. Empty makes
     gatewayd send ``caller=None``.
     ``env_json``: folded into ``effective_env_hash``, a real pool dimension to vary.
+    ``env_file``: the same from a file, which the stub reads again when it reconnects.
     """
     env = {**_clean_env(), "KIROCREW_HOME": str(home)}
     env.pop(claim_mod.STUB_SESSION_TOKEN_ENV, None)
@@ -136,6 +138,7 @@ async def _spawn_stub(
         "--approval-mode",
         "auto",
         *(["--env-json", env_json] if env_json else []),
+        *(["--env-file", str(env_file)] if env_file else []),
         *(["--poolable"] if poolable else []),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
@@ -853,6 +856,103 @@ async def test_real_stubs_without_poolable_get_their_own_backend(
         f"private backends {survivors} outlived run_gatewayd: their reap was not "
         "joined by shutdown_all"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_credential_added_during_a_restart_ends_the_sharing(
+    tmp_path: Path, short_sock_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two open chats share a backend until their server's env names a credential.
+
+    A shared backend never gets an ``OAUTH*`` key, so each stub that reconnects after
+    the edit must be served a backend of its own, as a new chat's would be. The edit
+    lands after each stub's first attempt failed, so after it first read the env.
+    """
+    monkeypatch.setenv("KIROCREW_MCP_LOG", "INFO")
+    sock = short_sock_dir / "gw.sock"
+    work_dir = tmp_path / "ws"
+    work_dir.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    launch_log = tmp_path / "launches.txt"
+    # Named so that the fake answers ``tools/call``.
+    caller_log = tmp_path / "callers.txt"
+    env_file = tmp_path / "env.json"
+    env_file.write_text(json.dumps({"MODE": "1"}), encoding="utf-8")
+
+    def _resolver(_key: object) -> tuple[str, list[str], dict[str, str], str]:
+        args = [str(_FAKE_SERVER), str(launch_log), str(caller_log)]
+        return (sys.executable, args, {}, str(work_dir))
+
+    async def _missed_the_gateway(proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        while line := await proc.stderr.readline():
+            if b"gateway not back yet" in line:
+                return
+        raise AssertionError("the stub quit instead of waiting for the gateway")
+
+    async def _start(stop: asyncio.Event) -> asyncio.Task[None]:
+        daemon = asyncio.create_task(
+            gw.run_gatewayd(
+                socket_path=sock,
+                max_backends=8,
+                idle_timeout_secs=300,
+                stop_event=stop,
+                target_resolver=_resolver,
+                prewarm_count=0,
+            )
+        )
+        await async_wait_until(
+            lambda: transport.endpoint_exists(sock),
+            off_loop=True,
+            describe=lambda: "gatewayd never bound its endpoint",
+        )
+        return daemon
+
+    stop = asyncio.Event()
+    daemon = await _start(stop)
+    procs: list[asyncio.subprocess.Process] = []
+    try:
+        for i in range(2):
+            proc = await _spawn_stub(
+                socket_path=sock,
+                server="fake",
+                agent="probe",
+                work_dir=work_dir,
+                home=home,
+                env_file=env_file,
+            )
+            procs.append(proc)
+            assert "result" in await _drive_initialize(proc, req_id=i + 1)
+        assert _launch_count(launch_log) == 1
+
+        stop.set()
+        await asyncio.wait_for(daemon, timeout=30)
+        for proc in procs:
+            await asyncio.wait_for(_missed_the_gateway(proc), timeout=_REPLY_TIMEOUT)
+        env_file.write_text(
+            json.dumps({"MODE": "1", "OAUTH_TOKEN": "secret://name"}), encoding="utf-8"
+        )
+        stop = asyncio.Event()
+        daemon = await _start(stop)
+
+        # Each reconnecting stub replays ``initialize``, which starts its backend.
+        await async_wait_until(
+            lambda: _launch_count(launch_log) >= 3,
+            timeout=_REPLY_TIMEOUT,
+            off_loop=True,
+            describe=lambda: f"{_launch_count(launch_log) - 1} backends for 2 reconnected stubs",
+        )
+        for i, proc in enumerate(procs):
+            assert (await _drive_tool_call(proc, req_id=10 + i))["id"] == 10 + i
+        assert _launch_count(launch_log) == 3
+    finally:
+        await _reap(procs)
+        stop.set()
+        try:
+            await asyncio.wait_for(daemon, timeout=30)
+        except asyncio.TimeoutError:  # pragma: no cover - daemon shutdown hang
+            daemon.cancel()
 
 
 def _windows_collect_ignore() -> list[str]:
