@@ -6920,7 +6920,7 @@
         "change_directory_hint": "The workspace will read its memory, lessons, history and knowledge base from the new folder. Nothing is moved."
       },
       "mcpTab": {
-        "sign_in_link_owner_only": "The approval link was withheld because this tab was not signed in as the dashboard owner.",
+        "sign_in_link_owner_only": "Press Sign in again if you are the Crew's owner. Only the owner can open this server's sign-in.",
         "apply": "Apply",
         "applying": "Applying…",
         "discard": "Discard",

@@ -226,8 +226,8 @@ Connect added.
 
 The MCP Servers row's sign-in (`McpRowSignIn`) polls the same GET. It ends its
 poll on the gate's refusal, while it waits for the link and while the link is
-shown: it clears the link and shows "The approval link was withheld because this
-tab was not signed in as the dashboard owner."
+shown: it clears the link and shows "Press Sign in again if you are the Crew's
+owner. Only the owner can open this server's sign-in."
 (`pages.overview.mcpTab.sign_in_link_owner_only`) for a 403, or
 the stale-session sentence for a 401. Every other failure keeps the poll. It
 does not listen for a caller change: a link already shown stays until the next
