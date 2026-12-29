@@ -356,19 +356,6 @@ _AGENT_MODEL_CACHE_TTL = 30.0
 _PERSISTENT_KEYS = frozenset({BACKGROUND_KEY, HEARTBEAT_KEY})
 
 
-def _background_on_claude_code(
-    cfg: "KiroCrewConfig", agent: str | None, backend: str | None
-) -> bool:
-    """Whether *agent* is a background worker that will start on the ``claude_code`` namespace."""
-    from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE, capabilities_for
-    from kiro_crew.config.sections_agent_fields import BACKGROUND_WORKER_AGENTS
-
-    if agent not in BACKGROUND_WORKER_AGENTS:
-        return False
-    namespace = capabilities_for(backend or cfg.agent.acp_backend).model_id_namespace
-    return namespace == MODEL_NAMESPACE_CLAUDE_CODE
-
-
 def _session_model(
     cfg: "KiroCrewConfig",
     agent: str | None,
@@ -410,9 +397,13 @@ def _session_model(
 
     Blocking I/O (globs + reads ``~/.kiro/agents/*.json``): call in an executor.
     """
+    from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE, capabilities_for
     from kiro_crew.config.loader import resolve_effective_model
     from kiro_crew.config.loader_config import template_model_pin
-    from kiro_crew.config.sections_agent_fields import background_cc_model
+    from kiro_crew.config.sections_agent_fields import (
+        BACKGROUND_WORKER_AGENTS,
+        background_cc_model,
+    )
     from kiro_crew.members import (
         is_crewmate_worker_session,
         is_member_session_key,
@@ -441,7 +432,12 @@ def _session_model(
         crew_name = _resolve_allocation_crew_identity(cfg, agent, crew_agent)
         if crew_name and crew_name in cfg.agents:
             model = resolve_effective_model(cfg, crew_name, app_name=app_name, backend=backend)
-        elif _background_on_claude_code(cfg, agent, backend) and not template_model_pin(cfg, agent):
+        elif (
+            agent in BACKGROUND_WORKER_AGENTS
+            and capabilities_for(backend or cfg.agent.acp_backend).model_id_namespace
+            == MODEL_NAMESPACE_CLAUDE_CODE
+            and not template_model_pin(cfg, agent)
+        ):
             # Background workers do not inherit the chat model, and Claude Code
             # cannot resolve their spec's ``auto``: name the Background model.
             model = background_cc_model(cfg.agent.resolve_model("background"))
