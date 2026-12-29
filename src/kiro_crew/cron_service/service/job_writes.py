@@ -895,10 +895,13 @@ def _keep_failure_dedup_locked(self: CronService, told: CronJob) -> None:
     with self._file_lock():
         self._sync_for_write()
         for job in self._jobs:
-            # Only over the denial that was told: a newer outcome keeps its own hash.
-            if job.id == told.id and (job.last_status, job.last_error) == (
+            # Only over the denial that was told, where it was told: a newer outcome keeps
+            # its own hash, and a moved job its cleared one.
+            if (job.id, job.last_status, job.last_error, job.destination) == (
+                told.id,
                 "error",
                 told.last_error,
+                told.destination,
             ):
                 before = job.last_failure_hash, job.last_failure_at
                 job.last_failure_hash, job.last_failure_at = (
