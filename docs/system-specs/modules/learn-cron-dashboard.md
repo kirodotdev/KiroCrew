@@ -535,7 +535,7 @@ start on the same build resumes nothing, so a stop that ends runaway turns keeps
 them ended unless an update ran in between. A stop or an in-app restart can come before
 the boot has got to that step, while its chats are still coming back, or while the resume it
 began still waits for the boot's MCP apply (up to 180 s, `_boot_resume_held`). It has
-resumed none of those chats, and each is judged by what cut *it*. A restart's names join
+resumed none of those chats, and each is judged by what cut *it*. While a resume run or `_boot_resume_held` holds an interrupted chat, its row carries `resume_waiting` (`slots_frame._resume_waiting`), and the sidebar says "Waiting to resume" unless a sign-in instruction applies. A held chat that leaves without a started turn (refused, failed, or the boot's resume ended) gets a slots push, so the flag goes too; one the boot still holds after its resume ended stays recorded as cut but is no longer flagged (`_boot_resume_settled`). A restart's names join
 the planned record (`_write_over_owed`). A stop puts the chats this boot still had to resume
 into the planned restart's record (`_carry_over`), which resumes on any build, with the time
 of the earliest cut among them, so the 30-minute bound is never extended; its own record
