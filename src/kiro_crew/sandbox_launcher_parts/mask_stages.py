@@ -1437,11 +1437,19 @@ def mask_sensitive_files(launch):
     Restores dumpability
     once every file mask is in place.
     """
+    _copies = set()
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
             launch, _path_bytes(f), stat.S_ISREG, require_present=_mask_required(launch, f)
         )
         if _file_target is None:
+            continue
+        _pinned_st = os.fstat(_file_fd)
+        _pinned_id = (_pinned_st.st_dev, _pinned_st.st_ino)
+        if _pinned_id in _copies:
+            # A second spelling of a name that shows its copy already.
+            os.close(_file_fd)
+            _verify_masked_name(launch, _path_bytes(f), _pinned_id, f)
             continue
         _sealed = None
         _document = b""
@@ -1482,12 +1490,19 @@ def mask_sensitive_files(launch):
                     "sealing the mask %s" % f,
                 )
             if _document:
+                _copies.add(_empty_id)
                 # The stand-in root can be a shared directory the sandbox writes to. With
                 # its name gone, the read-only bind is the only way to the copy.
                 try:
                     os.unlink(empty_path)
                 except FileNotFoundError:
                     pass  # the host emptied the directory first
+                except OSError as exc:
+                    sys.exit(
+                        "sandbox: BLOCKED -- could not remove the second name of the "
+                        "read-only copy over %s (%s). Lower agent.sandbox to run without "
+                        "this control deliberately." % (f, exc)
+                    )
         finally:
             os.close(_file_fd)
         _verify_masked_name(launch, _path_bytes(f), _empty_id, f)

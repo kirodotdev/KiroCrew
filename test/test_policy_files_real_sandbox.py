@@ -111,6 +111,28 @@ def test_a_masked_file_shows_the_created_document_and_no_later_edit(home, leaf):
 
 
 @pytest.mark.parametrize("leaf", LEAVES)
+def test_a_masked_file_under_two_spellings_starts_and_shows_its_document(
+    tmp_path, monkeypatch, leaf
+):
+    """A linked HOME, the usual cloud desktop: the mask list names the file by both paths."""
+    real = (tmp_path / "real").resolve()
+    crew = real / ".kiro" / "crew"
+    crew.mkdir(parents=True)
+    linked = tmp_path.resolve() / "linked"
+    linked.symlink_to(real)
+    monkeypatch.setenv("HOME", str(linked))
+    monkeypatch.delenv("KIROCREW_HOME", raising=False)
+    sandbox.reset_backend()
+    spellings = (linked / ".kiro" / "crew" / leaf, crew / leaf)
+    for order in (spellings, spellings[::-1]):
+        with _sandboxed(crew, tuple(str(path) for path in order)) as look:
+            created = (crew / leaf).read_text(encoding="utf-8")
+            assert created
+            assert [look(path) for path in spellings] == [[created, errno.EROFS]] * 2
+    sandbox.reset_backend()
+
+
+@pytest.mark.parametrize("leaf", LEAVES)
 def test_a_file_moved_over_the_created_one_is_read_at_once(home, leaf):
     """The kernel takes the read-only mount off a name another file is moved onto."""
     path = home / leaf
