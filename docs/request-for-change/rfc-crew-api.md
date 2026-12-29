@@ -485,7 +485,7 @@ The rule has three parts:
 The Response object carries `id`, `status` (`queued`, `in_progress`, `requires_action`, `completed`,
 `failed`, `cancelled`, `incomplete`), `model`, `output`, `error`, `incomplete_details`,
 `conversation`, `metadata` and `usage`. `requires_action` means the turn is waiting for the user to
-answer an approval. Output items are `message`, `function_call`, `mcp_call` (arguments and output as
+answer an approval; it is not served yet, and such a turn reads `in_progress`. Output items are `message`, `function_call`, `mcp_call` (arguments and output as
 summaries only), `mcp_approval_request` and, in phase 2, `reasoning`. `usage` is filled when token
 counts are known and is `null` otherwise, never a made-up zero.
 
@@ -734,7 +734,7 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `inbound_webhook_limit_reached` | Proposed, 2026-12-25: on `POST /v1/crew/inbound-webhooks`, this Kiro Crew keeps 100 webhook tokens, the dashboard's own limit. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `channel_limit_reached` | Planned, proposed amendment, 2026-12-16: on `POST /v1/crew/channels`, the app's grant keeps 1,000 channels it created. Not 429: waiting does not help |
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
-| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision` (proposed, 2026-12-23: and on every route under `/v1/crew/chats`; proposed, 2026-12-25: and under `/v1/crew/inbound-webhooks`), an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
+| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-28: an LTS build whose Kiro sign-in was lost while it runs refuses every method on every path under `/v1/` until the owner signs in again. `/v1/chat/completions` is refused too, and answers in its own shape |
 | 403 | `permission_error` | `origin_not_allowed` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages` and `POST /v1/crew/chats/{chat_id}/cancel`, the `Host` header, or the `Origin` of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831) |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again. Proposed, 2026-12-25: on the two `POST`s under `/v1/crew/inbound-webhooks` it is never kept, since it holds a secret |
@@ -768,7 +768,7 @@ concurrency or wake limit was hit).
 | 429 | `rate_limit_error` | `notification_limited` | The grant's notification limit is reached; with `Retry-After` |
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
-| 503 | `server_error` | `prune_in_progress` | Only on endpoints that read the Bot roster: the gateway is still tidying it after a start. Proposed, 2026-12-23: also on a `POST` under `/v1/crew/chats`. Proposed, 2026-12-25: also on a `POST` or `DELETE` under `/v1/crew/inbound-webhooks` |
+| 503 | `server_error` | `prune_in_progress` | Proposed, 2026-12-28: the gateway is still tidying the Bot roster after a start, and the request waited 60 seconds for it. This holds every method but `GET`, `HEAD` and `OPTIONS` on every path under `/v1/`, and those three too on `/v1/crew/bots`, `/v1/crew/owner/bots` and every path under them. `/v1/chat/completions` is refused too, and answers in its own shape |
 | 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
@@ -1075,7 +1075,7 @@ An approval is the user's Kiro Crew pausing before a tool call until a person sa
 | **A delegated credential can never answer an approval** | The app writes the prompt, and it either chooses the tools or, with `bots:chat`, sets a Bot's own tools to work; if it could approve, it would approve itself. Answering through `mcp_approval_response` or the decision endpoint returns 403 `approval_requires_first_party` |
 | Public answer path | `POST /v1/crew/approvals/{id}/decision` with `{"decision": "allow" \| "deny"}`. Accepts only the embed credential, for its one conversation. This is the embed credential's only way to answer |
 | Owner answer paths | The Owner approval endpoint with `allow`, `deny` or `allow_always`, and `mcp_approval_response` in `/v1/responses`. The reused route's `reject_once` is written in the contract as `deny` with `scope: once` |
-| Visibility | Every caller that can read the conversation sees `mcp_approval_request` and `approval.requested`, so an app can tell the user why a turn is waiting. The turn's status is `requires_action` meanwhile |
+| Visibility | Every caller that can read the conversation sees `mcp_approval_request` and `approval.requested`, so an app can tell the user why a turn is waiting. The turn's status is `requires_action` meanwhile (not served yet: it reads `in_progress`) |
 | Approval page address | A proposal ([Q6](#open-questions)): the `mcp_approval_request` item and the Approval object carry `approval_url`, a page under the Kiro Crew host name that shows this one approval. An app that has only a backend cannot answer, but it can hand this address to the user |
 | First answer wins | A later answer gets 409 `approval_already_resolved` with the final result |
 | Id | `apr_` plus 128 random bits, unique across the instance; the gateway finds the conversation from the id |

@@ -310,6 +310,7 @@ having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
 `stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
 wake; those also cover a worker whose process died with its session still open.
+A person's Stop or close is the exception, below.
 A wake names only the item it is about, so the conductor reads its whole open
 board in every turn it gets, and acts on each stale row and each report it has
 not answered in that turn.
@@ -327,6 +328,16 @@ ledger write: the next `work_brief` or `work_report` call that gets through
 clears it. A conductor that sees it checks the worker's session and pull request
 and tells you what it finds, rather than calling the worker stalled.
 
+**A worker that you stop or close is told at once.** When a person presses Stop on
+a worker, or closes it, the item reads `stale` without the wait and the conductor's
+watch is pulled forward with
+`[work-ledger wake] item=it_1a2b3c4d reason=stall last_status=(none yet) worker=idle stopped_by=person (ask that person before you send this work again)`,
+or `worker=closed closed_by=person` after a close. The conductor asks you first, because
+the same work done twice can push, send or pay twice. This lasts until the worker's
+next turn, and `work_ledger_read` shows it as `ended_by_person` (`stopped` or `closed`).
+A stop or close by an agent or an app does not do this, and after a gateway
+restart the item waits the usual time again.
+
 **What still waits on the conductor comes back every turn.** Each report and
 each stall wakes the conductor once, so a conductor busy with other work when
 one landed hears of the item again while it waits. Every patrol turn on a dashboard thread, and
@@ -335,7 +346,8 @@ each open item that is `stale` or has a `blocked`, `question` or `done` report
 the conductor has not answered (no `decide` or person's steer after it, as on
 the Board; no verdict on a `done`;
 no `ask` relayed to you since that report), oldest first, eight rows at most:
-`- it_1a2b3c4d stale 3h status=progress worker=idle pr=#123`. The patrol's
+`- it_1a2b3c4d stale 3h status=progress worker=idle pr=#123`, with `stopped_by=person` or
+`closed_by=person` after the worker's state when you ended its work. The patrol's
 rows carry no titles; the heartbeat's do. A `done` whose worker still watches
 its pull request is the ordinary wait for the merge and is not listed; one whose
 worker's loop only holds for a person is listed. A thread whose loop skips its

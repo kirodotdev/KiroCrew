@@ -958,7 +958,7 @@ def _resolve_once_home() -> str:
     the store agree on where it lives.
     """
     home = os.environ.get("KIROCREW_HOME")
-    return str(Path(home) if home else facade._config_dir())
+    return str(Path(home).expanduser() if home else facade._config_dir())
 
 
 def resolve_once_resolver(inner: TargetResolver) -> TargetResolver:

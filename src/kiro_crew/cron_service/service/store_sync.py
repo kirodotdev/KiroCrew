@@ -154,7 +154,13 @@ def _synced_snapshot(
                 raise self._unreadable_error()
             if strict and not self._path.exists():
                 # _sync keeps _jobs when the store is gone (an unsaved reaper
-                # update); a strict reader sees the store as it is: no jobs.
+                # update). Held jobs would be written back beside whatever the
+                # caller decides from an empty list, so refuse; decided here, under
+                # the lock, so a save that lands after it cannot be read as the gap.
+                if self._jobs:
+                    raise CronStoreUnreadable(
+                        "the cron store file is gone while jobs are still held"
+                    )
                 return []
     except CronStoreBusy:
         if strict:
@@ -199,8 +205,9 @@ async def get_job_async(self: CronService, job_id: str, *, strict: bool = False)
     """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`.
 
     *strict* raises :class:`CronStoreBusy` instead of answering from the cache
-    when the store lock cannot be taken; an access check passes it so a stale
-    owner never reads as the current one.
+    when the store lock cannot be taken, and :class:`CronStoreUnreadable` as
+    :meth:`list_jobs_async` does; an access check passes it so a stale owner never
+    reads as the current one.
     """
     # The plain read keeps its one-argument call, which run-path tests patch.
     extra = (True,) if strict else ()

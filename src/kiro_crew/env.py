@@ -1147,7 +1147,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     ones go right after the right-most higher-ranked anchor. A dir behind a
     system dir is not an anchor, so a
     :func:`~kiro_crew.service.common.service_path` ``PATH`` keeps its order.
-    Windows lists ``System32`` first, so there every extra is prepended.
+    Windows lists ``System32`` first, so there every extra is prepended. An empty
+    entry of *base_path* is dropped on Windows, whose default user ``PATH`` ends with
+    ``;``: PowerShell skips it, and without it no shell of the child can read it as the
+    current directory. On POSIX it means the current directory and is kept.
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
     """
     resolved_home = home or os.path.expanduser("~")
@@ -1189,7 +1192,10 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
-    entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    inherited = base_path.split(os.pathsep) if base_path else []
+    if platform_compat.IS_WINDOWS:
+        inherited = [p for p in inherited if p]
+    entries = env_node_pins.without_dirs(inherited, lead)
     normed = [os.path.normcase(os.path.normpath(p)) if p else "" for p in entries]
     system_dirs = (
         _NIXOS_SYSTEM_BIN_DIRS if _SYSTEM_BIN_DIRS.isdisjoint(normed) else _SYSTEM_BIN_DIRS

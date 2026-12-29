@@ -503,9 +503,16 @@ def mark_wake_foreign(slot: Any) -> None:
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
-        return
+    marked = getattr(slot, "_wake_foreign_wrote", False) is True
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard.background_tasks import note_jobs_outside
+
+        note_jobs_outside(slot)
+    except Exception:  # noqa: BLE001 -- the tab's own mark still holds
+        logger.debug("Could not keep a wake mark with the session's jobs", exc_info=True)
+    if marked:
+        return
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
@@ -725,6 +732,22 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         # only when ``turn_is_owners`` above found a sender that is not admitted now.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
+
+
+def turn_is_listed_senders(slot: Any) -> bool:
+    """Whether *slot*'s running turn is a listed channel sender's proven live message, or a
+    wake-up such a turn set (``_run_chat``'s ``_listed_sender``), and no one else's text
+    entered it. Its ordinary tool calls take the chat's grants (``grant_answers.turn_grant``);
+    it never follows the chat's mode. Read for the wake-ups it sets
+    (``channel_host.wake_rights.setter_follows``)."""
+    turn = getattr(slot, "_running_turn", None)
+    if getattr(turn, "_listed_sender", False) is not True:
+        return False
+    # What came into the turn after it opened: other text, or a channel run's result.
+    entered = ("_turn_foreign_steered", "_turn_channel_narrowed", "_turn_run_from_channel")
+    if getattr(turn, "_card_origin", False) or any(getattr(slot, name, False) for name in entered):
+        return False
+    return contributors_admitted(slot)
 
 
 def call_is_agents_own(event: Any) -> bool:

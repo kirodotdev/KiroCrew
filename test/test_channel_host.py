@@ -179,8 +179,10 @@ class TestShim:
 
         assert not await s._take({"events": [_event(1)], "cursor": "1"})
         await s._answer_held_stops(Client())
+        # The queue is read once more, for a message the Stop was pressed for.
         assert asked == [
-            {"method": "events/poll", "name": shim.STOP_QUERY, "arguments": {}, "cursor": "0"}
+            {"method": "events/poll", "name": name, "arguments": {}, "cursor": "0"}
+            for name in (shim.STOP_QUERY, "message.received")
         ]
         assert seen == ["chat:bot-main:90"]
         assert s.cursor == "0"
@@ -213,6 +215,8 @@ class TestShim:
 
         class Client:
             async def request(self, method: str, args: dict[str, Any], timeout: float) -> Any:
+                if args["name"] != shim.STOP_QUERY:
+                    return {"events": [], "cursor": args["cursor"], "hasMore": False}
                 asked.append(args["cursor"])
                 evs, cur, more = pages[args["cursor"]]
                 return {"events": evs, "cursor": cur, "hasMore": more}

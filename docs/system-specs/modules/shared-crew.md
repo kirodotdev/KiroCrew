@@ -799,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -909,7 +909,8 @@ with what is saved, searches every source and adds servers from them. A cron job
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
+refuses the owner too on a relayed request and on the trusted-front port, 403
+`relay_remote_control_refused`, for the
 same reason); reading its state stays open. A tool grant is a teammate's: "Always allow
 this tool" on a card and the MCP list's switch write it for the whole machine, as the
 owner's do. "Always allow" on a chat card stays a
@@ -921,8 +922,10 @@ handler asks for the owner once it reads that field. A remote crew's delete take
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
 mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
-secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
-relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+secret or its exchange, a webhook bearer, a built-in app's own credential mints, the
+routes that write a credential (connection mints, an MCP client secret, a cron job's
+secrets, the Kiro API key, the Tailscale credential and invites, the sign-in link
+status) and the relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
 outlive the teammate's access, or the gateway process, so one table holds a teammate on
 any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
 refuses a teammate on a `kiro_managed_env` job.
@@ -1384,6 +1387,10 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
 | No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
+
+A guest's open page learns of a revoke from the same refusal: once its WebSocket is
+closed, `useDashboardHealthProbe` reads `ssm_refused` from `/api/status` and reloads, so
+the guest sees the "You can't open this Crew" page and not the gateway-offline notice.
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
 request is the dashboard user `ssm:<invite id>` (never the owner subject), carries

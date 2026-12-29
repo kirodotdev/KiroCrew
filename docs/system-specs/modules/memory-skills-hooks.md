@@ -966,6 +966,23 @@ fact on the Memory page). History prose, episodes, the other identity facts and
 the memory provider's free-text items rest on the prompt alone.
 Pinned by `test_consolidation_person_facts.py`.
 
+**What the person asked for, and for how long.** `PERSON_FACTS_RULE` carries two more
+rules, for both prompts. A preference is what the user asked for: how the assistant
+answered (its language, length, format or tone) and the language of the chat are not
+one. Before, a pass stored "the assistant replies in German" as
+`pref.response_language`, and later chats answered an English writer in German. A
+preference about the reply language is written as a sentence ("The user wants replies
+in <language>"), because the per-turn language line follows that and may pass over a
+bare name ([config](config.md), `_auto_language_rule`). And an instruction or a
+permission the user gave for one chat, one task or the work of the next while is never
+a fact, a preference, a project rule or a lesson; a summary or an episode that tells the
+work also says that it held only there. Before, "for the next hour, retry with --force"
+became a lasting `pref.*` fact that other chats followed. An instruction or a
+prohibition with no such limit is kept, and one for every chat until a date is kept with
+its date.
+Both rest on the prompt alone: no code reads the meaning of a fact, and stored rows
+are not changed.
+
 Per-consolidation extraction caps (`vector_memory_constants.py`, also
 interpolated into the LLM prompt so the model is told the same numbers):
 `_MAX_SEMANTIC_PER_CONSOLIDATION = 20`, `_MAX_EPISODIC_PER_CONSOLIDATION = 10`,
@@ -5142,7 +5159,15 @@ tail of declaration order, gives back (in declaration order) each one that still
 fits, and names each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
 when the names do not fit), logging a warning; folder steering is then fitted
-into what is left. Only a core that alone exceeds the envelope, or a refused
+into what is left. When the engine already loaded some guides word for word (the
+session's launch record, `native_context_documents`), the native form the session
+receives is fitted apart, on their source headers only: those guides leave only
+after every other guide, are never named or counted in the notice, and folder
+steering gets the room they leave. The complete form, sent to a session that does
+not hold them, is still fitted on full bodies, and its drops are logged at debug
+and not recorded; a core that does not fit beside even its short notice still
+refuses the turn, since a replacement session may hold none of them. The delivery receipt
+digests both forms, so an edit only the native form carries is sent again. Only a core that alone exceeds the envelope, or a refused
 source, aborts context construction with a named reason; nothing is truncated
 mid-document. Ordinary session context yields space
 first. On a small model window, this envelope can exceed the smaller ordinary
@@ -6661,7 +6686,7 @@ before reading transcript bodies, opening learned memory or billing a model.
 | GET | `/api/memory/episodic` | Paginated episodic list |
 | GET | `/api/memory/episodic/search?q=` | Search episodic memories |
 | DELETE | `/api/memory/episodic/{id}` | Tombstone episodic entry (gated) |
-| GET | `/api/memory/stats` | Counts, index size, provider status, the global memory files that are not valid UTF-8 (`undecodable_files`, `undecodable_files_more`) |
+| GET | `/api/memory/stats` | Counts, index size, provider status, the global memory files that are not valid UTF-8 (`undecodable_files`, `undecodable_files_more`). A Markdown file that cannot be opened does not fail this call |
 | GET | `/api/memory/embedding-status` | Embedding health, download and re-embed progress; see **Dashboard Enable Flow** above |
 | POST | `/api/memory/enable-embeddings` | Owner-only. Start or retry embedding setup; see **Dashboard Enable Flow** above |
 | POST | `/api/memory/embedding-model` | Owner-only. Validate or apply a local embedding model; see **Dashboard Enable Flow** above |
@@ -6731,7 +6756,7 @@ copy earlier files into today or change their bytes. Previously saved duplicate
 content is not automatically removed. A changed baseline returns
 `409 memory_document_changed` without writing. A V1 preferences or projects file
 that is not valid UTF-8 answers GET and PUT with `409 memory_document_undecodable`
-naming the `file`, and is never overwritten. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
+naming the `file`, and is never overwritten. One that cannot be opened or saved (permissions, a hard link) answers `503 store_unavailable` with its file name and the reason. The same V1 Markdown files degrade per reader: the read-modify-write readers (`read_preferences`, `read_projects` for an edit) decode strictly and raise; the every-turn context build and the activity index skip an undecodable or refused section with a warning; `rebuild_index` skips a non-UTF-8 file, and a file whose NAME is not UTF-8 (it reaches Python with a lone surrogate that sqlite cannot bind, which failed the whole rebuild; a warning logs the escaped name and the search-time drift scan skips it too), and leaves the existing index intact when the read gate refuses a path; and a history listing or prune on a linked root lists nothing, so it deletes nothing. Because each of those skips is only a log line, `GET /api/memory/stats` carries `undecodable_files`: the global memory folder's `preferences.md`, `projects.md` and `history/*.md` files that read through the guarded reader and fail a strict UTF-8 decode, named relative to that folder with `/` separators, the two documents first, at most 20 names (`memory_undecodable.undecodable_memory_files`), and `undecodable_files_more` counts the damaged files past those 20. Like `has_legacy_memory` both are install-wide, so a `?store=` does not change them. The folder is admitted first by the store's own root gate (`LocalMemoryFiles._read_root_guard`), so a folder it refuses (a linked workspace, memory or history folder, an untrusted UNC workspace, memory still being restored) names nothing, the two documents included, because the store reads none of its files. A file that is itself a link or junction is not named either, even when its target sits inside the memory folder, because the store refuses a linked leaf before it reads it and re-saving the target would not bring the file back; nor is a file the guarded reader refuses (a hardlink, a special file, one over the size cap). The open page asks for the stats every 30 s, so the probe keeps each file's verdict with its `lstat` signature (device, inode, size, modification and change times, link count) and reads only a file whose signature moved; the kept verdicts are rebuilt from each scan, one entry per file there is now, for at most 1024 files (`MAX_KEPT_VERDICTS`), and only for files whose bytes were read, so a read that failed or a file the reader refused is read again next time. Verdicts are kept only where `st_ctime` is the inode change time, which every write moves; on Windows it is the creation time, so an in-place edit that keeps the length and restores the modification time would leave a stale verdict, and there every scan reads every file. Timestamps are coarse (HFS+ stamps whole seconds, FAT 2 s), so a write in the same tick as the read would leave the signature unchanged: a file whose modification or change time is less than 2 s before its read keeps no verdict (`_SETTLE_NS`). A kept verdict answers unread for at most 300 s (`MAX_VERDICT_AGE_SECS`), so a write the signature still misses (a network share whose clock runs behind, a file system that moves no change time) leaves a stale notice for at most that long. The history folder is listed as a stream (`os.scandir`): the scan holds the first 20 damaged names in name order and counts the rest, never the whole listing. An I/O error never fails the stats answer: a memory folder that cannot be inspected names nothing, and a history folder that cannot be listed keeps the documents already found. The global Memory page shows the list under its header as a `partial` notice that says to save each file as UTF-8 text, ending in `+N more` when the count is not 0, with the agent hand-off behind the page's leave guard; it shows whether or not semantic memory hides the text documents. The fix is the same once `memory.migrated` is set: the session-start context build still reads `preferences.md`, and its activity index reads `projects.md` and the recent history days, so the next session reads the re-saved file. The notice never suggests `kirocrew memory migrate`: that command re-imports every legacy file, and its duplicate check skips forgotten rows, so it would bring back episodes the user forgot. The editor preserves drafts on a
 refusal and disables writes during a failed or pending confirming read. These are
 shared dashboard safety changes; V1 context, retention and consolidation policy
 remain separate from this document response contract.
@@ -6931,6 +6956,8 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 **Query escaping.** The query is treated as literal words, not FTS5 expression syntax. Tokens are quoted by `fts5_quote_tokens` in `_sqlite_compat.py`, the single escaping dialect shared with knowledge retrieval. Before the split a NUL is taken out, which joins the halves of a word around it, and a lone surrogate becomes `?`: either would fail the whole query. Unquoted, `-` and `.` and a bare `AND` are FTS5 operators, so `PROJ-123` or `hooks.py` raises inside the driver and `MemoryStore.search`'s `except` turns it into `[]`, a silent "never written" for the likeliest queries. The join differs by surface on purpose: memory ANDs every token (a hand-typed query is deliberate), knowledge drops stopwords and ORs (natural-language recall).
 
 **CJK segmentation is a knowledge-only behaviour today.** `_sqlite_compat.py` also exports `fts5_segment_for_index` and `fts5_cjk_match_groups`, the pair that makes a word inside a spaceless CJK run addressable (see `knowledge.md` §4), plus the two primitives both search surfaces share: `is_cjk_char` (the character ranges) and `script_runs` (the same-script split). Those two live there because session search needs them as well, and hand-maintained second copies would drift apart, so `history_search_query.py` re-uses both rather than restating them. Two product FTS5 tables share the root cause and only `items_fts` is fixed. `memory_fts` does **not** use them: it is created `tokenize='porter unicode61'` and still matches through `fts5_quote_tokens`, so a spaceless CJK memory query is one token matched against one token and recalls only an exact whole-run hit. The helpers live in the shared module rather than under `knowledge/` precisely so that surface can adopt them; it needs its own index rebuild and its own decision about AND-vs-OR semantics, which is why it is not done here.
+
+**The plain search looks a second time, inside the text.** Where no row has every word of the question, and the question has a letter or digit that is not ASCII, `memory_recall.rows_with_text` returns the rows whose text holds each word between its spaces, as typed, newest path first. So `memory search 部署` finds the word inside a Chinese sentence, with no index rebuild.
 
 **Empty index is not absence.** `MemoryStore.index_row_count()` returns the FTS row count, or `None` when the index cannot be read, so a caller can separate three states that `search` collapses into one empty list: unreadable, empty, genuinely no match. An unbuilt or unreadable index is reported as such rather than as "no match".
 
@@ -10300,7 +10327,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one for each of the two per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per visit to the slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn
@@ -12135,6 +12162,17 @@ exists at most that process is killed. Pinned by
 `test_a_reaped_shells_group_id_stays_held_until_the_run_is_over`,
 `test_no_kill_by_the_reaped_shells_id_once_its_anchor_is_gone` and
 `test_a_gateway_running_as_pid_1_starts_no_group_anchor`.
+
+On Windows `taskkill /T` follows parent links, so a child whose shell exited
+first (`start /b`) is out of its reach. Both Windows spawns start the shell
+`CREATE_SUSPENDED` and put it in a tree Job (`start_in_tree_job`) before it runs.
+A timeout or a cancel while the shell runs ends the Job after `taskkill /T`; once
+the shell has exited it ends the Job alone, whose pin keeps the shell's pid from
+naming another process. The Job has no `KILL_ON_JOB_CLOSE`, so a hook that ends on
+its own keeps any child it detached, as on POSIX; the Job-only end after the shell
+has exited does not kill a child that broke away from the Job. Pinned by
+`test_the_tree_job_ends_when_the_shell_already_exited` on every platform and
+`test_a_start_b_child_ends_with_the_hook_on_windows` on Windows.
 
 On Windows both wrappers are pass-throughs whenever they return at all — there is
 no sandbox backend and no cgroup v2 — but `wrap_argv` **fail-closes** rather than

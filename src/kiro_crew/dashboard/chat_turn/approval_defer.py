@@ -72,6 +72,7 @@ async def _defer_approval(
     """
     slot = turn.slot
     earlier = turn._call_yeses.pop(event.tool_call_id or "", [])
+    from kiro_crew.dashboard import approval_news
     from kiro_crew.shared_crew import decisions as shared_decisions
 
     entry = slot._deferred_approvals[card.request_id] = deferred_approvals.DeferredApproval(
@@ -112,6 +113,7 @@ async def _defer_approval(
     turn.state._background_tasks.add(task)
     task.add_done_callback(turn.state._background_tasks.discard)
     task.add_done_callback(_log_task_exception)
+    approval_news.note_open_cards(turn.state)
     await _decline_for_now(turn, event)
 
 
@@ -291,6 +293,8 @@ async def _finish_deferred(
     hold_loops_after: float,
 ) -> None:
     """Wait for *entry*'s answer however long it takes, close its card, and pass it on."""
+    from kiro_crew.dashboard import approval_news
+
     cards = entry.card.slot._deferred_approvals
     try:
         kept = await _keep_deferred(
@@ -304,9 +308,15 @@ async def _finish_deferred(
         # Not before its yes is kept: until then the same call made again is this card's.
         if cards.get(entry.request_id) is entry:
             del cards[entry.request_id]
+        approval_news.note_open_cards(entry.card.state)
     if kept is not None:
         card = entry.card
-        await _pass_on_answer(turn, card.state, card.slot, entry, *kept)
+        # No await since the card left the open ones: the chat always shows one or the other.
+        card.slot._card_answers_out += 1
+        try:
+            await _pass_on_answer(turn, card.state, card.slot, entry, *kept)
+        finally:
+            card.slot._card_answers_out -= 1
 
 
 async def _keep_deferred(
@@ -374,6 +384,10 @@ async def _keep_deferred(
             },
         )
         card.state.push_slots_update()
+        if chat.is_closing:
+            from kiro_crew.dashboard import approval_news
+
+            approval_news.tell_closed_chat(card.state, chat)
         return None
     turn._approval_deferred = False
     allowed = decided in ("approved", "approved_trust_reads")

@@ -77,6 +77,21 @@ def _format_next_run(job: Any, now: float, local_tz: Any) -> str:
     return f"\n  Next run: {local_str} ({rel})"
 
 
+def _format_last_run(job: Any, local_tz: Any) -> str:
+    """Format the 'Last run' suffix for a job, or empty string if it never ran."""
+    if not job.last_run_ts:
+        return ""
+    try:
+        local_str = datetime.fromtimestamp(job.last_run_ts, tz=local_tz).strftime(
+            "%Y-%m-%d %I:%M %p %Z"
+        )
+    except Exception:
+        # Same degrade-on-render posture as `_format_next_run`.
+        logger.debug("unrenderable last-run ts %r", job.last_run_ts, exc_info=True)
+        return "\n  Last run: at an invalid stored time"
+    return f"\n  Last run: {local_str}"
+
+
 def _format_never_runs(job: Any) -> str:
     """The line that takes the place of ``Next run`` for a job that never runs.
 
@@ -303,6 +318,9 @@ def _render_cron_list_json(
             # `enabled` job must be able to tell one that never fires apart.
             "never_runs": never_fires(job.schedule),
             "every_secs": getattr(job.schedule, "every_secs", None),
+            # Epoch seconds, as in `GET /api/crons` rows; None for a job that never ran.
+            "last_run_ts": job.last_run_ts,
+            "last_status": _sanitize(job.last_status or "")[:_MSG_PREVIEW_LEN] or None,
             "minimal_context": bool(job.minimal_context),
             "persistent_session": bool(job.persistent_session),
             "hide_in_chat": bool(job.hide_in_chat),
@@ -376,7 +394,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     """Legacy (verbose) cron_list output — full message body per job.
 
     This rendering MUST stay byte-for-byte stable so that ``verbose=true``
-    keeps working for existing callers that parse this format.
+    keeps working for existing callers that parse this format. A line of its own
+    for a state an entry did not tell (a last run, a wait, a warning) may be added.
     """
     from kiro_crew.cron_service.auto_vouch import withheld_note, without_edited_note
 
@@ -389,7 +408,7 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     for j in jobs:
         status = "active" if j.enabled else "paused"
         sched = format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)
-        next_line = _sanitize(_format_next_run(j, now, local_tz))
+        next_line = _sanitize(_format_next_run(j, now, local_tz)) + _format_last_run(j, local_tz)
         san_name = _sanitize(j.name)
         san_msg = _sanitize(j.message)
         san_sched = _sanitize(sched)
@@ -468,6 +487,7 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         next_line = (
             _format_never_runs(j) if never_runs else _sanitize(_format_next_run(j, now, local_tz))
         )
+        last_line = _format_last_run(j, local_tz)
         san_name = _sanitize(j.name)
         san_sched = _sanitize(sched)
         kind = _job_kind(j)
@@ -541,6 +561,6 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
         run_note = f" {running_note(started)}" if started else ""
         lines.append(
             f"• {san_name} {status} [{kind}]{run_note}\n  ID: {j.id} | {san_sched}"
-            f"{next_line}{extras_line}{msg_line}"
+            f"{next_line}{last_line}{extras_line}{msg_line}"
         )
     return "\n".join(lines)
