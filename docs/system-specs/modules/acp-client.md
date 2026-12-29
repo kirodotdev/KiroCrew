@@ -4548,13 +4548,16 @@ anything was sent, unless a Stop was pressed or the process serves another sessi
 Where all of the engine's first calls hang, the start does not wait them out
 (`acp/kas_hung_start.py`). The answer to Crew's one `getState`, sent right after
 `initialize`, waits for the call that names the signed-in user; it timed out in each of the
-3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (3s) while the first
+3 slow starts seen on that Mac. With no answer after `HUNG_AFTER_SECS` (7s) while the first
 session is still starting, `unless_hung` marks the engine dead, the start's own cleanup
 ends the process, and `AcpProvider._start_kiro_runtime` runs the start once more, a resume
 as a resume. A process whose end is not confirmed gets no second one beside it here: the
 claim's second start above takes over. That
 second try, and the claim's own second start, wait as long as before (`agent_sdk/start_patience.py`), so
-a slow line still starts: at most those 3s and one process start later. The gateway log
+a slow line still starts: at most those 7s and one process start later. The number sits
+between two times. The answer needs nine round trips and more, so on a slow line that works
+it comes late: measured 1.5s where a round trip takes 0.16s, 3.4 to 5.2s at 0.26s, 4.3s at
+0.36s and 6.1s at 0.56s. And the engine itself gives the call up after 10s. The gateway log
 names the reason at info. A process shared with other chats, a remote session, a start still in
 the start queue and a new session after a failed load are left alone. A `GetProfile` that hangs by itself keeps the wait described above.
 
