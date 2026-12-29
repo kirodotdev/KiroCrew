@@ -4393,6 +4393,32 @@ allowance is shared with the transient retry, so a repeated banner ends in a
 notice instead of a loop. The tag value equals the stop reason so producer and
 consumer cannot drift.
 
+### A cut turn below wake-ups
+
+A chat's own reminder, a job's report (`cron`), a webhook message or an MCP resource
+event that waited while the gateway was down runs as a turn of its own right after the
+start. The newest turn is then finished, so `is_turn_interrupted` says no, while the turn
+the restart cut still has no answer. `dashboard/cut_turn.py::cut_turn_end` finds that
+turn: it walks back over wake-ups alone to the row a restart or a close left
+(`gateway_restart_interruption`, `chat_close_interruption`). A message, a Resume that
+settled it, a Stop, a loop's cycle or a sub-agent's report above it ends the walk, since each
+is a newer turn of the chat's own work. A Resume that failed, the automatic retry of a
+wake-up and a wake-up that a second restart cut, with its own Resume, are passed. A wake-up of the chat is known by its delivery ids
+(`sch_`, `schq_`), because a person's message from a chat app has a delivery id too.
+
+Its readers are what offers and runs a Resume: the slot row's `interrupted`, the Continue
+endpoint, the bulk Resume, and the composer (`cutTurnBelowWakes` in
+`website/src/store/chat/selectors.ts`). Only a person's press goes below
+a wake-up (`continue_slot_turn(below_wakes=True)`). A resume that the gateway or an agent
+starts goes on with the newest turn, so a request that a crash cut waits for the person.
+The row of a press that goes below names its turn in `meta.cutTurn`; without that mark a
+Resume belongs to the turn right above it. The Resume keeps the limits of the cut request
+(`rows_to_continue`), and its prompt names that request (next section), because the newest
+one the session holds is the wake-up's. `is_turn_interrupted` itself is unchanged: its
+other readers ask about the newest turn. The bulk Resume's age limit reads the cut turn,
+not the wake-up after it. The restored tail of an unopened chat keeps the
+delivery ids for this.
+
 ### Interrupted-turn context restore
 
 kiro-cli appends a prompt to `<sid>.jsonl` only once the model has answered
@@ -4408,7 +4434,9 @@ attempt that carried the restore did not land (the model refused it, so the engi
 dropped the prompt with the restore in it; `slot._owed_cut_turn` keeps the block until
 `cut_turn.settle_cut_turn` drops it: when a prompt lands, or when a newer request ran (a
 command such as `/compact` is none);
-a retry names its turn in `meta.cutTurn` and builds its block again), `_run_chat` prepends
+a retry names its turn in `meta.cutTurn` and builds its block again), or on any session
+for a Resume whose row names a turn below wake-ups (on a replayed session too),
+`_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is
@@ -5547,7 +5575,7 @@ attempts logs a single grep-able WARNING before migrating to Phase 2.
 
 ### Lost backend session ("Session not found")
 
-A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. `llm_helpers.acp_error_is_session_not_found` names both answers, scoped to `AcpError`.
+A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. A prompt Kiro refused with a token Crew has since renewed carries the same tag plus `signed_in_refused` (kas-auth.md): the engine did not ask for the new token itself, and `credential_retry_notice` words the retry for it. `llm_helpers.acp_error_is_session_not_found` names all of them, scoped to `AcpError`.
 
 The remedy is the same on every surface: `SessionManager.reset(key)` drops the live binding and keeps the session-map entry, so the next claim spawns a fresh runtime that `session/load`s the SAME id; Load Recovery above falls back to a new session plus history replay only when that load fails. The turn is re-run once. A second loss ends on a clear error. Both answers above ride this one path under the same budget: one reload per turn, and the tool-activity invariant below applies to a credential-stale process exactly as it does to a dropped session.
 

@@ -5105,7 +5105,9 @@ with background jobs on read such a turn. Design record:
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
   for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  its command runs in the turn, so the answer carries its result), any other cron run or
+  sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
   agent; that crew reads liveness as the turn only). It
   also needs an engine that lists `_kiro/job/cancel`,
@@ -5141,9 +5143,16 @@ with background jobs on read such a turn. Design record:
   2-hour limit; that a notice's `stopReason="user"`, KAS's word for every client
   cancel, can mean Kiro Crew stopped the job, and the three reasons it does; and that a
   job that ended on a kill signal nobody sent was probably stopped to free memory, so free
-  memory is checked before it runs again (`sections._JOBS_STOP_RULE`). The `wait` tool's
+  memory is checked before it runs again (`sections._JOBS_STOP_RULE`). The same rule says
+  how to stop what the agent started: a job with `job_cancel`, any other process with
+  `kill` on the PID its start printed, never by name or command line, which also ends
+  the person's own process of the same command in another folder
+  (`sections.JOBS_STOP_OWN_PROCESS_RULE`). The `wait` tool's
   description shows no `cmd &` recipe in any session. Every other session, a chat
-  whose Auto background switch is off included, keeps the contract word for word.
+  whose Auto background switch is off included, keeps the contract word for word. There
+  the process-lifetime rule itself says to stop a process by its PID, and a worker and a
+  conductor, whose prompts hold no such rule, get that sentence at the end
+  (`sections.STOP_OWN_PROCESS_RULE`).
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain

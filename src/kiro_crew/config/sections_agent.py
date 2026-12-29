@@ -736,7 +736,9 @@ class AgentConfig:
             "state directories read-only breaks the agent there. Not enforced where "
             "Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS "
             "spawn delegated to kiro-cli's internal sandbox, and Windows, which logs "
-            "a SECURITY warning. A change applies to sessions started after it.",
+            "a SECURITY warning. Under WSL 2 it binds Linux programs only: a Windows "
+            "program started from an agent shell runs outside the sandbox. A change "
+            "applies to sessions started after it.",
         ),
     )
     sandbox_readonly_exceptions: list[str] = field(
