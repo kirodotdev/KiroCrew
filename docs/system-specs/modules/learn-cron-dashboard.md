@@ -2788,6 +2788,12 @@ command job stopped at its own `timeout` (the subprocess limit) writes the first
 form too. A script job's own `timeout` writes another reason, and its run keeps
 **Failed**.
 
+The Executions view (`ExecutionsView.tsx`) lists the runs of every job, or only
+those of the job selected on the page. That selection survives closing the job's
+dialog, so while it holds, a **Clear filter: (job name)** button stands above the
+list, also while the list loads, fails or is empty. Pressing it drops the
+selection, and with it the job's highlight in the list and the calendar.
+
 The run's history rows, in the Executions tab and the job's Logs tab, show the
 same **Partial** badge. The record keeps `status: "failure"`;
 `isRunPartlyBlocked` reads the reason from the run's `error`, which is the job's
