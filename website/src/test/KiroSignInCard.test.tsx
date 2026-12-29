@@ -94,6 +94,7 @@ beforeEach(() => {
   vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
   vi.mocked(api.kasApiKeySave).mockReset().mockResolvedValue({ ok: true })
   vi.mocked(api.kasApiKeyRemove).mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.kasLoginBeginLoopback).mockReset()
 })
 
 describe('KiroSignInCard', () => {
