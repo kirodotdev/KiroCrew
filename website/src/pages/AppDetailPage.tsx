@@ -125,6 +125,8 @@ export default function AppDetailPage() {
   const reconsentInGrantsBox = !!reconsentMsg && !!app?.installed && !app.enabled && hasStagedGrants
   // Shown where the notice was once the owner approves, so the moment is confirmed.
   const [grantsApprovedMsg, setGrantsApprovedMsg] = useState('')
+  // An approval that is stored and takes effect once the app is turned off and on.
+  const [approvalHeldMsg, setApprovalHeldMsg] = useState('')
   const clearError = useCallback(() => {
     setError('')
   }, [])
@@ -788,6 +790,7 @@ export default function AppDetailPage() {
     clearError()
     setSuccessMsg('')
     setBackendRefusedMsg('')
+    setApprovalHeldMsg('')
     try {
       if (action === 'enable') {
         // Consent to chat control is restated at click time, on the trusted and
@@ -1099,15 +1102,16 @@ export default function AppDetailPage() {
             Warn-styled like the PR's other session-approval surfaces -- the text
             says "it is now disabled", so a green box would contradict it. Cleared
             when the user enables the app again; heads the grants box when that one shows. */}
-        {reconsentMsg && !reconsentInGrantsBox && (
+        {[reconsentInGrantsBox ? '' : reconsentMsg, approvalHeldMsg].filter(Boolean).map(text => (
           <div
+            key={text}
             role="status"
             className="mb-4 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-subtle p-3 animate-rise"
           >
             <ShieldAlert size={14} className="mt-[3px] shrink-0 text-warn" />
-            <span className="text-text text-sm">{reconsentMsg}</span>
+            <span className="text-text text-sm">{text}</span>
           </div>
-        )}
+        ))}
 
         {/* A former built-in's move to its published registry copy: blocked, retrying,
             staged for the next restart, or installed on a host too old for it. */}
@@ -1274,8 +1278,10 @@ export default function AppDetailPage() {
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
                   })
-                  setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
-                  setGrantsApprovedMsg(approvalNotInEffect(result) ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
+                  const held = approvalNotInEffect(result)
+                  setApprovalHeldMsg(held)
+                  setBackendRefusedMsg(held ? backendRefusedNotice(appDisplayName(app), result) : appActionNotice(appDisplayName(app), result, 'enable'))
+                  setGrantsApprovedMsg(held ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
                   // The Bot card's own query: `mc:apps-changed` marks it stale without a refetch.
                   if (stagedBots.length) void queryClient.invalidateQueries({ queryKey: ['apps', app.name, 'bot-grants'] })

@@ -93,7 +93,9 @@ describe('AppDetailPage — approved flag grants', () => {
     await screen.findByTestId('app-icon')
     getApp.mockResolvedValue(installedApp({}))
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
-    expect(await screen.findByText(said, { exact: false })).toBeTruthy()
+    // The approval is saved, so its next step reads as a status and never as a failed enable.
+    expect((await screen.findByText(said)).closest('[role="status"]')).not.toBeNull()
+    expect(screen.queryByText(/not every step finished/)).toBeNull()
     expect(screen.queryByText(/^Approved: /)).toBeNull()
   })
 
