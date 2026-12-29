@@ -7,26 +7,42 @@ worker's write is refused, or the evaluator finds no file.
 
 from __future__ import annotations
 
-from pathlib import Path
+import os
 from typing import Any
 
 #: The refusal's ``code`` on the record route.
 CODE_BAR_IN_SCRATCH = "acceptance_path_in_scratch"
 
 
+def _folded(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
 def scratch_refusal(acceptance: Any) -> str:
-    """Why *acceptance* names a path no worker can write, or ``""``. Blocking: resolves paths."""
+    """Why *acceptance* names a report file no worker can write, or ``""``.
+
+    The conductor's path is compared as text and never looked up: a lookup of an
+    unscreened path can reach a network share. A symlink into a scratch folder is
+    therefore not seen. Blocking: resolves the scratch root.
+    """
     from kiro_crew.agent_scratch import scratch_root
     from kiro_crew.config.loader_locations import workspace_root
 
-    path = acceptance.get("path") if isinstance(acceptance, dict) else None
-    if not isinstance(path, str) or not Path(path).is_absolute():
+    if not isinstance(acceptance, dict) or acceptance.get("kind") != "file":
         return ""
-    if not Path(path).resolve().is_relative_to(scratch_root().resolve()):
+    path = acceptance.get("path")
+    if acceptance.get("exists") is False or not isinstance(path, str):
+        return ""
+    named = os.path.expanduser(path)
+    if not os.path.isabs(named):
+        return ""
+    root = scratch_root()
+    roots = {_folded(str(root)), _folded(os.path.realpath(root))}
+    if not any(_folded(named).startswith(r + os.sep) for r in roots):
         return ""
     return (
-        f"acceptance path {path} is in a scratch folder, which only the session that owns it "
-        "can write or read. Name a path in the project folder, or under "
-        f"{workspace_root(create=False)} when no new file may go there, in the seed too, then "
-        "dispatch again. Nothing was created."
+        f"acceptance path {path} is in a scratch folder, which belongs to one session: the "
+        "sandbox keeps every other session from writing or reading it. Name a path in the "
+        f"project folder, or under {workspace_root(create=False)} when no new file may go "
+        "there, in the seed too, then dispatch again. Nothing was created."
     )

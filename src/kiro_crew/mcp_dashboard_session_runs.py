@@ -1503,6 +1503,10 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
         if row.get("truncated"):
             text_body += " …[truncated]"
         read_lines.append(f"[{row.get('index')}] {row.get('role')}: {text_body}")
+    if any(row.get("role") == "user" for row in msg_rows):
+        # Above the rows, by position: a row's own text can claim anything.
+        typed = [str(row.get("index")) for row in msg_rows if row.get("typed_by_person") is True]
+        head_line += f"\nRows the person typed: {', '.join(typed) or 'none'}."
 
     def cursor_line(resume: int | None) -> str:
         if resume is None and "next_since" not in resp:

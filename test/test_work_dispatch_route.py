@@ -10,6 +10,7 @@ array backends alike.
 from __future__ import annotations
 
 import json
+import os
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -18,7 +19,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew import agent_scratch, mcp_work, validation
+from kiro_crew import agent_scratch, mcp_work, validation, work_bar_path
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_conductor
@@ -109,6 +110,35 @@ async def test_a_report_file_in_a_scratch_folder_is_refused_before_anything_is_m
     # The refusal names the path and a place that works.
     assert path in body["error"] and "a path in the project folder, or under" in body["error"]
     assert wl.list_work_items(CONDUCTOR) == []
+
+
+@pytest.mark.parametrize("spelling", ["dots", "home"])
+async def test_a_scratch_path_is_refused_however_it_is_spelled(
+    spelling, tmp_path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(agent_scratch.scratch_root() / "x" / ".." / "report.md")
+    if spelling == "home":
+        for name in ("HOME", "USERPROFILE"):
+            _floor_monkeypatch.setenv(name, str(tmp_path))
+        path = os.path.join("~", os.path.relpath(path, tmp_path))
+    assert work_bar_path.scratch_refusal({"kind": "file", "path": path})
+
+
+async def test_a_bar_that_needs_no_file_there_is_not_refused() -> None:
+    path = str(agent_scratch.scratch_root() / "ab12cd34" / "report.md")
+    assert not work_bar_path.scratch_refusal({"kind": "file", "path": path, "exists": False})
+    assert not work_bar_path.scratch_refusal({"kind": "git_commit", "repo": path, "path": path})
+
+
+async def test_the_named_path_is_never_looked_up(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is not screened yet, and a lookup of a share opens a network connection."""
+    seen: list[str] = []
+    real = os.path.realpath
+    _floor_monkeypatch.setattr(
+        work_bar_path.os.path, "realpath", lambda p, **k: seen.append(str(p)) or real(p, **k)
+    )
+    work_bar_path.scratch_refusal({"kind": "file", "path": "//host/share/report.md"})
+    assert not [p for p in seen if "share" in p]
 
 
 async def test_a_report_file_anywhere_else_is_dispatched(tmp_path) -> None:
