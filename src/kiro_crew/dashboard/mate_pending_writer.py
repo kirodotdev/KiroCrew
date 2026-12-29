@@ -122,9 +122,12 @@ def _resolve(state: Any, through: int, landed: bool) -> None:
     state._mate_pending_write_waiters = kept
     state._mate_pending_write_result = (through, landed)
     if landed:
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+
         state._mate_pending_written_generation = max(
             through, getattr(state, "_mate_pending_written_generation", 0)
         )
+        wakes.forget_written_lifts(state, through)
 
 
 def _merge_loaded(state: Any, loaded: Pending) -> None:
@@ -347,7 +350,8 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
     One synchronous step: the batch leaves delivery before any size check, so no
     check counts it twice. Every returned report is back in pending before the
     first size check, so each check counts the whole batch. A newer report keeps
-    its own admitted disk form until the merged entry fits.
+    its own admitted disk form until the merged entry fits, and so does a report whose
+    count grew while it was in delivery.
     """
     from kiro_crew.dashboard import mate_thread_wakes as wakes
 
@@ -363,6 +367,8 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
         current = held.get(worker)
         if current is None:
             held[worker] = entry
+            if entry.get(_DURABLE_COPY) is not None:
+                merged.append((worker, entry))  # its count grew in delivery (``_owe_again``)
             continue
         if not carry_durable(current, current):
             carry_durable(current, entry)
@@ -372,6 +378,26 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
     for worker, current in merged:
         mark_durable(state, key, worker, current)
     return changed(state)
+
+
+def put_back(state: Any, key: str, reports: dict[str, dict[str, Any]]) -> int:
+    """Hold *reports* again after the turn that carried them was refused, and request the write.
+
+    Unlike a declined batch, their room in the record was given up when that turn started, so
+    each is admitted like a new report. This process gave them a turn, so none counts as
+    held by an earlier one (:func:`all_from_record`).
+    """
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    for entry in reports.values():
+        for name in _INTERNAL_FIELDS:
+            entry.pop(name, None)
+    wanted = return_from_delivery(state, key, reports)
+    held = wakes._pending(state).get(key, {})
+    for worker, entry in reports.items():
+        if held.get(worker) is entry:  # a fenced worker's report is not held again
+            mark_durable(state, key, worker, entry)
+    return wanted
 
 
 async def written(state: Any, wanted: int) -> bool:

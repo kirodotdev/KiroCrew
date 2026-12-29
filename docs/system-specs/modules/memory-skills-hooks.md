@@ -966,6 +966,23 @@ fact on the Memory page). History prose, episodes, the other identity facts and
 the memory provider's free-text items rest on the prompt alone.
 Pinned by `test_consolidation_person_facts.py`.
 
+**What the person asked for, and for how long.** `PERSON_FACTS_RULE` carries two more
+rules, for both prompts. A preference is what the user asked for: how the assistant
+answered (its language, length, format or tone) and the language of the chat are not
+one. Before, a pass stored "the assistant replies in German" as
+`pref.response_language`, and later chats answered an English writer in German. A
+preference about the reply language is written as a sentence ("The user wants replies
+in <language>"), because the per-turn language line follows that and may pass over a
+bare name ([config](config.md), `_auto_language_rule`). And an instruction or a
+permission the user gave for one chat, one task or the work of the next while is never
+a fact, a preference, a project rule or a lesson; a summary or an episode that tells the
+work also says that it held only there. Before, "for the next hour, retry with --force"
+became a lasting `pref.*` fact that other chats followed. An instruction or a
+prohibition with no such limit is kept, and one for every chat until a date is kept with
+its date.
+Both rest on the prompt alone: no code reads the meaning of a fact, and stored rows
+are not changed.
+
 Per-consolidation extraction caps (`vector_memory_constants.py`, also
 interpolated into the LLM prompt so the model is told the same numbers):
 `_MAX_SEMANTIC_PER_CONSOLIDATION = 20`, `_MAX_EPISODIC_PER_CONSOLIDATION = 10`,
@@ -6932,6 +6949,8 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 
 **CJK segmentation is a knowledge-only behaviour today.** `_sqlite_compat.py` also exports `fts5_segment_for_index` and `fts5_cjk_match_groups`, the pair that makes a word inside a spaceless CJK run addressable (see `knowledge.md` §4), plus the two primitives both search surfaces share: `is_cjk_char` (the character ranges) and `script_runs` (the same-script split). Those two live there because session search needs them as well, and hand-maintained second copies would drift apart, so `history_search_query.py` re-uses both rather than restating them. Two product FTS5 tables share the root cause and only `items_fts` is fixed. `memory_fts` does **not** use them: it is created `tokenize='porter unicode61'` and still matches through `fts5_quote_tokens`, so a spaceless CJK memory query is one token matched against one token and recalls only an exact whole-run hit. The helpers live in the shared module rather than under `knowledge/` precisely so that surface can adopt them; it needs its own index rebuild and its own decision about AND-vs-OR semantics, which is why it is not done here.
 
+**The plain search looks a second time, inside the text.** Where no row has every word of the question, and the question has a letter or digit that is not ASCII, `memory_recall.rows_with_text` returns the rows whose text holds each word between its spaces, as typed, newest path first. So `memory search 部署` finds the word inside a Chinese sentence, with no index rebuild.
+
 **Empty index is not absence.** `MemoryStore.index_row_count()` returns the FTS row count, or `None` when the index cannot be read, so a caller can separate three states that `search` collapses into one empty list: unreadable, empty, genuinely no match. An unbuilt or unreadable index is reported as such rather than as "no match".
 
 **No agent-facing tool.** The index is reachable from the CLI only. An MCP tool that reads memory on demand would have to enforce the temporary-session read boundary itself, and that boundary is not readable from an out-of-process stdio server: `memory_mode` lives on the dashboard's chat slot (`_ChatSlot`), while Slack and Telegram carry it in `privacy_mode.is_temporary`, and a temporary Slack thread writes no transcript metadata at all. Exposing the index to agents needs a governance capability scope, the way `learn_add` gates durable writes through `capabilities.memory_writes`, and that is left to separate work.
@@ -10300,7 +10319,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per visit to the slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn
@@ -12961,7 +12980,7 @@ importable from `kiro_crew.context`:
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (the first steps for AWS there), the whole note an agent without the `aws_access` tool gets, the shorter lines a Bot's own chat and a dispatch-only conductor get in its place, the one line a sub-agent's or a workflow step's fresh session gets on its first message (an agent that mounts no tool gets none of them), and the bounded per-session record that counts a session as told only when its turn landed |
-| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
+| `worker_mcp.py` | the `[WORKER MCP]` block a conductor or a Bot's own chat gets: its worker's MCP server names with one capped description each, and for a Bot the names of the servers the gateway has that its worker lacks, Kiro Crew's own left out, and the bounded per-session record (a fixed-size digest) of the rows told, counted as told only when its turn landed |
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |

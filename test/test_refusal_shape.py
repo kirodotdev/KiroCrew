@@ -11,11 +11,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from conftest_redos import assert_rejected_without_backtracking
 from dashboard_chat_helpers import _provider_mock
 
 from kiro_crew.dashboard.chat_turn.refusal_shape import (
     REFUSAL_SHAPE_MAX_CHARS,
     REFUSAL_SHAPE_MAX_SENTENCES,
+    _has_markup,
     is_short_plain_reply,
     refusal_shape_verdict,
 )
@@ -134,6 +136,30 @@ class TestRefusalShapeDetector:
         assert not is_short_plain_reply(text)
         verdict = _verdict(text, quoted_texts=[CANNED[2]])
         assert not verdict.matched
+
+    @pytest.mark.parametrize(
+        ("text", "markup"),
+        [
+            ("Use `x` here.", True),
+            ("A <b> tag.", True),
+            ("A </b> tag.", True),
+            ("<a x<1> stays markup.", True),
+            ("<a\nb>", True),
+            ("</</>", True),
+            ("</ never closed", False),
+            ("2 > 1 and a <b never closed", False),
+            ("1 < 2 > 0", False),
+            ("<> and <1>", False),
+        ],
+    )
+    def test_markup_is_a_backtick_or_a_closed_tag(self, text, markup):
+        assert _has_markup(text) is markup
+
+    def test_many_unclosed_tags_are_scanned_in_linear_time(self):
+        def reject(text):
+            assert not _has_markup(text)
+
+        assert_rejected_without_backtracking(reject, lambda n: ("<a" + " " * 8) * n)
 
     def test_sentence_bound_is_an_upper_bound(self):
         assert is_short_plain_reply("One. Two. Three.")

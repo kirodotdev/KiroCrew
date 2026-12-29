@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import overload
 
 from kiro_crew.config.fields import _meta
+from kiro_crew.config.sections_dashboard_favorites import SESSION_FAVORITES_MAX, SessionFavorite
 from kiro_crew.config.sections_limits import (
     CHAT_ENTRY_CACHE_BYTES_DEFAULT,
     CHAT_ENTRY_CACHE_ENTRIES_DEFAULT,
@@ -191,6 +192,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Browser-only: a chat link to a local file peeks at the lines around its
+    # line reference on hover (website/src/components/markdown/filePeek.tsx).
+    "link_peeks",
     # Has server behavior: the base of every native MCP integration. At gateway
     # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
     # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
@@ -1591,34 +1595,31 @@ class DashboardConfig:
         default=False,
         metadata=_meta(
             "Privacy Acknowledged",
-            "Whether the user has seen the mandatory first-run Privacy chapter, which "
-            "discloses the anonymous heartbeat and offers the opt-out. Server-backed "
-            "rather than browser-local because the gateway gates the very FIRST "
-            "heartbeat on it: until this is true the user has not yet been shown the "
-            "opt-out, and a ping sent before the offer makes the offer meaningless.",
+            "Legacy marker from builds that showed a first-run privacy screen. It "
+            "still loads but decides nothing: the heartbeat and metrics wait for no "
+            "acknowledgement. telemetry.enabled stops metric recording; "
+            "telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry "
+            "disable or DO_NOT_TRACK=1 stops both.",
         ),
     )
     privacy_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Privacy Notice Version Acknowledged",
-            "The version of the Privacy chapter text, the one saying local metric "
-            "recording is on, that the user last acknowledged (0 = none). When the "
-            "dashboard's notice version is higher, the chapter is shown once more "
-            "at the next dashboard load, but only while local recording is on. "
-            "Written by the Privacy chapter and by kirocrew telemetry enable.",
+            "Legacy marker: the privacy notice version an older build's privacy "
+            "screen recorded (0 = none). It gates nothing that is sent. Its one use: "
+            "at or above the current notice version, the one-line start-up notice "
+            "about local metric recording is not printed.",
         ),
     )
     kiro_telemetry_ack_version: int = field(
         default=0,
         metadata=_meta(
             "Kiro Telemetry Notice Version Acknowledged",
-            "The privacy notice version the user acknowledged while its text named "
-            "the built-in Kiro telemetry destination (0 = none). Product usage "
-            "metrics go to that destination only once this is at least the version "
-            "that names it, or a start with no dashboard printed the line naming it "
-            "on a terminal. Written by the Privacy chapter and by kirocrew telemetry "
-            "enable.",
+            "Legacy marker: the privacy notice version an older build recorded "
+            "while its text named the built-in Kiro telemetry destination "
+            "(0 = none). It still loads but decides nothing: it does not enable or "
+            "block export to Kiro.",
         ),
     )
     crewmates_onboarded: bool = field(
@@ -1907,5 +1908,15 @@ class DashboardConfig:
             "text, percent-encoded. Rendering-only: stored messages never change. Text "
             "inside code blocks, existing links, and raw HTML is not rewritten; "
             "an inline code span whose whole text matches becomes a link chip.",
+        ),
+    )
+    session_favorites: list[SessionFavorite] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Favorite Sessions",
+            "Saved ways to start a chat, listed under New chat with favorite in the "
+            "Sessions create menu: an agent template or Bot, a model, a reasoning "
+            "effort and a memory mode. At most %d; the order is the menu order."
+            % SESSION_FAVORITES_MAX,
         ),
     )

@@ -842,7 +842,7 @@ def build_app_context(
         turns=turns,
         chat_slots=chat_slots,
         webhook_source=webhook_source,
-        browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app),
+        browser_sdk=browser_sdk_for(app_name, perms, http_app=http_app, gateway_app=turn_host),
         mcp_inventory=mcp_inventory,
         github_cli=github_cli,
         aws_cli=aws_cli,

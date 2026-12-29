@@ -9,13 +9,25 @@ import { registerModuleStateReset } from './moduleStateReset'
  *  slot so the server re-arms its resume prefetch; that sender owns the
  *  throttle and the gating. Before it binds (or after it unbinds) this is a
  *  no-op: compose intent is a best-effort optimization, never load-bearing. */
-let sender: (slot: string) => void = () => {}
+type ComposeIntentSender = (slot: string, typing: boolean) => void
+let sender: ComposeIntentSender = () => {}
 
-export function bindComposeIntentSender(fn: ((slot: string) => void) | null): void {
+export function bindComposeIntentSender(fn: ComposeIntentSender | null): void {
   sender = fn ?? (() => {})
 }
 
-export function emitComposeIntent(slot: string | null | undefined): void {
-  if (slot) sender(slot)
+/** *typing* says a key was pressed that makes text: a message is coming, so the server
+ *  starts the session at once instead of after the wait that absorbs tab flipping. The
+ *  caret arriving in the box alone does not say that much. */
+export function emitComposeIntent(slot: string | null | undefined, typing = false): void {
+  if (slot) sender(slot, typing)
 }
+
+/** Whether the press *e* makes text, or belongs to an input method that will ('Process'; a
+ *  phone's keyboard names every key 'Unidentified'). A press with
+ *  Ctrl, Cmd or Alt held is a shortcut (copy, search, the next chat), which a person uses in
+ *  a chat they only read. A character that needs one of them (AltGr, Option) counts as one
+ *  too: the plain key after it says that a message is coming. */
+export const makesText = (e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'>): boolean =>
+  !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Process' || e.key === 'Unidentified')
 registerModuleStateReset(() => bindComposeIntentSender(null))

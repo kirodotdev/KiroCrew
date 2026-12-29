@@ -89,6 +89,7 @@ from kiro_crew.dashboard.local_secret_routes import api_shutdown, api_token_loca
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
     PROBE_PATHS,
+    TRUSTED_FRONT_AUDIT_LABEL,
     _canonical_host,
     _split_authority,
     bind_address_for,
@@ -98,6 +99,7 @@ from kiro_crew.dashboard.origin import (  # noqa: F401
     frame_ancestors_value,
     is_direct_local_request,
     is_proxied_request,
+    is_trusted_front_request,
     mark_audit_claimed,
     resolve_dashboard_host,
     should_canonicalize_host,
@@ -634,6 +636,8 @@ class FirstStage:
         # HTTP/1.0 is what another gateway's start asks with (``staged_runner``).
         if request.version < HttpVersion11 or not is_direct_local_request(request):
             return False
+        if self._on_another_port(request):
+            return False
         for name in request.headers:
             low = name.lower()
             if low in _FOREIGN_HEADERS or (with_secret is not None and low == "origin"):
@@ -651,6 +655,14 @@ class FirstStage:
             return False
         cookie = request.cookies.get(f"mc_token_{self.served_port}", "")
         return not any(token and claims_an_app_unverified(token) for token in (link, cookie))
+
+    def _on_another_port(self, request: web.Request) -> bool:
+        """Whether *request* arrived on another port this runner serves (an entry port,
+        the trusted-front port). Such a request is the whole application's, whose layers
+        for that port decide it, whatever ``Host`` it names."""
+        transport = request.transport
+        name = transport.get_extra_info("sockname") if transport is not None else None
+        return isinstance(name, (tuple, list)) and len(name) > 1 and name[1] != self.served_port
 
     def _own_host(self, host: str) -> bool:
         """Whether *host* is this listener as a program on this machine names it. A forward

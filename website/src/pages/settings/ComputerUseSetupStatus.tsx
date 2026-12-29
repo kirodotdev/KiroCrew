@@ -32,13 +32,13 @@ import {
   namesRetiredDriver,
   runsDesktopCheck,
   sessionKindKey,
+  ASK_LABEL,
   STEP_ACTION_LABEL,
   type AskableGrant,
   type GrantAnswer,
   type HolderKind,
   type PermissionStep,
   type Readiness,
-  type SetupPane,
 } from './computerUseSetup'
 
 const READINESS_KEY: Record<Readiness, string> = {
@@ -147,11 +147,11 @@ export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAns
   return { asking: answer === 'asking', answer: answer === 'asking' ? null : answer, ask }
 }
 
-/** Ask macOS for Accessibility through the desktop app (`useGrantRequest`), and
+/** Ask macOS for `grant` through the desktop app (`useGrantRequest`), and
  *  whether the button is `offered`: only where a click can ask, so never on a
  *  gateway the desktop app did not start, and never before that is known. */
-export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
-  const { asking, answer, ask } = useGrantRequest('accessibility', onAsked && (() => onAsked()))
+export function useGrantAsk(grant: AskableGrant, onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+  const { asking, answer, ask } = useGrantRequest(grant, onAsked && (() => onAsked()))
   const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // After any answer but no_click, no later click can have macOS ask: it asks once
   // per run, not for a grant already on, and never for an app that cannot ask.
@@ -166,10 +166,10 @@ export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; an
  *  app that started" Kiro Crew otherwise. `button` is the label of the button
  *  that asked, which `no_click` names. `handoff` is the host's decision, as for
  *  its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button?: string; holder?: string }) {
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button: string; holder?: string }) {
   const text = answer === 'not_owner' && holder
     ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
-    : i18nT(GRANT_ANSWER_KEY[answer], { button: button ?? i18nT('pages.settings.computerUseSetup.ask_accessibility') })
+    : i18nT(GRANT_ANSWER_KEY[answer], { button })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
@@ -319,8 +319,12 @@ export function ComputerUseSetupStatus({
   })
   const actionMut = useComputerUseSetupAction()
   const doc = setupQ.data
+  // The first grant that reads missing, Accessibility before Screen Recording, as the
+  // dialog walks them. Its line and buttons sit under its own row.
+  const missingPane =
+    doc?.driver.kind === 'native' ? (['accessibility', 'screen_recording'] as const).find(p => permissions[p] === 'missing') : undefined
   // The person is now in macOS's prompt or System Settings: restart the grant poll's bound.
-  const { asking, answer: grantAnswer, offered: askOffered, ask: askForAccessibility } = useAccessibilityAsk(onOpenSystemSettings)
+  const { asking, answer: grantAnswer, offered: askOffered, ask: askForGrant } = useGrantAsk(missingPane ?? 'accessibility', onOpenSystemSettings)
   // When Accessibility turns on, the grant line and buttons move to Screen Recording's row as one element.
   const grantHelpLayoutId = useId()
 
@@ -356,10 +360,6 @@ export function ComputerUseSetupStatus({
   // A passed check is Ready whatever the probe reads, so the card shows no grant row
   // then: Ready is the one status.
   const grantRows = macos && !macosCheckPassed(doc)
-  // The first grant that reads missing, Accessibility before Screen Recording, as the
-  // dialog walks them. Its line and buttons sit under its own row.
-  const missingPane =
-    doc.driver.kind === 'native' ? (['accessibility', 'screen_recording'] as SetupPane[]).find(p => permissions[p] === 'missing') : undefined
   const desktop = doc.platform === 'windows' || doc.platform === 'linux'
   // While the private desktop starts, no control but its row's switch acts on it.
   const starting = privateDesktopStarting(doc)
@@ -387,7 +387,7 @@ export function ComputerUseSetupStatus({
 
   // The first missing grant's step, from the dialog's table: its line and hint under
   // that grant's row, and its grant buttons there, each on a click only: the desktop
-  // app's ask for Accessibility while a click can still ask, and that grant's pane.
+  // app's ask for it while a click can still ask, and that grant's pane.
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered) : null
@@ -406,8 +406,8 @@ export function ComputerUseSetupStatus({
         <div className="flex flex-wrap gap-2 pb-1" data-testid="cu-status-grant-actions">
           {grantActions.map(action =>
             action === 'ask' ? (
-              <Btn key={action} onClick={askForAccessibility} disabled={asking} busy={asking} data-testid="cu-status-ask-accessibility">
-                {i18nT(STEP_ACTION_LABEL.ask)}
+              <Btn key={action} onClick={askForGrant} disabled={asking} busy={asking} data-testid={`cu-status-ask-${missingPane}`}>
+                {i18nT(ASK_LABEL[missingPane])}
               </Btn>
             ) : (
               <Btn
@@ -427,7 +427,7 @@ export function ComputerUseSetupStatus({
       )}
       {/* No hand-off unless `handoff`: More, where this row shows, holds the limit drafts. */}
       {grantStepHere.line === 'grant_answer' && grantAnswer && (
-        <GrantAnswerLine answer={grantAnswer} handoff={handoff} holder={holderName(permissions.responsible)} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
+        <GrantAnswerLine answer={grantAnswer} handoff={handoff} button={i18nT(ASK_LABEL[missingPane])} holder={holderName(permissions.responsible)} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
       )}
     </motion.div>
   ) : null

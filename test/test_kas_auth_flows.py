@@ -39,6 +39,7 @@ class _FakeResp:
     def __init__(self, status: int, payload):
         self.status = status
         self._payload = payload
+        self.headers: dict[str, str] = {}
 
     async def __aenter__(self):
         return self

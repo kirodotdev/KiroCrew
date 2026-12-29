@@ -1,12 +1,14 @@
 import { useId, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Lock } from 'lucide-react'
 import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
 import type { McpToolGrants } from '../../api/client/mcp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Toggle } from '../../components/ui'
 import type { McpServer } from '../../types'
+import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { reportForError } from '../../utils/errorReport'
@@ -30,13 +32,71 @@ export function useToolGrants(server: string) {
   return useQuery({ queryKey: toolGrantsKey(server), queryFn: () => api.mcpToolGrants(server) })
 }
 
+/** How one tool stands: the one reading of the answer both tool lists use, so neither
+ *  says Ask for a tool that runs without asking. */
+export function toolGrantState(data: McpToolGrants | undefined, server: string, tool: string) {
+  const ref = toolGrantRef(server, tool)
+  const listed = !!ref && !!data?.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase())
+  const byAgent = !!data?.agentAllows?.some(pattern => allows(pattern, tool))
+  return {
+    granted: listed || byAgent,
+    /** Only the grant list allows it, not the default agent or another setting. */
+    onlyListed: listed && !byAgent,
+    /** Whether Ask can take the grant away. */
+    canAsk: !!ref && (listed ? data?.refusal !== 'set_elsewhere' : !data?.askRefusal && !data?.askLocked?.some(pattern => allows(pattern, tool))),
+  }
+}
+
+function allows(pattern: string, tool: string): boolean {
+  const parts = pattern.split('*').map(part => part.replace(/[\\.+?^${}()|[\]]/g, '\\$&'))
+  return new RegExp(`^${parts.join('.*')}$`, 's').test(tool)
+}
+
+/** Why Ask is not on offer for the locked tools, with the file or setting that keeps it
+ *  off where there is one to change. */
+function askLockedText(data: McpToolGrants | undefined): string {
+  if (data?.askLockedBy?.length) return i18nT('pages.overview.mcpTab.ask_refused_by_source', { source: fmtList(data.askLockedBy) })
+  return refusalText(data?.askRefusal || (data?.askLocked?.length ? 'allowed_elsewhere' : ''))
+}
+
+/** The line above a tool list: why Ask is not on offer for its locked tools, and why
+ *  Always allow is not, which says nothing where every tool is allowed already. */
+export function toolGrantsNote(data: McpToolGrants | undefined): string {
+  return [askLockedText(data), data?.askRefusal && data.agentAllows?.includes('*') ? '' : refusalText(data?.refusal)].filter(Boolean).join(' ')
+}
+
+/** The mark on a tool whose Ask is not on offer, readable before its choice is opened. */
+export function ToolAskLocked({ data }: { data: McpToolGrants | undefined }) {
+  const why = askLockedText(data) || refusalText(data?.refusal)
+  return (
+    <span title={why} className="ml-auto inline-flex shrink-0 items-center gap-1 text-[12px] text-muted" data-testid="mcp-tool-ask-locked">
+      <Lock className="lucide-inline" aria-hidden />{i18nT('pages.overview.mcpTab.ask_locked')}
+    </span>
+  )
+}
+
+/** The saved grant is gone and the tool still runs without asking: its message says why. */
+class ToolStillAllowed extends Error {}
+
+/** What a failed grant change on *server* says: its reason when trying again cannot help. */
+export function toolGrantErrorText(error: unknown, server: string, otherwise: string): string {
+  if (error instanceof ToolStillAllowed) return error.message
+  const code = apiErrorCode(error)
+  return code === 'set_elsewhere' || code === 'allowed_elsewhere' || code === 'no_tool_list' ? refusalText(code, server) : otherwise
+}
+
 /** Take a tool's Always allow away, going by what the gateway holds now: another tab
  *  can have given one since this page read them. Asked past the query cache, which would
- *  join a read that started before the press. Rejects when the answer is not known. */
-export async function revokeToolGrant(server: string, ref: string): Promise<McpToolGrants | undefined> {
+ *  join a read that started before the press. Rejects when the answer is not known, and
+ *  when another setting still lets the tool run without asking. */
+export async function revokeToolGrant(server: string, tool: string): Promise<McpToolGrants | undefined> {
+  const ref = toolGrantRef(server, tool)
   if (!ref) return undefined
   const held = await api.mcpToolGrants(server)
-  return held.grants.some(grant => grant.ref.toLowerCase() === ref.toLowerCase()) ? api.mcpToolGrantSet(ref, false) : held
+  if (!toolGrantState(held, server, tool).granted) return held
+  const left = await api.mcpToolGrantSet(ref, false)
+  if (toolGrantState(left, server, tool).granted) throw new ToolStillAllowed(askLockedText(left) || refusalText('allowed_elsewhere'))
+  return left
 }
 
 /** The one line above a server's tools when its tools cannot be always allowed. */
@@ -45,7 +105,7 @@ export function McpToolGrantsNote({ server }: { server: string }) {
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
   // A teammate writes a tool grant as the owner does (no owner-only row covers it).
-  const text = refusalText(data?.refusal)
+  const text = toolGrantsNote(data)
   if (error) return (
     // No hand-off: navigating away would discard the MCP list's staged scope/tool edits.
     <ErrorNotice variant="inline" message={error.message} report={reportForError(error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
@@ -109,7 +169,6 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
     },
     onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
   })
-  const code = apiErrorCode(off.error)
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 min-w-0">
       <code id={refId} className="text-[12px] font-mono break-all">{grantRef}</code>
@@ -128,7 +187,7 @@ function McpOtherToolGrant({ grantRef, granted, onOff }: { grantRef: string; gra
       {/* No hand-off: navigating away would discard the MCP list's staged scope/tool edits. */}
       {off.isError ? <span className="col-span-2"><ErrorNotice
         variant="inline"
-        message={code === 'set_elsewhere' ? refusalText(code) : i18nT('pages.overview.mcpTab.always_allow_failed')}
+        message={toolGrantErrorText(off.error, grantRef.slice(1).split('/')[0], i18nT('pages.overview.mcpTab.always_allow_failed'))}
         report={reportForError(off.error)}
         askAgent={!handoffWouldLoseEdits}
         handoffHint={handoffHint}

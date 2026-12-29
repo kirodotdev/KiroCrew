@@ -1080,7 +1080,24 @@ def serialize_slot(
     if slack_origin_channel or slack_origin_thread_ts:
         payload["slack_origin_channel"] = slack_origin_channel
         payload["slack_origin_thread_ts"] = slack_origin_thread_ts
+    # Present only while a resume run (the Resume all press or the restart's own)
+    # holds this chat behind its bound, so the sidebar says it waits for its turn.
+    if payload.get("interrupted") and _resume_waiting(self, slot.key):
+        payload["resume_waiting"] = True
     return payload
+
+
+def _resume_waiting(state: DashboardState, key: str) -> bool:
+    """Whether a resume run holds chat *key* and has not started its turn yet."""
+    # Imported here: chat_resume_all imports the dashboard state.
+    from kiro_crew.dashboard.chat_resume_all import waiting_names
+
+    if key in waiting_names(state):
+        return True
+    # Still held after the boot's resume ended (refused or failed): recorded, not waiting.
+    if getattr(state, "_boot_resume_settled", False):
+        return False
+    return key in (getattr(state, "_boot_resume_held", None) or ())
 
 
 def _row_memo_context(state: "DashboardState") -> RowMemoContext | None:
@@ -1327,11 +1344,10 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
     conductor's board is followed (its ``work`` fold kept current, and primed once
     when nothing is held yet), so a restart does not leave its row on the old
     reading until its ledger next moves, and a sub-conductor's report reaches its
-    root's worker list as a push. Roots are followed first, so the follow bound
-    never trades a root for a sub-conductor; a conductor that left the frame is
+    root's worker list as a push; a conductor that left the frame is
     released. The summary reads the held items against this frame's live slots.
     A Bot's thread, and a conductor another chat opened, keep a board as well: they are
-    followed last, and their rows carry only its questions for the person
+    followed too, and their rows carry only its questions for the person
     (``person_asks``), which every conductor's row carries too. No I/O.
     """
     from kiro_crew import crew_mode

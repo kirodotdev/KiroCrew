@@ -62,10 +62,14 @@ def _loopback_peer(request: web.Request) -> bool:
     marks are honoured too, so a local-secret-authenticated caller passes
     however it connected.
     """
-    from kiro_crew.dashboard.origin import is_ssm_request, request_is_unix_socket
+    from kiro_crew.dashboard.origin import (
+        is_ssm_request,
+        is_trusted_front_request,
+        request_is_unix_socket,
+    )
     from kiro_crew.dashboard.urls import is_loopback
 
-    if is_ssm_request(request):
+    if is_ssm_request(request) or is_trusted_front_request(request):
         return False
     if request.get("internal_auth") or request.get("peer_verified"):
         return True

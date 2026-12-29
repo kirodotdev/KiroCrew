@@ -60,9 +60,14 @@ py-spy and is a deliberately optional extra. py-spy is located by probing the
 usual install locations first (`/opt/homebrew/bin`, `/usr/local/bin`,
 `~/.cargo/bin`, `~/.local/bin`) and only then `PATH` — a process launched by the
 desktop app or launchd gets a minimal `PATH` with no shell profile sourced, so a
-`PATH`-only lookup reports "not installed" on machines that have it. The same
-list lives in `website/electron/pyspy-dump.js`; keep them in sync. Neither side
-probes it on Windows, where the binary is `py-spy.exe` and the `PATH` lookup is
+`PATH`-only lookup reports "not installed" on machines that have it. A stricter
+copy of the lookup lives in `website/electron/pyspy-dump.js`: because the
+desktop app runs py-spy outside every sandbox, it runs a copy only from the
+fixed system folders (`/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, never
+`PATH`), only when every folder and symlink met while resolving it sits in a
+root-owned folder that is not group- or other-writable and it ends at a
+root-owned executable, and by that resolved path; a `pip --user` or `cargo
+install` copy in a home folder is never run and is named in the log line. Neither side probes it on Windows, where the binary is `py-spy.exe` and the `PATH` lookup is
 the only discovery.
 
 On macOS py-spy also needs elevated privileges, because the OS denies
