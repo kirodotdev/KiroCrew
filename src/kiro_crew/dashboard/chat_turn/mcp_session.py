@@ -270,6 +270,19 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
         if isinstance(name, str) and name:
             forget_mcp_banner(slot, name)
             forget_mcp_banner(slot, _redact_acp_string(name))
+    # The engine answers a sign-in request after 60 s at the latest, while the sign-in
+    # runs on. Its real end is the server that turns to failed: the Authorize link is
+    # dead then. One that was failed already says nothing about a link drawn since.
+    before = (getattr(slot, "_mcp_report", None) or {}).get("failed") or ()
+    failures = (payload or {}).get("failures") or {}
+    for name in (payload or {}).get("failed") or ():
+        error = failures.get(name, "")
+        if name in before:
+            continue
+        if "timed out" in error.lower():
+            _expire_ended_mcp_oauth_banners(state, slot, name)
+        else:
+            _mark_mcp_oauth_completed(state, slot, name, success=False, error=error)
     _notice_mcp_sign_in_needed(state, slot, payload, provider)
     _notice_mcp_may_need_sign_in(state, slot, payload, provider)
     # A server that waits for a client secret or the organization sign-in has no
