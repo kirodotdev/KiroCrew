@@ -398,7 +398,22 @@ async def _on_permission_prompt(
         and not event.tool_input_redacted
         and not refuses(_full, _shown)
     )
-    if _command_grantable:
+    # A shell grant the name check refuses every time is not offered: the click would be
+    # recorded and the same command would ask again. Imported here: this body runs on the
+    # chat runner module's globals.
+    from kiro_crew.name_grant import grants_never_hold
+
+    _base = _extract_base_command(_trust_key) if event.is_shell else ""
+    _exact_never_holds = _base_never_holds = False
+    if event.is_shell:
+        _exact_never_holds, _base_never_holds = await asyncio.to_thread(
+            grants_never_hold, _trust_key, _base
+        )
+    if _command_grantable and _exact_never_holds:
+        # ``full_command`` is an offer of the exact grant to a client that reads no
+        # ``trust_command_grantable`` (the Mochi panel), so this text only shows.
+        perm_meta["shown_command"] = _safe_full
+    elif _command_grantable:
         perm_meta["full_command"] = _safe_full
         # Authorization authority stays distinct from the
         # wire-compatible display label.  MCP server/tool names may
@@ -449,10 +464,9 @@ async def _on_permission_prompt(
         # model. Not on a deny-rule override card, whose rejection is the rule's
         # own refusal (``_refuse_overridden_call``) and carries no reason.
         perm_meta["rejection_reason_accepted"] = "1"
-    _base = _extract_base_command(_trust_key) if event.is_shell else ""
     _safe_base, _ = redact_exfiltration_urls(_base)
     _safe_base, _ = redact_credentials(_safe_base)
-    if _command_grantable and _base and not refuses(_base, _shown):
+    if _command_grantable and _base and not _base_never_holds and not refuses(_base, _shown):
         perm_meta["base_command"] = _safe_base
         perm_meta["trust_base_grantable"] = "1"
     from kiro_crew import person_ask
