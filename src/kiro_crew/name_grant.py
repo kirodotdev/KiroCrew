@@ -547,6 +547,39 @@ def _within(path: str, roots: tuple[str, ...] | None) -> bool:
     return any(sandbox_plan.path_within(real, root) for root in roots)
 
 
+def _home_expansion(name: str, shell_home: str | None) -> str | None:
+    """The path the leading ``~/`` of *name* expands to in the session's shell.
+
+    *shell_home* is the HOME that shell started with (``AcpEvent.shell_home``,
+    ``guest_paths.session_shell_home``); ``None`` when it is unknown, as in a pod
+    whose child HOME is remapped. ``None`` is returned then, and also when the
+    expanded path's real path leaves that home (a symlink out of it), which
+    callers treat as a refusal: only a file inside the shell's own home is
+    judged as that home's file.
+    """
+
+    if not shell_home or not os.path.isabs(shell_home):
+        return None
+    # `~` is replaced by HOME as text: `~//x` is `$HOME//x`, never the root `/x`
+    # that `os.path.join` would make of it. Repeated slashes name one path, so
+    # they are folded to keep one pin for both spellings.
+    expanded = shell_home.rstrip("/") + re.sub(r"/+", "/", name[1:])
+    real_home = os.path.realpath(shell_home)
+    if not sandbox_plan.path_within(os.path.realpath(expanded), real_home):
+        return None
+    return expanded
+
+
+#: The only command line a ``~/`` program is honoured in: that one program word
+#: and plain argument words, separated by spaces or tabs. Read from the original
+#: text, not from the tokens, so no quote, escape, ``$``, backtick, redirect,
+#: separator, pipe, brace, glob, comment, CR or newline can move where bash
+#: ends the command or what it expands before it runs the word.
+_LONE_HOME_COMMAND_RE = re.compile(
+    r"[ \t]*~/[A-Za-z0-9._/+=:,@%~-]+(?:[ \t]+[A-Za-z0-9._/+=:,@%~-]+)*[ \t]*"
+)
+
+
 def program_names(command: str) -> list[str] | None:
     """Program tokens of *command*, or ``None`` when it cannot be tokenized.
 
@@ -614,6 +647,19 @@ def _walk_program_names(command: str) -> list[str]:
             if not numbered:
                 raise
             raise _Unmodelled(f"line {number}: {exc}") from None
+    if (
+        not platform_compat.IS_WINDOWS
+        and any(name.startswith("~/") for name in names)
+        and not _LONE_HOME_COMMAND_RE.fullmatch(command)
+    ):
+        # A `~/` program is judged as the file under the shell's HOME, which
+        # holds only when bash expands that word first and runs it alone. Any
+        # other command, assignment, quote or expansion on the line could
+        # change HOME or the word first (`$[HOME=0]`, `'~/x'`, a quoted redirect).
+        raise _Unmodelled(
+            "a '~/' program is honoured only as a lone command of plain words,"
+            " because anything else on the line could change what '~/' names"
+        )
     return names
 
 
@@ -881,7 +927,7 @@ def _text_refusal(name: str, as_interpreter: bool = False) -> Refusal | None:
         or (windows and ":" in name)
     )
     if path_form:
-        if not _is_absolute(name):
+        if not _is_absolute(name) and not _home_relative(name, as_interpreter):
             # A relative program is resolved against the command's working
             # directory, which the approval never saw, so no name-based grant
             # can identify what it will run.
@@ -923,8 +969,26 @@ def _text_refusal(name: str, as_interpreter: bool = False) -> Refusal | None:
     return None
 
 
+def _home_relative(name: str, as_interpreter: bool = False) -> bool:
+    """Whether *name* is a ``~/`` program the shell expands against its HOME.
+
+    `~/` is not relative: bash replaces it with HOME before it runs anything,
+    whatever the working directory, so :func:`_program_refusal` judges the path
+    it expands to. `~+`, `~-` and `~user` stay relative: the first two ARE
+    working directories, and another user's home is not this check's to read. A
+    shebang interpreter is not expanded: the kernel and `env` run `~/x` relative
+    to the working directory. Never on Windows, whose shells do not expand it.
+    """
+
+    return not platform_compat.IS_WINDOWS and not as_interpreter and name.startswith("~/")
+
+
 def _program_refusal(
-    name: str, witness: bool = False, depth: int = 0, as_interpreter: bool = False
+    name: str,
+    witness: bool = False,
+    depth: int = 0,
+    as_interpreter: bool = False,
+    shell_home: str | None = None,
 ) -> Refusal | None:
     """Why a name-based grant must not be honoured for *name*, else ``None``.
 
@@ -934,8 +998,20 @@ def _program_refusal(
     shebang the program to run is the pinned script itself, whose bytes were
     verified. So `sh -c 'head file'` on a command line is refused, while
     `#!/bin/sh` atop a script whose identity is pinned is not.
+
+    *shell_home* is the HOME of the shell that runs the command; a ``~/``
+    program is judged as the file under it (:func:`_home_expansion`) and
+    refused when it is unknown or the file's real path leaves it.
     """
 
+    if _home_relative(name, as_interpreter):
+        expanded = _home_expansion(name, shell_home)
+        if expanded is None:
+            return Refusal(
+                EXPANDED,
+                f"{name} is expanded against a HOME this check cannot see, or leaves it",
+            )
+        name = expanded
     refused = _text_refusal(name, as_interpreter)
     if refused is not None:
         return refused
@@ -1211,7 +1287,9 @@ def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Ref
     return _program_refusal(interpreter, witness=witness, depth=depth + 1, as_interpreter=True)
 
 
-def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) -> None:
+def pin_human_approval(
+    command: str, *, shell_loads_no_profile: bool = False, shell_home: str | None = None
+) -> None:
     """Record the programs in a command a HUMAN just approved.
 
     This is what makes a later name-based grant honourable for a program the
@@ -1232,14 +1310,14 @@ def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) ->
     turn it into an auto-approve for an executable nobody approved. Costs one
     prompt per program once the environment clears, which is the same price the
     first approval always paid. *shell_loads_no_profile* is the approved event's
-    own field, as :func:`name_grant_refusal` reads it.
+    own field, as :func:`name_grant_refusal` reads it, and so is *shell_home*.
     """
 
     try:
         if environment_refusal(shell_loads_no_profile=shell_loads_no_profile) is not None:
             return
         for name in program_names(command) or []:
-            _program_refusal(name, witness=True)
+            _program_refusal(name, witness=True, shell_home=shell_home)
     except Exception:
         logger.debug("could not record approved program identities", exc_info=True)
 
@@ -1267,7 +1345,9 @@ def _names_or_refusal(command: str) -> list[str] | Refusal:
     return names
 
 
-def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) -> Refusal | None:
+def name_grant_refusal(
+    command: str, *, shell_loads_no_profile: bool = False, shell_home: str | None = None
+) -> Refusal | None:
     """Why *command* may not be auto-approved by NAME, or ``None`` when it may.
 
     The result is a diagnostic, not a denial: the caller falls through to
@@ -1287,6 +1367,9 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     *shell_loads_no_profile* says the shell the command will run in is known to
     start without a profile (``AcpEvent.shell_loads_no_profile``), so a profile
     file on disk is no reason to refuse. Default False: refused while one exists.
+
+    *shell_home* is the HOME that shell started with (``AcpEvent.shell_home``);
+    a ``~/`` program is refused while it is ``None``, the default.
     """
 
     if not command.strip():
@@ -1298,13 +1381,15 @@ def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) ->
     if isinstance(names, Refusal):
         return names
     for name in names:
-        refusal = _program_refusal(name)
+        refusal = _program_refusal(name, shell_home=shell_home)
         if refusal is not None:
             return refusal
     return None
 
 
-def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
+def grants_never_hold(
+    command: str, base_command: str, *, shell_home: str | None = None
+) -> tuple[bool, bool]:
     """Which grants for *command* are refused every time: ``(exact, any arguments)``.
 
     The text decides, for example a cmdlet, ``cmd``, a relative path or a ``$(...)``. One
@@ -1312,17 +1397,32 @@ def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
     approves. The grant for any arguments is stored for each program of *base_command*
     (:func:`kiro_crew.trust_patterns.extract_base_command`), so it is of no use only when
     every one is refused. No program file is touched.
+
+    *shell_home* is the one :func:`name_grant_refusal` will be given for the same
+    call: without it a ``~/`` program is refused every time.
     """
 
     bases = [base for base in base_command.split(",") if base]
-    return _text_never_holds(command), bool(bases) and all(map(_text_never_holds, bases))
+    return _text_never_holds(command, shell_home), bool(bases) and all(
+        _text_never_holds(base, shell_home) for base in bases
+    )
 
 
-def _text_never_holds(command: str) -> bool:
+def _text_never_holds(command: str, shell_home: str | None = None) -> bool:
     """Whether :func:`name_grant_refusal` refuses *command* for its text alone."""
 
     names = _names_or_refusal(command)
-    return isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
+    return isinstance(names, Refusal) or any(
+        _text_refusal(name) is not None or (_home_relative(name) and not shell_home)
+        for name in names
+    )
+
+
+def shell_home_for_event(event: object) -> str | None:
+    """The HOME *event*'s shell started with (``AcpEvent.shell_home``), else ``None``."""
+
+    home = getattr(event, "shell_home", None)
+    return home if isinstance(home, str) and home else None
 
 
 def shell_command_for_event(event: object) -> str | None:
@@ -1346,7 +1446,7 @@ def shell_command_for_event(event: object) -> str | None:
 
 
 async def refusal_for_command_off_loop(
-    command: str, *, shell_loads_no_profile: bool = False
+    command: str, *, shell_loads_no_profile: bool = False, shell_home: str | None = None
 ) -> Refusal | None:
     """The ONE place the auto-approve tiers reach the name-grant check.
 
@@ -1385,7 +1485,10 @@ async def refusal_for_command_off_loop(
         if not command:
             return None
         return await asyncio.to_thread(
-            name_grant_refusal, command, shell_loads_no_profile=shell_loads_no_profile
+            name_grant_refusal,
+            command,
+            shell_loads_no_profile=shell_loads_no_profile,
+            shell_home=shell_home,
         )
     except asyncio.CancelledError:
         raise
@@ -1418,7 +1521,9 @@ async def refusal_for_event(event: object) -> Refusal | None:
     if command is None:
         return None
     return await refusal_for_command_off_loop(
-        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+        command,
+        shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+        shell_home=shell_home_for_event(event),
     )
 
 

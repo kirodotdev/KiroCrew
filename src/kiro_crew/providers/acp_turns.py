@@ -174,6 +174,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         kas_auto_approval=e.kas_auto_approval,
         # Dropping this would refuse every name grant behind a profile (fail closed).
         shell_loads_no_profile=e.shell_loads_no_profile,
+        # Dropping this would refuse every `~/` name grant (fail closed).
+        shell_home=e.shell_home,
         # Dropping this would refuse every deepseek read on a side turn.
         deepseek_tool_name=e.deepseek_tool_name,
         # Dropping this would cost a claude worker's Crew wait its trusted identity,

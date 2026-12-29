@@ -17,7 +17,7 @@ Instance fields written: ``_drain_mode_reports``, ``_mcp_notifications``,
 
 Instance fields read: ``_acp_config_options``, ``_agent``,
 ``_copilot_ambiguous_mcp_calls``, ``_deepseek_gate_nonce``,
-``_deepseek_read_only_issue``, ``_pi_gate_nonce``, ``_session_id``, ``_session_key``,
+``_deepseek_read_only_issue``, ``_extra_env``, ``_pi_gate_nonce``, ``_session_id``, ``_session_key``,
 ``_side_read_only``, ``_spec_denied_tools``, ``_spec_shell_allowlist``,
 ``_spec_write_allowlist``, ``_spec_write_cwd``, ``_tool_call_diff_path``,
 ``_tool_call_harness_tool_name``, ``_tool_call_identity_unreadable``,
@@ -85,7 +85,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.deny_notice import host_reject_kwargs
-from kiro_crew.platform.guest_paths import runs_in_session_shell
+from kiro_crew.platform.guest_paths import runs_in_session_shell, session_shell_home
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard
@@ -1650,6 +1650,7 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     # for a call another process runs (an MCP server's, a remote workspace's).
     if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
         event.scratch_binding = str(getattr(self, "work_scratch_dir", None) or "")
+        event.shell_home = session_shell_home(getattr(self, "_extra_env", None))
     # Whether the mark above can be trusted for this backend. ``None`` when the
     # attribute is unset, never ``""``: that is Kiro CLI's id.
     event.child_calls_marked = child_calls_marked(

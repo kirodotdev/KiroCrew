@@ -584,7 +584,7 @@ class TestRunChatAutoApproveRungs:
         """A grant the name check refuses every time would be saved and then ask again."""
         from kiro_crew import name_grant
 
-        monkeypatch.setattr(name_grant, "grants_never_hold", lambda _command, _base: never)
+        monkeypatch.setattr(name_grant, "grants_never_hold", lambda _command, _base, **_kw: never)
         state, client = _runner_state(tmp_path)
         slot = _slot()
         payload = json.dumps({"command": "tool --now"})

@@ -90,7 +90,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
-from kiro_crew.platform.guest_paths import runs_in_session_shell
+from kiro_crew.platform.guest_paths import runs_in_session_shell, session_shell_home
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.session_environment import WORKSPACE_SERVER_NAME
@@ -1175,6 +1175,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     # for a call another process runs (an MCP server's, a remote workspace's).
     if runs_in_session_shell(event.is_shell, event.mcp_server_name, event.raw_tool_params):
         event.scratch_binding = str(getattr(self._runtime, "work_scratch_dir", None) or "")
+        event.shell_home = session_shell_home(getattr(self._runtime, "_extra_env", None))
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
         event.requesting_subagent = kas_requesting_subagent(_perm_params)

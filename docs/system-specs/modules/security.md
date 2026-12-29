@@ -9479,6 +9479,19 @@ program file, since nobody has answered the card yet. A command without the exac
 reaches the page as `shown_command`, never as `full_command`, which a client may read as the
 offer. A channel card keeps its choices and says that the agent will ask again.
 
+A program spelled `~/...` is not a relative path on POSIX: the name check judges the file
+under the HOME the session's own shell started with (`AcpEvent.shell_home`, set by
+`platform.guest_paths.session_shell_home`: the runtime's env overlay, such as a cron
+job's `env`, even when empty, else the gateway's HOME; unknown in a pod or when not
+absolute; forwarded by `providers/acp_turns._to_llm_event`), under every absolute-path rule,
+and both spellings share one pin. It holds only when the whole command line is that one
+word plus plain argument words (`name_grant._LONE_HOME_COMMAND_RE`: no quote, `$`,
+redirect, separator, brace, glob, comment, CR or newline), when that HOME is known (only
+the dashboard surfaces pass it; a channel card does not, so there it asks and
+`grants_never_hold` offers no grant for it), and when the
+expanded file's real path stays inside that HOME. `~user`, `~+`, `~-` and a `~/` shebang
+interpreter stay relative. Pinned by `test_name_grant_home.py`.
+
 Trust patterns are stored per-slot as session-scoped fnmatch globs
 (`slot._trusted_patterns`). For shell tools, both halves of the decision use the
 ACTUAL command from `tool_input`: the runner derives the pending grant scope

@@ -44,7 +44,12 @@ from kiro_crew.hooks import (
     unattended_turn,
     uncounted_gate,
 )
-from kiro_crew.name_grant import log_decline, shell_command_for_event, should_log_decline
+from kiro_crew.name_grant import (
+    log_decline,
+    shell_command_for_event,
+    shell_home_for_event,
+    should_log_decline,
+)
 
 # Kept on the runner facade's surface (its base-name contract); the refusal label
 # is now chosen by ``_audit_approve_refused`` through ``batch_guard.refusal_outcome``.
@@ -522,7 +527,9 @@ async def _name_grant_refusal_for(event: object) -> Refusal | None:
     if command is None:
         return None
     return await _name_grant_refusal_off_loop(
-        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+        command,
+        shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+        shell_home=shell_home_for_event(event),
     )
 
 
@@ -1512,6 +1519,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             _tp_shim = await _name_grant_refusal_off_loop(
                 _tp_command,
                 shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                shell_home=shell_home_for_event(event),
             )
             if _tp_shim:
                 # The CODE, not the detail and not the pattern: both
@@ -1698,7 +1706,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         _tr_shim = (
             await _name_grant_refusal_off_loop(
-                cmd, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+                cmd,
+                shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                shell_home=shell_home_for_event(event),
             )
             if _tr_read_only
             else None

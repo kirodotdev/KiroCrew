@@ -48,6 +48,7 @@ from kiro_crew.dashboard.turn_dispatch import (
 )
 from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input, reads_unfamiliar_share
+from kiro_crew.name_grant import shell_home_for_event
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.deny_scope import applies_under_yolo
 from kiro_crew.security.readonly_bash import (
@@ -411,7 +412,7 @@ async def _on_permission_prompt(
     _exact_never_holds = _base_never_holds = False
     if event.is_shell:
         _exact_never_holds, _base_never_holds = await asyncio.to_thread(
-            grants_never_hold, _trust_key, _base
+            grants_never_hold, _trust_key, _base, shell_home=shell_home_for_event(event)
         )
     if _command_grantable and _exact_never_holds:
         # ``full_command`` is an offer of the exact grant to a client that reads no
@@ -1373,6 +1374,7 @@ async def _on_permission_prompt(
                     pin_human_approval,
                     cmd,
                     shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                    shell_home=shell_home_for_event(event),
                 )
             # The transport floor judges the call again, so it gets the keys the
             # gate was judged with: an override's, or the session's overrides
