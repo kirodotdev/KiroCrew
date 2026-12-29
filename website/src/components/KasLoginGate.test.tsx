@@ -1086,6 +1086,18 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('builder_id', undefined)
   })
 
+  it.each(['Google', 'GitHub', 'AWS Builder ID'])('a sign-out while %s was starting stops it: no code, and it is said', async name => {
+    loopbackShape()
+    kasLoginBeginLoopback.mockRejectedValueOnce(
+      new ApiError(409, 'Signed out while the sign-in was starting.', JSON.stringify({ error: 'x', code: 'signed_out_during_login' })),
+    )
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: `Continue with ${name}` }))
+    expect(await screen.findByText('Signed out while the sign-in was starting.')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
   it('loopback begin answering loopback_unavailable falls straight back to the device flow', async () => {
     loopbackShape()
     kasLoginBeginLoopback.mockRejectedValueOnce(

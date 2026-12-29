@@ -104,19 +104,12 @@ function browserOnLoopback(): boolean {
   )
 }
 
-/** The begin-loopback 409: "take the device flow", not an error to display.
- *  Reads the structured error (status + JSON body `code`); the message text is
- *  only a fallback for a transport that lost the body. */
+/** The begin-loopback `loopback_unavailable`: "take the device flow", not an error to
+ *  display. Any other refusal is one, a sign-out during the begin (also a 409) included.
+ *  The message text is only a fallback for a transport that lost the body. */
 export function isLoopbackUnavailable(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    if (err.status === 409) return true
-    try {
-      const parsed = JSON.parse(err.body || '{}') as { code?: unknown }
-      if (parsed.code === 'loopback_unavailable') return true
-    } catch {
-      /* non-JSON body: fall through to the message check */
-    }
-  }
+  const code = apiErrorCode(err)
+  if (code) return code === 'loopback_unavailable'
   return /loopback_unavailable/.test(String((err as { message?: string })?.message ?? err))
 }
 

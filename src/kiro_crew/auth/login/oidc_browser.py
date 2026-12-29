@@ -49,12 +49,14 @@ class AwsSignIn:
             "response_type": "code",
             "client_id": self.client.client_id,
             "redirect_uri": _redirect_uri(port),
-            "scopes": ",".join(self.client.scopes),
+            "scopes": " ".join(self.client.scopes),
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        return f"{oidc_url(self.region)}/authorize?{urllib.parse.urlencode(query)}"
+        # Scopes are joined with a space, written %20: the AWS CLI and the Amazon Q CLI do so.
+        encoded = urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
+        return f"{oidc_url(self.region)}/authorize?{encoded}"
 
     async def exchange(
         self,
@@ -81,9 +83,8 @@ class AwsSignIn:
         ) as resp:
             data = await builder_id._parse_json(resp, "CreateToken")
             if resp.status != 200:
-                # The error's name only: the rest of the body is AWS's own text.
                 raise builder_id.BuilderIdAuthError(
-                    f"CreateToken failed: HTTP {resp.status} {str(data.get('error', ''))[:80]}"
+                    f"CreateToken failed: HTTP {resp.status} {builder_id._error_name(data)}".rstrip()
                 )
         token = builder_id._token_from_create(
             data, self.client, self.region, self.identity, self.provider

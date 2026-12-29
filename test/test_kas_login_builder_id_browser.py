@@ -11,6 +11,7 @@ import hashlib
 import json
 import threading
 import urllib.parse
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -47,7 +48,7 @@ class _Resp:
         return self._payload
 
     async def text(self):
-        return json.dumps(self._payload)
+        return json.dumps(await self.json())
 
 
 class _Aws:
@@ -111,6 +112,9 @@ async def test_it_goes_to_aws_comes_back_and_stores_a_renewable_sign_in(
     assert begin["reach_url"] == f"http://127.0.0.1:{begin['port']}/reach-check"
     assert (query["response_type"], query["code_challenge_method"]) == ("code", "S256")
     assert query["client_id"] == "cid"
+    # A space between scopes, as %20: how the AWS CLI and the Amazon Q CLI write it.
+    scopes = "%20".join(urllib.parse.quote(s, safe="") for s in builder_id.OIDC_SCOPES)
+    assert f"&scopes={scopes}&" in begin["auth_url"]
     # Neither secret is in the address the browser is sent to.
     assert "csec" not in begin["auth_url"]
 
@@ -164,17 +168,18 @@ async def test_a_swap_aws_does_not_finish_hands_over_to_the_code(
 
 
 @pytest.mark.asyncio
-async def test_the_swap_looks_up_the_proxy_off_the_event_loop(
+async def test_it_looks_up_the_proxy_off_the_event_loop(
     tmp_path, loopback_shape, monkeypatch  # noqa: F811
 ):
     threads: list[int] = []
-    lookup = "kiro_crew.auth.login.oidc_browser.resolve_proxy"
-    monkeypatch.setattr(lookup, lambda _url: threads.append(threading.get_ident()))
+    for module in ("oidc_browser", "builder_id"):
+        lookup = f"kiro_crew.auth.login.{module}.resolve_proxy"
+        monkeypatch.setattr(lookup, lambda _url: threads.append(threading.get_ident()))
     service, begin, _, query = await _begin(tmp_path, _Aws())
     await _come_back(query["redirect_uri"], code="good", state=query["state"])
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result["status"] == "authorized"
-    assert len(threads) == 1 and threads[0] != threading.get_ident()
+    assert len(threads) == 2 and threading.get_ident() not in threads
 
 
 @pytest.mark.asyncio
@@ -191,7 +196,8 @@ async def test_a_refusal_on_the_aws_page_ends_it(tmp_path, loopback_shape):  # n
 @pytest.mark.parametrize(
     "register",
     [
-        (400, {"error": "invalid_request"}),
+        (400, {"error": "invalid_request", "error_description": "private words"}),
+        (407, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "a proxy's own page")),
         (200, {"clientId": "cid"}),
         aiohttp.ClientConnectionError("down"),
     ],
@@ -204,6 +210,11 @@ async def test_no_client_from_aws_means_the_code_and_holds_no_port(
         raise AssertionError("no port is held for a sign-in that cannot start")
 
     monkeypatch.setattr("kiro_crew.auth.login.portal.bind_allowed_port", _never)
+    audited = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.kas_login._audit",
+        AsyncMock(side_effect=lambda *_a, error="": audited.append(error)),
+    )
     service = KasLoginService(TokenStore(tmp_path), session=_Aws(register=register))
     client = await _client(service)
     try:
@@ -211,6 +222,34 @@ async def test_no_client_from_aws_means_the_code_and_holds_no_port(
         assert (resp.status, (await resp.json())["code"]) == (409, "loopback_unavailable")
     finally:
         await client.close()
+    # The status and AWS's name for it, never the body.
+    assert len(audited) == 1 and "private words" not in audited[0]
+    if isinstance(register, tuple) and register[0] != 200:
+        assert f"HTTP {register[0]}" in audited[0]
+
+
+@pytest.mark.asyncio
+async def test_a_sign_out_during_the_registration_stops_it(
+    tmp_path, loopback_shape, owner  # noqa: F811
+):
+    class _SignsOut(_Resp):
+        async def json(self, *, content_type=None):
+            await service.logout("builder_id")
+            return self._payload
+
+    class _Slow(_Aws):
+        def post(self, url, **kwargs):
+            answer = super().post(url, **kwargs)
+            return _SignsOut(answer.status, answer._payload)
+
+    service = KasLoginService(TokenStore(tmp_path), session=_Slow())
+    client = await _client(service)
+    try:
+        resp = await client.post("/api/kas-login/loopback", json={"provider": "builder_id"})
+        assert (resp.status, (await resp.json())["code"]) == (409, "signed_out_during_login")
+    finally:
+        await client.close()
+    assert not service._pending
 
 
 @pytest.mark.asyncio

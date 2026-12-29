@@ -823,9 +823,8 @@ class KasLoginService:
         payload = {"deviceCode": pending.auth.device_code, "clientId": USER_AGENT}
         answered = False
         try:
-            async with session.post(
-                url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)
-            ) as resp:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
                 # The issuer answered, so whatever went wrong on earlier polls of this
                 # login was transient: the budget starts over.
                 answered = True

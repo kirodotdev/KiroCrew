@@ -572,6 +572,9 @@ RegisterClient: grantTypes authorization_code, refresh_token, device_code;
 -> CreateToken: grantType authorization_code, code, codeVerifier, redirectUri
 ```
 
+`scopes` are joined with a space, written `%20`. A sign-out while AWS registers the client
+answers 409 `signed_out_during_login`, and nothing else starts.
+
 It goes straight to AWS, not through Kiro's page, and uses the same listener, ports and
 state rules as Google and GitHub. Each browser sign-in registers its own client, before a
 port is held; AWS not doing so answers 409 `loopback_unavailable`, and the device code
