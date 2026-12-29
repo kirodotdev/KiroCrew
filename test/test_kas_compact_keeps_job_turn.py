@@ -62,7 +62,7 @@ async def test_a_jobs_ask_reaches_the_chat_after_a_compact(when: str, compacted:
             # The chat had not started its reader yet when the person sent /compact.
             await async_wait_until(lambda: calls == ["turn"], describe=lambda: "the hand-off")
             calls.clear()
-        compacting = asyncio.ensure_future(_collect(handle.prompt("/compact", timeout=10.0)))
+        compacting = asyncio.ensure_future(_collect(handle.prompt("/compact")))
         await async_wait_until(lambda: _compact_id(proc) is not None, describe=lambda: "the ask")
         if when == "during it":
             for frame in _JOB_TURN:
@@ -101,7 +101,7 @@ async def test_a_job_turn_that_ended_during_the_compact_is_read_to_its_end():
     calls: list[str] = []
     try:
         handle.watch_agent_turns(lambda: calls.append("turn"))
-        compacting = asyncio.ensure_future(_collect(handle.prompt("/compact", timeout=10.0)))
+        compacting = asyncio.ensure_future(_collect(handle.prompt("/compact")))
         await async_wait_until(lambda: _compact_id(proc) is not None, describe=lambda: "the ask")
         for frame in (_notification(), _START, _end()):
             _feed(reader, frame)
