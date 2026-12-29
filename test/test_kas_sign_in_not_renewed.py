@@ -138,7 +138,10 @@ async def test_a_put_off_renewal_never_reads_as_signed_out(service, store, runti
 @pytest.mark.asyncio
 async def test_no_network_never_reads_as_signed_out(store, runtime, monkeypatch):
     store.save(_token())
-    monkeypatch.setattr(kas_host_auth, "REFRESH_RETRY_DELAYS_SECS", ())
+    no_retry = ()
+    monkeypatch.setattr(
+        kas_host_auth, "REFRESH_RETRY_DELAYS_SECS", no_retry
+    )  # flake-ok: no retry runs, so nothing here is waited on
     with patch.object(refresh_mod, "_refresh", AsyncMock(side_effect=aiohttp.ClientError())):
         err = await _turn_error(runtime)
     assert str(err) == _NOT_RENEWED
