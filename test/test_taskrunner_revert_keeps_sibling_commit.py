@@ -81,6 +81,8 @@ async def test_rejected_step_revert_keeps_a_passed_siblings_commit(
         if task.index == 2:
             two_reviewed.set()
             return True
+        if calls[1] == 2:  # no start was recorded here, so the re-run is reviewed too
+            return True
         one_review_started.set()
         await asyncio.wait_for(two_reviewed.wait(), _WAIT_S)
         task.error = "review: a.txt is wrong"

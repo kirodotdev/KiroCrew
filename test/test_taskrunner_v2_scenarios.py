@@ -588,6 +588,7 @@ class TestScenarioReplanWithGitState:
 
         with (
             patch.object(git_coord, "get_state_summary", return_value=git_summary),
+            patch.object(git_coord, "left_run_branch", AsyncMock(return_value=False)),
             patch.object(runner, "self_review", return_value=True),
         ):
             result = await runner._try_replan(run, failed)
@@ -1035,7 +1036,9 @@ class TestScenarioProcessCrashWithGit:
         step = Step(index=1, title="Crashy", description="d")
         run.tasks = [step]
 
-        success = await runner._execute_single_task(run, step)
+        # No git answers there, so the branch check is not asked.
+        with patch("kiro_crew.git_coord.left_run_branch", AsyncMock(return_value=False)):
+            success = await runner._execute_single_task(run, step)
         assert success
         assert step.status == StepStatus.PASSED
         # Branch should still be set (not cleared by crash recovery)
