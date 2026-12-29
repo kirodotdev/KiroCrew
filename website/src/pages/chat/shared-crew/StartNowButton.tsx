@@ -34,6 +34,7 @@ export function StartNowButton({
   workId,
   feedbackOverlay = false,
   feedbackSlot,
+  costShown = false,
 }: {
   slotKey: string
   workId: string | undefined
@@ -41,6 +42,8 @@ export function StartNowButton({
   feedbackOverlay?: boolean
   /** Where a caller wants the inline refusal, so it does not move the button. */
   feedbackSlot?: HTMLElement | null
+  /** The caller draws the short cost line as visible text, so the button drops its tooltip. */
+  costShown?: boolean
 }) {
   const allowed = useStartNowAllowed()
   const queryClient = useQueryClient()
@@ -83,7 +86,7 @@ export function StartNowButton({
       setBusy(false)
     }
   }
-  const cost = i18nT('sharedCrew.start_now_cost')
+  const cost = i18nT(costShown ? 'sharedCrew.start_now_line' : 'sharedCrew.start_now_cost')
   const notice = feedback && (
     <ErrorNotice
       message={feedback}
@@ -110,7 +113,7 @@ export function StartNowButton({
     </Btn>
   )
   // What Start now costs, next to the button: a first-time owner cannot tell from the label alone.
-  const tip = <><InfoTip text={cost} /><span id={costId} hidden>{cost}</span></>
+  const tip = <>{!costShown && <InfoTip text={cost} />}<span id={costId} hidden>{cost}</span></>
   const inlineNotice = notice && <span role="presentation" className="min-w-0" data-testid="start-now-feedback">{notice}</span>
   return (
     <span

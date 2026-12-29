@@ -86,7 +86,7 @@ describe('where the Queued line label is mounted', () => {
       <QueryClientProvider client={qc}><Rows messages={sent} admissionQueued={admissionQueued} /></QueryClientProvider>
     )
     const { rerender } = render(view(true))
-    fireEvent.click(await screen.findByRole('button', { name: i18nT('sharedCrew.cancel_queued_send') }, { timeout: 3000 }))
+    fireEvent.click(await screen.findByRole('button', { name: i18nT('sharedCrew.cancel_work') }, { timeout: 3000 }))
     expect(await screen.findByText(i18nT('sharedCrew.cancel_conflict'))).toBeTruthy()
     rerender(view(false))
     expect(screen.getByTestId('row-t3').textContent).toContain(i18nT('sharedCrew.cancel_conflict'))

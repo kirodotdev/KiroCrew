@@ -20,7 +20,7 @@ import { i18nT } from '../../../i18n/t'
 import { reportForError, type ErrorReport } from '../../../utils/errorReport'
 import { queuedReason } from './overloadCopy'
 import { useOwnMessage } from './MessageByline'
-import { StartNowButton } from './StartNowButton'
+import { StartNowButton, useStartNowAllowed } from './StartNowButton'
 
 const STARTED: ReadonlySet<string> = new Set(['admitted', 'running', 'cancelling', 'reconciling'])
 const ENDED: ReadonlySet<string> = new Set(['completed', 'failed', 'expired', 'rejected', 'unknown_outcome'])
@@ -53,6 +53,7 @@ export function QueuedSendLabel({
   const work = useSessionWork(slotKey, queueOn)
   const capacity = useSharedCrewCapacity(queueOn)
   const { notOwner } = useViewerIsNotOwner()
+  const startNowShown = useStartNowAllowed() && admissionQueued && !!admissionWorkId
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   // Kept untranslated, so the line follows a language change while it is shown.
@@ -110,15 +111,15 @@ export function QueuedSendLabel({
           className="h-6 px-2 text-[12px]"
           disabled={busy}
           onClick={() => { void cancel() }}
-          aria-label={i18nT('sharedCrew.cancel_queued_send')}
         >
           {i18nT('sharedCrew.cancel_work')}
         </Btn>
-        {admissionQueued && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} />}
+        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown />}
       </div>
       <div ref={setStartNowSlot} className="empty:hidden min-w-0" />
       {/* What the send waits behind, with the live running count: it waits as long as the chat stays open. */}
       {why && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-why">{why}</p>}
+      {startNowShown && <p className="text-[12px] leading-4 text-muted text-right text-balance break-words" data-testid="queued-send-start-now-cost">{i18nT('sharedCrew.start_now_line')}</p>}
       {startedAhead && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}
       {readErrors}
       {failed && <ErrorNotice message={i18nT('sharedCrew.cancel_failed')} report={failed.report} variant="inline" askAgent testId="queued-send-cancel-error" />}
