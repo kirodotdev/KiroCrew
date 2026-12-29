@@ -430,7 +430,7 @@ def _serve_discovery_naming_the_own_endpoint(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(exfil_oauth, "_OAUTH_DISCOVERED_ENDPOINTS", approved)
     monkeypatch.setattr(exfil, "_OAUTH_DISCOVERED_ENDPOINTS", approved)
     monkeypatch.setattr(exfil, "_load_operator_oauth_endpoints", lambda: frozenset())
-    monkeypatch.setattr(exfil_oauth, "SecurityEventLog", MagicMock())
+    monkeypatch.setattr(exfil_oauth, "sel", MagicMock())
     monkeypatch.setattr(discovery, "_NEGATIVE", {})
     monkeypatch.setattr(discovery, "_servers_from_agent_spec", lambda: {_SERVER: {"url": _URL}})
     monkeypatch.setattr(discovery, "_servers_from_settings_registry", lambda: {})

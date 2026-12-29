@@ -759,6 +759,48 @@ def _differs_in_selection_only(current: ExecutionContext, capture: ExecutionCont
     return aligned == capture
 
 
+def cron_run_session_key(session_key: str, execution: ExecutionContext, agent: str) -> str:
+    """*session_key*, or ``cron:<id>:<agent>`` while the job's chat holds another picked agent.
+
+    The run leaves the record and the live session on ``cron:<id>`` to the pick. Every pick
+    mints a ``selection_revision``; a run's record carries the capture's. An unreadable
+    record, or one on another store (a Bot was picked), is left to dispatch, which refuses it.
+    """
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    try:
+        current = read_session_execution(session_key)
+    except UnknownMemoryStore:
+        return session_key
+    if (
+        current is None
+        or current.selection_revision in ("", execution.selection_revision)
+        or current.store != execution.store
+        or (
+            current.template_id == execution.template_id == agent
+            and _differs_in_selection_only(current, execution)
+        )
+    ):
+        return session_key
+    return f"{session_key}:{agent}"
+
+
+def cron_run_principal(crons: Any, session_key: str) -> str:
+    """``cron:<id>`` for a run on the key :func:`cron_run_session_key` gave it, else *session_key*.
+
+    That run keeps the job's schedules, and the job those the run makes. A
+    sequence's step and a stateless run keep their own key.
+    """
+    if is_stateless_cron_run_key(session_key):
+        return session_key  # also once its job has a lasting session
+    job_id, _, own = session_key.removeprefix("cron:").partition(":")
+    job = crons.get_job(job_id) if own and crons and session_key.startswith("cron:") else None
+    if job and job.persistent_session and not agent_sequence_dispatches(job.agent_sequence):
+        return f"cron:{job_id}"
+    return session_key
+
+
 def rebind_cron_session_template(
     session_key: str, execution: ExecutionContext, job_name: str
 ) -> None:
@@ -1034,6 +1076,75 @@ def cron_capture_execution(
     return execution
 
 
+_RESTRICTED_CREATOR = "Restricted sessions cannot create persistent schedules"
+
+
+def _creator_record_refusal(session_key: str) -> str:
+    """The refusal the creator session's own records give a schedule create, else ``""``.
+
+    A channel thread (Slack, Telegram, Discord, Weixin) binds no execution
+    carrier, so :func:`cron_capture_execution` falls back to the persistent
+    store default for it. Its mode lives in the two records the privacy-mode
+    commit writes: the in-process tracker and the transcript header's
+    ``memory_mode``, the one an out-of-process caller (the MCP ``cron_add``) can
+    read. Either one saying Incognito or Temporary answers the restricted text.
+    The header's value is judged here, by the rule the write gate's allowlist
+    (``history_derivation.memory_mode_from_header_line``) applies to a value:
+    none is a legacy persistent header, and one that is set must read as
+    ``persistent``.
+
+    A header that cannot be read holds an unknown mode, so the create is refused
+    as well, but with the session record's own diagnosis (it names the step that
+    works), never as a private session.
+    """
+    if not session_key:
+        return ""
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.messaging import privacy_mode
+
+    if privacy_mode.is_restricted(session_key):
+        return _RESTRICTED_CREATOR
+    log = ConversationLog()
+    metadata, readable = log.get_metadata_status(session_key)
+    if not readable:
+        from kiro_crew.execution_context import _unavailable, _unreadable_record_reason
+
+        return str(_unavailable(_unreadable_record_reason(log, session_key)))
+    mode = metadata.get("memory_mode")
+    if mode is None:
+        # Deliberate: no transcript, an empty first line and a first line that is
+        # not the metadata record all read as persistent, as
+        # ``capture_session_execution`` reads them.
+        return ""
+    if not isinstance(mode, str) or mode.strip().lower() != "persistent":
+        return _RESTRICTED_CREATOR
+    return ""
+
+
+def restricted_creator_refusal(session_key: str, captured: ExecutionContext | None = None) -> str:
+    """The refusal a schedule create by *session_key* gets for its privacy mode, else ``""``.
+
+    One decision, asked twice. :func:`bind_cron_memory` enforces it at the store
+    with the execution it *captured*. ``cron_add`` asks it first, with no capture,
+    for the calling session and for the owner it records the job under, before it
+    makes a folder or holds a chat folder for the create. Without a capture the
+    session's carrier is read here, and a record that refuses the read answers
+    with that refusal's own text, the one the store's capture would raise.
+    """
+    if captured is None and session_key:
+        from kiro_crew.execution_context import read_session_execution
+
+        try:
+            captured = read_session_execution(session_key)
+        except ValueError as exc:
+            return str(exc)
+        except OSError:
+            captured = None
+    if captured is not None and captured.memory_mode != "persistent":
+        return _RESTRICTED_CREATOR
+    return _creator_record_refusal(session_key)
+
+
 def bind_cron_memory(job: CronJob) -> None:
     """Capture existing member or creator once inside the new job record."""
     if job.execution_context is not None:
@@ -1044,8 +1155,9 @@ def bind_cron_memory(job: CronJob) -> None:
     )
     # The template swap leaves the mode as derived, so checking it after the
     # swap refuses exactly what checking it before did.
-    if execution.memory_mode != "persistent":
-        raise ValueError("Restricted sessions cannot create persistent schedules")
+    refusal = restricted_creator_refusal(job.session_key, execution)
+    if refusal:
+        raise ValueError(refusal)
     job.execution_context = execution.to_record()
     job.member_id = execution.member_id or ""
     job.memory_store = execution.store.legacy_name

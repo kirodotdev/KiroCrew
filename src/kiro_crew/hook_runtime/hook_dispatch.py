@@ -577,9 +577,7 @@ async def dispatch_session_lane_changed_bulk(
         added = sorted(now - prior)
         removed = sorted(prior - now)
         # The fire gate compares the status-only sets, so the symmetric difference
-        # here always holds at least one id. That is load-bearing rather than
-        # incidental: a matcher is consulted only when the context is non-empty, so
-        # an empty delta would skip filtering and run EVERY registered hook.
+        # here always holds at least one id, and a matcher always has a token to match.
         context = _session_lane_matcher_context(added, removed)
         payload = {
             "hook_event_name": HOOK_EVENT_SESSION_LANE_CHANGED,

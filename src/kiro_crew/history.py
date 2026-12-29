@@ -40,11 +40,14 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from kiro_crew import platform_compat  # noqa: F401 - facade re-export
 from kiro_crew import _facade_mirror
 from kiro_crew import history_append as _history_append
+from kiro_crew import history_archive_tail
 from kiro_crew import history_derivation as _history_derivation
+from kiro_crew import history_line_writes as _history_line_writes
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
 from kiro_crew import history_summaries as _history_summaries
 from kiro_crew import history_threads as _history_threads
+from kiro_crew import history_turn_state as _history_turn_state
 from kiro_crew.atomic_write import (  # noqa: F401 - facade re-export
     append_line,
     atomic_write,
@@ -76,6 +79,7 @@ from kiro_crew.history_append import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.history_cache import (
     _METADATA_CACHE_MAX,
+    _METADATA_CACHE_MAX_BYTES,
     _PARSED_BYTES_PER_FILE_BYTE,
     _TRANSCRIPT_CACHE_IDLE_TTL,
     _TRANSCRIPT_CACHE_MAX,
@@ -86,6 +90,7 @@ from kiro_crew.history_cache import (
     _SearchTextCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
+    metadata_entry_weight,
 )
 from kiro_crew.history_derivation import (  # noqa: F401 - facade re-exports
     INCOGNITO_EXCLUDED_HEADER,
@@ -125,6 +130,7 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     transcript_stems,
 )
 from kiro_crew.history_listing_index import SessionListingIndex
+from kiro_crew.history_listing_store import forget as forget_saved_heads
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
@@ -157,7 +163,7 @@ from kiro_crew.history_projection import (  # noqa: F401 - facade re-exports
     TranscriptPage,
     TranscriptReadProjection,
 )
-from kiro_crew.history_rewrite import HistoryRewriteCoordinator
+from kiro_crew.history_rewrite import HistoryRewriteCoordinator, _is_header  # noqa: F401
 from kiro_crew.history_schema import (  # noqa: F401 - facade re-exports
     _COMPACT_OWNED_META_KEYS,
     HUMAN_TURN_META_KEY,
@@ -342,6 +348,22 @@ _METADATA_READ_ATTEMPTS = METADATA_READ_ATTEMPTS
 _METADATA_READ_RETRY_SECS = METADATA_READ_RETRY_SECS
 
 
+class TabDeletes(set[tuple[str, str]]):
+    """The key and ``created_at`` of each file of one tab this process deleted.
+
+    ``ConversationLog`` holds it weakly: it lives as long as a reader of the tab does.
+    """
+
+
+class TabFiles(dict[tuple[str, str], bool]):
+    """Transcript files of a tab, by key and ``created_at``, and whether each was there.
+
+    *deletes* keeps the tab's deletes noted for as long as the slot that holds this is open.
+    """
+
+    deletes: TabDeletes | None = None
+
+
 class ConversationLog:
     """Append-only JSONL conversation store with provenance and rotation."""
 
@@ -379,6 +401,10 @@ class ConversationLog:
     # backstop for those.
     _deletes_in_flight: dict[str, int] = {}
     _deletes_in_flight_guard = threading.Lock()
+    #: By folder and tab id, for the tabs that are open (:meth:`watch_tab`).
+    _deleted_tab_files: weakref.WeakValueDictionary[tuple[str, str], TabDeletes] = (
+        weakref.WeakValueDictionary()
+    )
 
     # Count of flock RELEASES per lock_key, bumped under ``_flock_guard``. Part of
     # the unlocked-fill publish witness (:meth:`_flock_hold_witness`): "held" at
@@ -435,9 +461,15 @@ class ConversationLog:
         #: Sized by ``_METADATA_CACHE_MAX``, not ``cache_max``: ``list_sessions``
         #: reads it in a whole-directory cyclic scan that a smaller LRU cannot hit.
         #: Tests needing a small bound assign ``_meta_cache`` directly.
+        #: Also bounded by bytes, nested values counted: one line can be any size.
         self._meta_cache: _LRUCache[tuple[CacheIdentity, int, dict]] = _LRUCache(
-            _METADATA_CACHE_MAX
+            _METADATA_CACHE_MAX,
+            max_weight=_METADATA_CACHE_MAX_BYTES,
+            weigh=metadata_entry_weight,
         )
+        #: The stems whose damaged first line ``crew_api_closed_chats`` has put in the log,
+        #: at most its ``MAX_DAMAGED_TOLD``.
+        self._damaged_told: set[str] = set()
         #: ``((identity, size), gen, (title_or_None, has_messages))`` — the
         #: first-user-message title ``list_sessions`` derives for a session whose
         #: metadata line carries no title, and what the same head read says about
@@ -551,6 +583,15 @@ class ConversationLog:
         self._read_projection = TranscriptReadProjection(self)
         self._metadata_projection = SessionMetadataProjection(self)
         self._rewrite_coordinator = HistoryRewriteCoordinator(self)
+        #: File stems of open tabs an append left over the size cap because no full
+        #: save has stamped them. The dashboard's flush saves such a tab once.
+        self.unstamped_tab_files: set[str] = set()
+        #: By file stem, the archive segment a save's rotation waits for, with its stat
+        #: the row count that ends the wait early, and the chat's ``rotation_generation``
+        #: (``HistoryRewriteCoordinator._waits_for_expiry``).
+        self.rotation_waits: dict[str, tuple[Path, str, int | None, int]] = {}
+        #: File stems whose last rotation could not write; a slot save tries again later.
+        self.rotation_failed: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -686,6 +727,17 @@ class ConversationLog:
         """
         return _safe_mtime(self._path(key))
 
+    def file_identity(self, key: str) -> CacheIdentity | None:
+        """*key*'s transcript as its cache identity, or None if it can't be stat'd.
+
+        Unlike :meth:`session_mtime` it moves on every write, metadata-only ones
+        included: equal identities mean the file, its first line too, is unchanged.
+        """
+        try:
+            return self._cache_identity(os.stat(self._path(key)))
+        except OSError:
+            return None
+
     def recent(
         self,
         key: str,
@@ -694,7 +746,9 @@ class ConversationLog:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        return self._read_projection.recent(key, max_messages, roles, exclude_last_n=exclude_last_n)
+        """The newest messages, the rows size rotation archived included when the live file is short."""
+        rows, _whole = history_archive_tail.recent(self, key, max_messages, roles, exclude_last_n)
+        return rows
 
     def recent_chained(
         self,
@@ -759,6 +813,15 @@ class ConversationLog:
         """
         return self._listing_index.warm(should_stop)
 
+    def save_listing_index(self) -> bool:
+        """Keep the listing index's rows on disk for the next start; True when written.
+
+        Blocking; the gateway calls it after the boot build and at shutdown, and from
+        the first call on the index also saves with a reconcile
+        (``SessionListingIndex.save``).
+        """
+        return self._listing_index.save()
+
     def list_sessions_status(self) -> tuple[list[dict], bool]:
         """:meth:`list_sessions_indexed` plus whether the listing is complete.
 
@@ -779,10 +842,12 @@ class ConversationLog:
         limit: int = 50,
         *,
         keys: Container[str] | None = None,
-        snippets: bool = True,
+        snippets: bool | str = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
+        window: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
         return self._catalog_projection.search_sessions(
             query,
@@ -792,6 +857,8 @@ class ConversationLog:
             by_meaning=by_meaning,
             meaning_accept=meaning_accept,
             folders=folders,
+            window=window,
+            visible_only=visible_only,
         )
 
     def warm_search(self) -> None:
@@ -812,9 +879,9 @@ class ConversationLog:
         return self._catalog_projection._build_folded(key, identity, gen)
 
     def _iter_message_texts(
-        self, key: str, *, roles: AbstractSet[str] | None = None
+        self, key: str, *, roles: AbstractSet[str] | None = None, raw: bool = False
     ) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key, roles=roles)
+        return self._catalog_projection._iter_message_texts(key, roles=roles, raw=raw)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL
@@ -838,6 +905,9 @@ class ConversationLog:
         self, key: str, *, identity: CacheIdentity | None = None
     ) -> list[dict]:
         return self._read_projection.read_file_change_messages(key, identity=identity)
+
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        return self._read_projection.archived_file_change_reader()
 
     def read_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_messages_chained(key)
@@ -904,6 +974,37 @@ class ConversationLog:
             expected_revision=expected_revision,
         )
 
+    def deleted_tab_files(self, key: str) -> set[tuple[str, str]]:
+        """The key and ``created_at`` of each deleted file of the tab *key*'s own file names.
+
+        Those deleted by this process while a reader watched the tab, a delete now under
+        way included.
+        """
+        tab = (str(self._dir), str(self.get_metadata(key).get("tab_id") or ""))
+        with type(self)._deletes_in_flight_guard:
+            return set(self._deleted_tab_files.get(tab, ()))
+
+    def watch_tab(self, tab_id: str) -> TabDeletes:
+        """Have the deletes of tab *tab_id*'s files noted while the caller keeps the result."""
+        tab = (str(self._dir), tab_id)
+        with type(self)._deletes_in_flight_guard:
+            deletes = self._deleted_tab_files.get(tab)
+            if deletes is None:
+                deletes = self._deleted_tab_files[tab] = TabDeletes()
+            return deletes
+
+    def _note_tab_delete(self, key: str, *, undo: bool = False) -> None:
+        """Note for an open tab that *key*'s file goes, before any of it does. *undo*: it stayed."""
+        head = self.get_metadata(key)
+        if not head.get("tab_id"):
+            return
+        tab = (str(self._dir), str(head["tab_id"]))
+        file = (_index_key_for_stem(self._path(key).stem), str(head.get("created_at") or ""))
+        with type(self)._deletes_in_flight_guard:
+            files = self._deleted_tab_files.get(tab)
+            if files is not None:
+                (files.discard if undo else files.add)(file)
+
     def _rebuild_tab_id_index(self) -> None:
         self._read_projection._rebuild_tab_id_index()
 
@@ -942,8 +1043,15 @@ class ConversationLog:
             from kiro_crew._durable_vouch import forget_durable_vouch
 
             forget_durable_vouch(key)
-            # And its persisted page index, so the sidecars track live transcripts.
+            # And its persisted page index and turn state, so the sidecars track live
+            # transcripts.
             self._read_projection.forget_page_index(transcript)
+            _history_line_writes.forget(transcript)
+            if not transcript.exists():  # not a chat created again meanwhile
+                _history_turn_state.forget(transcript)
+            # And its row in the saved heads, which holds its title. After the unlink:
+            # a save that took the row before it is then cut, and a later one has none.
+            forget_saved_heads(self._dir, (transcript.stem,))
         return deleted
 
     def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
@@ -1167,7 +1275,13 @@ class ConversationLog:
         return self._read_projection._read_metadata(key)
 
     def _read_metadata_status(self, key: str) -> tuple[dict, bool]:
-        return self._read_projection._read_metadata_status(key)
+        # The one place every reader of a session's metadata passes, so none has to
+        # know that a few per-turn fields are kept beside the transcript. A writer
+        # of the first line merges into that line's own bytes instead.
+        metadata, readable = self._read_projection._read_metadata_status(key)
+        if metadata:
+            metadata = _history_turn_state.overlay(metadata, self._path(key))
+        return metadata, readable
 
     def _read_metadata_state(self, key: str) -> tuple[dict, str]:
         return self._read_projection._read_metadata_state(key)
@@ -1181,8 +1295,17 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str) -> None:
-        self._rewrite_coordinator._maybe_rotate(path, key)
+    def _maybe_rotate(
+        self,
+        path: Path,
+        key: str,
+        *,
+        drop_at_most: int | None = None,
+        may_drop: Callable[[list[str]], int] | None = None,
+    ) -> int:
+        return self._rewrite_coordinator._maybe_rotate(
+            path, key, drop_at_most=drop_at_most, may_drop=may_drop
+        )
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock
@@ -1203,6 +1326,7 @@ class ConversationLog:
     publication_hold = _history_derivation.publication_hold
     _withhold_if_restricted = _history_derivation._withhold_if_restricted
     derive_messages = _history_derivation.derive_messages
+    derive_messages_full = _history_derivation.derive_messages_full
     derive_messages_chained = _history_derivation.derive_messages_chained
     derive_messages_chained_with_keys = _history_derivation.derive_messages_chained_with_keys
     derive_messages_chained_full_with_keys = (

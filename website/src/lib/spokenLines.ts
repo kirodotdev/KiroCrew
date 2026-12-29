@@ -37,6 +37,8 @@
  *  (`until` null: it plays now). */
 interface Audible {
   text: string
+  /** What a duplex provider really says for it ("two" for "2"), for the echo rule. */
+  words?: string
   from: number
   until: number | null
 }
@@ -45,6 +47,14 @@ interface Audible {
 const KEEP_AUDIBLE = 8
 
 let audible: readonly Audible[] = []
+
+/** The lines a duplex provider reads in the current reply, and its words for each. */
+let wordsOf: ReadonlyMap<string, string> = new Map()
+
+/** Note that the voice reads *text* as *words*, before it plays. */
+export function noteWords(text: string, words: string): void {
+  wordsOf = new Map([...wordsOf, [text.trim(), words]])
+}
 
 interface Reply {
   last: string
@@ -70,6 +80,7 @@ const listeners = new Set<(played: ReplyPlayed) => void>()
 /** A new reply starts: the next line is its first. */
 export function noteReplyStart(): void {
   current = null
+  wordsOf = new Map()
 }
 
 /** Note *text* as handed to speech now. */
@@ -90,7 +101,7 @@ export function noteAudible(text: string | null, at: number = Date.now()): void 
     audible = [...audible.slice(0, -1), { ...last, until: at }]
   }
   if (!line) return
-  audible = [...audible.slice(1 - KEEP_AUDIBLE), { text: line, from: at, until: null }]
+  audible = [...audible.slice(1 - KEEP_AUDIBLE), { text: line, words: wordsOf.get(line), from: at, until: null }]
   if (current) current.heard = line
 }
 
@@ -137,13 +148,15 @@ function heardLine(reply: Reply): string {
 }
 
 /** What the voice read aloud at any moment from *since* on (by default, what
- *  plays now), oldest first. A line only queued is not in it. */
+ *  plays now), oldest first, each line as written and as a duplex provider said it. A
+ *  line only queued is not in it. */
 export function playedSince(since: number = Date.now()): readonly string[] {
-  return audible.filter(a => a.until === null || a.until >= since).map(a => a.text)
+  return audible.filter(a => a.until === null || a.until >= since).flatMap(a => (a.words ? [a.text, a.words] : [a.text]))
 }
 
 /** Forget every line, reply and stretch that played: for tests. */
 export function _resetSpoken(): void {
   audible = []
   current = null
+  wordsOf = new Map()
 }

@@ -199,7 +199,8 @@ class OwnCalls:
     async def count(self, client: Any, info: Any, turns: int, turn_limit: int, event: Any) -> int:
         """The run's tool-call count after its own permission request *event*.
 
-        The second request for a kept id leaves *turns* as it is; any other counts and
+        The second request for a kept id leaves *turns* as it is, and so does a call made
+        again after its late approval (``LateApprovals.counted``); any other counts and
         may carry the near-limit notice (:func:`warn_near_turn_limit`).
         """
         from kiro_crew import subagent as ns
@@ -210,6 +211,8 @@ class OwnCalls:
             return turns
         if call_id and call_id not in self._ids:
             self._keep(self._ids, call_id, info.id)
+        if info._late_approvals is not None and info._late_approvals.counted(event, client):
+            return turns
         info.turns = turns = turns + 1
         await warn_near_turn_limit(client, turns, turn_limit, log=ns.logger, run_id=info.id)
         return turns
@@ -228,8 +231,10 @@ class OwnCalls:
                 run_id,
             )
 
-    def finished(self, tool_call_id: str) -> None:
-        """Forget a call its terminal result ended."""
+    def finished(self, tool_call_id: str, late: Any = None) -> None:
+        """Forget a call its terminal result ended, in the run's ``LateApprovals`` too."""
+        if late is not None:
+            late.finished(tool_call_id)
         self._ids.discard(tool_call_id)
         self._repeated.discard(tool_call_id)
 
@@ -289,7 +294,14 @@ async def end_limited_run(
         await manager._write_tombstone_off_loop(info, cause)
 
 
-async def over_budget(manager: Any, info: Any, usage: Any, text: str, bailed: list[bool]) -> bool:
+async def over_budget(
+    manager: Any,
+    info: Any,
+    usage: Any,
+    text: str,
+    bailed: list[bool],
+    apart: Callable[[str], str] = str,
+) -> bool:
     """End a run whose settled credits crossed its budget, before it opens a prompt.
 
     The run's stream settles a prompt's usage in four places, and each is followed by
@@ -302,11 +314,14 @@ async def over_budget(manager: Any, info: Any, usage: Any, text: str, bailed: li
     credits its first attempt spent, so its first prompt is checked too. No prompt is in
     flight here, so there is nothing to cancel. The partial kept is this attempt's text,
     or what an earlier attempt of the record streamed. ``True`` when the run ended, with
-    *bailed* set so the run loop writes no second ending.
+    *bailed* set so the run loop writes no second ending. *apart* sets
+    the parts of *text* apart (``turn_support.Parts``).
     """
     cause, error = limit_reached(manager, 0, 0, usage, info)
-    text = text or getattr(info, "streaming_text", "") or ""
-    if cause is None or not mark_limit_ended(manager, info, text, error):
+    if cause is None:
+        return False
+    text = apart(text) or getattr(info, "streaming_text", "") or ""
+    if not mark_limit_ended(manager, info, text, error):
         return False
     bailed[0] = True
     keep_limit_partial(info, text, manager._completion_keep, manager._completion_keep_chars)

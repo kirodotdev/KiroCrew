@@ -427,6 +427,8 @@ class _PumpMixin(ManagerComponent):
         self._unmark_dispatching(params)
         until = _time.monotonic() + self.taskq_admit_wait_secs()
         params[self.MEMORY_WAIT_UNTIL_KEY] = until
+        # A retry pace, not a gate deferral: its queued reads name no deferral.
+        self._manager._admission.memory_wait_detail_cleared(agent_id)
         self._manager._queue.insert(0, params)
         _glue_logger.warning("Queued spawn %s: dispatch failed, re-queued for a retry", agent_id)
         self._manager._emit_queue_depth(
@@ -1307,11 +1309,9 @@ class _PumpMixin(ManagerComponent):
 
         try:
             try:
-                from kiro_crew.subagent_manager.admission.spawn_preview import (
-                    spawn_approval_reason,
-                )
+                from kiro_crew.subagent_manager.admission import spawn_preview
 
-                spawn_reason = spawn_approval_reason(info.task)
+                spawn_reason = spawn_preview.spawn_approval_reason(info.task)
                 # Mark the pre-execution spawn gate as a human-wait so the reaper
                 # does not misreport it. This is the SAME lifecycle the mid-run TOOL
                 # approvals use in run.py: set before the await, cleared in a
@@ -1352,7 +1352,8 @@ class _PumpMixin(ManagerComponent):
                 prompt = guards.with_hold_sentence(spawn_reason, held)
                 try:
                     # The prompt alone is marked held, never the run it starts.
-                    with mate_held_rules.held_call(list(held)) if held else nullcontext():
+                    held_mark = mate_held_rules.held_call(list(held)) if held else nullcontext()
+                    with held_mark, spawn_preview.whole_text_of(info.task):
                         answer = await self._manager._on_spawn_approval(
                             request_id, prompt, info.parent_session_key
                         )

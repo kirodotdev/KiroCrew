@@ -437,6 +437,11 @@ _KIRO_SIGNED_OUT = (
 _KAS_CARD = "Settings → Kiro account"
 _KAS_REMEDY = f"Sign in from {_KAS_CARD}, then send your message again."
 _KAS_SIGNED_OUT = f"Not signed in to Kiro. Sign in from {_KAS_CARD}, then send your message again."
+#: A sign-in that could not be renewed now and was not refused: no sign-in needed.
+KAS_SIGN_IN_NOT_RENEWED = (
+    "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
+    "minute. If it keeps happening, check your network."
+)
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"
@@ -535,7 +540,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         signed_out_message=(
             "Codex is not signed in. In a terminal on the gateway host, complete "
             "Codex's own sign-in, or name a model provider in ~/.codex/config.toml "
-            "(CODEX_HOME moves that folder), then start a new chat. "
+            "(CODEX_HOME moves that folder), then resume this chat. If that file "
+            "already names Amazon Bedrock, check its AWS credentials instead. "
             f"{HOST_TERMINAL_NOTE}"
         ),
         # Excluded deliberately: it signs in through its own credentials file, so
@@ -543,6 +549,10 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # is still authenticated.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
+        # codex-acp with no sign-in and no model provider answers ``session/new``
+        # with -32000 ``Authentication required``, and gives the same answer when
+        # its AWS credentials do not load, so the message above names both.
+        signed_out_signature="Authentication required",
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_CLAUDE,
@@ -687,7 +697,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.63.0, driven live with no provider configured, answers
+        # goose 1.64.0, driven live with no provider configured, answers
         # ``session/new`` with -32603 and ``Failed to resolve provider and model:
         # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
         # ``Failed to resolve provider:``). No session opens, so no retry can help
@@ -1122,7 +1132,12 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
         route = None
     if route is None:
         return text
-    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    if getattr(route, "key_waits", False):
+        note = kas_key_waits_note(quoted=quoted)
+    elif getattr(route, "config_unread", False):
+        note = kas_config_unread_note(quoted=quoted)
+    else:
+        note = ""
     # After the sentence, so the sentence still reads back as its route
     # (:func:`kas_sentence_route`).
     return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
@@ -1148,6 +1163,22 @@ def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = N
         "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
         "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
         f"run {logout}, then {restart}."
+    )
+
+
+def kas_config_unread_note(*, quoted: bool) -> str:
+    """Why ``KIRO_API_KEY`` does not sign in while the settings cannot be read.
+
+    For a caller that knows it (``KasRoute.config_unread``,
+    ``auth.bridge.api_key_off_for_unread_config``). *quoted* wraps the command in
+    backticks, as in :func:`kas_key_waits_note`.
+    """
+    doctor = "`kirocrew doctor`" if quoted else "kirocrew doctor"
+    return (
+        "KIRO_API_KEY is set, but Kiro Crew does not use it while it cannot read its "
+        "settings (config.json or config.local.json), which may say to keep the key off. "
+        "Fix the damaged file, or review a held change in Settings > Security; "
+        f"{doctor} says what is wrong."
     )
 
 
@@ -1179,6 +1210,11 @@ def bedrock_auth_remedy(backend: str) -> str:
     host's AWS profiles never reach it: the remedy is the Strands Model provider card,
     which keeps the Bedrock key in the vault.
 
+    OpenCode's own mask plan exposes nothing under ``~/.aws`` but leaves its ``auth.json``
+    readable, so its remedy is a Bedrock API key saved there. The text does not promise
+    that ``~/.aws`` is unreadable: on Windows a live Codex session's plan keeps
+    ``~/.aws/config`` readable to every masked session.
+
     kiro-cli and KAS sign in with Kiro's own login, never the host's AWS profile,
     so no AWS step can fix their refusal. The frame does not say whether the
     account lacks the chosen model or the Kiro sign-in expired (an expired login
@@ -1199,7 +1235,32 @@ def bedrock_auth_remedy(backend: str) -> str:
             "AWS_REGION there, then start a new chat. A Bedrock Mantle model also needs "
             "the key's IAM identity to allow bedrock-mantle:CallWithBearerToken."
         )
+    if backend == ACP_BACKEND_OPENCODE:
+        return (
+            "Bedrock authentication failed. OpenCode's own credential mask plan exposes no files "
+            "under ~/.aws, on purpose, so do not rely on an AWS profile kept there (static "
+            "keys, SSO or credential_process). Use a Bedrock API key instead: run `opencode "
+            "auth login` in a terminal on the gateway host, choose Amazon Bedrock and save "
+            f"the key, then start a new chat. {HOST_TERMINAL_NOTE} The key's IAM identity "
+            "must allow bedrock:CallWithBearerToken and the model, and a short-term key "
+            "lasts at most 12 hours."
+        )
     return ""
+
+
+#: The AWS SDK's words when its whole default credential chain found nothing, as
+#: OpenCode 1.19.6 relays them for its ``amazon-bedrock`` provider.
+_AWS_CHAIN_EMPTY = "could not load credentials from any providers"
+
+
+def reports_hidden_aws_profile(backend: str, text: str) -> bool:
+    """Whether *text* is OpenCode failing to find an AWS credential under the mask.
+
+    OpenCode never runs without the credential mask (``tool_gate`` refuses the start),
+    so an empty chain there means ``~/.aws`` was hidden or held nothing: either way
+    :func:`bedrock_auth_remedy` is the way out.
+    """
+    return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
 def signed_out_message(

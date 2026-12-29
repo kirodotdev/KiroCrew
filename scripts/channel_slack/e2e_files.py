@@ -5,8 +5,9 @@ channel host, the bot facade over stdio); only the file tools are exercised:
 
 * upload a file from the bot's work dir (its session work dir under the
   workspace root) into a thread (getUploadURLExternal, upload,
-  completeUploadExternal, through slack_sdk's files_upload_v2), and a file from
-  the outbox; both pass Kiro Crew's file_send gate (``gate-file``);
+  completeUploadExternal, through slack_sdk's files_upload_v2), edit its comment by
+  the message_id the upload returned, and upload a file from the outbox; both
+  uploads pass Kiro Crew's file_send gate (``gate-file``);
 * a file holding a fake AWS key is refused by that gate's credential scan;
 * a person posts a file: the queued event carries its id, name, type and size,
   and download_file saves it under the work dir's received/;
@@ -170,6 +171,11 @@ async def main(out: Path) -> int:
             "comment": "here it is",
         },
     )
+    posted_id = up[1].get("message_id") if up[0] else None
+    edited = await call(
+        "update_message",
+        {"conversation": "C-proj", "message_id": posted_id or "", "text": "here it is, v2"},
+    )
     log = fake_log(base)
     steps = [e["method"] for e in log["file_log"]]
     fid = up[1].get("file_id") if up[0] else None
@@ -183,6 +189,7 @@ async def main(out: Path) -> int:
         ),
         "thread_ts": stored.get("thread_ts"),
         "size": stored.get("size"),
+        "edited": edited,
     }
     upload_pass = (
         up[0]
@@ -191,6 +198,8 @@ async def main(out: Path) -> int:
         and stored.get("thread_ts") == thread
         and stored.get("size") == len(payload)
         and checks["upload_into_thread"]["upload_url_got_no_token"]
+        and edited[0]
+        and [m["text"] for m in log["messages"] if m["ts"] == posted_id] == ["here it is, v2"]
     )
 
     # 1b. A file from the outbox, by absolute path.

@@ -238,6 +238,8 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 assert name in wire_names
                 element = next(e for e in request["params"]["mcpServers"] if e["name"] == name)
                 assert element["type"] == "stdio"
+                # What the engine passes on of one tool answer (``mcp_reply_limit``).
+                answer_limit = {"name": "KIROCREW_TOOL_REPLY_LIMIT", "value": "29999"}
                 # The resume path owns its array, so its session token rides on
                 # the hoisted element; create_session is handed an explicit array
                 # here, which mints none.
@@ -249,7 +251,7 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 ]
                 if not tokens:
                     assert element["command"] == projected["mcpServers"][name]["command"]
-                    assert element["env"] == declared_env
+                    assert element["env"] == [*declared_env, answer_limit]
                     continue
                 # A tokened element launches the managed invocation, never the
                 # spec's (KAS spawns it; gatewayd's own-binary check never runs).
@@ -262,7 +264,9 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                     p
                     for p in declared_env
                     if p["name"] in ("KIROCREW_PORT", "KIROCREW_SESSION_KEY")
-                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()]
+                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()] + [
+                    answer_limit
+                ]
         if pre_ready:
             status("connected")
             tags("kirocrew-core", "kirocrew-dashboard")
@@ -804,11 +808,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

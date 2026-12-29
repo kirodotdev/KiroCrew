@@ -30,10 +30,11 @@ from kiro_crew.knowledge.llm_pool import (
     WORKER_RECYCLE_PCT,
     AcpWorker,
     LLMPool,
+    LLMPoolClosed,
     Worker,
     _get_idle_ttl,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
+from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, until_parked
 
 # Tests: idle-TTL config reader
 
@@ -261,6 +262,106 @@ class TestIdleReaper:
             await await_until(stopped, what=f"the pool's {stop}")
 
         assert all(not w.is_alive() for w in workers)
+
+
+# Tests: callers queued behind busy workers when the pool goes away under them
+
+
+class _HeldWorker(FakeWorker):
+    """Answers with the prompt it was sent, once ``gate`` is open."""
+
+    def __init__(self, gate: asyncio.Event):
+        super().__init__()
+        self._gate = gate
+
+    async def send_message(self, prompt: str, timeout: float = 60.0) -> str:
+        await self._gate.wait()
+        return f"R:{prompt}"
+
+
+class TestQueuedCallersSurviveARecycle:
+    """A caller that wakes on a permit it cannot use passes it to the next one."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change, width",
+        [({"extraction_pool_size": 2}, 2), ({"extraction_backend": "kiro"}, 1)],
+        ids=["width", "backend pick"],
+    )
+    async def test_a_config_change_mid_batch_does_not_strand_the_batch(self, change, width):
+        before = {"pool_idle_ttl_secs": 0, "extraction_pool_size": 1}
+        config = {"knowledge": before}
+        gate = asyncio.Event()
+        created: list[_HeldWorker] = []
+
+        async def _create() -> _HeldWorker:
+            created.append(_HeldWorker(gate))
+            return created[-1]
+
+        pool = LLMPool(
+            1, config_pool_size_key="extraction_pool_size", backend_key="extraction_backend"
+        )
+        pool._create_worker = _create  # type: ignore[method-assign]
+        prompts = ["c0", "c1", "c2", "c3"]
+        with patch("kiro_crew.knowledge.llm_pool._read_config", side_effect=lambda: config):
+            await pool.start()
+            batch = asyncio.ensure_future(pool.send_batch(prompts))
+            try:
+                await until_parked(pool._semaphore, count=3)
+                config = {"knowledge": {**before, **change}}
+                await pool.reconfigure(config)
+                gate.set()
+                replies = await await_until(batch, what="the batch")
+            finally:
+                batch.cancel()
+                await pool.shutdown()
+
+        assert replies == [f"R:{p}" for p in prompts]
+        assert len(created) == 1 + width  # the old worker, then one respawn at the new width
+
+    @pytest.mark.asyncio
+    async def test_a_caller_cancelled_holding_a_permit_passes_it_on(self):
+        pool = _make_pool_with_fake_workers(pool_size=1)
+        idx, worker = await pool.acquire()
+        first = asyncio.ensure_future(pool.acquire())
+        second = asyncio.ensure_future(pool.acquire())
+        try:
+            await until_parked(pool._semaphore, count=2)
+            async with pool._start_lock:
+                pool.release(idx)
+                await until_parked(pool._start_lock)  # ``first`` has the permit
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await await_until(first, what="the cancelled caller")
+            assert await await_until(second, what="the next caller") == (idx, worker)
+        finally:
+            first.cancel()
+            second.cancel()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_during_a_respawn_ends_every_queued_caller(self):
+        pool = _make_pool_with_fake_workers(pool_size=1)
+        pool._workers[0]._alive = False  # type: ignore[attr-defined]
+        spawning, spawned = asyncio.Event(), asyncio.Event()
+
+        async def _create() -> FakeWorker:
+            spawning.set()
+            await spawned.wait()
+            return FakeWorker()
+
+        pool._create_worker = _create  # type: ignore[method-assign]
+        callers = [asyncio.ensure_future(pool.acquire()) for _ in range(3)]
+        try:
+            await await_until(spawning, what="the respawn")
+            await until_parked(pool._semaphore, count=2)
+            await pool.shutdown()
+            spawned.set()
+            for caller in callers:
+                with pytest.raises(LLMPoolClosed):
+                    await await_until(caller, what="a queued caller")
+        finally:
+            for caller in callers:
+                caller.cancel()
 
 
 # Tests: conversation recycling (billed auto-compaction avoidance)

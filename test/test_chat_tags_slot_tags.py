@@ -283,6 +283,29 @@ class TestSlotTags:
         assert _re.fullmatch(r"\d{16}\.\d{20}-[0-9a-f]{8}", recovered)
         assert int(epoch_file.read_text().strip()) == int(recovered.split(".")[0]) > 41
 
+    def test_a_failed_save_does_not_reach_the_next_test(self, tmp_path, monkeypatch):
+        """The suite's reset runs between two tests of a worker: the first cannot save the
+        epoch, and the second still gets revisions with an order."""
+        from conftest_resets_tags_revision import _forget_unsaved_tags_revision_epoch
+
+        monkeypatch.setattr(slot_sidebar, "_TAGS_REVISION_EPOCH", None)
+        home = tmp_path / "home"
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: home)
+        home.write_text("a file where the folder should be", encoding="utf-8")
+        first = _forget_unsaved_tags_revision_epoch()
+        next(first)
+        assert "." not in slot_sidebar.mint_tags_revision()
+        assert next(first, None) is None
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        second = _forget_unsaved_tags_revision_epoch()
+        next(second)
+        earlier, later = slot_sidebar.mint_tags_revision(), slot_sidebar.mint_tags_revision()
+        epoch = slot_sidebar._TAGS_REVISION_EPOCH
+        assert next(second, None) is None
+        assert "." in earlier and later > earlier
+        assert slot_sidebar._TAGS_REVISION_EPOCH == epoch, "a claimed epoch stays"
+
     def test_epoch_claim_is_durable_before_it_is_used(self, tmp_path, monkeypatch):
         """The anti-regression guarantee rests on the persisted counter surviving
         a crash. The claim must fsync the file's data AND sync the parent

@@ -97,6 +97,8 @@ async def deliver(state: Any, client: Any) -> bool:
             NOTE_BODY,
             channel=NOTE_CHANNEL,
             i18n={"id": "kas_telemetry_unconfirmed"},
+            # Said once per install, so Smart notification lists it until it is read.
+            waits_on_person=True,
         )
     except Exception:  # noqa: BLE001 - an informational note must never fail a turn
         logger.warning("could not deliver the KAS telemetry notice", exc_info=True)

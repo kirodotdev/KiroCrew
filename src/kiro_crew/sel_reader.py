@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple, overload
 
 from kiro_crew import platform_compat
+from kiro_crew.platform_compat_files import _SHARING_VIOLATION_WINERRORS
 
 if TYPE_CHECKING:
     from kiro_crew.sel import SecurityEventLog
@@ -60,6 +61,11 @@ _VERIFY_WALKS = 3
 
 #: A walk's reason when its segment listing changed during it, as :func:`verify_integrity` decides.
 _ROTATED_DURING_WALK = "the log kept rotating while it was verified"
+
+#: Opens of a busy live log before it reads as unreadable, and the pause between
+#: them: about 0.4 s in all, a ceiling on a hold that lasts milliseconds.
+_LIVE_BUSY_ATTEMPTS = 5
+_LIVE_BUSY_RETRY_SECS = 0.1
 
 
 @overload
@@ -121,6 +127,12 @@ def verify_integrity(
     above fails. A directory that simply does not exist yet stays
     verifiable — a fresh install has no history to vouch for.
     """
+    if getattr(self, "_no_write", False):
+        # A process in an app backend's tree holds no key, so no row can be checked.
+        reason = "this process holds no signing key, so no row can be verified"
+        if not detailed:
+            raise OSError(reason)
+        return SelVerification(0, 0, False, reason)
     self.flush()  # ensure all queued events are on disk before verifying
     for _walk in range(_VERIFY_WALKS):
         total = 0
@@ -271,7 +283,8 @@ def _reader_handle(
 ) -> IO[str] | IO[bytes] | None:
     """Reader-side open policy, shared by both readers.
 
-    The LIVE log opens with ordinary ``open()``: it is a fixed
+    The LIVE log opens with ordinary ``open()`` (on Windows the shared-read
+    open, ``platform_compat.open_file_for_shared_read``): it is a fixed
     module-owned path, never an enumerated name, and its WRITER follows
     an operator's symlink (``O_CREAT | O_APPEND``), so a reader that
     refuses one turns the live log write-only — events keep landing
@@ -281,15 +294,39 @@ def _reader_handle(
     (:func:`_open_segment`), which resolves them relative to *pin* when
     the read holds one — a segment dir swapped after the pin
     cannot redirect the open.
+
+    On Windows the writer can hold the live log for a moment without sharing
+    it (a sharing or lock violation). That open is retried a few times, and a
+    hold that outlasts the retries raises the error rather than returning
+    ``None``, so ``verify_integrity`` reports the log unreadable instead of
+    counting it empty. Every other failure to open the live log, a missing
+    one included, still returns ``None``.
     """
     if path == self._path:
-        try:
-            if binary:
-                return open(path, "rb")
-            return open(path, encoding="utf-8")
-        except OSError:
-            logger.warning("SEL could not open the live log %s", path.name, exc_info=True)
-            return None
+        attempt = 1
+        while True:
+            try:
+                if platform_compat.IS_WINDOWS:
+                    # A CRT open reports a sharing violation as errno-only EACCES;
+                    # this open shares with the writer and keeps the ``winerror``.
+                    shared = platform_compat.open_file_for_shared_read(path)
+                    if binary:
+                        return os.fdopen(shared, "rb")
+                    return os.fdopen(shared, encoding="utf-8")
+                if binary:
+                    return open(path, "rb")
+                return open(path, encoding="utf-8")
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in _SHARING_VIOLATION_WINERRORS:
+                    logger.warning("SEL could not open the live log %s", path.name, exc_info=True)
+                    return None
+                if attempt >= _LIVE_BUSY_ATTEMPTS:
+                    # Still held: the log exists but cannot be read, which a
+                    # caller must not mistake for an empty one.
+                    logger.warning("SEL could not open the live log %s: it is in use", path.name)
+                    raise
+            attempt += 1
+            platform_compat.time.sleep(_LIVE_BUSY_RETRY_SECS)
     fd = _open_segment(path, pin=pin)
     if fd is None:
         return None
@@ -486,6 +523,11 @@ def _read_sources_newest_first(
     exactly what a swapped directory exploits.
     """
     yield self._path
+    if getattr(self, "_no_write", False):
+        # A process in an app backend's tree holds no key, only an empty stand-in that anyone
+        # can sign with, so no segment can be vouched for: the live log is all it reads.
+        logger.debug("SEL offering no segment sources: this process holds no signing key")
+        return
     if pin is None:
         # _open_segment_dir already logged the refusal at the severity
         # the cause deserves (a planted link warns; a directory that
@@ -542,10 +584,10 @@ def _iter_lines_backward(
     live log itself opens ordinarily, matching its writer. A read holding
     a directory pin resolves segments relative to it.
     """
-    handle = self._reader_handle(path, binary=True, pin=pin)
-    if handle is None:
-        return
     try:
+        handle = self._reader_handle(path, binary=True, pin=pin)
+        if handle is None:
+            return
         with handle as f:
             f.seek(0, 2)
             pos = f.tell()

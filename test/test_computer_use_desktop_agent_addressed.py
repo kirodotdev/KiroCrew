@@ -1,9 +1,10 @@
 """``voice.addressed``: the desktop agent's addressee check and its route.
 
-The hands-free session hears what is said near the Mac, so every way this check can
-go wrong must read as ``none``: no consent, a provider too slow for the realtime
-wait, no answer, an answer under its bar, or a failure. The utterance itself is
-never logged, and the route audits only its refusals.
+The hands-free session hears what is said near the Mac, so nothing but a sure answer
+is an ``act`` or a ``reply``. An answer under its bar is ``none``. No consent, a provider
+too slow for the realtime wait, no answer and a failure are ``unjudged``: no decision
+model said anything about the utterance. The utterance itself is never logged, and the
+route audits only its refusals.
 """
 
 from __future__ import annotations
@@ -50,6 +51,16 @@ def test_one_choice_over_the_three_answers() -> None:
     assert isinstance(question, Choice)
     assert question.id == addressed.QUESTION_ID
     assert list(question.options) == ["act", "reply", "none"]
+
+
+def test_an_ask_about_kiro_crew_sessions_is_routed_to_the_assistant() -> None:
+    # The decision model's half of the routing rule: a report on the person's sessions
+    # is answered (reply) and a request to be taken to one is acted on (act), so both
+    # reach the desktop agent, whose session tools answer them.
+    (question,) = addressed.questions()
+    assert "Kiro Crew sessions" in question.prompt
+    assert "a question about them is reply" in question.prompt
+    assert "a request to be taken to one is act" in question.prompt
 
 
 def test_the_point_is_a_shipped_point_on_its_own_strict_scope() -> None:
@@ -202,26 +213,27 @@ async def test_a_blank_utterance_is_none_and_asks_nothing(monkeypatch, text: str
 
 
 @pytest.mark.asyncio
-async def test_a_slow_provider_is_none_and_is_never_asked(monkeypatch) -> None:
+async def test_a_slow_provider_is_unjudged_and_is_never_asked(monkeypatch) -> None:
     fake = _Gate(monkeypatch, caps=_caps(REALTIME_LATENCY_MS * 4))
-    assert await _judge() == "none"
+    assert await _judge() == "unjudged"
+    assert await _judge(_straddling()) == "none", "a credential waits for a press"
     assert fake.calls == []
 
 
 @pytest.mark.asyncio
-async def test_no_answer_is_none(monkeypatch) -> None:
+async def test_no_answer_is_unjudged(monkeypatch) -> None:
     """``decide`` answers ``None`` for no consent, a missed wait and every refusal."""
     fake = _Gate(monkeypatch)
     fake.result = None
-    assert await _judge() == "none"
+    assert await _judge() == "unjudged"
 
 
 @pytest.mark.asyncio
-async def test_a_failure_is_none_and_logs_no_word_of_the_utterance(monkeypatch, caplog) -> None:
+async def test_a_failure_is_unjudged_and_logs_no_word_of_the_utterance(monkeypatch, caplog) -> None:
     fake = _Gate(monkeypatch)
     fake.raises = RuntimeError(f"provider echoed: {SPOKEN}")
     with caplog.at_level(logging.DEBUG, logger=addressed.__name__):
-        assert await _judge() == "none"
+        assert await _judge() == "unjudged"
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "RuntimeError" in logged
     assert "keep it down" not in logged
@@ -284,7 +296,7 @@ async def test_the_real_gate_sends_only_with_desktop_text_consent(
     empty send in the other case is the scope's refusal and not a broken fixture.
     """
     sent = _real_gate(monkeypatch, tmp_path, granted=granted)
-    assert await _judge() == "none"
+    assert await _judge() == "unjudged"
     assert len(sent) == (1 if granted else 0)
 
 
@@ -313,7 +325,9 @@ async def test_a_credential_the_clip_halved_is_never_sent(
         utterance = text
     else:
         kwargs["last_line"] = text
-    assert await addressed.judge(utterance, **kwargs) == "none"
+    assert await addressed.judge(utterance, **kwargs) == (
+        "none" if field == "utterance" else "unjudged"
+    )
     assert len(sent) == (1 if field is None else 0)
 
 
@@ -379,6 +393,7 @@ class _Route:
 
 @pytest.fixture
 def route(monkeypatch: pytest.MonkeyPatch) -> _Route:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: True)
     return _Route(monkeypatch)
 
 
@@ -414,6 +429,13 @@ async def test_the_route_passes_the_last_line_and_the_spoken_flag(route: _Route)
     ((_text, kwargs),) = route.judged
     assert kwargs["last_line"] == "Shall I send it?"
     assert kwargs["spoke_recently"] is True
+
+
+@pytest.mark.asyncio
+async def test_an_app_the_settings_refuse_is_an_empty_name(route: _Route, monkeypatch) -> None:
+    monkeypatch.setattr(mod, "_allowed_now", lambda _front: False)
+    await _post({"text": "what time is it"})
+    assert route.judged[0][1]["front_app"] == ""
 
 
 @pytest.mark.asyncio
@@ -480,7 +502,7 @@ async def test_computer_use_off_is_a_409_and_judges_nothing(route: _Route) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["act", "reply", "none"])
+@pytest.mark.parametrize("answer", ["act", "reply", "none", "unjudged"])
 async def test_a_judged_utterance_leaves_no_audit_row(route: _Route, answer: str) -> None:
     route.answer = answer
     status, _body = await _post({"text": SPOKEN})

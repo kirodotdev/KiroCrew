@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
@@ -36,6 +39,29 @@ _SCUTIL_TIMEOUT_SECS = 2.0
 _PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
+def proxy_label(proxy: str) -> str:
+    """*proxy* as its scheme, host and port alone: what an error text or a log may show."""
+    scheme_sep = proxy.find("://")
+    authority_start = scheme_sep + 3 if scheme_sep >= 0 else 0
+    last_at = proxy.rfind("@")
+    if last_at >= authority_start and any(
+        marker in proxy[authority_start:last_at] for marker in ("#", "?", "/")
+    ):
+        return "<unparseable proxy>"  # where the user name ends is not certain
+    try:
+        parsed = urllib.parse.urlsplit(proxy)
+        host = parsed.hostname or ""
+        port = parsed.port  # validate the lazy port parser
+    except ValueError:
+        return "<unparseable proxy>"
+    if parsed.geturl() != proxy or not host:
+        return "<unparseable proxy>"
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return f"{parsed.scheme}://{netloc}" if parsed.scheme else netloc
+
+
 class ProxyUnavailable(aiohttp.ClientError):
     """A configured proxy cannot be used by the HTTP clients.
 
@@ -45,25 +71,7 @@ class ProxyUnavailable(aiohttp.ClientError):
     """
 
     def __init__(self, proxy: str) -> None:
-        redacted = "<unparseable proxy>"
-        scheme_sep = proxy.find("://")
-        authority_start = scheme_sep + 3 if scheme_sep >= 0 else 0
-        last_at = proxy.rfind("@")
-        ambiguous_userinfo = last_at >= authority_start and any(
-            marker in proxy[authority_start:last_at] for marker in ("#", "?", "/")
-        )
-        if not ambiguous_userinfo:
-            try:
-                parsed = urllib.parse.urlsplit(proxy)
-                host = parsed.hostname or ""
-                port = parsed.port  # validate the lazy port parser
-                if parsed.geturl() == proxy and host:
-                    netloc = f"[{host}]" if ":" in host else host
-                    if port is not None:
-                        netloc = f"{netloc}:{port}"
-                    redacted = f"{parsed.scheme}://{netloc}" if parsed.scheme else netloc
-            except ValueError:
-                pass
+        redacted = proxy_label(proxy)
         super().__init__(
             f"Proxy configured but the HTTP clients cannot use it: {redacted}; "
             "set an HTTP or HTTPS proxy"
@@ -92,10 +100,40 @@ def _channel_environment_proxy() -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class OsBypassRules:
+    """Immutable snapshot of the OS proxy bypass list, matched without I/O or DNS."""
+
+    patterns: tuple[str, ...] = ()
+    exclude_simple: bool = False
+
+
+class _SystemProxy(str):
+    """OS-sourced proxy URL carrying the bypass list captured off the event loop."""
+
+    os_bypass: OsBypassRules
+
+    def __new__(cls, value: str, os_bypass: OsBypassRules) -> _SystemProxy:
+        obj = super().__new__(cls, value)
+        obj.os_bypass = os_bypass
+        return obj
+
+
 def _channel_system_proxy() -> str | None:
-    """Main's HTTPS-then-HTTP channel pick from OS settings only."""
+    """Main's HTTPS-then-HTTP channel pick from OS settings only.
+
+    Reads the OS bypass list in the same off-loop call and attaches it to the
+    returned URL so :func:`proxy_for_url` can match it in pure Python on the
+    event loop without registry/SystemConfiguration reads or DNS lookups.
+    """
     proxies = _system_proxies()
-    return proxies.get("https") or proxies.get("http") or None
+    proxy = proxies.get("https") or proxies.get("http") or None
+    if proxy is None:
+        return None
+    rules = _read_os_bypass_rules()
+    if rules.patterns or rules.exclude_simple:
+        return _SystemProxy(proxy, rules)
+    return proxy
 
 
 def names_proxy(env: dict[str, str]) -> bool:
@@ -148,6 +186,57 @@ def resolve_proxy(url: str, *, for_aiohttp: bool = True) -> str | None:
     if proxy is None or is_bypassed(url, env):
         return None
     return proxy
+
+
+def child_proxy(env: Mapping[str, str]) -> tuple[str, list[dict[str, Any]]] | None:
+    """The proxy a child started with *env* should use, and the hosts it reaches directly.
+
+    The choice is :func:`resolve_proxy`'s (the environment, else the OS settings), made
+    from the child's own environment, which can differ from this process's. ``None`` when
+    no HTTP or HTTPS proxy is configured. Each bypass entry is a :func:`_bypass_rule`, for
+    a program that cannot call :func:`is_bypassed`. Blocking (reads the OS settings).
+    """
+    named: dict[str, str] = {}
+    for lower_case in (False, True):  # the lower-case spelling wins, as in the stdlib
+        for name, value in env.items():
+            if not name.lower().endswith("_proxy") or (lower_case and not name.endswith("_proxy")):
+                continue
+            key = name.lower()[: -len("_proxy")]
+            if value:
+                named[key] = value
+            elif lower_case:  # an empty lower-case value turns the other spelling off
+                named.pop(key, None)
+    try:
+        proxy = _pick(named)
+    except ProxyUnavailable:
+        return None
+    if proxy is None:
+        return None
+    rules = [_no_proxy_rule(name) for name in named.get("no", "").split(",") if name.strip()]
+    if not names_proxy(named):
+        os_rules = _read_os_bypass_rules()
+        patterns = [*os_rules.patterns, *(("<local>",) if os_rules.exclude_simple else ())]
+        rules += [rule for rule in map(_bypass_rule, patterns) if rule]
+    return proxy, rules
+
+
+def _no_proxy_rule(name: str) -> dict[str, Any]:
+    """One ``NO_PROXY`` entry: the host itself and every name under it, as the stdlib reads it.
+
+    An IPv6 address counts without brackets only.
+    """
+    name = name.strip().lstrip(".").lower()
+    if name == "*":
+        return {"host": ".*"}
+    host, colon, port = name.rpartition(":")
+    if colon and port.isdecimal() and ":" not in host:
+        return {"host": rf"(.*\.)?{_literal(host)}", "port": int(port)}
+    return {"host": rf"(.*\.)?{_literal(name)}"}
+
+
+def _literal(text: str) -> str:
+    """*text* as a regular expression Python and JavaScript read alike; ``*`` and ``?`` escaped."""
+    return "".join(c if c.isalnum() or c in "-_:" else f"\\{c}" for c in text if c.isprintable())
 
 
 def usable_proxy(
@@ -215,26 +304,34 @@ def _os_reader() -> Callable[[], dict[str, str]] | None:
     )
 
 
-def warn_pac_only_proxy() -> None:
-    """Log one warning when the Windows or macOS proxy is set only by a setup (PAC) script.
+def pac_only_notice(program: str) -> str:
+    """Why *program* connects directly and what to set, or ``""`` when it does not apply.
 
-    The Windows and macOS settings readers return only a static proxy and nothing
-    here runs a PAC script, so with no proxy variable set such a host connects
-    directly.
+    It applies when the Windows or macOS proxy is set only by a setup (PAC) script:
+    the settings readers return only a static proxy and nothing here runs a PAC
+    script, so with no proxy variable set such a host connects directly. On macOS
+    this runs ``scutil``, so an async caller runs it in a thread.
     """
     if sys.platform not in ("win32", "darwin"):
-        return
+        return ""
     if names_proxy(proxy_environment()) or _system_proxies():
-        return
+        return ""
     windows = sys.platform == "win32"
-    if _pac_script_url() if windows else _macos_pac_script_url():
-        logger.warning(
-            "%s proxy: only a setup script (PAC) is set, which the gateway cannot "
-            "run, so it connects directly; if this network needs a proxy, set "
-            "HTTPS_PROXY to the proxy the script returns and NO_PROXY to the hosts it "
-            "sends direct",
-            "Windows" if windows else "macOS",
-        )
+    if not (_pac_script_url() if windows else _macos_pac_script_url()):
+        return ""
+    return (
+        f"{'Windows' if windows else 'macOS'} proxy: only a setup script (PAC) is set, "
+        f"which {program} cannot run, so it connects directly; if this network needs a "
+        "proxy, set HTTPS_PROXY to the proxy the script returns and NO_PROXY to the "
+        "hosts it sends direct"
+    )
+
+
+def warn_pac_only_proxy() -> None:
+    """Log :func:`pac_only_notice` for the gateway as one warning, when it applies."""
+    notice = pac_only_notice("the gateway")
+    if notice:
+        logger.warning("%s", notice)
 
 
 def _pac_script_url() -> str:
@@ -348,20 +445,205 @@ def _host_matches(url: str, checks: list[Callable[[str], bool]]) -> bool:
     return any(check(candidate) for check in checks for candidate in (host, f"{host}:{port}"))
 
 
+def _parse_windows_proxy_override(raw: str) -> OsBypassRules:
+    """Parse Windows Internet Settings ``ProxyOverride`` into pure-Python rules."""
+    patterns: list[str] = []
+    exclude_simple = False
+    for part in raw.split(";"):
+        for token in part.split():
+            cleaned = token.strip()
+            if not cleaned:
+                continue
+            if cleaned.lower() == "<local>":
+                exclude_simple = True
+            else:
+                patterns.append(cleaned)
+    return OsBypassRules(patterns=tuple(patterns), exclude_simple=exclude_simple)
+
+
+def _windows_bypass_rules() -> OsBypassRules:
+    """Read Windows ``ProxyOverride`` when ``ProxyEnable`` is set, without DNS."""
+    import winreg as _winreg
+
+    winreg: Any = _winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _INTERNET_SETTINGS_KEY) as key:
+            enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
+            if not enabled:
+                return OsBypassRules()
+            raw = str(winreg.QueryValueEx(key, "ProxyOverride")[0])
+    except OSError:
+        return OsBypassRules()
+    return _parse_windows_proxy_override(raw)
+
+
+def _macos_bypass_rules() -> OsBypassRules:
+    """Read macOS SystemConfiguration proxy exceptions without DNS."""
+    try:
+        import _scproxy  # type: ignore[import-not-found]
+    except ImportError:
+        return OsBypassRules()
+    try:
+        settings = _scproxy._get_proxy_settings()
+    except OSError:
+        return OsBypassRules()
+    raw_exceptions = settings.get("exceptions") or ()
+    patterns = tuple(str(item).strip() for item in raw_exceptions if str(item).strip())
+    return OsBypassRules(
+        patterns=patterns,
+        exclude_simple=bool(settings.get("exclude_simple", False)),
+    )
+
+
+def _read_os_bypass_rules() -> OsBypassRules:
+    """Read the OS proxy bypass list without DNS lookups (call off the loop)."""
+    if sys.platform == "win32":
+        return _windows_bypass_rules()
+    if sys.platform == "darwin":
+        return _macos_bypass_rules()
+    return OsBypassRules()
+
+
+def _bypass_rule(raw: str) -> dict[str, Any] | None:
+    """One Windows or macOS bypass pattern as data; ``None`` when it names nothing.
+
+    ``host`` is a regular expression for the whole host name, in the syntax Python and
+    JavaScript share, or ``net`` is ``[address, prefix]`` for an address range. ``port``
+    and ``scheme`` are there when the pattern names one.
+    """
+    pattern = raw.strip().lower()
+    rule: dict[str, Any] = {}
+    if pattern == "<local>":
+        return {"host": "[^.:]*"}
+    if "://" in pattern:
+        scheme, _, pattern = pattern.partition("://")
+        if scheme != "*":
+            rule["scheme"] = scheme
+    if not pattern:
+        return None
+    port_text = ""
+    if pattern.startswith("["):
+        host, end, rest = pattern[1:].partition("]")
+        if not end or (rest and not rest.startswith(":")):
+            return None
+        port_text, has_port = rest[1:], bool(rest)
+    elif pattern.count(":") == 1 and "/" not in pattern:
+        host, _, port_text = pattern.partition(":")
+        has_port = True
+    else:
+        host, has_port = pattern, False
+    if has_port:
+        if not port_text.isdecimal():
+            return None
+        rule["port"] = int(port_text)
+    if "/" in host:
+        address, _, prefix = host.partition("/")
+        if ":" not in address and address.count(".") < 3:
+            octets = address.split(".")
+            if all(octet.isdigit() for octet in octets):
+                address = ".".join(octets + ["0"] * (4 - len(octets)))
+        try:
+            network = ipaddress.ip_network(f"{address}/{prefix}", strict=False)
+        except ValueError:
+            return None
+        return {**rule, "net": [str(network.network_address), network.prefixlen]}
+    if sys.platform == "darwin" and re.fullmatch(r"\d{1,3}(\.\d{1,3}){0,2}", host):
+        # macOS reads ``10.1`` as the network ``10.1.0.0/16``.
+        return _bypass_rule(f"{raw.strip()}/{8 * (host.count('.') + 1)}")
+    if host.startswith("."):
+        return {**rule, "host": rf"(.*\.)?{_literal(host[1:])}"}
+    host = _glob(host)
+    try:
+        re.compile(host)
+    except re.error:  # a character class with no meaning, such as ``[z-a]``
+        return None
+    return {**rule, "host": host}
+
+
+def _glob(pattern: str) -> str:
+    """*pattern* as ``fnmatch`` reads it, as a regular expression."""
+    out = []
+    for token in re.findall(r"\[!?\]?[^\]]*\]|.", pattern):
+        if len(token) > 1:  # a character class, ``[12]`` or ``[!12]``
+            negated = token[1] == "!"
+            chars = re.sub(r"([\\\[\]^&~|])", r"\\\1", token[1 + negated : -1])
+            out.append(f"[{'^' if negated else ''}{chars}]")
+        else:
+            out.append({"*": ".*", "?": "."}.get(token) or _literal(token))
+    return "".join(out)
+
+
+def _rule_matches(rule: Mapping[str, Any], host: str, port: int, scheme: str) -> bool:
+    """Whether one :func:`_bypass_rule` names this destination."""
+    if rule.get("port", port) != port or rule.get("scheme", scheme) != scheme:
+        return False
+    if "net" in rule:
+        address, prefix = rule["net"]
+        network = ipaddress.ip_network(f"{address}/{prefix}")
+        try:
+            target = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return target.version == network.version and target in network
+    return re.fullmatch(rule["host"], host) is not None
+
+
+def _match_bypass_pattern(host: str, port: int, scheme: str, raw: str) -> bool:
+    """Match *host* / *port* against one Windows or macOS bypass pattern in pure Python."""
+    rule = _bypass_rule(raw)
+    return rule is not None and _rule_matches(rule, host, port, scheme)
+
+
+def _matches_os_bypass(url: str, rules: OsBypassRules) -> bool:
+    """Pure-Python OS bypass match (no registry/sysconf reads and no DNS)."""
+    if not rules.patterns and not rules.exclude_simple:
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    scheme = parsed.scheme.lower()
+    default_port = 443 if scheme in ("https", "wss") else 80
+    try:
+        port = parsed.port or default_port
+    except ValueError:
+        port = default_port
+    if rules.exclude_simple and "." not in host and ":" not in host:
+        return True
+    return any(_match_bypass_pattern(host, port, scheme, pattern) for pattern in rules.patterns)
+
+
 def proxy_for_url(proxy: str | None, url: str) -> str | None:
-    """Return *proxy* for *url*, or direct when its environment bypass matches."""
+    """Return *proxy* for *url*, or direct when the environment or captured OS bypass matches.
+
+    Runs strictly in pure Python on the event loop: ``NO_PROXY`` is read from
+    ``os.environ``, and an OS-sourced proxy returned by :func:`env_or_system_proxy`
+    carries the :class:`OsBypassRules` snapshot captured off the loop. An
+    explicit plain-string *proxy* argument is checked against ``NO_PROXY`` only.
+    """
     if proxy is None:
         return None
     try:
         parsed = urllib.parse.urlparse(url)
         port = parsed.port
     except ValueError:
-        return proxy
-    host = parsed.hostname or ""
+        return str(proxy)
+    host = parsed.hostname
     if not host:
-        return proxy
-    if port is None:
-        port = 443 if parsed.scheme in ("https", "wss") else 80
-    if urllib.request.proxy_bypass_environment(f"{host}:{port}"):  # type: ignore[attr-defined]
-        return None
-    return usable_proxy({"proxy": proxy}, ("proxy",), schemeless=True)
+        return str(proxy)
+    default_port = 443 if parsed.scheme.lower() in ("https", "wss") else 80
+    effective_port = port or default_port
+    env = proxy_environment()
+    if env:
+        env_bypass = getattr(urllib.request, "proxy_bypass_environment", None)
+        if env_bypass is not None and bool(env_bypass(f"{host}:{effective_port}")):
+            return None
+    if not names_proxy(env):
+        rules = getattr(proxy, "os_bypass", None)
+        if isinstance(rules, OsBypassRules) and _matches_os_bypass(url, rules):
+            return None
+    chosen = usable_proxy({"proxy": str(proxy)}, ("proxy",), schemeless=True)
+    return None if chosen is None else str(chosen)

@@ -16,6 +16,7 @@ const { createHomeLock } = require("../runtime/gateway/home-lock");
 function unresponsive({ binding = "free", owner = null, holderPid = 0, holderThrows = false, exitVerdict = "exited", readiness = "ready" } = {}) {
   const waits = [];
   const statuses = [];
+  const lookups = [];
   const decision = createHolderDecision({
     fs: {},
     app: { isPackaged: true, getVersion: () => "0.14.0" },
@@ -36,7 +37,7 @@ function unresponsive({ binding = "free", owner = null, holderPid = 0, holderThr
       if (owner === null) throw new Error("a free port has no owner to probe");
       return owner;
     },
-    probeGatewayPortBinding: async () => binding,
+    probeGatewayPortBinding: async () => { lookups.push("listener"); return binding; },
     snapshotGatewayPortPids: async () => [],
     sameHomeGatewayPid: async () => 0,
     async drainingLockHolderPid() {
@@ -51,7 +52,7 @@ function unresponsive({ binding = "free", owner = null, holderPid = 0, holderThr
     fetchGatewayReadiness: async () => readiness,
     waitForPortFree: async () => true,
   });
-  return { decision, waits, statuses };
+  return { decision, waits, statuses, lookups };
 }
 
 test("a free port with this home's lock still held waits for that gateway to exit, then spawns", async () => {
@@ -107,6 +108,20 @@ test("an unknown port binding does not consult the lock", async () => {
   const { decision, waits } = unresponsive({ binding: "unknown", holderPid: 24348 });
   assert.strictEqual(await decision.resolveUnresponsiveHolder(), "spawn");
   assert.deepStrictEqual(waits, []);
+});
+
+test("a refused connection with no lock holder spawns without a listener lookup", async () => {
+  const { decision, waits, lookups } = unresponsive({ holderPid: 0 });
+  assert.strictEqual(await decision.resolveUnresponsiveHolder({ refused: true }), "spawn");
+  assert.deepStrictEqual(lookups, []);
+  assert.deepStrictEqual(waits, []);
+});
+
+test("a refused connection still waits for this home's live lock holder", async () => {
+  const { decision, waits, lookups } = unresponsive({ holderPid: 24348, exitVerdict: "serving" });
+  assert.strictEqual(await decision.resolveUnresponsiveHolder({ refused: true }), "healthy");
+  assert.deepStrictEqual(lookups, ["listener"]);
+  assert.deepStrictEqual(waits.map((w) => w.pids), [[24348]]);
 });
 
 function homeLock({ recorded = "24348\n", alive = true, holds = true, isWindows = false, selfPid = 1000, regular = true } = {}) {

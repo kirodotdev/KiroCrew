@@ -12,7 +12,6 @@ app-specific fields.
 from __future__ import annotations
 
 import json
-import os
 import posixpath
 import re
 import sys  # noqa: F401 -- callers patch manifest.sys.platform, which PlatformConfig reads
@@ -300,6 +299,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
 #: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/connection_call_routes.py`` -- ``connections``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -317,6 +317,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "bot-grants",
         "browser-sites",
         "config",
+        "connections",
         "dev",
         "disable",
         "enable",
@@ -444,6 +445,34 @@ def app_endpoint_allowed(
         segment = _SEGMENT_BOUNDARY_RE.split(normalized.removeprefix(prefix), 1)[0]
         return segment not in reserved
     return False
+
+
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+
+def api_entry_errors(app_name: str, entries: list[str]) -> list[str]:
+    """Refuse a ``permissions.api`` prefix entry that names fewer than two path
+    segments before its first ``*``.
+
+    ``dashboard.token_auth_app_scope._api_pattern_matches`` reads such an entry
+    (``*``, ``/*``, ``/api``, ``/api/*``, ``/api*``, ``/a*``, ``/*/*``) as a grant of
+    every dashboard route. An ``=`` exact entry names one path and is kept, and so is
+    an inner one-segment ``*`` after two literal segments (``/api/crons/*/enable``).
+    """
+    errors: list[str] = []
+    for entry in entries:
+        pattern = entry.strip()
+        # A blank entry matches nothing at runtime, and an ``=`` entry names one path.
+        if not pattern or pattern.startswith("="):  # EXACT_API_ENTRY_MARK
+            continue
+        literal = pattern.split("*", 1)[0]
+        if len([seg for seg in literal.split(_URL_PATH_SEP) if seg]) < 2:
+            errors.append(
+                f"permissions.api entry {entry!r} covers too wide a prefix: name at "
+                f"least two path segments before any '*', such as '/api/apps/{app_name}/*'"
+            )
+    return errors
 
 
 #: Bounds for top-level config ownership declarations. These mirror the generic
@@ -764,6 +793,7 @@ class AppManifest:
         # UI overlay validation
         errors.extend(self.ui.frame_source_errors())
         errors.extend(self.permissions.list_errors())
+        errors.extend(api_entry_errors(self.name, self.permissions.api))
         seen_overlay_ids: set[str] = set()
         for overlay in self.ui.overlays:
             if not overlay.id:
@@ -937,6 +967,10 @@ class AppManifest:
         from kiro_crew.apps.app_frame import process_backed
 
         errors.extend(self.agentTools.validate(self.name, process_backed(self)))
+        # The ``ownerActions`` block (kept in ``extra``): its kinds and the app's own.
+        from kiro_crew.apps.owner_actions_manifest import block_of as owner_actions_block
+
+        errors.extend(owner_actions_block(self).errors)
         errors.extend(self.contributes.memoryProviders.validate(process_backed(self)))
 
         # A contributed command's `agent` is contained to the agents THIS app ships.
@@ -1350,7 +1384,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})
@@ -1477,7 +1513,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)
@@ -1507,7 +1548,7 @@ NODE_ENTRY_POINT_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
 
 #: The suffix the backend spawn launches as a shell script (``backend.type:
 #: "exec"`` chooses the same branch by declaration, and so does an extensionless
-#: executable whose first line is a shebang naming no ``python``).
+#: file whose first line is a shebang naming no ``python``).
 SHELL_ENTRY_POINT_SUFFIX = ".sh"
 
 
@@ -1522,28 +1563,29 @@ def spawn_launches_entry_point_as_python(manifest: AppManifest, app_root: Path) 
     transport block after the launch is built) -- and a node or shell child gets
     none of the three: its dependencies land beside it, unreachable. Mirrors the
     spawn's own dispatch (``_start_app_backend_body``, ``_is_shell_entry``): an
-    explicit ``backend.type`` of ``node`` or ``exec``, a node suffix, or ``.sh``
-    is not Python; an extensionless EXECUTABLE whose first line is a shebang
-    naming no ``python`` is a shell launcher; everything else -- ``.py``, a dotted
+    explicit ``backend.type`` alone decides, and only ``node`` and ``exec`` are
+    not Python. With none, a node suffix or ``.sh`` is not Python; an
+    extensionless file whose first line is a shebang naming no ``python`` is a
+    shell launcher, executable or not; everything else -- ``.py``, a dotted
     file name such as ``server.main``, an extensionless script the spawn feeds
     to the interpreter -- is Python. Asked of the tree the spawn will resolve
-    the name under, like :func:`file_entry_point_refusal`; an extensionless
-    entry that is not there yet is judged by name alone.
+    the name under; an extensionless entry :func:`file_entry_point_refusal`
+    refuses, one that is not there yet included, is judged by name alone.
     """
     entry_point = manifest.backend.entryPoint
-    if manifest.backend.type in ("node", "exec"):
-        return False
+    if manifest.backend.type:
+        return manifest.backend.type not in ("node", "exec")
     if entry_point.endswith(NODE_ENTRY_POINT_SUFFIXES) or entry_point.endswith(
         SHELL_ENTRY_POINT_SUFFIX
     ):
         return False
     if "." in entry_point.rsplit("/", 1)[-1]:
         return True
-    entry = app_root / entry_point
+    # Never open what the spawn would refuse: a FIFO with no writer blocks the open.
+    if file_entry_point_refusal(entry_point, app_root):
+        return True
     try:
-        if not os.access(entry, os.X_OK):
-            return True
-        with open(entry, "rb") as fh:
+        with open(app_root / entry_point, "rb") as fh:
             first_line = fh.readline(256)
     except OSError:
         return True

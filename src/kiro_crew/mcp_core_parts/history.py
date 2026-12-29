@@ -186,7 +186,12 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     found = tiered_first_hit(_snippet_contents(messages), tiers)
     if found is None:
         return ""
-    content, idx, needle_cf = found
+    # Imported here: a module-level name of this owner is served by the facade.
+    from kiro_crew.search_shown_text import installed_text
+
+    # The whole message first: a rule can need a label the window leaves out.
+    content = installed_text(found[0])
+    content, idx, needle_cf = tiered_first_hit([content], tiers) or (content, 0, "")
     start = max(0, idx - _SNIPPET_RADIUS)
     # The match's source text can run up to three characters per folded one
     # (conjoining Hangul jamo), so the window is cut past that, not at the fold's length.

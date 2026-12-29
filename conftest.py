@@ -104,8 +104,9 @@ sets a value a test can still override, and a test that sets its own
 
 Besides the floor, this file carries the two pieces of the Determinism contract
 (``docs/system-specs/common/testing-conventions.md``) that every testpath needs and
-that no test can import from ``test/``: the opt-in ``manual_clock``, ``seeded_rng``
-and ``local_tz`` fixtures (requested by name, never autouse), and the per-test
+that no test can import from ``test/``: the opt-in ``manual_clock``,
+``frozen_prompt_clock``, ``seeded_rng`` and ``local_tz`` fixtures (requested by name,
+never autouse), and the per-test
 publication of the running test's timeout to
 ``kiro_crew.testing.wait.runner_timeout_secs``, so a wait helper's default deadline is
 half of the timeout pytest-timeout enforces on that test.
@@ -243,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -269,6 +271,9 @@ def _load_floor_part(stem: str):
 
 # The guard runner both conftests' guard sets are built on; not a part of either.
 _load_floor_part("per_test_guards")
+# The test helpers' write guard, loaded under the name they import, so the run's
+# registered folders are the ones the helpers see.
+_real_data_home = _load_floor_part("real_data_home")
 for _stem in _FLOOR_PARTS:
     _load_floor_part(_stem)
 
@@ -303,12 +308,15 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _AuditState,
     _bind_unbound_kiro_crew_modules,
     _classify_kill_target,
+    _join_shared_pool_work,
     _kill_finding,
     _network_finding,
     _PackageTable,
     _pool_activity,
     _process_zone,
     _runner_timeout_secs,
+    _track_pool_calls,
+    frozen_prompt_clock,
     local_tz,
     manual_clock,
     pytest_report_header,
@@ -413,6 +421,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _restore_logger_levels,
     _resume_crew_log_eager_fold,
     _retire_crew_log_eager_fold,
+    release_module_tracebacks,
 )
 
 # Host seams and process singletons pinned for every test.
@@ -468,6 +477,7 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
     _checkout_start,
     _CheckoutStart,
     _create_tmp_root,
+    _delete_tmp_path_with_the_real_calls,
     _note_test_start,
     _note_tmp_creator,
     _prefer_short_tmp_base,
@@ -499,7 +509,9 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard
@@ -698,6 +710,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _pin_the_profile_standalone_for_the_process()
     _prefer_short_tmp_base()
     _install_short_tmp_root()
+    _delete_tmp_path_with_the_real_calls()
     _redirect_hypothesis_database()
     _redirect_bytecode_cache()
     _install_determinism_audit_hook()
@@ -1146,6 +1159,8 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
+    # After the loop join: its cancels are what let go of shielded pool work.
+    _join_shared_pool_work()
     # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
     # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
     # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
@@ -1165,6 +1180,10 @@ def pytest_runtest_teardown(item, nextitem):
     )
     _restore_session_cwd()
     yield
+    try:
+        release_module_tracebacks(item, nextitem)
+    except Exception as exc:  # noqa: BLE001 - a memory aid must not skip the checks below
+        warnings.warn(f"[traceback release] failed: {exc!r}", stacklevel=1)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:
@@ -1460,6 +1479,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
 def _determinism_floors_begin(item) -> None:
     item.stash[_TZ_STATE] = _process_zone()
     item.stash[_POOL_STATE] = _pool_activity()
+    _track_pool_calls()
     state = _AUDIT
     state.nodeid = item.nodeid
     state.pid = os.getpid()
@@ -1618,7 +1638,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     * A test that patches ``tempfile.gettempdir`` or passes its own ``dir=`` still
       wins, as it should.
     """
-    # Resolve pytest's basetemp FIRST, and discard the value: the call is what matters.
+    # Resolve pytest's basetemp FIRST: the call is what matters, and helpers may write there.
     # pytest computes basetemp lazily from `tempfile.gettempdir()` on first use, so
     # forcing it now pins it OUTSIDE the redirect below. Skip this and pytest's whole
     # basetemp lands INSIDE the run's temp root, where the teardown here would delete
@@ -1627,7 +1647,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     # to every temp path in the suite, straight into the Windows 260-character cap and
     # the macOS AF_UNIX 104-byte cap. That ordering was previously accidental: an
     # unrelated fixture 300 lines above happened to call `mktemp` first.
-    tmp_path_factory.getbasetemp()
+    _real_data_home.register(tmp_path_factory.getbasetemp())
     previous_tempdir = tempfile.tempdir
     previous_env = {name: os.environ.get(name) for name in _TMP_ENV_VARS}
     parent = pathlib.Path(tempfile.gettempdir())

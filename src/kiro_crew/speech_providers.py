@@ -26,12 +26,18 @@ import logging
 import re
 import threading
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
+from urllib.parse import urlsplit
 
 from kiro_crew.platform.context import PlatformCompositionError, installed_context
 from kiro_crew.platform.interfaces import ProviderAction, ProviderStatus
 
 if TYPE_CHECKING:
-    from kiro_crew.platform.interfaces import SpeechProviderRegistry, SttProvider, TtsProvider
+    from kiro_crew.platform.interfaces import (
+        DuplexProvider,
+        SpeechProviderRegistry,
+        SttProvider,
+        TtsProvider,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +61,11 @@ DEFAULT_PROVIDER = PROVIDER_SYSTEM
 #: How long one provider's ``check()`` may take before core reports it unavailable.
 #: A capability page lists every provider, so one slow hosted check must not hold it.
 CHECK_TIMEOUT_SECS = 5.0
+
+#: The longest sentence a duplex voice provider may say about itself in Settings.
+MAX_DESCRIPTION_CHARS = 200
+#: The longest address of a duplex voice provider's page about itself.
+MAX_URL_CHARS = 300
 
 
 def _installed_speech() -> "Optional[SpeechProviderRegistry]":
@@ -102,6 +113,21 @@ def registered_stt_names() -> Tuple[str, ...]:
 def registered_tts_names() -> Tuple[str, ...]:
     """Names of the edition's registered TTS providers, in registration order."""
     return _names(_read("tts_providers", ()))
+
+
+#: The edition's duplex voice providers as the full bootstrap installed them, for the life of the
+#: process: an edition can not change without a restart. Core has none.
+_duplex: "Tuple[DuplexProvider, ...]" = ()
+
+
+def duplex_providers() -> "Tuple[DuplexProvider, ...]":
+    """The edition's duplex voice providers, in registration order, as they were at boot."""
+    return _duplex
+
+
+def duplex_provider(name: str) -> "Optional[DuplexProvider]":
+    """The edition's duplex voice provider called *name*, or ``None``."""
+    return next((p for p in _duplex if p.name == name), None)
 
 
 def _default(fn_name: str) -> Optional[str]:
@@ -152,13 +178,66 @@ def _checked_names(
     return tuple(names)
 
 
-def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
+def learn_more_url(provider: Any) -> str:
+    """*provider*'s page about itself, or ``""`` for none or one Settings may not link to.
+
+    Only a plain form every browser opens: a host by name, a port it can have, no login and
+    no character that is read in more than one way.
+    """
+    url = getattr(provider, "learn_more_url", None)
+    if not isinstance(url, str) or len(url) > MAX_URL_CHARS or not url.startswith("https://"):
+        return ""
+    if not (url.isascii() and url.isprintable()) or any(ch in url for ch in ' \\<>"`{|}^'):
+        return ""
+    try:
+        parts = urlsplit(url)
+        labels, _ = (parts.hostname or "").split("."), parts.port
+    except ValueError:
+        return ""
+    named = all(label.replace("-", "").isalnum() for label in labels) and labels[-1][0].isalpha()
+    return url if named and "@" not in parts.netloc else ""
+
+
+def _checked_duplex(registry: Any) -> "Tuple[DuplexProvider, ...]":
+    """*registry*'s duplex voice providers, refused as :func:`validate_speech_registry` does."""
+    # Optional, so a registry built before it has none.
+    offer = getattr(registry, "duplex_providers", None)
+    duplex = tuple(offer() or ()) if callable(offer) else ()
+    _checked_names(duplex, "duplex voice", frozenset({"off"}), "means no provider")
+    for provider in duplex:
+        # Refused, not cut: the end of the sentence may be the part that says what is kept.
+        said = _text(getattr(provider, "description", None), MAX_DESCRIPTION_CHARS + 1)
+        if said is None or len(said) > MAX_DESCRIPTION_CHARS:
+            raise _refuse(
+                f"duplex voice provider {provider.name!r} needs a description of 1 to "
+                f"{MAX_DESCRIPTION_CHARS} characters: where the sound goes and what is kept"
+            )
+        if getattr(provider, "learn_more_url", None) is not None and not learn_more_url(provider):
+            raise _refuse(
+                f"duplex voice provider {provider.name!r} has a learn_more_url that is no "
+                f"https address of at most {MAX_URL_CHARS} characters"
+            )
+    return duplex
+
+
+def keep_duplex_providers(providers: "Tuple[DuplexProvider, ...]") -> None:
+    """The full bootstrap installs the registry that :func:`validate_speech_registry` read
+    *providers* from: :func:`duplex_providers` answers with them from now on."""
+    global _duplex
+    _duplex = providers
+
+
+def validate_speech_registry(
+    registry: "SpeechProviderRegistry",
+) -> "Tuple[DuplexProvider, ...]":
     """Refuse a registry that would shadow a built-in, at boot, fail-closed.
 
     Raises ``PlatformCompositionError`` when a registered STT name is a built-in,
     a retired name or ``off``; when a registered TTS name is a built-in; when a
     name is empty or registered twice; when a default names no known provider;
-    or when the registry cannot be read at all. The Default registry passes.
+    or when the registry cannot be read at all. Duplex voice names are
+    checked like the others, and each needs a description. The Default registry passes.
+    Answers the duplex voice providers it checked.
     """
     # Imported here: this module is imported by the config loader, and both the
     # STT section and ``voice_reply`` sit above it.
@@ -167,6 +246,7 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
     try:
         stt = tuple(registry.stt_providers() or ())
         tts = tuple(registry.tts_providers() or ())
+        duplex = _checked_duplex(registry)
         default_stt = registry.default_stt()
         default_tts = registry.default_tts()
     except PlatformCompositionError:
@@ -191,6 +271,7 @@ def validate_speech_registry(registry: "SpeechProviderRegistry") -> None:
         raise _refuse(f"default_stt() names {default_stt!r}, which is not an STT provider")
     if default_tts is not None and default_tts not in (*VALID_PROVIDERS, *tts_names):
         raise _refuse(f"default_tts() names {default_tts!r}, which is not a TTS provider")
+    return duplex
 
 
 def registry_pending() -> bool:

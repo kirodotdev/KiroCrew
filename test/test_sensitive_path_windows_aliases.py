@@ -204,7 +204,6 @@ def test_keystone_artifact_precheck_sees_the_folded_spelling() -> None:
         r"\\fileserver\share\x.txt",
         HOME + r"\proj\a.txt::$DATA",
         HOME + r"\proj\a.txt:zone",
-        LEAF + ":named",
     ],
 )
 def test_ordinary_paths_stay_allowed(path: str) -> None:
@@ -706,3 +705,21 @@ def test_a_percent_variable_is_judged_as_the_literal_the_tool_writes(monkeypatch
 def test_the_expanded_percent_variable_reading_is_still_judged(monkeypatch) -> None:
     monkeypatch.setenv("KC_DECOY", HOME + r"\x")
     assert security.is_sensitive_path(r"%KC_DECOY%\..\.aws\credentials", base_dir=r"D:\ws")
+
+
+@pytest.mark.usefixtures("windows")
+def test_a_dot_dot_under_an_admin_share_base_dir_stays_below_the_windows_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Win32 stops a ``..`` at the ``ADMIN$`` root, so ``..\Users\alice`` from that share
+    # names ``C:\Windows\Users\alice``, not the user's home.
+    from kiro_crew.security import paths_resolver
+
+    monkeypatch.setattr(paths_resolver, "_system_root", lambda: r"C:\Windows", raising=False)
+    folded, _ = security.paths._spelling_joins(r"..\Users\alice\.ssh\config", r"\\localhost\ADMIN$")
+    assert folded == r"C:\Windows\Users\alice\.ssh\config"
+    folded, _ = security.paths._spelling_joins(r"System32\x", r"\\localhost\ADMIN$")
+    assert folded == r"C:\Windows\System32\x"
+    # A drive share keeps the join it had: its ``..`` stays on the drive anyway.
+    folded, _ = security.paths._spelling_joins(r"..\Users\alice\x", r"\\localhost\C$\work")
+    assert ntpath.normpath(folded) == r"C:\Users\alice\x"

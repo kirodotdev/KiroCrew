@@ -412,6 +412,13 @@ describe('SessionAutomationPopover', () => {
   })
 
   it('distinguishes an invalid target from a provider-changing edit', async () => {
+    // An https URL no built-in parser accepts goes to the backend, which may
+    // know a contributed kind; its refusal is the same message.
+    ;(api.monitorCreate as ReturnType<typeof vi.fn>).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
     const { rerenderAutomation } = renderPopover(null)
     fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
       target: { value: 'https://example.com/not-a-pull-request' },
@@ -686,6 +693,40 @@ describe('SessionAutomationPopover', () => {
     expect(screen.queryByTestId('monitor-read-error')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Retry loading' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Start monitor' })).toBeEnabled()
+  })
+
+  it('shows the read failure once the monitor stops and its refused link field is gone', async () => {
+    ;(api.monitorForSlot as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('offline'))
+    ;(api.monitorUpdate as ReturnType<typeof vi.fn>).mockRejectedValue(new ApiError(
+      400,
+      'Bad Request',
+      JSON.stringify({ code: 'invalid_pull_request_url', error: 'target is not allowed' }),
+    ))
+    const view = renderPopover(activeMonitor)
+    expect(await screen.findByTestId('monitor-read-error')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Pull request URL' }), {
+      target: { value: 'https://github.com/kirodotdev/KiroCrew/pull/43' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(await screen.findByTestId('monitor-target-request-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('monitor-read-error')).toBeNull()
+
+    // Same id, so the editor keeps the refused link; the terminal view has no
+    // link field to show or clear it, so it must not hide the read failure.
+    view.rerenderAutomation({
+      ...activeMonitor,
+      active: false,
+      actionable: false,
+      terminal: { outcome: 'success', reason: 'review_ready', stoppedAt: 1_800_000_400 },
+    })
+
+    expect(screen.queryByRole('textbox', { name: 'Pull request URL' })).toBeNull()
+    expect(screen.queryByTestId('monitor-target-request-error')).toBeNull()
+    expect(screen.getByTestId('monitor-read-error')).toHaveTextContent(
+      "Couldn't load this session's monitor state. Retry loading before starting a monitor.",
+    )
+    expect(screen.getByRole('button', { name: 'Retry loading' })).toBeEnabled()
   })
 
   it('renders one notice when the snapshot and the ceiling read fail together and retries both', async () => {

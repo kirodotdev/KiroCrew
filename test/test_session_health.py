@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -529,3 +530,71 @@ class TestCapsAndMetrics:
         }
         assert set(out["counts"]) == {"running", "queued", "waiting", "recovering", "stalled"}
         assert out["counts"]["running"] == 1
+
+
+class TestARetriedTurnCanStillStall:
+    def _later(self, monitor, after: float, **kw) -> str:
+        monitor.compute(_health([_snap(**kw)], mono=1000.0))
+        out = monitor.compute(_health([_snap(**kw)], mono=1000.0 + after))
+        return out["slots"]["chat-1-1"]["classification"]
+
+    def test_retried_then_no_progress_is_stalled(self) -> None:
+        said = self._later(_monitor(), sh.STALL_AFTER_SECS, recovery_kinds=["transient_5xxx1"])
+        assert said == sh.HEALTH_STALLED
+
+    def test_retried_within_the_window_is_recovering(self) -> None:
+        said = self._later(_monitor(), 1.0, recovery_kinds=["transient_5xxx1"])
+        assert said == sh.HEALTH_RECOVERING
+
+    def test_a_scheduled_retry_wait_is_not_stalled(self) -> None:
+        # A provider cooldown can be longer than the stall window.
+        said = self._later(
+            _monitor(),
+            sh.STALL_AFTER_SECS * 2,
+            recovery_kinds=["transient_5xxx1"],
+            retry_wait_until=1000.0 + sh.STALL_AFTER_SECS * 3,
+        )
+        assert said == sh.HEALTH_RECOVERING
+
+    def test_the_window_starts_when_the_wait_ends(self) -> None:
+        ends = 1000.0 + sh.STALL_AFTER_SECS
+        kw = dict(recovery_kinds=["infra_capacityx1"], retry_wait_until=ends)
+        assert self._later(_monitor(), sh.STALL_AFTER_SECS + 1, **kw) == sh.HEALTH_RECOVERING
+        assert self._later(_monitor(), sh.STALL_AFTER_SECS * 2, **kw) == sh.HEALTH_STALLED
+
+    @pytest.mark.parametrize(
+        ("wait", "said"),
+        [
+            ({"pending_approval": True}, sh.HEALTH_WAITING_PERMISSION),
+            ({"question_pending": True}, sh.HEALTH_WAITING_INPUT),
+            ({"wait_state": True}, sh.HEALTH_WAITING_DEPENDENCY),
+            (
+                {"children_running": 1, "deliveries_inflight": True},
+                sh.HEALTH_WAITING_CHILDREN,
+            ),
+        ],
+    )
+    def test_a_retried_turn_that_waits_is_not_stalled(self, wait, said) -> None:
+        kw = {"recovery_kinds": ["transient_5xxx1"], **wait}
+        assert self._later(_monitor(), sh.STALL_AFTER_SECS * 2, **kw) == said
+
+
+@pytest.mark.parametrize("notice", ["first_event_wait", "stuck_turn"])
+def test_a_notice_about_silence_is_not_progress(notice) -> None:
+    slot = SimpleNamespace(key="chat-1-1", running=True, messages=[{"ts": "a"}])
+    before = sh.snapshot_slot(slot).progress_marker
+    slot.messages.append({"ts": "b", "meta": {"notice": notice}})
+    assert sh.snapshot_slot(slot).progress_marker == before
+    slot.messages.append({"ts": "c"})
+    assert sh.snapshot_slot(slot).progress_marker != before
+
+
+def test_the_retry_wait_is_stamped_and_ends() -> None:
+    from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.dashboard.state_parts.slot_ladder import retry_wait
+
+    slot = _ChatSlot("chat-1-1")
+    with pytest.raises(RuntimeError), retry_wait(slot, 3600.0):
+        assert sh.snapshot_slot(slot).retry_wait_until > time.monotonic()
+        raise RuntimeError("stopped during the wait")
+    assert sh.snapshot_slot(slot).retry_wait_until <= time.monotonic()

@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-eight match strategies, extended only through ``register_matcher``). Beside them, the
+match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -326,6 +326,16 @@ def _match_host(item: str, pattern: str) -> bool:
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
 
 
+def _match_denied_host(item: str, pattern: str) -> bool:
+    """A deny's host match: the host as written and without its trailing root dots.
+
+    ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
+    to either reaches the same server, so a deny of one refuses both readings.
+    """
+    bare = item.strip().rstrip(".")
+    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
+
+
 def _match_mcp(item: str, pattern: str) -> bool:
     """Match an MCP reference where a server grant covers all its tools.
 
@@ -454,6 +464,16 @@ def _match_ip(item: str, pattern: str) -> bool:
         return _match_identifier(item, pattern)
 
 
+def _match_mcp_server(item: str, pattern: str) -> bool:
+    """An MCP server's address, package or command (``platform.mcp_identity``).
+
+    Imported on use: an MCP helper process loads this module and never asks the scope.
+    """
+    from kiro_crew.platform.mcp_identity import match_mcp_server
+
+    return match_mcp_server(item, pattern)
+
+
 # Match-strategy registry.  A ScopedRuleset names its matcher; permits() looks
 # it up here.  Adding a domain = (optionally) one new entry, not evaluator code.
 _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
@@ -462,6 +482,7 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "path": _match_path,
     "host": _match_host,
     "mcp": _match_mcp,
+    "mcp_server": _match_mcp_server,
     "origin": _match_origin,
     "ip": _match_ip,
     "exact": _match_exact,
@@ -474,6 +495,7 @@ _DEFAULT_MATCHER = "identifier"
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "command": _match_denied_command,
     "path": _match_denied_path,
+    "host": _match_denied_host,
 }
 
 

@@ -35,7 +35,8 @@ from typing import Any, cast
 
 from aiohttp import web
 
-from kiro_crew.dashboard.file_diff import disposition, engine
+from kiro_crew.dashboard.file_diff import disposition, engine, safe_open
+from kiro_crew.dashboard.opened_file_response import OpenedFileResponse
 
 #: How long the summary request waits for the computation before ``computing``.
 SUMMARY_WAIT_SECS = 3.0
@@ -125,9 +126,13 @@ def _sensitive_verdict(files: Any, path: str) -> str:
     """
     if not files.is_sensitive_path(path):
         return ""
-    from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+    from kiro_crew.security.paths import (
+        as_written_refusal,
+        is_unverifiable_path_refusal,
+        sensitive_path_refusal,
+    )
 
-    reason = sensitive_path_refusal(path)
+    reason = sensitive_path_refusal(path) or as_written_refusal(path)
     return "busy" if reason and is_unverifiable_path_refusal(reason) else "sensitive"
 
 
@@ -479,4 +484,11 @@ async def api_file_diff_blob(request: web.Request) -> web.StreamResponse:
         headers["Content-Security-Policy"] = (
             "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
         )
-    return web.FileResponse(found.raw, headers=headers)
+    # Sent from one no-follow open, never by name again: a link planted at the
+    # name after `media_side` checked it is refused here, not followed.
+    try:
+        fobj = await asyncio.to_thread(safe_open.open_read, found.raw, single_link=True)
+    except OSError:
+        _audit(request, "file_diff_blob", "denied", f"diff_id={diff_id}", "no_follow_refused")
+        return _gone()
+    return OpenedFileResponse(fobj, headers=headers)

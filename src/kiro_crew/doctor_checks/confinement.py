@@ -142,14 +142,26 @@ def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """True when the installed profile is ATTACHED to the launcher script this
     host currently resolves, and no ``AppArmorProfile=`` directive overrides it.
 
-    The decision is :func:`kiro_crew.service.apparmor.service_profile_attachment`,
-    the predicate the update engine's re-attach question uses too, read here
-    through the doctor facade's ``service_linux`` and ``apparmor`` handles.
+    systemd answers for the directive where it has loaded our unit: a drop-in can
+    set it or take it back. Otherwise the unit file does. The rest is
+    :func:`kiro_crew.service.apparmor.service_profile_attachment`, the predicate the
+    update engine's re-attach question uses too, for the unit file alone. Both are
+    read through the doctor facade's ``service_linux`` and ``apparmor`` handles.
     """
+    service = cli_doctor.service_linux
+    unit_path, directive = service.UNIT_PATH, None
+    with contextlib.suppress(OSError):  # no systemctl on this host
+        state = service._unit_state(user=False)
+        if state.ours and state.load == "loaded":
+            directive = service._loaded_property("AppArmorProfile", user=False)
+    if directive:
+        return False
+    if directive is not None:
+        unit_path = Path(os.devnull)  # systemd has none, whatever the file alone says
     return (
         cli_doctor.apparmor.service_profile_attachment(
-            cli_doctor.service_linux.service_attach_path(cli_doctor.service_linux.kirocrew_bin()),
-            cli_doctor.service_linux.UNIT_PATH,
+            service.service_attach_path(service.kirocrew_bin()),
+            unit_path,
             profile_path,
             profile_name,
         )
@@ -181,7 +193,8 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
             f"This host restricts unprivileged user namespaces and the "
             f"{cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is not installed, so no context "
             f"on this host can build the sandbox. Run `kirocrew service install` to "
-            f"install the profile and confine the gateway service with it."
+            f"install the profile and confine the gateway service with it. If something "
+            f"has to stop first, the command says what and how."
         )
         issues.append("sandbox: AppArmor profile not installed")
         return
@@ -203,13 +216,15 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
         cli_doctor.apparmor.PROFILE_PATH, cli_doctor.apparmor.PROFILE_NAME
     ):
         print(f"  backend:     ❌ none — {reason}")
+        # A shared drop-in (`service.d`) is not named: its line may confine other services.
         render._print_wrapped(
             f"The {cli_doctor.apparmor.PROFILE_NAME} AppArmor profile is installed, but it is not "
             f"attached to the kirocrew launcher script this host currently resolves — "
             f"or the systemd unit still carries the retired `AppArmorProfile=` "
             f"directive, which silently overrides a path attachment (#3463). Either "
-            f"way nothing on this host runs confined by it. Run `kirocrew service "
-            f"install` to re-render both the profile and the unit."
+            f"way nothing on this host runs confined by it. If `systemctl cat kirocrew` "
+            f"shows a drop-in in `kirocrew.service.d` with that directive, take that line out "
+            f"first. Run `kirocrew service install` to re-render both the profile and the unit."
         )
         issues.append("sandbox: AppArmor profile installed but not attached")
         return

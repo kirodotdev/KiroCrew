@@ -56,7 +56,11 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids
 from kiro_crew.agent_sdk.kas_tool_view import clean_names, kas_tool_view
 from kiro_crew.security import redact
-from kiro_crew.security.paths import is_unverifiable_path_refusal, sensitive_path_refusal
+from kiro_crew.security.paths import (
+    as_written_refusal,
+    is_unverifiable_path_refusal,
+    sensitive_path_refusal,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -512,6 +516,11 @@ def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
             "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
             "key's account. No balance is shown here."
         ), "api_key"
+    if usage.get("reason") == "api_key_no_credits":
+        return (
+            "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
+            "key's account. Credits aren't available for this key."
+        ), "api_key_no_credits"
     return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
 
 
@@ -657,7 +666,7 @@ def _checked_path(raw: str, cwd: str) -> tuple[str | None, str]:
     path = _absolute(raw, cwd)
     if path is None:
         return None, f"`{raw}`: use a full path, since this session has no folder."
-    refusal = sensitive_path_refusal(path)
+    refusal = sensitive_path_refusal(path) or as_written_refusal(path)
     if refusal is not None and is_unverifiable_path_refusal(refusal):
         return None, f"`{raw}`: Kiro Crew could not check this path in time. Try again."
     if refusal is not None:

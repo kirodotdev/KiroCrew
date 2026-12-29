@@ -15,7 +15,8 @@ pod; the owner's choice lends to a pod whose sign-in is ``host_login``
 * **Host side** (``dashboard.handlers.pod_host_sign_in``). The host answers only
   on its own dashboard socket, and only when the connecting process is the named
   pod's running gateway itself: its kernel-reported pid is the pod unit's main
-  process, it runs as this user, and it shares the host gateway's namespaces, so
+  process (for a detached pod, the verified process its run record names), it runs
+  as this user, and it shares the host gateway's namespaces, so
   a sandboxed shell inside the pod is refused. Each request re-checks that, the
   owner's grant to an enabled pod app and the preview. The answer comes from the
   host's own Crew vault only (never a workload identity, kiro-cli's sign-in or an
@@ -184,9 +185,9 @@ def host_can_lend() -> bool:
             return False
         if token.is_expired():
             # Due for a refresh: it must be able to make one, as ``kirocrew doctor``
-            # reads it (the inputs its kind needs, a client registration not lapsed).
-            lapse = token.client_secret_expires_at
-            if token.refresh_blocker() or (isinstance(lapse, int) and lapse <= time.time()):
+            # reads it (the inputs its kind needs; a lapsed client registration is
+            # already signed out, ``KasToken.is_usable``).
+            if token.refresh_blocker():
                 return False
         return not stored_sign_in_registered()
     except Exception:  # noqa: BLE001 -- an unread vault lends nothing

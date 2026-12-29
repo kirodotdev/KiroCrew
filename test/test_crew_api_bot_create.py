@@ -68,6 +68,7 @@ def world(monkeypatch) -> SimpleNamespace:
         undone=[],
         refuse="",
         during_create=None,
+        during_refused=None,
         shipped={APP_A: {"triager", "t"}, APP_B: {"triager", "t"}},
         install=INSTALL,
     )
@@ -95,12 +96,17 @@ def world(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda name: name in w.enabled)
 
     class _Members:
-        def __init__(self, app_name: str, http_app: Any) -> None:
+        def __init__(self, app_name: str, http_app: Any, *, on_denied: Any = None) -> None:
             self.app = app_name
+            self.on_denied = on_denied or (lambda write: write())
 
         async def create(self, name: str, *, description: str = "", agent: str = ""):
             w.creates.append((self.app, name, description, agent))
+            if w.during_refused:
+                w.during_refused()
             if w.refuse:
+                # The real SDK's ``denied`` row of its refusal, through the hook it is given.
+                self.on_denied(lambda: _sdk_row(self.app, w.refuse))
                 raise app_members_sdk.AppMemberRefused(w.refuse)
             if w.during_create:
                 w.during_create()
@@ -121,6 +127,19 @@ def world(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: Mock(spec=["log_api_access"]))
     monkeypatch.setattr(installed, "sel", lambda: Mock(spec=["log_api_access"]))
     return w
+
+
+def _sdk_row(app: str, code: str) -> None:
+    from kiro_crew.sel import sel
+
+    sel().log_api_access(
+        caller=f"app:{app}",
+        operation="app_member_create",
+        outcome="denied",
+        source="app_context",
+        resources="",
+        error=code,
+    )
 
 
 def _installed_token(store, app: str) -> str:
@@ -253,6 +272,35 @@ async def test_what_goes_while_the_bot_is_made_keeps_no_bot(store, clock, world,
     assert len(world.creates) == 1 and world.undone == [(APP_A, "m-1")]
 
 
+@pytest.mark.parametrize(
+    "when, row", [("before", "token-invalid"), ("while made", "token-invalid")]
+)
+async def test_a_grant_record_that_cannot_be_read_leaves_one_denied_row(
+    store, world, monkeypatch, when, row
+) -> None:
+    from kiro_crew.dashboard import crew_api_auth
+
+    sink = Mock(spec=["log_api_access"])
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
+    monkeypatch.setattr(crew_api_auth, "sel", lambda: sink)
+    token = _installed_token(store, APP_A)
+    request = _as_app(_request({"template": "triager", "name": "Triage"}, token), store, token)
+
+    def _breaks() -> None:
+        monkeypatch.setattr(store, "verify", Mock(side_effect=OSError("disk")))
+
+    if when == "before":
+        _breaks()
+    else:
+        world.during_create = _breaks
+    status, body = await _call(request)
+    assert (status, body["error"]["code"]) == (401, "invalid_token")
+    made = 0 if when == "before" else 1
+    assert (len(world.creates), world.undone) == (made, [(APP_A, "m-1")] * made)
+    rows = [call.kwargs for call in sink.log_api_access.call_args_list]
+    assert [found["error"] for found in rows if found["outcome"] == "denied"] == [row]
+
+
 @pytest.mark.parametrize("change", ["grant_id", "kind", "app"])
 async def test_another_credential_after_the_create_keeps_no_bot(
     store, world, monkeypatch, change
@@ -262,8 +310,8 @@ async def test_another_credential_after_the_create_keeps_no_bot(
     other = {"grant_id": "g-other", "kind": la.KIND_LOCAL, "app": APP_B}[change]
     real = crew_api_auth.recheck_app_credential
 
-    async def _swapped(request):
-        answer = await real(request)
+    async def _swapped(request, **kwargs):
+        answer = await real(request, **kwargs)
         if world.creates:
             request[CREDENTIAL_KEY] = dataclasses.replace(
                 request[CREDENTIAL_KEY], **{change: other}
@@ -534,6 +582,40 @@ async def test_each_refusal_of_the_create_is_answered(store, world, code, status
     assert (got, answer["error"]["code"]) == (status, error)
     told = "bots.create" if error == "entitlement_required" else None
     assert answer["error"].get("entitlement") == told
+
+
+async def test_a_taken_name_is_not_told_to_an_app_revoked_while_it_waited(
+    store, world, clock, monkeypatch
+) -> None:
+    """The create waits for the config lock: the App is taken away while it does, and
+    a taken name would tell it of a Bot it may not see."""
+    create = app_members_sdk.AppMembersSDK.create
+
+    async def _revoked_first(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _revoke(world, store, clock)
+        return await create(self, *args, **kwargs)
+
+    monkeypatch.setattr(app_members_sdk.AppMembersSDK, "create", _revoked_first)
+    world.refuse = "name_taken"
+    status, body = await _app_creates(store, APP_A, {"template": "t", "name": "n"})
+    assert status == 401, body
+    assert "taken" not in json.dumps(body)
+
+
+async def test_a_refusal_of_the_make_is_judged_by_the_members_grant_too(
+    store, world, monkeypatch
+) -> None:
+    """The App may make no Bots by the time the make is refused for another reason."""
+    create = app_members_sdk.AppMembersSDK.create
+
+    async def _dropped_first(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _drop(world, "members")
+        return await create(self, *args, **kwargs)
+
+    monkeypatch.setattr(app_members_sdk.AppMembersSDK, "create", _dropped_first)
+    world.refuse = "agent_uncarried"
+    status, body = await _app_creates(store, APP_A, {"template": "t", "name": "n"})
+    assert (status, body["error"]["code"]) == (403, "entitlement_required"), body
 
 
 async def test_an_unexpected_failure_of_the_create_is_a_contract_error(store, world) -> None:

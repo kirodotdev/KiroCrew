@@ -19,6 +19,7 @@ import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnrea
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { sendWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
@@ -27,6 +28,7 @@ import {
 } from './staleOwnerSignal'
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
+import { CREW_INBOX_POLL_ROUTINE, CREW_POLL_ROUTINE, CREW_ROOM_POLL_ROUTINE, type BenignDenial } from './crewPollDenials'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
 import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
@@ -37,6 +39,7 @@ import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './q
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
+import { offlineWriteRefusal, paneOfflineNow } from '../lib/paneOffline'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -45,7 +48,7 @@ import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { sendResendable } from './readResend'
-import { gatedRead } from './readGate'
+import { gatedRead, keepReadLine } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
 import { createChatEndpoints } from './client/chat'
@@ -64,6 +67,7 @@ import { createChatSlotSettingsEndpoints } from './client/chatSlotSettings'
 import { createFilesEndpoints } from './client/files'
 import { createCronEndpoints } from './client/cron'
 export type { AutomationRow, AutomationStore, AutomationsResponse } from './client/cron'
+export type { GitLoginStatus, SessionEnvironmentProfile, SessionEnvironmentStartStage, SessionEnvironmentsCheck, SessionEnvironmentWorkspace, SlotEnvironment } from './sessionEnvironment'
 import { createHooksEndpoints } from './client/hooks'
 import { createSkillsEndpoints } from './client/skills'
 import { createSteeringEndpoints } from './client/steering'
@@ -141,6 +145,8 @@ export type {
   DeniedCommandRule,
   DeniedUserRule,
   AwsConsentStatus,
+  BotsMissingData,
+  BotsMissingLoss,
   ConfigPendingChange,
   ConfigPendingData,
   ConfigPendingLeaf,
@@ -256,6 +262,8 @@ export type {
   WebhookContextEntry,
   WebhookRunRecord,
   WebhooksView,
+  WebhookTarget,
+  WebhookTargetKind,
   WebhookTokenCreated,
   WebhookTestResult,
 } from './client/hooks'
@@ -628,10 +636,9 @@ function showSessionExpiredBanner(lead?: string): void {
    * Both entry points share this ONE body on purpose: the parse, the exchange, the
    * refusal wording, the owner-latch rule and the query invalidation below are
    * single-sourced, so a scan cannot drift from a paste. Answers null when *raw*
-   * carried nothing to send (a URL with no `token`), without touching the screen:
-   * the paste path treats that as a no-op, and the scan path words it, since a
-   * scanned code that is not a sign-in code needs an answer. Otherwise answers the
-   * exchange that settles the attempt.
+   * carried nothing to send (a URL with no `token`), after saying so on the status
+   * line: a paste or a scanned code that silently does nothing reads as a broken
+   * banner. Otherwise answers the exchange that settles the attempt.
    *
    * One exchange at a time. A second submit while one is in flight gets the running
    * exchange back and sends nothing: the first answer is the answer, and two
@@ -643,8 +650,11 @@ function showSessionExpiredBanner(lead?: string): void {
   const submitToken = (raw: string): Promise<void> | null => {
     let t: string | null = null
     try { t = new URL(raw).searchParams.get('token') } catch { t = raw }
-    if (!t) return null
     if (exchange) return exchange
+    if (!t) {
+      failure.textContent = signInSentence(i18nT('api.client.not_a_sign_in_url'))
+      return null
+    }
     // Disabled for the round trip so a second Enter cannot start a second
     // exchange. The pasted text is left in the field: on a refusal the user
     // corrects it rather than re-pasting from scratch.
@@ -769,10 +779,7 @@ function showSessionExpiredBanner(lead?: string): void {
           if (raw === null) return
           // The decoded string is never logged: in the intended use it IS the token.
           const settled = submitToken(raw.trim())
-          if (!settled) {
-            failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
-            return
-          }
+          if (!settled) return
           scan.disabled = true
           void settled.finally(() => { scan.disabled = false })
         },
@@ -1076,15 +1083,6 @@ function sendResponseAuthRecovery(r: Response): Response {
   return r
 }
 
-export interface SessionEnvironmentProfile {
-  id: string
-  name: string
-  provider: string
-  workdir: string
-  /** Template name, what tells two profiles apart; older gateways omit it. */
-  template?: string
-}
-
 export interface RemoteDirListing {
   root: string
   path: string
@@ -1126,70 +1124,6 @@ export interface RemoteGitResult {
   truncated?: boolean
 }
 
-/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
- *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
-export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
-
-export interface SessionEnvironmentsCheck {
-  coder: { ok: boolean; owner?: string; error?: string }
-  profiles: { id: string; ok: boolean; error?: string }[]
-  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
-  sprites?: { id: string; ok: boolean; error?: string }[]
-  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
-  boxd?: { id: string; ok: boolean; error?: string }[]
-  /** Absent from a gateway that predates the git rows. */
-  git?: Record<string, GitLoginStatus>
-}
-
-export interface SessionEnvironmentWorkspace {
-  workspace: string
-  /** Older gateways omit it; those rows are Coder workspaces. */
-  provider?: 'coder' | 'sprites' | 'boxd'
-  slot: string
-  /** The profile the chat is bound to; empty when unknown. */
-  profile?: string
-  state: string
-  template: string
-  created_at: string
-  /** Set once the owning session is archived: when the workspace is deleted. */
-  deletion_due_at: string
-}
-
-/** Provider-neutral stages of a remote session's start, in order. */
-export type SessionEnvironmentStartStage = 'checking' | 'provisioning' | 'connecting' | 'starting_agent'
-
-export interface SlotEnvironment {
-  /** Recorded placement survives a profile being removed or reused. */
-  provider?: string | null
-  profile: string | null
-  profiles: SessionEnvironmentProfile[]
-  /** True once the session has a message: its environment can no longer change. */
-  locked?: boolean
-  /** A runtime in this gateway is attached to the remote workspace. */
-  attached?: boolean
-  /** Set while this session's environment is starting in THIS gateway. */
-  starting?: {
-    stage: SessionEnvironmentStartStage
-    stage_elapsed_s: number
-    elapsed_s: number
-    /** Every stage this start has entered, in order. Older gateways omit it. */
-    entered?: SessionEnvironmentStartStage[]
-    /** The gateway already had this session attached: an engine restart. */
-    reconnect?: boolean
-  } | null
-}
-
-/**
- * A non-2xx this endpoint's caller handles itself, identified by the denial it
- * IS rather than by the status it arrives with.
- *
- * Status alone is not enough to identify a denial, and on the motivating
- * endpoint it is actively wrong: `/api/instances` answers 403 for a disabled
- * feature, for a non-owner caller, and for a Slack-origin request, and only the
- * first is routine. `code` is the machine-readable discriminator the gateway
- * emits for exactly that case, so both must match before anything is opted out.
- */
-type BenignDenial = { readonly status: number; readonly code: string }
 /** One benign denial, or the few one endpoint answers routinely (the relay viewer's list). */
 type Benign = BenignDenial | readonly BenignDenial[]
 
@@ -1380,6 +1314,7 @@ const jRelayViewer = (r: Response) => parseJson(r, RELAY_VIEWER_ROUTINE)
  * not the dashboard owner. The shell reads it on every page for the Settings nav dot, and for
  * a guest that refusal means "nothing to review", so journaling it would file one error report
  * per page load. Apply and Discard keep `j`: a refusal there is a real failure.
+ * `GET /api/security/bots-missing`, the card beside it, answers the same way.
  */
 const CONFIG_PENDING_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
@@ -1394,35 +1329,12 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
-/**
- * The eleventh: the hub's routine answers to the sidebar's two polls of a crew it still calls
- * connected, the folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`, every minute)
- * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
- * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
- * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
- * Update or Restart). The sidebar says a folder poll's failure in that crew's group and a
- * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
- * pins to the error, so journaling them would only file a dashboard-wide error report on
- * whatever route was open.
- * Named for the routes, not the denials: those two polls (`crewPeerFolders`, `instanceChatSlots`)
- * and the Channels page's crew room polls (`crewPeerRooms`, which also skip the crew's own
- * `503 channels_unavailable` while it boots, and which `isCrewRoomPollRoutine` keeps polling
- * through exactly that list) use them; `crewPeerGet`,
- * which backs the reads a person starts (opening a crew chat window), keeps `j`. Every other
- * refusal still journals from these polls: `proxy_no_credential` and `proxy_unauthorized` need a
- * person, and `proxy_peer_unreachable` is a crew failing to answer outside a restart the hub runs.
- */
-const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
-  { status: 503, code: 'proxy_peer_not_connected' },
-  { status: 503, code: 'proxy_peer_restarting' },
-]
-const CREW_ROOM_POLL_ROUTINE: readonly BenignDenial[] = [...CREW_POLL_ROUTINE, { status: 503, code: 'channels_unavailable' }]
+// The eleventh: the hub's routine answers to the polls of a crew (`crewPollDenials`).
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_ROOM_POLL_ROUTINE)
-/** Whether a crew room poll failed with an answer `jCrewPeerRooms` did not journal: the room polls go on through exactly these. */
-export const isCrewRoomPollRoutine = (e: unknown): boolean =>
-  e instanceof ApiError && !e.authRequired && CREW_ROOM_POLL_ROUTINE.some(b => b.status === e.status && parseErrorCode(e.body) === b.code)
+const jCrewPeerInbox = (r: Response) => parseJson(r, CREW_INBOX_POLL_ROUTINE)
+export { isCrewInboxPollRoutine, isCrewRoomPollRoutine, isCrewWithoutInbox } from './crewPollDenials'
 
 /**
  * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
@@ -1584,9 +1496,10 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
  * `send` replaces the global `fetch` for a request that needs another transport
  * (the composer upload's XMLHttpRequest), so it is journaled the same way.
  */
-function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
+function jfetchOnce(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
+  if (!isRead && paneOfflineNow()) return offlineWriteRefusal()
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)
@@ -1603,8 +1516,7 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     sent.at = Date.now()
     return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
-  // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
+  // A read takes its turn among the reads that are out; a write goes straight out, re-sent if the tunnel edge throttled it.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
@@ -1625,6 +1537,8 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     throw error
   }).finally(() => sent.probe?.done())
 }
+/** `jfetchOnce`, asked again while the chats the request needs are loading. */
+const jfetch: typeof jfetchOnce = (input, init, send) => sendWhileSessionLoads(input, init, keepReadLine(() => jfetchOnce(input, init, send)))
 
 /**
  * Count a mutating request against the artifact it targets, so the leave-time
@@ -1756,6 +1670,7 @@ const transport: ClientTransport = {
   jCrewPeerFolders,
   jInstanceChatSlots,
   jCrewPeerRooms,
+  jCrewPeerInbox,
   jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,
@@ -1967,14 +1882,12 @@ export const api = {
     endpoint?: string,
     toolArgs?: boolean,
     compaction?: boolean,
-    memoryText?: boolean,
   ) =>
     put('/api/decisions/consent', enabled === undefined
       ? {
         endpoint,
         ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
         ...(compaction === undefined ? {} : { compaction }),
-        ...(memoryText === undefined ? {} : { memory_text: memoryText }),
       }
       : enabled
         ? {
@@ -1982,7 +1895,6 @@ export const api = {
           endpoint,
           ...(toolArgs === undefined ? {} : { tool_args: toolArgs }),
           ...(compaction === undefined ? {} : { compaction }),
-          ...(memoryText === undefined ? {} : { memory_text: memoryText }),
         }
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,

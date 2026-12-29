@@ -415,6 +415,7 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
             _session_mcp_cache=[{"name": "gh"}, {"name": "dot.probe"}],
             _agent=None,
             _work_dir=None,
+            _prepare_claude_session_name=AsyncMock(),
         )
         # The ledger is read off the loop before the envelope is built.
         asyncio.run(_prepare_claude_held_asks(client))
@@ -1286,8 +1287,8 @@ def test_a_held_bots_child_spec_that_cannot_be_narrowed_is_refused(ledger, monke
     assert mate_held_rules.held_child_spec(spec, "k") is spec
 
 
-def test_a_record_read_error_leaves_the_child_spec_as_the_gate_reads_it(ledger, monkeypatch):
-    """An error reading the record reads as nothing held, in the child and the gate alike."""
+def test_a_record_read_error_holds_the_child_spec_as_the_gate_reads_it(ledger, monkeypatch):
+    """An error reading the record holds every call, in the child and the gate alike."""
 
     def _boom(*_a, **_k):
         raise RuntimeError("record read failed")
@@ -1295,8 +1296,8 @@ def test_a_record_read_error_leaves_the_child_spec_as_the_gate_reads_it(ledger, 
     _hold(ledger, "fs_read")
     monkeypatch.setattr(mate_held_rules, "_bot_rules", _boom)
     spec = {"allowedTools": ["fs_read"]}
-    assert mate_held_rules.held_child_spec(spec, "k") is spec
-    assert mate_held_rules.held_for(_event("read"), session_key="k") == []
+    assert mate_held_rules.held_child_spec(spec, "k")["allowedTools"] == []
+    assert mate_held_rules.held_for(_event("read"), session_key="k") == [mate_held_rules.UNREADABLE]
 
 
 # --- Crew's own spawn admission under a held ``subagent`` limit ---------------------

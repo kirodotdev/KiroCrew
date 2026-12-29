@@ -987,6 +987,19 @@ def is_own_worker_execution(execution: Any) -> bool:
     )
 
 
+def is_told_of_own_library(execution: Any) -> bool:
+    """Whether this turn is told of the member's own knowledge library.
+
+    Read from the execution record, not from the desk: the member runs as itself on
+    its thread, on a channel and on a schedule, and its own worker works for it. A
+    delegate on any other template is not told. A record with no member id has no
+    library of its own.
+    """
+    if execution is None or not execution.member_id:
+        return False
+    return execution.selection_kind == "member" or is_own_worker_execution(execution)
+
+
 def is_conducting_worker_execution(session_key: str, execution: Any, config: Any = None) -> bool:
     """Whether *execution* on *session_key* is a crewmate's own worker that conducts.
 
@@ -1053,6 +1066,35 @@ def spawn_worker_execution(execution: Any) -> Any:
     ):
         return None
     return execution.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT)
+
+
+def names_own_worker(agent: str, execution: Any) -> bool:
+    """Whether a spawn naming *agent* from *execution* names the caller's own worker.
+
+    True when *agent* is :data:`MATE_WORKER_AGENT` and the spawn that omits it runs
+    on that caller's own worker: from the worker itself, or from its crewmate's
+    conductor chat, which an omitted spawn moves onto the worker
+    (:func:`spawn_worker_execution`). Answered from the record alone, so the
+    admission gate and ``/api/spawn`` reach the same answer for one parent.
+    """
+    return agent == MATE_WORKER_AGENT and is_own_worker_execution(
+        spawn_worker_execution(execution) or execution
+    )
+
+
+def spawn_policy_agent(agent: str, execution: Any, crew: str = "") -> str:
+    """The agent name a spawn's agent scope judges at admission.
+
+    The spawn's own *agent* when it names one. A spawn with no name that runs on
+    the caller's own worker is judged by :data:`MATE_WORKER_AGENT`, the name its
+    turn is judged by before it starts, so a policy that leaves the worker out
+    refuses that spawn at admission, whether the worker was named or omitted. A
+    spawn that selects a *crew* keeps its own name: its turn is judged by the
+    crew's name, not the worker's.
+    """
+    if agent or crew or not is_own_worker_execution(execution):
+        return agent
+    return MATE_WORKER_AGENT
 
 
 def note_worker_session(session_key: str, execution: Any) -> bool:

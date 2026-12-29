@@ -6,6 +6,7 @@ import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from '.
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
 import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import ModeSetAsideNote from '../ModeSetAsideNote'
 import RejectDropdown from '../RejectDropdown'
 import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
@@ -14,7 +15,7 @@ import { fmtDateFields } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
-import { approvalBtnClass, approvalPrimaryBtnClass, type useToolApproval } from './approval'
+import { approvalBtnClass, approvalPrimaryBtnClass, callPayload, type useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
 import { Btn } from '../ui'
@@ -97,22 +98,16 @@ export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced:
   )
 }
 
-/** Where the request stands, in words. The dot breathes only while a decision
- *  is still owed, and holds still for a reader who asked for less motion, who
- *  also gets no shared-layout move. */
+/** Where the request stands, in words. The dot never moves, also while a decision
+ *  is owed: a card can wait for hours. A reader who asked for less motion gets no
+ *  shared-layout move. */
 export function ApprovalStatusPill({ state, layoutId }: { state: ApprovalState; layoutId?: string }) {
   const reduced = useReducedMotion()
-  const still = reduced || state !== 'waiting'
   return (
     // Keyed on the id it holds: Framer Motion reads `layoutId` only at mount, so
     // a pill whose request changes under the same card remounts to take its id.
     <motion.span key={reduced ? 'still' : layoutId} layoutId={reduced ? undefined : layoutId} data-layout-id={reduced ? undefined : layoutId} transition={{ layout: APPROVAL_SETTLE }} className={`inline-flex shrink-0 max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] leading-4 font-body font-medium ${STATUS_CLASS[state]}`}>
-      <motion.span
-        aria-hidden
-        className="size-1.5 rounded-full bg-current"
-        animate={still ? { opacity: 1 } : { opacity: [1, 0.3, 1] }}
-        transition={still ? { duration: 0 } : { duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
-      />
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
       {i18nT(STATUS_LABEL_KEY[state])}
     </motion.span>
   )
@@ -170,6 +165,8 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
         <Btn
           type="button"
           data-testid="approval-title-toggle"
+          // Local disclosure of loaded text: the offline guard lets it through.
+          data-offline-local=""
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => setExpanded(v => !v)}
@@ -230,7 +227,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
     approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalToolCallId, approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside,
   } = approval
   // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
   // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
@@ -293,7 +290,6 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
   const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
-  const canShowInChat = showGhost && !!approvalToolCallId
   // An override card states the refused command in its own warning below.
   // A browser site grant's `full_command` is the site's host, the grant's
   // scope, not what Allow once runs: the call itself is its input, below, and
@@ -303,29 +299,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
   // override warning, and so leaves out of the payload.
   const shownCommand = approvalDenyRule ? approvalDenyCommand : command
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
-  // A shell call's command is already in the command box, so it is not printed
-  // again; whatever else the call carries (a working directory, a timeout) is
-  // still shown, since it changes what the command does. Any other input (a
-  // tool's arguments, a command the gateway could not give a grantable form)
-  // is shown as the transcript shows it.
-  const payload = useMemo(() => {
-    if (!approvalIsShell || !shownCommand) return approvalToolInput
-    // Input the card cannot split shows as it came, unless it is only the command.
-    const whole = approvalToolInput.trim() === shownCommand.trim() ? '' : approvalToolInput
-    try {
-      const parsed: unknown = JSON.parse(approvalToolInput)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return whole
-      // Only the `command` field, the one the gateway reads the command from,
-      // is dropped, and only when it is the string shown. Every other field
-      // stays, even one whose value happens to equal the command (a `cwd` of
-      // `make` beside `make`): it changes what the command does.
-      const rest = Object.entries(parsed).filter(([key, value]) => !(key === 'command' && typeof value === 'string' && value.trim() === shownCommand.trim()))
-      return rest.length > 0 ? JSON.stringify(Object.fromEntries(rest)) : ''
-    } catch {
-      // Not JSON: shown as it came, unless it is only the command.
-      return whole
-    }
-  }, [approvalIsShell, shownCommand, approvalToolInput])
+  const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
   // The call every Trust row and override row also approves, as shown above:
   // the menus that open over this region print it themselves.
   // A call with no command is named by its kind and tool chips, also under the menu.
@@ -461,6 +435,7 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               baseCommand={approvalBaseCommand}
               isShell={approvalIsShell && approvalTrustBaseGrantable}
               hasCommand={approvalTrustCommandGrantable}
+              hasBase={approvalTrustBaseGrantable}
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}
@@ -488,6 +463,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />
+      {/* Why the chat's Trust or YOLO did not answer this call: a job wake's hold (#57182). */}
+      <ModeSetAsideNote reason={approvalModeSetAside} className="px-3.5 pb-2 -mt-1" />
       {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} irreversible={approvalDenyIrreversible} />}
       {softConfirm && <SoftConfirmWarning why={approvalSoftConfirmWhy} sessionAllow={approvalSessionAllow} />}
       {/* A1 hint: points at the footer mode picker. Withheld for unattended

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         DIGEST_HOLD_SECS,
         LEAKED_TOOL_CALL_NOTE,
+        NEVER_STARTED_LANE_SHARE_PREFIX,
         NEVER_STARTED_MEMORY_PREFIX,
         NO_TOOL_CALLS_NOTE,
         OUTCOME_FAILED,
@@ -448,6 +449,10 @@ def _subagent_wave_digest(
             bp["err"] += 1
             if (info.error or "").startswith(NEVER_STARTED_MEMORY_PREFIX):
                 bp["not_run"] += 1
+            elif (info.error or "").startswith(NEVER_STARTED_LANE_SHARE_PREFIX):
+                # The per-lane share held it, not memory: its way out is a
+                # running agent finishing, so it gets its own line.
+                bp["not_run_turn"] = bp.get("not_run_turn", 0) + 1
         else:
             bp["ok"] += 1
             if _partial:
@@ -749,6 +754,13 @@ def _subagent_wave_digest(
                     f"work was not done: resubmit them once memory "
                     f"eases if it is still needed. "
                     if bp.get("not_run")
+                    else ""
+                ) + (
+                    f"{bp['not_run_turn']} of the failed runs never started because "
+                    f"subagents in another lane held their turn, so their work was "
+                    f"not done: resubmit them once a running agent finishes if it "
+                    f"is still needed. "
+                    if bp.get("not_run_turn")
                     else ""
                 )
                 # Completed members that ended partial stay in the tally's

@@ -15,6 +15,7 @@ import contextlib
 import contextvars
 import json
 import threading
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -788,6 +789,26 @@ _AWAY = {"error": "connection refused", "transport_error": True}
 def test_a_lost_collect_reply_then_no_start_reports_the_outcome_unknown(replies, says, never):
     text, _post = _tool_call("workflow_run", {"source": SOURCE}, replies)
     assert says in text and never not in text
+
+
+def test_a_collect_that_was_never_sent_is_sent_again():
+    from kiro_crew import mcp_core
+
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    text, _post = _tool_call("workflow_run", {"source": SOURCE}, [_PENDING, never_sent, _STARTED])
+    assert "Started workflow run `wf_x`" in text
+
+
+def test_collects_never_sent_then_a_refusal_say_it_did_not_start():
+    from kiro_crew import mcp_core
+
+    never_sent = mcp_core._transport_failure(
+        urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+    )
+    text, _post = _tool_call("workflow_run", {"source": SOURCE}, [_PENDING, never_sent, _REFUSED])
+    assert "workflow_run failed: the workflow was not started" in text
 
 
 def test_an_abandoned_call_after_a_lost_reply_reports_the_outcome_unknown():

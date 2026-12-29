@@ -111,7 +111,12 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META  # noqa: F401
+from kiro_crew.config.sections_agent_capacity import (  # noqa: F401
+    CAPACITY_META,
+    DEFAULT_SUBAGENT_MAX_DEPTH,
+    SUBAGENT_MAX_DEPTH_MAX,
+    SUBAGENT_MAX_DEPTH_MIN,
+)
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
     _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
@@ -167,6 +172,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _WARNED_AGENT_FIELDS,
     _YOLO_DURATION_SECS,
     AGENT_STARTED_TURNS_HELP,
+    BACKGROUND_CC_MODEL,
     BACKGROUND_WORKER_AGENTS,
     BOT_BACKGROUND_ROLE,
     CODEX_EXTERNAL_SANDBOX_HELP,
@@ -210,6 +216,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _unselectable_failover_names,
     _validated_completion_keep,
     _warn_agent_field_once,
+    background_cc_model,
     clean_self_apply,
     coerce_effort,
     coerce_kas_bundle_url,
@@ -225,6 +232,24 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     task_kind_role,
     validate_acp_failover,
     worker_session_defaults,
+)
+from kiro_crew.config.sections_app_hosts import (  # noqa: F401
+    DEFAULT_LIFETIME_HOURS,
+    DEFAULT_MAX_ATTACHED_PER_APP,
+    DEFAULT_MAX_LIVE_PER_APP,
+    DEFAULT_SIZES,
+    LIFETIME_HOURS_MAX,
+    LIFETIME_HOURS_MIN,
+    MAX_ATTACHED_PER_APP_MAX,
+    MAX_ATTACHED_PER_APP_MIN,
+    MAX_LIVE_PER_APP_MAX,
+    MAX_LIVE_PER_APP_MIN,
+    SIZE_KEY_MAX_CHARS,
+    SIZES_MAX_ITEMS,
+    AppHostsConfig,
+    _reads_as_int,
+    _size_keys,
+    fail_closed_app_hosts,
 )
 from kiro_crew.config.sections_browser import (  # noqa: F401
     _WARNED_BROWSER_VALUES,
@@ -310,6 +335,7 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     EXTERNAL_TERMINAL_APPS,
     FEATURE_PREVIEW_DEFAULT_ON,
     FEATURE_PREVIEW_FLAGS,
+    FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG,
     FEATURE_PREVIEW_REQUIRES,
     LEGACY_FEATURE_PREVIEW_ALIASES,
     LEGACY_VERBOSITY_ALIASES,
@@ -332,6 +358,27 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     dashboard_replacing_non_object,
     normalize_verbosity,
     previews_replacing_non_object,
+)
+from kiro_crew.config.sections_dashboard_favorites import (  # noqa: F401
+    _AGENT_NAME_RE,
+    _CONTROL_RE,
+    _JSON_MAX_BYTES_PER_CHAR,
+    _OVERFLOW_WARNED,
+    SESSION_FAVORITE_AGENT_KINDS,
+    SESSION_FAVORITE_AGENT_MAX_LEN,
+    SESSION_FAVORITE_EFFORTS,
+    SESSION_FAVORITE_LABEL_MAX_LEN,
+    SESSION_FAVORITE_MEMORY_MODES,
+    SESSION_FAVORITE_MODEL_MAX_LEN,
+    SESSION_FAVORITE_PROJECT_MAX_LEN,
+    SESSION_FAVORITES_MAX,
+    SESSION_FAVORITES_MAX_JSON_BYTES,
+    SessionFavorite,
+    _coerce_session_favorites,
+    _project_ok,
+    session_favorite_from_raw,
+    session_favorite_key,
+    session_favorites_unchanged,
 )
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
@@ -386,8 +433,12 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     _ABSENT,
     _REPORTED_CLAMPS,
     _T,
+    COMPACTION_METHOD_NATIVE,
+    COMPACTION_METHOD_SOFT,
+    COMPACTION_METHODS,
     CONTEXT_WARN_MARGIN_PCT,
     DEFAULT_AUTOCOMPACT_PCT,
+    DEFAULT_COMPACTION_METHOD,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
     DEFAULT_MAX_PER_CREATOR,
     DEFAULT_MODEL,
@@ -445,8 +496,10 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     IMPORT_CHUNK_BUDGET_MAX,
     KAS_DELETE_DELAY_SECS_MAX,
     KAS_DELETE_DELAY_SECS_MIN,
+    MAX_MEMORY_MB_MAX,
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
+    MAX_PROCESSES_MAX,
     MAX_SUBAGENTS_FIXED_FLOOR,
     MCP_PROBE_TIMEOUT_MAX,
     MCP_PROBE_TIMEOUT_MIN,
@@ -459,6 +512,7 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     RECONCILE_MAX_KILLS_MAX,
     SEARCH_SCAN_WINDOW_MAX,
     SEARCH_SCAN_WINDOW_MIN,
+    SEARCH_WINDOW_INDEX_MAX,
     SESSION_SORT_MODES,
     SESSION_START_TIMEOUT_MAX,
     SESSION_START_TIMEOUT_MIN,
@@ -486,6 +540,7 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     parse_autocompact_pct,
     read_warm_task_brief_away_minutes,
 )
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig  # noqa: F401
 from kiro_crew.config.sections_pods import (  # noqa: F401
     POD_SIGN_IN_API_KEY,
     POD_SIGN_IN_HOST,
@@ -509,6 +564,7 @@ from kiro_crew.config.sections_session import (  # noqa: F401
     SessionEnvironmentsConfig,
     WorkspaceConfig,
     _archive_retention_days,
+    _compaction_method,
     _migrate_workspaces,
 )
 from kiro_crew.config.sections_shared_crew import (  # noqa: F401
@@ -532,6 +588,7 @@ from kiro_crew.config.sections_shared_crew import (  # noqa: F401
     SHARED_CREW_NEEDS_PREVIEW_HELP,
     EffectiveLimits,
     SharedCrewConfig,
+    _listener_port,
     effective_limits,
     load_shared_crew_config,
     shared_crew_config_from,
@@ -591,6 +648,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
+    voice_input_on,
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401
@@ -636,7 +694,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
-from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
+from kiro_crew.crewmate_branch import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
 from kiro_crew.stt.limits import DEFAULT_IDLE_EVICT_SECS as _STT_DEFAULT_IDLE_EVICT_SECS
@@ -679,6 +737,7 @@ _OWNERS = (
     "kiro_crew.config.sections_limits",
     "kiro_crew.config.sections_tailnet",
     "kiro_crew.config.sections_shared_crew",
+    "kiro_crew.config.sections_dashboard_favorites",
     "kiro_crew.config.sections_dashboard",
     "kiro_crew.config.sections_dashboard_hosts",
     "kiro_crew.config.sections_slack",
@@ -687,7 +746,9 @@ _OWNERS = (
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
     "kiro_crew.config.sections_computer_use",
+    "kiro_crew.config.sections_mcp_events",
     "kiro_crew.config.sections_pods",
+    "kiro_crew.config.sections_app_hosts",
     "kiro_crew.config.sections_files",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",

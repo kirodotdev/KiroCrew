@@ -130,6 +130,7 @@ async def drain_slack_backfill(
     slot: Any,
     channel: str,
     thread_ts: str,
+    session_key: str | None = None,
 ) -> None:
     """Seed a freshly linked Slack thread with readable conversation history.
 
@@ -161,14 +162,18 @@ async def drain_slack_backfill(
     # counter and survives trimming.
     started_running = slot.turn_running
     started_total = slot.total_messages
-    session_key = effective_session_key(slot)
+    # The session the link was made for, when the linker names it; the rows posted
+    # are that session's, so a slot rebound meanwhile posts nothing.
+    session_key = session_key or effective_session_key(slot)
+    if effective_session_key(slot) != session_key:
+        return
 
     # Offloaded: selection reads the on-disk transcript when the opening turn is
     # off-window, and read_messages_chained parses every tab_id sibling file (and
     # globs the sessions dir to rebuild a stale index). On the loop thread that
     # would stall every other chat turn and the liveness heartbeat.
     selection = await asyncio.to_thread(select_backfill_messages, state, slot)
-    if not selection.messages:
+    if not selection.messages or effective_session_key(slot) != session_key:
         return
 
     async def _post(text: str) -> bool:
@@ -373,6 +378,7 @@ def _spawn_slack_backfill(
     slot: Any,
     channel: str,
     thread_ts: str,
+    session_key: str | None = None,
 ) -> None:
     """Fire the backfill drain as a tracked background task.
 
@@ -386,7 +392,7 @@ def _spawn_slack_backfill(
     mid-drain abandons the task and leaves a partially seeded thread. That is
     accepted: the link is already persisted and the thread is live.
     """
-    task = asyncio.create_task(drain_slack_backfill(state, slot, channel, thread_ts))
+    task = asyncio.create_task(drain_slack_backfill(state, slot, channel, thread_ts, session_key))
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
     task.add_done_callback(_log_task_exception)
@@ -610,6 +616,12 @@ def _anchor_link_error(exc: Exception) -> SlackLinkError:
     )
 
 
+def _require_linked_session(slot: Any, session_key: str) -> None:
+    """Raise 409 ``session_changed`` when *slot* runs on a session other than *session_key*."""
+    if effective_session_key(slot) != session_key:
+        raise SlackLinkError(409, "session_changed", "the session changed while linking")
+
+
 async def link_slot_to_slack(
     state: DashboardState,
     slot: Any,  # _ChatSlot (avoids import cycle)
@@ -773,6 +785,9 @@ async def link_slot_to_slack(
             # (state_parts/chat_slot.py), so gate on display_title — a slot still showing
             # NEW_SESSION_TITLE has no real title, while cron/plan/handoff slots
             # (real titles, _titled unset) pass their title through.
+            # The anchor names the session this link was judged for, never one a
+            # binder rebound the slot to during the awaits above.
+            _require_linked_session(slot, session_key)
             base = slot.title if slot.display_title != dashboard_state.NEW_SESSION_TITLE else ""
             title = redact_and_truncate(base, max_chars=200)
             if not title:
@@ -783,6 +798,7 @@ async def link_slot_to_slack(
             if not title:
                 title = _ANCHOR_TITLE_DEFAULT
             title = escape_mrkdwn(title)
+            _require_linked_session(slot, session_key)
             thread_ts = await state.slack_client.post_message(
                 target_channel, f"\U0001f9f5 *{title}*\n{anchor_suffix}"
             )
@@ -864,6 +880,9 @@ async def link_slot_to_slack(
                 from kiro_crew.owner_dm_mark import sign_owner_dm_mark
 
                 mark = sign_owner_dm_mark(session_key, target_channel, thread_ts, owner_id)
+            # The binding is written for the session this link was judged for: a
+            # binder that rebound the slot during the posts above is refused.
+            _require_linked_session(slot, session_key)
             if mark:
                 state.link_slack(slot.key, thread_ts, target_channel, owner_dm_mark=mark)
             else:
@@ -879,6 +898,8 @@ async def link_slot_to_slack(
         except AnchorHandoffRefused as exc:
             # Refused before it changed anything: no binding to take back down.
             raise _anchor_link_error(exc) from None
+        except SlackLinkError:
+            raise
         except Exception as exc:
             # A link the map could not write is not one to mirror into: a restart
             # would drop it with the turns already posted there. Take this slot's
@@ -901,7 +922,7 @@ async def link_slot_to_slack(
             # thread-pool hop ahead of the spawn below -- and that hop cost the spawned
             # task its scheduling window under load, so the control never reached
             # Slack. Inside the task the hop delays only that task's own posting.
-            _spawn_slack_backfill(state, slot, target_channel, thread_ts)
+            _spawn_slack_backfill(state, slot, target_channel, thread_ts, session_key)
 
         sel().log_api_access(
             caller="dashboard",
@@ -1109,16 +1130,39 @@ async def api_chat_slot_slack_link(request: web.Request) -> web.Response:
     # read from Slack by the server. A value of any other shape is ignored.
     raw_reply_ts = body.get("msg_ts")
     reply_ts = str(raw_reply_ts) if _is_slack_ts(raw_reply_ts) else ""
+    # A sandboxed caller admitted on its own slot is held to that session here, after
+    # the body read: a slot rebound meanwhile is refused (``rebound_refusal``).
+    from kiro_crew.dashboard.chat_utils import effective_session_key as _effective_key
+    from kiro_crew.dashboard.sandboxed_internal_caller import (
+        OWN_SESSION_KEY,
+        audit,
+        audit_late_rebind,
+        rebound_refusal,
+    )
+
+    if (rebound := rebound_refusal(request, _effective_key(slot), slot)) is not None:
+        return rebound
+    if existing_thread and request.get(OWN_SESSION_KEY):
+        # Joining an existing thread is the person's redirect flow; from a sandboxed
+        # agent it would take the thread from the chat it belongs to.
+        await audit(request, request[OWN_SESSION_KEY], "joining an existing Slack thread")
+        return web.json_response(
+            {"error": "owner authorization required", "code": "owner_only"}, status=403
+        )
     try:
         result = await link_slot_to_slack(
             state,
             slot,
             channel=raw_channel,
             existing_thread=existing_thread,
-            governed=False,
+            # The owner's Connect keeps its direct behaviour; a sandboxed agent's link
+            # is egress it starts, so the channel policy decides it.
+            governed=bool(request.get(OWN_SESSION_KEY)),
             reply_ts=reply_ts,
         )
     except SlackLinkError as exc:
+        if exc.code == "session_changed":
+            await audit_late_rebind(request)
         if exc.agent:
             return web.json_response(
                 {"error": exc.message, "code": exc.code, "agent": exc.agent}, status=exc.status

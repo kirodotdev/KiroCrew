@@ -92,8 +92,8 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
           npm test
 
-      - name: Copy the repository's LICENSE and NOTICE into the package
-        run: cp ../../../LICENSE ../../../NOTICE .
+      - name: Copy the repository's LICENSE into the package
+        run: cp ../../../LICENSE .
 
       - name: Pack
         id: pack
@@ -120,9 +120,10 @@ jobs:
           done
           mkdir ../pack/x
           tar -xzf "$TARBALL" -C ../pack/x
-          # LICENSE and NOTICE ship byte-identical to the repository's own.
+          # LICENSE is the repository's own. NOTICE is this package's own: it names
+          # only what the tarball holds.
           cmp ../../../LICENSE ../pack/x/package/LICENSE
-          cmp ../../../NOTICE ../pack/x/package/NOTICE
+          cmp NOTICE ../pack/x/package/NOTICE
           if grep -r -l -E 'sourceMappingURL|/home/runner/' ../pack/x/package; then
             echo "::error::the built files point at source maps or runner paths (above)"
             exit 1

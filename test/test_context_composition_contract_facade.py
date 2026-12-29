@@ -247,6 +247,10 @@ _BUILDER_MEMBERS: dict[str, tuple[str, str]] = {
         "method",
         "(self, memo: 'dict[str, _ReadingT]', lock: 'threading.Lock', session_key: 'str', live: 'Callable[[], _ReadingT]', *, refresh: 'bool') -> '_ReadingT'",
     ),
+    "_session_unlisted_skills": (
+        "method",
+        "(self, session_key: 'str', agent: 'str | None') -> 'tuple[str, ...]'",
+    ),
     "_substitute_bot_name": ("method", "(self, prompt: 'str') -> 'str'"),
     "_turn_lessons_block": (
         "method",

@@ -110,11 +110,12 @@ def test_no_module_defines_a_fargate_forward_in_the_cloud_lane():
         assert not hasattr(connect, name), f"cloud.connect still exposes {name}"
 
 
-def test_the_gated_spawner_has_exactly_the_three_ec2_callers():
-    """Three callers reach the spawner that carries the human-action gate.
+def test_the_gated_spawner_has_exactly_the_four_ec2_callers():
+    """Four callers reach the spawner that carries the human-action gate.
 
-    The dashboard tunnel, the device-code callback tunnel and the dashboard token's
-    hand-over forward (``ssm_handout.take``, used by both SSM token mints). The
+    The dashboard tunnel, the device-code callback tunnel, the dashboard token's
+    hand-over forward (``ssm_handout.take``, used by both SSM token mints) and a host
+    pod's forward on the EC2 lane (``ec2_pod_transport``'s ``forward``). The
     instances layer's supervised forwarder spawns its own child and is pinned by the
     argv census instead. That these callers cannot address an ECS task is asserted
     separately.
@@ -122,6 +123,7 @@ def test_the_gated_spawner_has_exactly_the_three_ec2_callers():
     assert _call_census("open_port_forward") == {
         ("cloud/connect.py", "connect"),
         ("cloud/login.py", "_start_callback_login"),
+        ("cloud/ec2_pod_transport.py", "forward"),
         ("cloud/ssm_handout.py", "take"),
     }
 
@@ -144,12 +146,13 @@ def test_the_argv_builder_has_exactly_the_known_callers():
     }
 
 
-def test_only_three_modules_spell_the_port_forward_document():
+def test_no_other_module_spells_the_port_forward_document():
     """A module naming the document itself is composing a forward by hand.
 
-    ``cloud/ssm.py`` defines it, ``cloud/iam.py`` authorises it in a policy
-    document, and the instances forwarder names it in prose. Anything else is a
-    fourth place that decides what a forward looks like.
+    ``dashboard/urls.py`` defines it, because a start prints it before it has loaded the
+    cloud lane, ``cloud/iam.py`` authorises it in a policy document, and ``cloud/ssm.py``
+    and the instances forwarder name it in prose. Anything else is one more place that
+    decides what a forward looks like.
     """
     spelled = {
         _rel(path)
@@ -161,6 +164,7 @@ def test_only_three_modules_spell_the_port_forward_document():
     assert spelled == {
         "cloud/ssm.py",
         "cloud/iam.py",
+        "dashboard/urls.py",
         "instances/ssh_tunnel_manager.py",
     }
 

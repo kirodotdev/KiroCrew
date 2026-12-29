@@ -1037,6 +1037,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
 
     *typed* is True for the outermost read only, whose text is the command as typed.
     """
+    from .argv_floor_git_tar_programs import _runnable_frames
     from .argv_rules import _program_index, _split_commands
     from .shell_commands import _double_quoted_substitution_bodies, read_commands
 
@@ -1283,16 +1284,15 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         (i, s, cased_frames[i] if len(cased_frames) == len(payload_frames) else None)
         for i, (s, _) in enumerate(payload_frames)
     ]
-    # A payload frame with no git/tar word is skipped by the read below, so it does
-    # not count when the walks are paired. Lowering alone can add one: in
-    # ``bash x.sh; git -C $D log`` the lowered ``-c`` reads as ``bash``'s own flag.
-    # The rest pair by index only when each written frame's words, lowered and, when
-    # no name on the line is assigned twice, with each ``$name`` replaced by its
-    # value, equal its lowered frame's words; any other line takes the replay.
+    # A payload frame with no git/tar word, or one only lowering made (``bash x.sh; git
+    # -C $D log``: the lowered ``-c`` reads as bash's own flag), does not count when the
+    # walks are paired (``_runnable_frames``). The rest pair by index only when each
+    # written frame's words, lowered and, when no name is assigned twice, each ``$name``
+    # replaced by its value, equal its lowered frame's words; else the replay runs.
     runnable_paired = False
     if typed and len(cased_frames) != len(payload_frames):
         skip = _frame_cannot_run_git_tar
-        runnable = [i for i, (s, _) in enumerate(payload_frames) if not (i and skip(s))]
+        runnable = _runnable_frames(payload_frames, text_lower, raw or "", skip)
         cased_runnable = [f for i, f in enumerate(cased_walk) if not (i and skip(f[0].lower()))]
         assigned = [(m.group(1), m.group(3)) for m in _LINE_ASSIGNMENT_RE.finditer(text_lower)]
         assigned_values = dict(assigned) if len({n for n, _ in assigned}) == len(assigned) else {}

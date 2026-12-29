@@ -79,6 +79,21 @@ export function isKeyboardRepaste({ last, text, keyDown, now, valueBeforeCaret }
   return valueBeforeCaret.endsWith(last.inserted)
 }
 
+/** Move a caret or selection endpoint that sits strictly inside a paste token
+ *  out to the token's edge, in the direction of motion. */
+export function snapSelectionOutOfTokens(el: HTMLTextAreaElement, blocks: PasteBlock[], leftward: boolean): void {
+  const ranges = findTokenRanges(el.value, blocks)
+  const snap = (p: number) => {
+    const r = ranges.find(t => p > t.start && p < t.end)
+    return r ? (leftward ? r.start : r.end) : p
+  }
+  const { selectionStart, selectionEnd, selectionDirection } = el
+  const a = snap(selectionStart)
+  const b = snap(selectionEnd)
+  if (a === selectionStart && b === selectionEnd) return
+  el.setSelectionRange(Math.min(a, b), Math.max(a, b), selectionDirection || 'forward')
+}
+
 export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
   value: string
   onChange: (v: string) => void
@@ -281,22 +296,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       if (isNavKey && hasNavModifier) {
         const leftward = e.key === 'ArrowLeft' || e.key === 'Home'
         requestAnimationFrame(() => {
-          const el = inputRef.current; if (!el) return
-          const freshRanges = findTokenRanges(el.value, pasteBlocks)
-          if (!freshRanges.length) return
-          const nss = el.selectionStart ?? 0
-          const nse = el.selectionEnd ?? 0
-          const snapPos = (p: number) => {
-            for (const r of freshRanges) {
-              if (p > r.start && p < r.end) return leftward ? r.start : r.end
-            }
-            return p
-          }
-          const a = snapPos(nss)
-          const b = snapPos(nse)
-          if (a === nss && b === nse) return
-          const dir = el.selectionDirection || 'forward'
-          el.setSelectionRange(Math.min(a, b), Math.max(a, b), dir as 'forward' | 'backward' | 'none')
+          if (inputRef.current) snapSelectionOutOfTokens(inputRef.current, pasteBlocks, leftward)
         })
       }
     }

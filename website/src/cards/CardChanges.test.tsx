@@ -398,6 +398,17 @@ describe('CardChanges: a capabilities card in plain words', () => {
     expect(screen.queryByTestId('change-card-details')).toBeNull()
   })
 
+  it('names the MCP source a server was found in', () => {
+    render(
+      <CardChanges
+        changes={[{ label: 'gh', addition: { kind: 'server', name: 'gh', origin: 'registry', registry_id: 'gh', registry_name: 'Docker', auto_approve: [] } }]}
+      />,
+    )
+    const line = screen.getByTestId('change-card-addition').textContent
+    expect(line).toContain('Docker (gh)')
+    expect(line).not.toContain('the MCP registry')
+  })
+
   it('says every tool runs without asking when the card grants the whole server', () => {
     render(
       <CardChanges

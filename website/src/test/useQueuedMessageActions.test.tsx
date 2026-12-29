@@ -359,6 +359,7 @@ describe('useQueuedMessageActions — cancel of a server-written entry', () => {
   it.each([
     ['resource_wake', WAKE_TEXT],
     ['mcp_app_message', '[MCP app message from "demo"]\nclicked\n[End of MCP app message]'],
+    ['webhook_message', '[Webhook message from "CI"]\nOutside text.\n\nBuild failed\n[End of webhook message]'],
   ])('a queued %s is cancelled on the server and leaves the composer draft exactly as it was', async (kind, text) => {
     const { box, restoreDraft } = composer()
     const rows = [serverWritten('q1', kind, text), queued('q2', 'then deploy')]

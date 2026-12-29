@@ -4,6 +4,7 @@ build's guards and verification, and the orchestration with the heavy steps stub
 
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 from pathlib import Path
@@ -28,6 +29,16 @@ from kiro_crew.release_channel import distribution_name
 # venv bin/ layout — so they are skipped as a module rather than papered over
 # with per-test shims that would test nothing real.
 pytestmark = pytest.mark.skipif(not IS_POSIX, reason="the shadow-venv engine is POSIX-only")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_metadata_lookup() -> None:
+    """Drop importlib.metadata's per-path lookup cache before each test builds its tree.
+
+    The cache is keyed on the path and its mtime, and a passed test's tmp dir is
+    deleted, so the next parameter can get the same path and read its dist-info.
+    """
+    importlib.invalidate_caches()
 
 
 _FEED_BASE = "https://updates.crew.kiro.dev"

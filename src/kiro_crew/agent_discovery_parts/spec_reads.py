@@ -223,8 +223,7 @@ def _audit_denied(*, operation: str, source: str, resources: str, error: str) ->
     The REFUSAL always stands, so nothing unaudited is ever read or scanned;
     what is lost is the audit ROW. That is best-effort by the SEL API's own
     design: ``log_api_access`` reserves fail-closed behaviour for its explicit
-    ``critical=True`` callers (``apps/admission.py``, the auto-improvement
-    server) and no denial site in agent discovery is one -- the denial-side rule in
+    ``critical=True`` callers (such as ``apps/admission.py``) and no denial site in agent discovery is one -- the denial-side rule in
     ``docs/architecture/security-deep-dive.md`` says why a refusal must not be
     coupled to SEL health. WARNING, not debug, so an operator sees that the trail
     has a hole rather than finding out later.

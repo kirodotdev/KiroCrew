@@ -12,7 +12,7 @@ an allowed feature-branch push (``_emit_push_allow_event``, offloaded by
 ``_schedule_push_allow_audit``) and dropped prompt-injection content
 (:func:`audit_injection_dropped`).
 
-The emitters live beside the gate because tests patch ``SecurityEventLog``,
+The emitters live beside the gate because tests patch ``sel`` (this module's own binding),
 ``maintenance_executor``, ``_emit_deny_event``, ``_emit_deny_exception_event`` and
 ``_deny_segment_views`` on ``kiro_crew.security``: the package's ``_EXPORTS`` table
 sends each of those writes here, and every reader of those names resolves them
@@ -35,7 +35,14 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
-from kiro_crew.sel import SecurityEvent, SecurityEventLog
+
+# Events go through ``sel()``; ``SecurityEventLog`` stays bound because the facade serves it.
+from kiro_crew.sel import (  # noqa: F401
+    SecurityEvent,
+    SecurityEventLog,
+    _UnavailableSecurityEventLog,
+    sel,
+)
 
 from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
 from .deny_gate_narrowing import (
@@ -102,8 +109,7 @@ def _emit_push_allow_event(command: str) -> None:
     allow decision (the push already passed the protected-branch gate).
     """
     try:
-        sel = SecurityEventLog()
-        sel.log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -447,11 +453,14 @@ _INTERP_ROW_NEEDS = "crew"  # every alternative of every row needs it: without i
 # ``"<name> %s" % "<verb>"`` -- printf-style formatting is the same evasion as adjacent
 # literal concatenation, one operator along.  The tuple spelling
 # (``"%s %s" % ("<name>", "<verb>")``) is covered by consuming the arguments in order.
+# The space after ``(`` is read only with the ``(``, so a run of spaces has one reading.
 _PERCENT_FORMAT_RE = re.compile(
-    r"""(['"])([^'"]*)\1\s*%\s*\(?\s*((?:['"][^'"]*['"]\s*,?\s*)+)\)?"""
+    r"""(['"])([^'"]*)\1\s*%\s*(?:\(\s*)?((?:['"][^'"]*['"]\s*,?\s*)+)\)?"""
 )
 _QUOTED_FRAGMENT_RE = re.compile(r"""['"]([^'"]*)['"]""")
-_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[sridfge]")
+# An ASCII zero is a flag, so the width starts at any other digit: each zero then has
+# one reading, and a long run of them is read in linear time.
+_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*(?:(?!0)\d+)?(?:\.\d+)?[sridfge]")
 
 
 def _collapse_percent_format(text: str) -> str:
@@ -1081,7 +1090,9 @@ def is_denied(
     if publish_sources:
         floor_tags: frozenset[str] = frozenset()
         for publish_source in publish_sources:
-            floor_tags |= _argv._git_publish_floor_tags(publish_source, posix_shell)
+            floor_tags |= _argv._git_publish_floor_tags(
+                publish_source, posix_shell, posix_shell_only
+            )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,
@@ -1403,7 +1414,20 @@ def _deny_pattern_passes(
     # (``curl .* \| sh``) is in no segment's view, so the full input is also matched
     # with its program words unsuffixed, nested shell payloads included, after the raw
     # string.  The narrowings still read the command as written, as Pass 2 does.
-    for whole in (lower, *_submodule("deny_gate_windows")._unsuffixed_whole_views(lower)):
+    # On Windows, unless only a POSIX ``sh`` runs it, each of those is matched once more
+    # with its environment reads spelt as POSIX ones (``env_read_view``), after them:
+    # ``Get-ChildItem Env: | Select-String AWS_SECRET`` spans a separator too.
+    from kiro_crew import platform_compat
+
+    _windows = _submodule("deny_gate_windows")
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    wholes = [lower, *_windows._unsuffixed_whole_views(lower)]
+    if windows:
+        try:
+            wholes += [r for r in map(_windows.env_read_view, wholes) if r not in wholes]
+        except Exception:
+            logger.debug("windows env whole view failed; other views only", exc_info=True)
+    for whole in wholes:
         for pattern, is_regex in all_patterns:
             if _rules._deny_pattern_matches(pattern, whole, is_regex):
                 whole_string_exception_match = _rules._exception_applies(
@@ -1483,6 +1507,18 @@ def _deny_pattern_passes(
     if win_folded != folded:
         extra = [s.strip() for s in _split_segments(win_folded)]
         segments += [s for s in extra if s and s not in segments]
+    # Windows environment reads (``env_read_view``), read on the whole command BEFORE
+    # the split, which would cut a quoted ``'a; $env:X'`` away from its opening quote.
+    # Extra segments only, like the escapes above.
+    if windows:
+        try:
+            env_read = _windows.env_read_view(folded.lower())
+        except Exception:
+            logger.debug("windows env segment view failed; other views only", exc_info=True)
+            env_read = folded.lower()
+        if env_read != folded.lower():
+            extra = [s.strip() for s in _split_segments(env_read)]
+            segments += [s for s in extra if s and s not in segments]
     for seg_raw in segments:
         work.append((seg_raw.lower(), _deny_segment_views(seg_raw)))
     for seg_lower, segment_views in work:
@@ -1524,6 +1560,7 @@ def is_denied_synthesized_target(
     reason_notes: dict[str, str] | None = None,
     segments: bool = False,
     waived: "frozenset[str]" = frozenset(),
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Evaluate a SYNTHESIZED target against the patterns that participate in one.
 
@@ -1583,6 +1620,7 @@ def is_denied_synthesized_target(
         reason_notes: Optional ``{pattern: operator note}`` map, presentation only.
         segments: Also run the per-segment pass (see above).  Default ``False``.
         waived: Refusal keys a person overrode, as on :func:`is_denied`.
+        posix_shell_only: :func:`is_denied`'s, for a ``segments=True`` title.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or ``None`` if allowed.
@@ -1603,6 +1641,7 @@ def is_denied_synthesized_target(
             all_patterns,
             lambda matched: _denied_rules._deny_reason(matched, reason_notes),
             waive=waive,
+            posix_shell_only=posix_shell_only,
         )
     for pattern, is_regex in all_patterns:
         if not _denied_rules._deny_pattern_matches(pattern, lower, is_regex):
@@ -1703,7 +1742,6 @@ def _emit_deny_event(
     if _AUDIT_MUTED.get():
         return
     try:
-        sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
         # BEFORE cutting, which is the rule that function exists to enforce -- a
         # credential straddling the 200-char boundary would otherwise be cut in half,
@@ -1721,7 +1759,7 @@ def _emit_deny_event(
         if rule and component:
             metadata["rule"] = rule
             metadata["component"] = component
-        sel.log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -1774,10 +1812,15 @@ def _emit_deny_exception_event(
     if extra and "port" in extra:
         resources += f" port={extra['port']}"
     try:
-        sel = SecurityEventLog()
+        # Built before the mute check: an exception is granted only if the log can be built.
+        log = sel()
         if _AUDIT_MUTED.get():
+            if isinstance(log, _UnavailableSecurityEventLog):
+                log._raise()  # a writer known not to work refuses, though nothing is written
+            if getattr(log, "_no_write", False):  # a process that may not sign: same refusal
+                raise OSError("no SEL signing key in this process; the exception is refused")
             return True
-        sel.log(
+        log.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),
@@ -1825,7 +1868,7 @@ def audit_injection_dropped(
     cannot break prompt building.
     """
     try:
-        SecurityEventLog().log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),

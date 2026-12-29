@@ -627,9 +627,11 @@ def clear_tombstone(agent_id: str) -> bool:
     completed and a process its kill left standing is forgotten. Returns True if
     a tombstone was cleared. Best-effort: never raises to the caller.
     """
+    from kiro_crew.atomic_write import replace_with_retry
+
     try:
         d = _agent_dir(agent_id)
-        os.replace(d / "tombstone.json", d / _CLEARED_TOMBSTONE)
+        replace_with_retry(d / "tombstone.json", d / _CLEARED_TOMBSTONE)
         return True
     except FileNotFoundError:
         return False

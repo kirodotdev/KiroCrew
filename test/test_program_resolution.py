@@ -166,8 +166,13 @@ def test_registry_git_says_whether_it_came_from_path_or_the_install_folder(
 
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setattr(preflight, "trusted_git_bin", lambda: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     assert preflight.git_on_path("win32") is False
     assert preflight.git_on_path("linux") is False
+    own = tmp_path / "Local" / "Programs" / "Git" / "cmd" / "git.exe"
+    own.parent.mkdir(parents=True)
+    own.write_text("", encoding="utf-8")
+    assert preflight.git_on_path("win32") is True
     missed = "registry git resolved program: command=git path=- via=not_found"
     lines = _own_lines(caplog, preflight.logger)
     assert lines == [
@@ -176,6 +181,7 @@ def test_registry_git_says_whether_it_came_from_path_or_the_install_folder(
         "its folder was added to the front of PATH",
         missed,
         missed,
+        "registry git " + program_resolution.resolution_record("git", str(own), "per_user_install"),
     ]
 
 

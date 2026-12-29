@@ -34,6 +34,7 @@ import { renderWithProviders, createTestStore } from './helpers'
 import dashboardReducer from '../store/dashboardSlice'
 import { ApiError, AcceptedBodyUnreadable } from '../api/apiError'
 import { SEND_ABORT_MS } from '../chat-core/transport/sendTurn'
+import { SESSION_LOADING_WAIT_MS } from '../api/sessionLoading'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -41,6 +42,7 @@ vi.mock('../api/client', () => ({
     sideOpen: vi.fn().mockResolvedValue({ ok: true, open: true, messages: 0, last_run_id: '', created_at: '2026-01-01T00:00:00.000Z' }),
     sideTurn: vi.fn().mockResolvedValue({ ok: true, run_id: 'r1', messages: 1 }),
     sideClose: vi.fn().mockResolvedValue({ ok: true, was_open: true }),
+    sideStop: vi.fn().mockResolvedValue({ ok: true }),
     sideQueueCancel: vi.fn().mockResolvedValue({ ok: true, content: '', depth: 0 }),
     sideQueueEdit: vi.fn().mockResolvedValue({ ok: true, depth: 1 }),
     // The footer's read-only-tools note (#9609) reads the gateway's side-tools
@@ -101,6 +103,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   // Back to the real send, dropping a throw a case queued and never used.
   vi.mocked(sendTurn).mockReset()
+  vi.mocked(api.sideStop).mockReset().mockResolvedValue({ ok: true })
 })
 
 afterEach(() => {
@@ -228,6 +231,43 @@ describe('SideChat send receipt policy', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(SEND_ABORT_MS + 100) })
     expect(box()).toHaveValue('')
     expect(screen.getByText(/tap the suggestion again/)).toBeInTheDocument()
+  })
+
+  it('Stop ends a question that is asked again while the chat loads: it never goes out, and its text comes back with no notice', async () => {
+    vi.useFakeTimers()
+    const loading = () => new ApiError(409, 'Session is still loading', JSON.stringify({ error: 'Session is still loading', code: 'session_loading' }))
+    vi.mocked(api.sideOpen).mockRejectedValueOnce(loading())
+    vi.mocked(api.sideStop).mockRejectedValueOnce(loading())
+    const store = sideState(false)
+    renderWithProviders(<SideChat slot={SLOT} />, { store })
+    await act(async () => { fireEvent.change(box(), { target: { value: 'what is this?' } }) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect([vi.mocked(api.sideOpen).mock.calls.length, box().value]).toEqual([1, ''])
+
+    await act(async () => { fireEvent.click(screen.getByTestId('stop-button-armed')) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_LOADING_WAIT_MS) })
+    expect([vi.mocked(api.sideOpen).mock.calls.length, vi.mocked(api.sideTurn).mock.calls.length]).toEqual([1, 0])
+    expect(box()).toHaveValue('what is this?')
+    expect(sideMessages(store).filter(m => m.content === 'what is this?')).toEqual([])
+    expect([screen.queryByRole('alert'), screen.queryByText(/^Delivery not confirmed/)]).toEqual([null, null])
+  })
+
+  it('Stop while the gateway holds /side/open for a chat that loads: the question never goes out, and its text comes back with no notice', async () => {
+    vi.useFakeTimers()
+    let opened!: (v: unknown) => void
+    vi.mocked(api.sideOpen).mockImplementationOnce(() => new Promise(resolve => { opened = resolve }) as ReturnType<typeof api.sideOpen>)
+    renderWithProviders(<SideChat slot={SLOT} />, { store: sideState(false) })
+    await act(async () => { fireEvent.change(box(), { target: { value: 'what is this?' } }) })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(api.sideOpen).toHaveBeenCalledTimes(1)
+
+    await act(async () => { fireEvent.click(screen.getByTestId('stop-button-armed')) })
+    await act(async () => { opened({ ok: true, open: true }); await vi.advanceTimersByTimeAsync(SESSION_LOADING_WAIT_MS) })
+    expect(api.sideTurn).not.toHaveBeenCalled()
+    expect(box()).toHaveValue('what is this?')
+    expect([screen.queryByRole('alert'), screen.queryByText(/^Delivery not confirmed/)]).toEqual([null, null])
   })
 
   it('a deadline that fires during /side/open is a FAILURE (nothing accepted): restore + error, never dispatch the turn', async () => {

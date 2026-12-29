@@ -302,8 +302,8 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
 def _render_state(state: dict | str) -> str:
     """*state* as the text the judge reads.
 
-    Rendered with ``json.dumps`` for a dict, the same way ``gate._scan_text``
-    renders it for the scrub, so what the scrubber cleared is what the model sees.
+    Rendered with ``json.dumps`` for a dict. The scrub cleared the same strings, each
+    as the model reads it (``scan_text.scan_texts``).
     """
     if isinstance(state, str):
         return state

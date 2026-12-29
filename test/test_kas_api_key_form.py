@@ -130,7 +130,7 @@ async def test_saving_writes_the_key_and_the_settings_and_recycles_agents(home):
     assert resp.status == 200, resp.text
     assert f"KIRO_API_KEY={_KEY}\n" in _env(home)
     agent = _agent(home)
-    assert agent["kas_bundle"] is True
+    assert "kas_bundle" not in agent  # ignored, so a save does not write it
     assert agent["kas_api_key_sign_in"] is True
     assert agent["kas_api_key_first"] is True
     assert req.app["state"].sessions.calls == 1
@@ -164,7 +164,7 @@ async def test_save_keeps_a_remapped_kiro_cli_pick_on_kas(home, monkeypatch, new
     assert resp.status == 200, resp.text
     write.assert_called_once()
     assert write.call_args.args[0]["acp_backend"] == "kas"
-    assert _agent(home)["kas_bundle"] is True
+    assert _agent(home)["kas_bundle"] is False  # ignored, so left as it was
     assert _agent(home)["acp_backend"] == "kas"
     assert loader_mod.KiroCrewConfig.load().agent.acp_backend == "kas"
 
@@ -637,7 +637,6 @@ async def test_a_kind_change_retires_even_when_identity_is_empty(home, monkeypat
     [
         {"kas_api_key_sign_in": False},
         {"kas_api_key_first": False},
-        {"kas_bundle": False},
         {"acp_backend": "kiro"},
     ],
 )
@@ -725,8 +724,16 @@ async def test_save_does_not_pre_read_env_and_uses_the_shared_writer(home, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["save", "remove"])
-@pytest.mark.parametrize("setting", ["kas_bundle", "kas_api_key_sign_in", "kas_api_key_first"])
+@pytest.mark.parametrize(
+    ("operation", "setting"),
+    # A save without `first` leaves that setting alone (the next test).
+    [
+        (op, name)
+        for op in ("save", "remove")
+        for name in ("kas_api_key_sign_in", "kas_api_key_first")
+        if (op, name) != ("save", "kas_api_key_first")
+    ],
+)
 @pytest.mark.parametrize("value", [False, True, None])
 async def test_any_local_pin_refuses_even_when_it_matches(home, operation, setting, value):
     (home / "config.local.json").write_text(
@@ -738,6 +745,28 @@ async def test_any_local_pin_refuses_even_when_it_matches(home, operation, setti
     assert not (home / "config.json").exists()
     assert not (home / ".env").exists()
     assert "KIRO_API_KEY" not in os.environ
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [False, True])
+@pytest.mark.parametrize("via", ["route", "terminal"])
+async def test_a_pinned_priority_blocks_only_a_save_that_changes_it(home, monkeypatch, via, value):
+    from kiro_crew.dashboard.handlers import kas_api_key_save
+
+    monkeypatch.setattr(kas_api_key, "host_unsupported", lambda: False)
+    local = json.dumps({"agent": {"kas_api_key_first": value}})
+    (home / "config.local.json").write_text(local, encoding="utf-8")
+    if via == "route":
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY}))
+        assert resp.status == 200, resp.text
+        resp = await kas_api_key.api_kas_api_key_save(_Request({"key": _KEY, "first": True}))
+        assert resp.status == 409 and json.loads(resp.text)["code"] == "local_override"
+    else:
+        assert kas_api_key_save.save_key(_KEY).ok
+    assert f"KIRO_API_KEY={_KEY}\n" in _env(home)
+    assert _agent(home)["kas_api_key_sign_in"] is True
+    assert "kas_api_key_first" not in _agent(home)
+    assert (home / "config.local.json").read_text(encoding="utf-8") == local
 
 
 @pytest.mark.parametrize("source", ["", "env_file", "launch", "launch-with-saved"])
@@ -965,3 +994,24 @@ def test_a_workload_identity_still_wins_over_a_key_put_first(inputs, monkeypatch
     inputs["first"] = True
     monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: True)
     assert bridge.api_key_sign_in_applies({"KIRO_API_KEY": _KEY}) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["save", "remove"])
+async def test_both_routes_hold_the_lock_a_terminal_save_takes(home, monkeypatch, operation):
+    from test_key_save_txn import held_elsewhere
+
+    (home / ".env").write_text(f"KIRO_API_KEY={_KEY}\n", encoding="utf-8")
+    seen = []
+    for name in ("_settings_refusal", "_write_agent_settings"):
+
+        def spy(*args, _real=getattr(kas_api_key, name), _name=name, **kwargs):
+            seen.append((_name, held_elsewhere(home)))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(kas_api_key, name, spy)
+    route = getattr(kas_api_key, f"api_kas_api_key_{operation}")
+    resp = await route(_Request({"key": _KEY + "2"}))
+    assert resp.status == 200, resp.text
+    assert seen == [("_settings_refusal", True), ("_write_agent_settings", True)]
+    assert not held_elsewhere(home)

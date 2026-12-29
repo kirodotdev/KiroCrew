@@ -5,7 +5,7 @@ written. The KAS engine keeps a remote MCP server's sign-in through Crew's
 ``_kiro/secret/*`` store instead, and the persisted ``tokens`` entry lands in the
 dedicated grant vault under ``<data_home>/kas/mcp-grants/.vault/`` (see
 :class:`kiro_crew.acp.kas_secret_storage.McpGrantStore`). A probe that looks only
-at kiro-cli's cache therefore reports "Sign-in required" for a server the engine
+at kiro-cli's cache therefore reports "Sign in needed" for a server the engine
 is signed in to.
 
 This module answers the same presence question for that vault, gated by the
@@ -38,7 +38,7 @@ sign-in made with a stored client secret (``_kiro/mcp/oauth/setClientSecret``)
 appends ``|secret:<sha256 of the secret>``, which this check does not mirror: a
 change that sends a secret must key the lookup on it too. So a chat message never
 takes a server whose entry names a ``clientId`` for a kept-apart sign-in
-(``session_handle_mcp._take_asked_sign_ins``). An engine upgrade that re-keys this
+(``session_handle_mcp_ask._take_asked_sign_ins``). An engine upgrade that re-keys this
 makes the check miss; ``test_mcp_grant_kas.py`` pins a recorded hash so that change has to
 be made on purpose.
 """
@@ -177,7 +177,7 @@ def kas_saved_sign_in_names(mcp_url: str) -> tuple[str, ...]:
 def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] | None:
     """The grant vault's entry map, ``{}`` with no vault yet, ``None`` when unknowable.
 
-    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_fingerprint`;
+    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_revisions`;
     see the former for what counts as unknowable. Never opens the key file.
     """
     if not mcp_url.isascii():
@@ -204,7 +204,7 @@ def _store_entries(store_root: Path | None) -> dict[str, object] | None:
             return None
     # Stat the envelope here rather than trust ``_load_entries``'s ``exists()``:
     # from Python 3.14 that swallows every OSError and answers "no store", which
-    # would turn an unreadable vault into a definitive "Sign-in required".
+    # would turn an unreadable vault into a definitive "Sign in needed".
     try:
         (store_root / ".vault" / "secrets.enc").stat()
     except (FileNotFoundError, NotADirectoryError):
@@ -245,12 +245,17 @@ def kas_grant_fingerprint(mcp_url: str, *, store_root: Path | None = None) -> st
     value. Nothing is decrypted and the key file is never opened. ``None`` on absence
     and on anything :func:`kas_grant_presence` cannot answer. Blocking.
     """
+    return next(iter(kas_grant_revisions(mcp_url, store_root=store_root).values()), None)
+
+
+def kas_grant_revisions(mcp_url: str, *, store_root: Path | None = None) -> dict[str, str]:
+    """Each stored sign-in entry for *mcp_url* by name, with its revision. Blocking.
+
+    Empty wherever :func:`kas_grant_fingerprint`, which gives the first, is ``None``.
+    """
     entries = _vault_entries(mcp_url, store_root) or {}
-    for name in kas_tokens_entry_names(mcp_url):
-        entry = entries.get(name)
-        if isinstance(entry, dict):
-            return entry_revision(entry)
-    return None
+    found = ((name, entries.get(name)) for name in kas_tokens_entry_names(mcp_url))
+    return {name: entry_revision(entry) for name, entry in found if isinstance(entry, dict)}
 
 
 async def forget_kas_grant(mcp_url: str, *, store_root: Path | None = None) -> None:

@@ -675,7 +675,11 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         return web.json_response({"error": pending_reason, "code": "invalid_model"}, status=400)
     # Local: this owner runs on the agents facade's globals.
     from kiro_crew.config.paths import data_home
-    from kiro_crew.data_home_owner import DATA_HOME_NOT_OWNED, check_data_home
+    from kiro_crew.data_home_owner import (
+        DATA_HOME_NOT_OWNED,
+        DATA_HOME_READ_ONLY,
+        check_data_home,
+    )
 
     access = await asyncio.to_thread(check_data_home, data_home())
     if not access.ok:
@@ -686,7 +690,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": access.explain(),
-                "code": DATA_HOME_NOT_OWNED,
+                "code": DATA_HOME_READ_ONLY if access.read_only_disk else DATA_HOME_NOT_OWNED,
                 "home": found["home"],
                 "owner": found["owner"],
                 "help_url": found["help_url"],
@@ -834,6 +838,7 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
         from sqlite3 import Error as StdlibSQLiteError
 
         from kiro_crew._sqlite_compat import sqlite3
+        from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CREWMATE_BEFORE_WRITE
 
         # Only the store's own refusal tells the dialog to drop the pick; a host
         # or storage failure leaves it, since the store is still there to take.
@@ -876,7 +881,11 @@ async def _api_kirocrew_agents_create(request: web.Request) -> web.Response:
                 new_workspace = await _drained_to_thread(provision_member_workspace, cfg, name)
                 await _drained_to_thread(
                     lambda: persist_member_config(
-                        cfg, name, create=True, new_workspace=new_workspace
+                        cfg,
+                        name,
+                        create=True,
+                        new_workspace=new_workspace,
+                        before_write=request.get(REQ_CREWMATE_BEFORE_WRITE),
                     )
                 )
             except BaseException:

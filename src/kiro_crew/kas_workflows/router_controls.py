@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_gate as _r_gate
@@ -25,6 +25,7 @@ from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
     _VERBS,
+    ACCESS_ENDED,
     CONTROL_METHODS,
     KasWorkflowError,
     StepNotStarted,
@@ -290,8 +291,13 @@ async def answer_question(
     *,
     dismiss: bool = False,
     owners: bool = True,
+    still: Callable[[], bool] | None = None,
 ) -> None:
     """Answer a held question with one offered option or the person's own words, or dismiss it.
+
+    *still*, a teammate's answer's admission, is asked under the runtime's write lock,
+    right before the frame is written; an outside answer's change of the run's origin
+    (``router_gate._note_outside``) is made there too, before the step can act on it.
 
     The answer goes back on the question's own request: the picked option
     (KAS hands its label to the step as the answer) or, dismissed, "no
@@ -310,7 +316,6 @@ async def answer_question(
             raise KasWorkflowError(str(exc).capitalize() + ".") from exc
     self._questions.pop(key, None)
     self.revision += 1
-    self._retire(key)
     # The person's answer, as the chat path records one (dismissed: decline).
     await self._audit_question(
         question.claim,
@@ -318,10 +323,30 @@ async def answer_question(
         "person",
         (question.workflow_id, question.node_id),
     )
-    if not (owners or dismiss):
-        _r_gate._note_outside(self, question.workflow_id)
-    if not await self._send(question.claim, result):
+    outside = not (owners or dismiss)
+    try:
+        sent = await self._send(
+            question.claim,
+            result,
+            still=still,
+            on_write=lambda: _question_written(self, key, question.workflow_id, outside),
+        )
+    except _r_answers.AccessEnded:
+        # Nothing was written: the request is still owed, so the owner answers it.
+        self._questions.setdefault(key, question)
+        self.revision += 1
+        raise KasWorkflowError(ACCESS_ENDED) from None
+    if not sent:
+        self._retire(key)
         raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
+
+
+def _question_written(self: KasWorkflowRouter, key: str, workflow_id: str, outside: bool) -> None:
+    """A question's answer just reached the pipe: its notice ends, and an outside answer
+    changes whose the run is before the step can act on it."""
+    self._retire(key)
+    if outside:
+        _r_gate._note_outside(self, workflow_id)
 
 
 #: The step statuses whose session can still run a turn: running, or parked.

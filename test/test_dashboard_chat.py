@@ -395,6 +395,51 @@ class TestRunChatModelFallback:
         assert slot.served_model == "fallback-model"
 
     @pytest.mark.asyncio
+    async def test_a_refusal_replay_on_the_fallback_still_reaches_auto(self, tmp_path, monkeypatch):
+        """The chat's own model is the refusal primary, not the fallback the replay runs on."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("fallback-model", "auto"),
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "primary-model"
+
+        class _Client:
+            served_model = "fallback-model"
+            _model = "fallback-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
+
+    @pytest.mark.asyncio
+    async def test_an_auto_chats_refusal_replay_still_falls_to_auto(self, tmp_path, monkeypatch):
+        """The model to skip is the one serving the replay, not the chat's own ``auto``."""
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain", lambda: ("auto",)
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._refusal_fallback_primary = "auto"
+
+        class _Client:
+            served_model = "refusal-model"
+            _model = "refusal-model"
+
+            async def set_model(self, target):
+                self._model = target
+                self.served_model = target
+
+        assert await _fallback_swap_for_turn(slot, _Client()) == "auto"
+
+    @pytest.mark.asyncio
     async def test_fallback_swap_serialises_on_the_pick_lock(self, tmp_path, monkeypatch):
         """REGRESSION (GPT finding on c97f2f2d): the swap awaits set_model, and
         an explicit pick landing during that await could be overwritten and

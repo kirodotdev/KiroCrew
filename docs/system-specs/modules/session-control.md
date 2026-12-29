@@ -30,7 +30,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_reload` | `POST /api/session-control/reload` | Relaunch the agent process of an idle session the caller created, through `chat_handlers.reload_slot_session` (shared with the tab menu's Reload session). The transcript is kept and gets one notice naming the caller, then one row once the respawn has ended: the agent is ready, it did not start (with the redacted error), or it starts with the next message (`_report_reload_respawn`). A message still waiting on the respawn gets that row. No row is added once a turn has answered after the reload notice (a reply, tool call or error card follows it): that turn already shows how the agent came back, and a respawn that ended late would put the row after it. Self, remote-crew and busy targets (turn running or starting, queued messages, sub-agents) are refused |
 | `session_rename` | `POST /api/session-control/rename` | Set the caller's own title or a target's through `chat_title.apply_manual_title`, the sidebar rename's code, after `authorize_target` with `allow_self`; a scheduled run's own session is still refused as `unattended_target`. The title is final (`_TITLE_ORIGIN_USER`). An empty title, one over 200 characters (before or after `_scrub_text` redaction, which lengthens credential-shaped text into markers), one with no character that renders (only whitespace, characters `terminal_safe._is_invisible` reports such as zero-width, variation-selector and Hangul-filler characters, or the blank Braille pattern U+2800), one containing U+2800 anywhere (scanning normalization keeps it, so it could split a secret past the redactors), or one with a control character or any text-direction control (embeddings, overrides, isolates and the U+200E/U+200F/U+061C marks), or any other `Cf` format character except U+200C/U+200D and the tag characters U+E0020..U+E007F that spell flag subdivisions (`_is_allowed_format_char`; the tag block's other `Cf` character, U+E0001 LANGUAGE TAG, is refused; its unassigned code points are not `Cf`), is refused with `invalid_title`; if the history write fails the live slot keeps and broadcasts the new title (best-effort, like the sidebar and channel renames; the next full save writes it) and the verb answers `title_persist_failed` (500) instead of `ok` |
 | `session_generate_title` | `POST /api/session-control/generate-title` | Regenerate a session's title through `chat_title.generate_manual_title` and `chat_title.apply_regenerated_title`, the sidebar "Regenerate title" code: one awaited titling-model call; the result replaces the current title (a hand-set one included) and stays auto. After `authorize_target` (no `allow_self`), the target must be one the caller created (`not_creator`, 403) for every caller class. One admitted call per target per `create_rate_limit.WINDOW_SECS` (300 s) through the shared creation limiter keyed by the target slot, stamped before the model call (`title_rate_limited`, 429). After the model answers, the slot identity and closing flag are checked (`target_replaced`, 409) and `authorize_target` runs again synchronously; then every field is assigned before the first await, as `session_rename` does, and the save only makes that change durable. The save passes `still_current` (slot identity), so `_persist_title` refuses the write under the history lock when the slot left its key, and the verb then answers `target_replaced` (409) rather than overwriting a successor's saved title. A rename that landed during the model call wins (`changed: false`). If the history write fails the live slot keeps the title and the verb answers `title_persist_failed` (500). The sidebar push is skipped when the slot left its key during the save |
-| `session_close` | `POST /api/session-control/close` | Close (archive) another session, or the caller itself, as the tab ✕ does — heavier than stop, and recoverable rather than a delete. The route is not replayed: the tool posts once, and a repeat answers `target_not_found` once the first close lands (with `crew`, `crew_target_not_dispatched` once the hub has dropped its dispatch record, or the crew's own `crew_slot_not_found` for a slot an open item still binds). A lost reply (the teardown outlasted the client's wait) is therefore reported with `mcp_session_once.lost_reply_error` as an unknown outcome that tells the caller to look for the target before closing it again, never as a refusal. A target with running background jobs at the close's point of no return answers `background_jobs_running: <n>` too (with `crew`, the count the crew's own `DELETE /api/chat/slots/{slot}` answered), and the tool names that count without claiming the jobs stopped: a tab reopened on the same session keeps them |
+| `session_close` | `POST /api/session-control/close` | Close (archive) another session, or the caller itself, as the tab ✕ does — heavier than stop, and recoverable rather than a delete. The route is not replayed: the tool posts once, and a repeat answers `target_not_found` once the first close lands (with `crew`, `crew_target_not_dispatched` once the hub has dropped its dispatch record, or the crew's own `crew_slot_not_found` for a slot an open item still binds). A lost reply (the teardown outlasted the client's wait) is therefore reported with `mcp_session_once.lost_reply_error` as an unknown outcome that tells the caller to look for the target before closing it again, never as a refusal. A target with running background jobs at the close's point of no return answers `background_jobs_running: <n>` too (with `crew`, the count the crew's own `DELETE /api/chat/slots/{slot}` answered), and the tool names that count without claiming the jobs stopped: a tab reopened on the same session keeps them. A target that holds a message the person typed there, still queued or in the running turn, is refused `person_message_open` (409) and nothing is closed (`dashboard/person_message_open.py`, read at the gate and again at the point of no return); a session closing itself is refused only for one that still waits (queued, or a steer its turn has not taken in) |
 | `session_revive` | `POST /api/session-control/revive` | Bring an archived session back into the live sidebar, as clicking it in the History tab does — the mirror of close, optionally filing it into a folder |
 | `session_history_list` | `GET /api/session-control/history` | List the archived sessions the caller could revive, newest first, optionally narrowed to one folder; every row passes the same containment and ownership fence `session_revive` applies |
 | `session_send` | `POST /api/session-control/send` | Deliver a message that another session runs as its next turn, or cut it into the turn already running (`steer`) |
@@ -39,7 +39,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_adopt` | `POST /api/session-control/adopt` | Take another session under the caller in the session tree, keeping the parent it had on record; refused when the target is already above the caller |
 | `session_handoff` | `POST /api/session-control/handoff` | Make another session the manager of a target the caller manages, so the verbs that run the target answer to the new manager; `_created_by` does not move |
 | `session_release` | `POST /api/session-control/release` | Let a session the caller holds, or the caller itself, out from under its parent; the released session keeps its own subtree |
-| `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself |
+| `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself. `typed_by_person` marks a row the gateway recorded as a person's (`history.HUMAN_TURN_META_KEY`), and the tool lists those rows above the transcript, because a row's own text proves nothing about who wrote it. A typed row left out of a long reply is named there with the `since` that reads it. A conductor keeps what such a row asked its worker for; that is a prompt rule, not a check |
 | `session_summary` | `GET /api/session-control/summary` | Read another session's cached intent summary + the same liveness fields as `session_read_message`, authorized as that verb is; never generates one |
 | `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved |
 | `session_queue` | `POST /api/session-control/queue` | List or move queue entries on a session the caller manages (its creator until `session_handoff` names another manager; with `agent.session_manager_chain` on, any manager up the line); move reaches only entries the caller queued (sender stamp), and a move earlier may pass only the caller's own entries |
@@ -106,7 +106,13 @@ the way the Stop button does, creating opens an empty session, and sending
 delivers a message that the target runs as its next turn. `session_queue` adds
 no new content to the target: its `move` arm reorders an entry already in the
 target's queue, and the queued transcript row that mirrors it, and only for
-entries the caller itself queued. It has no `cancel`, because a queued send to a
+entries the caller itself queued, keeping a put-back group whole as the card's
+reorder does (`session_control_queue._keep_put_back_runs`: an entry lands after a
+group it would split, one of a group moved earlier takes the group along and one
+moved later stays with it, and the reply's `position` is where the entry landed).
+A group a Run now split stays as its parts, because joining them could carry an
+entry past one the `move_blocked` gate never checked.
+It has no `cancel`, because a queued send to a
 ledger-bound worker can already be the recorded hand-back. `move` takes the queue
 card's own path (`PUT .../queue/order`): the change
 lands in memory, the same tab frame is broadcast, and the periodic flush saves
@@ -362,7 +368,7 @@ title is exposed. A session created by another caller is absent. For an
 ownership-fenced caller the persisted field is only a claim (a sandboxed shell can
 write the line), so the candidate is kept on the creation-record terms
 `session_revive` applies: only when the crew log's creation record
-(`_creation_parent`) names the caller. A record naming another creator drops it;
+(`caller_access._creation_parent`) names the caller. A record naming another creator drops it;
 no record to check it against (the crew log off or unseeded, or a session it does
 not cover) drops it and makes `history` `incomplete`, because the caller may have
 created it. The person's own tab is not fenced and lists the claim as
@@ -490,10 +496,15 @@ unavailable and the gateway holds the message as a pending steer
 of the same turn; the held attempt skips the key's refusal, marks the steer
 delivered before the injection (`slot._deferred_steer_delivered`), and the turn's
 teardown requeue skips a marked steer. A marked steer the Claude Code client only
-buffered behind an open tool call, then dropped unwritten or had refused
+buffered behind an open tool call, then dropped unwritten or had refused, or sent as a
+queued prompt that ended with no receipt and is shown to have run no tool
 (`held_steers_unsent`), loses its mark when the turn releases its client: the
 teardown queues it and its receipt reads `queued@<time>`, and a hard stop tells its
-sender it will not run. On the Claude Code and Codex paths it is
+sender it will not run. A queued prompt that nothing shows ran no tool, the default,
+keeps its mark and its sender is told it may not have run; a person's is queued with a
+note that tells Claude to check first what was done. That is the steer Claude works on
+in a turn that ran a Workflow, one never answered, and one with a tool call among the
+frames a failed turn reads after its end. On the Claude Code and Codex paths it is
 therefore injected at most once and never queued back; on the Goose, request and
 concurrent-prompt (Pi, OpenCode) paths a steer the adapter took just as its turn
 ended is reported False and can run once more from the queue. A turn that ends
@@ -1365,7 +1376,9 @@ not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote)
 non-default memory store, that is in neither registry and not read yet; a record
 carrying a member id enters the count, a record read is never read again, and an
 unreadable or absent one leaves only that slot uncounted and is read again at the
-next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+next pass. Each pass first prunes both tables to the live keys, and a pass that makes
+a slot a teammate's session sends the slot rows once, as their `teammate_session` flag
+changed. `fork_slot` hands its post-bind `recheck` the minted child, and
 `session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
 below the limit is not refused by its own child. Runs a session starts with
 `spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past
@@ -1536,6 +1549,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller session cannot be identified | 403 | An unidentifiable caller makes the self-target guard blind |
 | Caller is an unattended session (`workflow-*`) | 403 | A `workflow-<run_id>` slot exists only once its originating tab is gone, so there is no owning session to fence it to. **Exception:** a cron slot (`cron-*` caller key) is admitted and fenced by creator ownership instead — see "Cron callers" below |
 | Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see |
+| Caller runs a turn of the owner's remote credential (`remote_turn.is_turn`) | 403 | `remote_credential_caller`. A worker it opened and a peer it drove would run on in their own mode after a revoke. See "Remote owner credential" in [dashboard-token-auth](dashboard-token-auth.md) |
 | Caller is an APP-owned cron (`created_by` starts `app:`), a cron whose job cannot be found, or a cron whose authoring session is no longer open and was not recorded as a person's tab under its current `session_key` | 403 | `app_owned_cron_caller` / `cron_owner_unverifiable`. A cron tab is minted without `app=`, so the `_app` check above cannot see an app's own scheduled job; ownership is read from the JOB instead, and an unverifiable owner fails closed — see "Cron callers" below |
 | Caller is channel-linked (`linked_session_key` set) | 403 | The exfiltration direction: a linked caller's conversation IS a channel thread, so a read would hand a private dashboard transcript to that channel's readers. `CHANNEL_AGENT_BLOCKED_TOOLS` keys on the agent identity; a linked slot is a second route to the same surface. **Two exceptions:** a `cron:<job_id>` link, which names the job's own run transcript and republishes to nobody; and a 1:1 DM whose only human is the configured owner (`owner_dm_refusal` answering `""`) — see "Owner-DM channel callers" below |
 | Caller's own session is no longer open | 403 | Nothing to attribute the operation to |
@@ -2259,8 +2273,9 @@ widening is approval-free. The resume half matters on its own: `session/load`
 re-initializes the session's servers and would otherwise re-mount what `session/new`
 withheld. Switching off one TOOL of that server is narrower and is weighed against the
 backend: where withholding the server is the whole of its per-tool deny channel
-(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, goose today) the mount is withheld
-too, while codex refuses the call at permission time and claude's and opencode's
+(`mirrors.registry.PerToolDeny.WHOLE_SERVER`, no shipped harness) the mount is withheld
+too, while Crew's relay hides the tool on goose and the other `RELAY` harnesses, codex
+refuses the call at permission time and claude's and opencode's
 deny rules refuse it inside the harness, so they keep their mounts. A
 server the projection could not keep narrowed on THIS session
 (`SessionProjection.unhonoured_servers`) is withheld from the mount on every backend. Because the mount is
@@ -2384,7 +2399,7 @@ target answers `target_not_found` (404) when it does not exist and the refusal (
 when it does, so a caller allowed to touch nothing could enumerate the user's
 session keys and titles by the shape of the error. The unattended prefix gate is
 already on that side of the resolution for the same reason. The pre-existing
-caller-side block below the resolution (`app_scoped_caller`, `ephemeral_caller`,
+caller-side block below the resolution (`app_scoped_caller`, `remote_credential_caller`, `ephemeral_caller`,
 `linked_session_caller`, `mirrored_caller`) has the same shape and is left as it is
 here: moving those changes refusal precedence for callers that exist today.
 
@@ -2905,7 +2920,12 @@ the conductor checks the worker's `session_status`, its item (`work_ledger_read`
 and CI on the forge (`gh pr list --head <branch>`, or `--state all --search` by issue or title
 when no branch is known, then `gh pr checks`), then states what it found; `last_status=(none
 yet)` or an empty `pr`/`branch` only means no report arrived, and a quiet worker may have
-finished and failed to report. The wake also carries `worker=closed` or `worker=idle`, and for
+finished and failed to report. The wake also carries `worker=closed`,
+`worker=not_started` (the worker's turn ended in an error before the agent got its prompt; this
+wake skips the quiet window, `work_ledger_undelivered.not_started_at`) or `worker=idle`, with
+`closed_by=person` or `stopped_by=person` when a person ended its work (`worker_ended`: that
+wake skips the quiet window, and the conductor asks before it sends the work again; it reads
+`idle`, not `not_started`, when both hold), and for
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still
@@ -3050,7 +3070,9 @@ replies, on exactly the sessions that need it most. Positions are based on the
 **durable-only** frozen-prefix counter (`_disk_older_durable_count`), which
 counts only trimmed rows a durable read returns — never the all-rows
 `_disk_older_count`, which also counts transient rows and would shift every
-position as soon as one was trimmed. A trimmed session therefore keeps an exact
+position as soon as one was trimmed. The rows a size rotation archived count too, in
+an open slot and in one rebuilt after a restart, so a cursor saved before either names
+the same row. A trimmed session therefore keeps an exact
 cursor: `next_since` is returned as usual. The one trim-related refusal left is
 a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would
@@ -3061,7 +3083,9 @@ through the same helper), is never torn by the tool-reply cut, which keeps the
 first `MAX_RESPONSE_LEN` characters of the sanitized reply and so would drop the newest
 rows and the `Pass since=` line. `mcp_session_read_fit.fit_read_reply` measures the
 rendered reply after the same `sanitize_string` pass; when it passes the cut, rows are
-left out until it is under `MAX_READ_REPLY_CHARS` (`MAX_RESPONSE_LEN` less 10,000). A
+left out until it is under `page_limit` (90,000 characters). For a session on KAS the cut
+is that engine's (`mcp_reply_limit`), so a long chat comes in pages that each reach the
+model whole, and one row over it goes to the tool layer, which saves it. A
 tail read leaves out its oldest rows and keeps its cursor; a `since` read leaves out its
 newest and its cursor resumes at the first one left out, so `total` past it tells the
 caller to read again at once. At least one row stays; a crew row carries no length cap
@@ -3497,6 +3521,24 @@ Only the current binding is read. Ingest pulls only the pair the item holds, so 
 Closing a remote item (RFC §5c): after a write that closes a crew-bound item, the record route (`work_ledger_conductor._close_remote_item`, then `remote_ingest.close_remote_item`) records a `retire` on the CLOSED item with reason `owner_closed` or `item_closed` (operation `work_ledger_record.close`; the store admits these two reasons only on a closed item and every other reason only on an open one; the schema never offers them to a conductor), then sends `PATCH trust: false` to the pair the item held, then starts the close (`_schedule_closes`). When the retire did not record and the peer did not take that PATCH, `_resend_revoke` resends it in memory with the failed-close backoff until the peer takes it or `REVOKE_RESEND_SECS` (24 h, the ceiling on a grant's lifetime) passes; a hub restart drops the resend. `owner_closed` means the close ran in a turn that passes the `session_close(crew=)` gate (`agent.session_control` and `authorize_remote_dispatch`, verb `item_close`; any refusal or error reads as not the owner): the slot is deleted as soon as its crew reads connected. Any other reason (`item_closed`, and any reason not in `_CLOSE_AT_ONCE_REASONS`) is closed only when a full slot-list read shows the slot neither running nor waiting on an approval and the peer's `GET .../work-item` says `status: done`, or the list does not hold the slot (`_slot_idle_and_done`); a check that does not pass counts as a failed close and backs off. The entry is the same `retired` history entry a retire leaves, so `close_pending`, the boot and patrol sweep, `holds_retired_slot` and `destroy` all apply, across a hub restart. A closed item still bound to its crew with no such entry (the hub stopped between the close and its retire, or that retire did not land) is found by the same sweep, which records the retire itself with reason `item_closed` (`remote_puller._retire_left_bound`) once the item closed before this hub process started (`state.start_time`) or at least `LEFT_BOUND_GRACE_SECS` (600 s) ago, so a close this process made recently is left to its own step; the slot then closes as any `item_closed` entry does, its `trust: false` PATCH first, started as soon as that retire lands. This also reaches an item closed while the switch was off, or before closes recorded a retire. It records that retire only while the item's crew reads connected (`remote_ingest._crew_state`, checked just before the retire is written), so the close can follow at once: an item of a crew that is down stays as it was until the crew is back, and one whose crew was removed from this hub (no tunnel, so no status) stays as it was for good, with no retired entry and no `close_pending` on its row, as before. One try per slot an hour, kept apart from the close's own retries: a retire the store refuses (`retired_history_full`, for one) or that the sweep's time limit cuts off is tried again an hour later, not on each sweep, and a second sweep meanwhile leaves it to the first. That hour is in memory (`_LEFT_BOUND_DUE`): each sweep drops the entries whose hour has passed. Known limit: the grace is an age, not a handshake, so a close step stalled past it, or one whose own retire did not land, loses its `owner_closed` reason to the sweep's `item_closed`. A wake-turn close writes a `denied` audit row for `item_close` (the gate's own refusal); the close itself is `ok`.
 
 The read row of an item with retired bindings adds `redispatch_due` (open and unbound), `retired_crews` and `close_pending` (its retired slots not yet closed), compact rows included. The redispatch is the conductor's own `session_create(work_item=)`, so it needs a turn the owner sent, as every crew create does: a patrol wake shows `redispatch_due` and cannot place. Placement skips every crew in `retired_crews`, and its reply carries `previous_branch`, the retired worker's last pushed branch, for the seed; the conductor names a new branch, so two workers never push to one. The peer half (replacing a closed worker on the same crew, removing an empty `hub:` mailbox list) is wave 8b.
+
+## The desktop agent's session tools
+
+The desktop agent's chat has three tools of its own that read the owner's sessions
+and bring one up: `sessions_overview`, `sessions_find` and `open_in_app`, on
+`kirocrew-core`, not `kirocrew-dashboard` (computer-use.md, "Sessions and places in
+Kiro Crew"). They are not session-control verbs. `agent.session_control` does not gate
+them and `authorize_target` does not judge them, because nothing they do reaches into a
+session: they read the owner's sidebar list (less app-scoped, incognito and temporary
+sessions, sessions bound to a crew member's private store, and the desktop agent's own
+chats), its cached summaries and the dashboard's content search over those sessions,
+and `open_in_app` brings the main window forward on one of them as a click in the
+sidebar does. They never send to, steer, stop, close, rename or change a session. Only
+a desktop agent chat lists them (`desktop_tools` in the session tool policy), and each
+route refuses any other caller with 403 `not_desktop_agent`. That chat keeps the session
+tools every chat has, which find a closed chat. The desktop agent acts on
+no session; the verbs above, under their own gates, stay the only way one session acts
+on another.
 
 ## Configuration
 

@@ -50,7 +50,7 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 | `GET /api/file-diff/summary?path=<abs>&base=<base>&slot=<slot?>&view=<view?>&change=<id?>` | `file_diff.summary.compute` | unstable | `FileDiffSummary` |
 | `GET /api/file-diff/hunks?diff_id=&start=<0-based>&count=<1..200>` | `file_diff.hunks.read` | unstable | `FileDiffHunksPage` |
 | `GET /api/file-diff/lines?diff_id=&side=old\|new&start=<1-based>&count=<1..2000>&offset=<byte?>` | `file_diff.lines.read` | unstable | `FileDiffLinesPage` |
-| `GET /api/file-diff/blob?diff_id=&side=old\|new` | `file_diff.blob.read` | unstable | the raw side of a `media` diff, HTTP Range supported |
+| `GET /api/file-diff/blob?diff_id=&side=old\|new` | `file_diff.blob.read` | unstable | the raw side of a `media` diff, HTTP Range supported, sent from one no-follow open (`safe_open.open_read`), never reopened by name |
 
 - `path` is absolute and normalized as sent, never resolved by the route: a link is
   refused by the checked no-follow open (`_open_checked_file`), not followed. A
@@ -484,7 +484,7 @@ The engine redacts each WHOLE normalized side before it is diffed, never the pat
 chunks to `security.StreamRedactor`, which holds back the tail that could start a
 credential (the `_STREAM_HOLDBACK_*` bounds, an open private-key block, a key name
 waiting for its value) and joins it to the next chunk, so a credential that crosses
-a chunk edge is masked whole and the output equals one whole-text pass.
+a chunk edge is masked whole and the output equals one whole-text pass. When either side is over 256 KiB, counted in characters (`security.redaction._DECODED_TEXT_MAX`), both sides are read as written only, as a whole text that long is, by every credential read of either (their streams, the media, PDF, wide-text and byte-view checks, the hex view's UTF-8 check of what its byte pass left, and the cells and names masked while a side is normalized), so the pair's scan does the work main's does and a line both sides hold reads alike on both: one decision per diff, before either side is read (`redact_stream.reading`; [security](security.md), "Inside a JSON string"). The pass over the view's text of both sides, which a view can make longer than its source (a hex dump, a workbook's cells), also reads both as written when either of those texts is over 256 KiB, one more decision for both. The file diff keeps this bound off the event loop too, because a diff runs against a deadline on a pool of two workers, so a large pair is read as main reads it.
 
 A view that escapes the source's own characters would split a credential before
 that pass runs: the CSV `cells` view writes a newline inside a quoted field as the

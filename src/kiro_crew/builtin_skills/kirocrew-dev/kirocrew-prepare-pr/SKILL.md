@@ -201,8 +201,8 @@ Phase 1 so base movement and conflicts are absorbed first.
 
 **Iteration budget and retrospective.** The PR thread is the round memory:
 `pr_findings.py --rounds` reads it, and the frozen goal fixes scope.
-Optional `self-added: yes|no` and `mechanism: <one line>` disposition lines feed
-that view; no local round log is needed.
+Optional `self-added: yes|no` and `mechanism: <one line>` lines feed it. Before
+the second push, read *Review rounds* in `references/dispositions.md`.
 
 - On `--rounds` exit **30**, run the retrospective BEFORE repairs: read
   `references/round-retrospective.md`. It is a step, not a stop. The pick order is in

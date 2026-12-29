@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import ui_index
+from kiro_crew import guide_catalog, ui_index
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -108,6 +108,15 @@ def test_the_clear_phrasings_rank_the_control_first(query: str, lang: str, top: 
     assert d["status"] == "ok" and d["results"][0]["id"] == top, d
 
 
+def test_phone_access_is_the_remote_crew_setting_alone() -> None:
+    # The card's own name; the rail's pairing button keeps its pairing phrases.
+    d = ui_index.find_ui("phone access", "en")
+    assert d["results"][0]["id"] == "setting:instances.phone-access", d
+    assert d["ambiguous"] is False, d
+    # Found, but no guide points at it: its button makes a sign-in code.
+    assert "instances.phone-access" not in guide_catalog.guidable_settings()
+
+
 # ── exact placements ──
 
 
@@ -196,7 +205,8 @@ def test_open_inbox_hangs_under_the_bell() -> None:
     (p,) = loc["placements"]
     assert loc["kind"] == "link" and loc["label"] == "Open inbox"
     assert _ids(p) == ["shell.notifications", "shell.notifications.open-inbox"]
-    assert p["entry"] == "menu" and p["requires"] == []
+    # Both of the bell's bodies draw this link, so Smart notification does not gate it.
+    assert p["entry"] == "menu" and _req(p) == []
 
 
 def test_focus_mode_is_a_desktop_header_toggle() -> None:

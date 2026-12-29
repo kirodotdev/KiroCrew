@@ -68,6 +68,19 @@ def gateway(monkeypatch: pytest.MonkeyPatch):
     return SimpleNamespace(seen=seen, answers=answers)
 
 
+def _still_loading() -> urllib.error.HTTPError:
+    body = json.dumps({"error": "Sessions are still loading.", "code": "session_loading"})
+    return _Refused("http://x", 409, "Conflict", {}, io.BytesIO(body.encode()))  # type: ignore[arg-type]
+
+
+class _Refused(urllib.error.HTTPError):
+    """A refusal whose body every reader finds whole."""
+
+    def read(self, *_size) -> bytes:
+        self.fp.seek(0)
+        return self.fp.read()
+
+
 def _cron_headers(req) -> dict[str, str]:
     return {
         "secret": req.get_header("X-internal-secret"),
@@ -134,6 +147,39 @@ class TestListSessions:
 
         with pytest.raises(RuntimeError, match="list_sessions.*Token required"):
             ctx.list_sessions()
+
+    def test_a_run_right_after_the_gateway_waits_for_the_chats(self, ctx, gateway, monkeypatch):
+        path = ("GET", "/api/chat/slots")
+        pauses: list[float] = []
+
+        def _they_are_back(seconds: float) -> None:
+            pauses.append(seconds)
+            gateway.answers[path] = [{"key": "chat-1", "title": "Ops", "running": True}]
+
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(monotonic=lambda: 0.0, sleep=_they_are_back),
+        )
+        gateway.answers[path] = _still_loading()
+
+        assert [row["slot"] for row in ctx.list_sessions()] == ["chat-1"]
+        assert len(gateway.seen) == 2 and len(pauses) == 1
+
+    def test_chats_that_never_come_back_are_an_error(self, ctx, gateway, monkeypatch):
+        now = [0.0]
+        monkeypatch.setattr(
+            cron_script,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: now[0], sleep=lambda seconds: now.append(now.pop() + seconds)
+            ),
+        )
+        gateway.answers[("GET", "/api/chat/slots")] = _still_loading()
+
+        with pytest.raises(RuntimeError, match="session_loading"):
+            ctx.list_sessions()
+        assert now == [cron_script._CHATS_WAIT_SECS]
 
 
 class TestCreateSessionFolder:
@@ -519,6 +565,61 @@ class TestCrewLogAppend:
 
         with pytest.raises(RuntimeError, match="unexpected response"):
             ctx.crew_log_append("stock_check", {"price": 1})
+
+
+class TestDashboardRead:
+    """``dashboard_read`` hands back the bound crewmate's applied page and its values."""
+
+    _PATH = "/api/agent-panel/dashboard/read"
+
+    def test_gets_the_page_as_the_cron_and_returns_the_body(self, ctx, gateway):
+        body = {
+            "page_html": "<p>hi</p>",
+            "page_version": 3,
+            "fields": {"goal": "text"},
+            "read": {"fields": {"goal": "ship"}, "missing": []},
+        }
+        gateway.answers[("GET", self._PATH)] = body
+
+        assert ctx.dashboard_read() == body
+
+        (req,) = gateway.seen
+        assert req.full_url == f"http://127.0.0.1:7788{self._PATH}"
+        assert req.get_method() == "GET"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_refusal_raises_with_its_code_in_the_message(self, ctx, gateway):
+        body = json.dumps(
+            {
+                "error": "this cron job is bound to no Bot, so it has no dashboard to read",
+                "code": "cron_not_member_bound",
+            }
+        ).encode()
+        gateway.answers[("GET", self._PATH)] = urllib.error.HTTPError(
+            f"http://127.0.0.1:7788{self._PATH}", 403, "Forbidden", {}, io.BytesIO(body)
+        )
+
+        with pytest.raises(
+            RuntimeError, match=r"dashboard_read\(\) failed \(cron_not_member_bound\)"
+        ):
+            ctx.dashboard_read()
+
+    def test_a_gateway_without_the_door_is_one_clear_line(self, ctx, gateway):
+        gateway.answers[("GET", self._PATH)] = urllib.error.HTTPError(
+            f"http://127.0.0.1:7788{self._PATH}",
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(b"404: Not Found"),
+        )
+
+        with pytest.raises(RuntimeError, match=r"gateway_too_old.*update Kiro Crew"):
+            ctx.dashboard_read()
 
 
 #: The member gate's text for a cron bound to a Bot; it names no call a script has.

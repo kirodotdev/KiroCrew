@@ -22,6 +22,7 @@ import Tablist from '../components/Tablist';
 import { isTerminalApprovalRefusal, noPendingApprovalError } from '../api/apiError';
 import { coordinatorTarget } from '../types/approvalTarget';
 import { useConfirm } from '../components/ConfirmDialog';
+import { smartNotificationOn } from '../utils/smartNotification';
 import { useGuardedLeave, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard';
 
 import { i18nT } from '../i18n/t'
@@ -45,7 +46,12 @@ interface Props {
   onRefresh?: () => void;
   /** Told whether task edits are typed but not saved, so the host asks before it opens another run. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** The step a link opened this run to answer. */
+  stepToAnswer?: StepToAnswer | null;
 }
+
+/** A step the run is paused on, named by the link that leads to it. */
+export interface StepToAnswer { taskId: string; index: number }
 
 const tabCls = (active: boolean) =>
   `px-4 py-1.5 text-[13px] rounded cursor-pointer border transition-all ${active ? 'bg-accent text-accent-fg border-accent' : 'bg-transparent text-muted border-border hover:text-text hover:border-border-strong'}`;
@@ -54,13 +60,35 @@ const tabCls = (active: boolean) =>
 interface ListedGate { id: string; target: CoordinatorApprovalTarget }
 const NO_GATES: Record<number, ListedGate> = {};
 
-export default function ProjectDetailPage({ run, onRetry, onRefresh, onDirtyChange }: Props) {
+interface RunDetailProps extends Props {
+  tab: Tab;
+  setTab: (tab: Tab) => void;
+  view: ViewMode;
+  setView: (view: ViewMode) => void;
+}
+
+/**
+ * The page of one run, made anew for each run. Steps are known by their index, which
+ * two runs share, so nothing kept for one run (the open editor's text, typed edits, a
+ * save still on its way) may reach the other. The tab and layout the person chose stay.
+ * With Smart notification off no note leads from one run to the other, and the page is
+ * kept as before; the setting is read as the run changes, so a flip never drops typed edits.
+ */
+export default function ProjectDetailPage(props: Props) {
+  const { task_id: id } = props.run;
+  const [shown, setShown] = useState({ id, key: 0 });
+  if (shown.id !== id) setShown({ id, key: shown.key + (smartNotificationOn() ? 1 : 0) });
   const [tab, setTab] = useState<Tab>('tasks');
   const [view, setView] = useState<ViewMode>('dag');
+  return <RunDetail key={shown.key} {...props} tab={tab} setTab={setTab} view={view} setView={setView} />;
+}
+
+function RunDetail({ run, onRetry, onRefresh, onDirtyChange, stepToAnswer, tab, setTab, view, setView }: RunDetailProps) {
   const [selectedTask, setSelectedTask] = useState<number | null>(null);
   const [pendingEdits, setPendingEdits] = useState<Record<number, { title: string; description: string; depends_on: number[] }>>({});
   const [savedOverrides, setSavedOverrides] = useState<Record<number, { title: string; description: string; depends_on: number[] }>>({});
   useEffect(() => { setPendingEdits({}); setSavedOverrides({}); setSelectedTask(null); }, [run.task_id]);
+  useEffect(() => { if (stepToAnswer) { setTab('tasks'); setSelectedTask(stepToAnswer.index); } }, [stepToAnswer, setTab]);
   const dispatch = useAppDispatch();
   const store = useAppStore();
   const navigate = useNavigate();
@@ -417,7 +445,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh, onDirtyChan
             // full-width class would resolve against a 42px box at a 390px row.
             className={`overflow-hidden h-full ${isMobile ? 'flex-1 min-w-0' : 'shrink-0'}`}
           >
-            <TaskDetailPanel task={selected} allTasks={tasks} onClose={() => setSelectedTask(null)} onRetry={onRetry} onApprove={approvalMap[selected.index] ? handleApprove : undefined} onToggleApproval={editable ? handleToggleApproval : undefined} editable={editable && ((run.status === 'running' || run.status === 'paused') ? selected.status === 'pending' : true)} onSave={handleSaveTask} pendingEdits={pendingEdits} onEdit={handleEdit} />
+            <TaskDetailPanel task={selected} allTasks={tasks} onClose={() => setSelectedTask(null)} onRetry={onRetry} onApprove={approvalMap[selected.index] ? handleApprove : undefined} onToggleApproval={editable ? handleToggleApproval : undefined} editable={editable && ((run.status === 'running' || run.status === 'paused') ? selected.status === 'pending' : true)} onSave={handleSaveTask} pendingEdits={pendingEdits} onEdit={handleEdit} answer={stepToAnswer?.index === selected.index ? stepToAnswer : null} />
           </motion.div>
         )}
       </AnimatePresence>

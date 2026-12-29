@@ -90,6 +90,8 @@ _LAUNCH_KEYS = (
     "env",
     "url",
     "headers",
+    # A command whose output is headers: it belongs to the url it signs in to.
+    "headersHelper",
     "type",
     "oauth",
     "oauthScopes",
@@ -175,8 +177,8 @@ def mcp_entry_is_remote(entry: Any) -> bool:
 #: and the app-source stamp (:data:`~kiro_crew.mcp_provenance.SOURCE_KEY`), which
 #: records which app declared the entry. Every other key counts as launch input, so a
 #: key not named here is never ignored by a site that compares launches
-#: (``acp.kas_subagent_targets``,
-#: ``project_mcp_approvals.fingerprint``).
+#: (``acp.kas_subagent_targets``, and ``project_mcp_approvals.fingerprint`` through
+#: :data:`NOT_APPROVAL_KEYS`).
 NOT_LAUNCH_KEYS = frozenset(
     {
         "autoApprove",
@@ -188,6 +190,11 @@ NOT_LAUNCH_KEYS = frozenset(
         SOURCE_KEY,
     }
 )
+
+#: The keys a project MCP approval ignores: :data:`NOT_LAUNCH_KEYS` but ``autoApprove``.
+#: It launches nothing, but it lets the server's tools run without asking, so the
+#: approval covers it and a change to it asks again.
+NOT_APPROVAL_KEYS = NOT_LAUNCH_KEYS - {"autoApprove"}
 
 
 def mcp_entry_is_muted(entry: Any) -> bool:
@@ -284,6 +291,13 @@ def mcp_server_muted_in_any_store(
     """
     if mcp_entry_is_muted(agent_entry):
         return True
+    if isinstance(agent_entry, Mapping):
+        from kiro_crew.mcp_server_policy import refusal
+
+        # A declaration no config scope holds can still name a server the
+        # organization's policy refuses.
+        if refusal(name, agent_entry):
+            return True
     from kiro_crew.mcp_utils import mcp_server_alias
 
     if scope_muted is None:
@@ -293,6 +307,9 @@ def mcp_server_muted_in_any_store(
 
 def mcp_scope_muted_aliases() -> frozenset[str]:
     """The canonical aliases of every server some MCP config scope mutes.
+
+    A server the organization's policy refuses (``mcp_server_policy``) is in the set
+    too: every reader of it decides what may start, and that one may not.
 
     The scope half of :func:`mcp_server_muted_in_any_store`, read once, for a
     caller deciding many servers in one pass (the gateway rewriter). Same files,
@@ -308,7 +325,9 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
     except Exception:
         logger.debug("could not read the MCP scopes for the mute check", exc_info=True)
         return frozenset()
-    return frozenset(
+    from kiro_crew.mcp_server_policy import refused_aliases
+
+    return refused_aliases(by_source) | frozenset(
         mcp_server_alias(key)
         for servers in by_source.values()
         if isinstance(servers, dict)
@@ -530,7 +549,8 @@ KIROCREW_BIN_MCP_SERVERS = ALWAYS_ON_BIN_MCP_SERVERS + OPT_IN_BIN_MCP_SERVERS
 CONTROL_PLANE_SERVERS = ("kirocrew-core", "kirocrew-cron")
 
 # Every managed-binary server name KiroCrew is responsible for removing from
-# the user's global mcp.json (Kiro Crew never legitimately writes these there).
+# the user's global mcp.json (Kiro Crew writes nothing there under these names
+# but the ``disabledTools`` of a change card, which the purge keeps).
 #
 # ALWAYS_ON only, and there is no ownership-proven exception. This purge exists
 # to reclaim entries an OLDER INSTALL METHOD wrote to the global file — but an
@@ -651,7 +671,8 @@ def clean_stale_managed_mcp() -> list[str]:
 
     * **By name** — ``kirocrew-cron`` / ``kirocrew-core`` (written there by an
       older install method; Kiro Crew now keeps these in the agent file), plus
-      the managed servers of any agent an edition declares it supersedes.
+      the managed servers of any agent an edition declares it supersedes. The
+      ``disabledTools`` of the former stay: a change card writes them there.
     * **By command** — any server whose command is a superseded agent's launcher,
       e.g. a leftover ``npm:@playwright/mcp`` proxy pointing at its old runtime.
 
@@ -668,10 +689,20 @@ def clean_stale_managed_mcp() -> list[str]:
     servers = data.get("mcpServers", {})
     if not isinstance(servers, dict):
         return []
+    # A change card keeps a tool of these servers switched off here, and nowhere else.
+    # Only tool names in a list count, as for a session; the card's route needs a list.
+    switches = {
+        name: {"disabledTools": tools}
+        for name, spec in servers.items()
+        if name in STALE_MANAGED_MCP_SERVERS
+        and isinstance(spec, dict)
+        and isinstance(listed := spec.get("disabledTools"), list)
+        and (tools := [tool for tool in listed if isinstance(tool, str) and tool])
+    }
     removed = sorted(
         name
         for name, spec in servers.items()
-        if name in STALE_MANAGED_MCP_SERVERS
+        if (name in STALE_MANAGED_MCP_SERVERS and (name not in switches or spec != switches[name]))
         or name in _predecessor_mcp_names()
         or _invokes_superseded_agent(spec)
         or _invokes_deleted_playwright_proxy(spec)
@@ -680,6 +711,7 @@ def clean_stale_managed_mcp() -> list[str]:
         return []
     for name in removed:
         del servers[name]
+    servers.update({name: entry for name, entry in switches.items() if name in removed})
     try:
         _replace_mcp_json(json.dumps(data, indent=2) + "\n")
     except OSError:
@@ -689,8 +721,11 @@ def clean_stale_managed_mcp() -> list[str]:
     return removed
 
 
-def _replace_mcp_json(content: str) -> None:
+def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     """Publish *content* as the global mcp.json by temp file + rename, never in place.
+
+    *path* names the file when the caller holds its own spelling of it (the app
+    bridge's legacy scrub); by default it is :func:`_kiro_mcp_json`.
 
     An in-place rewrite truncates first, and a reader that lands in that window
     sees a 0-byte file -- which the session-start reader deliberately treats as
@@ -711,7 +746,7 @@ def _replace_mcp_json(content: str) -> None:
     folder's inherited one: an owner-only file stays owner-only and a broadly
     inherited one is narrowed. kiro-cli runs as the same user.
     """
-    target = _kiro_mcp_json().resolve()
+    target = (path or _kiro_mcp_json()).resolve()
     src_fd = open_access_control_source(target)
     try:
         info = os.fstat(src_fd) if src_fd is not None else target.stat()

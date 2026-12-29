@@ -16,6 +16,7 @@ Design record: ``docs/request-for-change/rfc-agent-started-turns.md``.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import watch_agent_turns
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
         DashboardState,
         _ChatSlot,
         _run_chat,
+        _stop_pressed,
         effective_session_key,
         logger,
         spawn_guarded_turn,
@@ -81,21 +83,63 @@ def _agent_turn_still_pending(client: Any) -> bool:
         return False
 
 
-async def _close_agent_turn_stream(turn: _ChatTurn) -> None:
-    """Close the agent-started turn's event stream, whatever ended the turn.
+async def _close_event_stream(turn: _ChatTurn) -> asyncio.CancelledError | None:
+    """Close the turn's event stream, whatever ended the turn.
 
-    The client holds the next prompt back while that stream is open, so a turn
-    that leaves its loop early (a Stop, a raise, a ``break``) must not leave it
-    for the garbage collector to close.
+    The client holds the next prompt back while that stream is open, and reads
+    nothing between turns, so a turn that leaves its loop early (its completion, a
+    Stop, a raise) must not leave it for the garbage collector to close.
+
+    A cancellation landing on the close is HELD and returned, as
+    ``_turn_flush_file_changes`` does: raised here it would skip the session's release.
     """
-    stream = turn._agent_turn_stream
+    stream = turn._event_stream
     if stream is None:
-        return
-    turn._agent_turn_stream = None
+        return None
+    turn._event_stream = None
     try:
         await stream.aclose()
+    except asyncio.CancelledError as exc:
+        return exc
     except Exception:
-        logger.debug("closing the agent-started turn stream failed", exc_info=True)
+        logger.debug("closing the turn's event stream failed", exc_info=True)
+    return None
+
+
+def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
+    """Mark an agent-started turn KAS began for a background job, and hold it to the cap.
+
+    Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
+    the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
+    turn is stopped at its first event as a Stop pressed during its preparation
+    is (``turn._agent_cancel_owed``), and the model is told that no person did it.
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        session_id, backend = _bg.provider_session(client)
+        # The session's own start decided it, not the config now.
+        if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
+            return
+        turn._kas_wake = True
+        slot._turn_kas_wake_sid = session_id
+        # This turn reads the oldest wake queued on the session; its rows name that one.
+        if _bg.STORE.take_wake(session_id):
+            _bg_dash.wake_origin_lost(state, slot.key)
+        if not _bg_dash.wake_allowed(state, slot.key):
+            turn._agent_cancel_owed = True
+            _bg_dash.stop_notices.wake_turn_cut(
+                state,
+                slot.key,
+                client,
+                session_id,
+                lambda: turn._stop_reason == "cancelled" and not _stop_pressed(turn),
+            )
+        else:
+            _bg_dash.wake_turn_started(state, slot.key, session_id)
+    except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
+        logger.debug("KAS wake turn not marked", exc_info=True)
 
 
 async def _send_owed_agent_cancel(turn: _ChatTurn, client: Any, event: Any) -> None:

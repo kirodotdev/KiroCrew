@@ -199,6 +199,8 @@ fi
 # cleanup's unflagged form): succeed only when the fake pip marked the install.
 if { [ "${1:-}" = "-I" ] && [ "${2:-}" = "-c" ]; } || [ "${1:-}" = "-c" ]; then
   case " $* " in
+    # `-m venv` is faked above, so the host's Python needs no ensurepip.
+    *"import ensurepip, venv"*) exit 0 ;;
     *"import kiro_crew"*)
       _self_bin="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
       [ -f "$(dirname -- "$_self_bin")/.kiro_crew_installed" ] && exit 0 || exit 1 ;;

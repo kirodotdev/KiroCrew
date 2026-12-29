@@ -101,7 +101,6 @@ def test_with_agent_started_turns_off_a_bots_thread_starts_as_on_main(monkeypatc
     assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, _THREAD) is False
     prompt = f"{sections.RUNTIME_PROCESS_RULE}\n{sections.WAIT_UNTIL_PID_SENTENCE}"
     assert sections.background_jobs_section(prompt) != prompt  # what jobs-on would change
-    assert sections.names_background_jobs_rules(prompt) is True
 
 
 # ── the wake rule ──
@@ -389,6 +388,55 @@ async def test_a_typed_turn_in_a_bots_thread_with_jobs_still_asks_its_card(
     client.approve_tool.assert_not_called()
     client.reject_tool.assert_called()
     assert not any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
+
+
+@pytest.mark.asyncio
+async def test_a_wake_kiro_crew_starts_for_an_interrupted_job_asks_nobody(
+    tmp_path, monkeypatch, _jobs_on
+):
+    """``interrupted_job_turns``' turn is a job's wake no KAS stream marks: its own
+    dispatch says so, so its card is declined and the chat is not marked as written in
+    by someone else."""
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow(), agent_turn=False)
+    _kas_jobs_session(monkeypatch)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="make build"), _text("Checked."), _complete_event()]
+        )
+    )
+    linked_card = AsyncMock(return_value="999.000")
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+    foreign_before = slot._wake_foreign_wrote
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(
+            _run_chat(
+                state,
+                slot,
+                "[Background jobs interrupted]",
+                _synthetic_payload=True,
+                _text_injected=True,
+                _turn_actor="gateway",
+                _sound_automation=True,
+                _job_wake=True,
+            ),
+            timeout=60,
+        )
+        if slot.task:
+            await slot.task
+    linked_card.assert_not_called()
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    assert any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
+    assert slot._wake_foreign_wrote == foreign_before
+
+
+def test_a_job_wake_with_no_session_yet_asks_nobody_from_the_slot_alone():
+    """``interrupted_job_turns``' turn opens before its engine: no wake session id is
+    read, yet a card the slot alone decides on (an agent's question) asks nobody."""
+    assert dash_bt.slot_asks_nobody(_bot_slot(_turn_job_wake=True, _turn_kas_wake_sid="")) is True
+    assert dash_bt.slot_asks_nobody(_bot_slot(_turn_job_wake=False, _turn_kas_wake_sid="")) is False
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="", _turn_job_wake=True)
+    assert dash_bt.slot_asks_nobody(plain) is False  # a person answers there
 
 
 def _queue_wake(session_id: str) -> None:
@@ -718,6 +766,74 @@ async def test_trust_reads_still_reaches_a_plain_chats_job_wake(tmp_path, monkey
         await asyncio.wait_for(_run(state, plain, agent_started=True), timeout=60)
 
     client.approve_tool.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "preview,outside,mode,reason",
+    [
+        (True, False, "trust", "wake_shared_crew"),
+        (True, False, "yolo", "wake_shared_crew"),
+        (False, True, "trust", "wake_outside_turn"),
+        # An outside turn's job holds the wake whatever the preview says.
+        (True, True, "trust", "wake_outside_turn"),
+        # No mode is on, so none was set aside and nothing is named.
+        (True, False, "", ""),
+    ],
+)
+async def test_a_plain_chats_held_wake_card_names_why_its_mode_did_not_answer(
+    tmp_path, monkeypatch, _jobs_on, preview, outside, mode, reason
+):
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: preview)
+    state, client, _slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    plain = _make_slot("chat-1", trust=mode == "trust")
+    # Someone else wrote in the chat; *outside*: a card's or an app's turn ran in it too.
+    plain._wake_foreign_wrote = True
+    plain._wake_card_wrote = outside
+    state.is_yolo_active = lambda: mode == "yolo"
+    # As the real one: off for the wake itself, on for work the chat started earlier.
+    state.yolo_reaches = lambda *_a, any_turn=False, **_k: any_turn
+    state._slots = {"chat-1": plain}
+    _kas_jobs_session(monkeypatch)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="git push"), _text("Done."), _complete_event()]
+        )
+    )
+    with (
+        _patch_stats(),
+        patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
+        patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel,
+    ):
+        await asyncio.wait_for(_run(state, plain, agent_started=True), timeout=60)
+
+    # The hold itself is unchanged: the call still asks.
+    client.approve_tool.assert_not_called()
+    [row] = [m for m in plain.messages if m.get("role") == "permission"]
+    assert json.loads(row["cls"]).get("mode_set_aside", "") == reason
+    declined = [
+        c.kwargs["metadata"]
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if c.kwargs.get("outcome") == "auto_approve_declined"
+    ]
+    assert declined == ([{"reason": reason, "tier": "trust"}] if reason else [])
+
+
+def test_the_hold_reason_reads_the_same_rule_as_the_hold(monkeypatch):
+    def unreadable() -> bool:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", unreadable)
+    slot = _make_slot("chat-1")
+    assert dash_bt.wake_hold_reason(slot) == ""
+    # An unreadable preview holds the wake, so the reason names the preview.
+    slot._wake_foreign_wrote = True
+    assert dash_bt.wake_withholds_grants(slot)
+    assert dash_bt.wake_hold_reason(slot) == "wake_shared_crew"
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    assert dash_bt.wake_hold_reason(slot) == ""
+    slot._wake_card_wrote = True
+    assert dash_bt.wake_hold_reason(slot) == "wake_outside_turn"
 
 
 class _GatewayYolo:

@@ -1,12 +1,12 @@
 """Reading the credit-pill numbers out of ``kiro-cli``: the parse, the identity checks, the spawns.
 
-Everything the usage refresh in :mod:`kiro_crew.dashboard.handlers.sessions` needs that
+Everything the usage refresh in ``usage_refresh`` needs that
 holds no state of its own: parsing the ``/usage`` table and its bonus grants, normalising a
 text scrape, comparing two ``whoami`` identities, redacting the payload before it is cached,
 the sandboxed argv the ``whoami`` and ``/usage`` spawns run under (pinned to the engine that
-answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh loop, the cache it
-publishes and the usage routes stay in the facade, which resolves ``kiro-cli`` through the
-ACP layer. New parsing or identity rules for the usage reading go here.
+answers ``/usage`` locally), and the ``whoami`` fetch itself. The refresh, the cache it
+publishes and the usage routes are ``usage_refresh``'s. New parsing or identity rules for
+the usage reading go here.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from kiro_crew.sandbox import (
     scrub_agent_subprocess_env,
     wrap_argv,
 )
+from kiro_crew.sandbox_wrap import held_wrap
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -365,6 +366,10 @@ def _credential_rejected(api_result: kiro_usage_api.UsageResult) -> bool:
 #: account in that state (kiro-cli answers both from its stored login), so any
 #: balance read here would belong to the login and not to the credits being spent.
 _REASON_API_KEY = "api_key"
+
+#: Pill ``reason`` when Kiro's usage service refused the key on every host it was sent
+#: to: the key can chat, and its credits cannot be read.
+_REASON_API_KEY_NO_CREDITS = "api_key_no_credits"
 
 
 def _kiro_api_key_configured() -> bool:
@@ -740,11 +745,12 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # credit numbers with. The explicit Kiro classification also lets the
         # default Windows tier delegates through Kiro's internal sandbox.
         # Off the loop: see _wrap_argv_at_configured_tier for the two blocking reads.
-        argv, cleanup = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), _wrap_argv_whoami, kiro_bin
+        (argv, cleanup), launch = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), held_wrap, _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
         env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
+        await asyncio.to_thread(launch.record)
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(
@@ -779,7 +785,7 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
         # block. Private (leading underscore): used only to prove this identity
         # belongs to the same account the credit numbers came from, and stripped
         # before anything is cached or served.
-        m = re.search(r"arn:aws:codewhisperer:[^\s\"']+", raw)
+        m = re.search(r"arn:aws(?:-us-gov)?:codewhisperer:[^\s\"']+", raw)
         if m:
             out_map["_profile_arn"] = m.group(0)[:200]
         return out_map

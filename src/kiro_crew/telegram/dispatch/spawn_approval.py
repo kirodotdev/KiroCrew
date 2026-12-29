@@ -22,11 +22,13 @@ from kiro_crew.messaging.link import (
     parse_session_key,
 )
 from kiro_crew.messaging.renderer import new_approval_nonce
-from kiro_crew.messaging.spawn_approval_delivery import prompt_heading
+from kiro_crew.messaging.spawn_approval_delivery import OWNER_QUESTION_PREFIX, prompt_heading
 from kiro_crew.telegram.renderer import _display_safe
 from kiro_crew.telegram.transport import forum_gate_outcome
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.subagent import HostSpawnDecision
     from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
 
@@ -44,8 +46,67 @@ def held_for_one_time(nonce: str) -> bool:
     return nonce in ONE_TIME_NONCES
 
 
+#: The question line above an owner action's line.
+OWNER_HEADER = "Your yes is asked:"
+
+
+async def deliver_owner_question(
+    self: TelegramDispatcher,
+    request_id: str,
+    text: str,
+    session_key: str,
+    on_posted: Callable[[], None] | None = None,
+) -> bool | str | None:
+    """Ask the conversation's owner core's line *text* for an owner action.
+
+    The spawn prompt's keyboard (:func:`deliver_spawn_approval`) with approve and deny
+    only, so a press makes no standing grant. ``True`` for approve, ``False`` for deny,
+    ``OWNER_NO_PRESS`` for an unpressed wait, ``None`` when it could not be shown here,
+    which includes a conversation the owner is not in: a private chat or private Topic
+    with another peer, or a group Topic on a channel that names no owner.
+    """
+    if not _owner_can_answer(self, session_key):
+        return None
+    answer = await deliver_spawn_approval(
+        self,
+        f"{OWNER_QUESTION_PREFIX}{request_id}",
+        text,
+        session_key,
+        header=OWNER_HEADER,
+        one_time_only=True,
+        on_posted=on_posted,
+    )
+    from kiro_crew.messaging.spawn_approval_delivery import owner_answer_of
+
+    return owner_answer_of(answer)
+
+
+def _owner_can_answer(dispatcher: TelegramDispatcher, session_key: str) -> bool:
+    """Whether the conversation of *session_key* reaches the channel's owner.
+
+    A private chat's id, and a private Topic's chat id, is its peer's user id, so that
+    peer must be the owner (``_is_owner``); a group Topic needs an owner on the roster.
+    Only the owner's press approves, so a question nobody there can answer is not asked.
+    """
+    parsed = parse_session_key(session_key)
+    target = dispatcher._spawn_chat_target(session_key)
+    if parsed is None or target is None:
+        return False
+    chat_id = target[0]
+    if parsed.chat_type in (CHAT_TYPE_DIRECT, CHAT_TYPE_PRIVATE_TOPIC):
+        return dispatcher._is_owner(chat_id)
+    return any(dispatcher._is_owner(peer) for peer in dispatcher._allowed)
+
+
 async def deliver_spawn_approval(
-    self: TelegramDispatcher, request_id: str, description: str, parent_session_key: str
+    self: TelegramDispatcher,
+    request_id: str,
+    description: str,
+    parent_session_key: str,
+    *,
+    header: str = "",
+    one_time_only: bool = False,
+    on_posted: Callable[[], None] | None = None,
 ) -> bool | HostSpawnDecision | None:
     """Post a spawn-approval prompt to the ORIGINATING Telegram conversation.
 
@@ -115,7 +176,7 @@ async def deliver_spawn_approval(
     from kiro_crew.subagent_backend_guards import guard_hold_in
 
     # A start held for a backend guard offers approve or deny only: no standing grant.
-    one_time = guard_hold_in(mate_held_rules.current_held()) is not None
+    one_time = one_time_only or guard_hold_in(mate_held_rules.current_held()) is not None
     if one_time:
         ONE_TIME_NONCES[nonce] = None
     try:
@@ -135,7 +196,8 @@ async def deliver_spawn_approval(
         # format characters. Redact the rendered form before HTML escaping, which
         # preserves those characters. Keep the destination check after this pass.
         detail = _display_safe(" ".join((description or "spawn_run").split()))
-        body = f"🔐 {prompt_heading(description)}\n<pre>{html.escape(detail)}</pre>"
+        heading = header or prompt_heading(description)
+        body = f"🔐 {html.escape(heading)}\n<pre>{html.escape(detail)}</pre>"
         if not self._spawn_prompt_destination_permitted(chat_id, thread_id):
             # Authorization for this destination was withdrawn between the turn that
             # asked for the spawn and this delivery. Retire the armed nonce and fall
@@ -185,6 +247,8 @@ async def deliver_spawn_approval(
             )
             return None
 
+        if on_posted is not None:
+            on_posted()
         decider = facade.TelegramApprovalDecider(session_key=session_key)
         event = SimpleNamespace(request_id=rid)
         approved = bool(await decider(event))

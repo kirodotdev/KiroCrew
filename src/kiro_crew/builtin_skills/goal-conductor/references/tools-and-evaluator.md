@@ -53,8 +53,6 @@ every other core tool prompt, including `task_run`, `workflow_run` and the
 `spawn_*` family, which you never route an item to. A governance ceiling or an operator `hooks.confirm_tools` pattern can
 make even a granted verb prompt. On the claude backend none of this holds: it
 reads no spec grant and its requests do not say which session sent them, so
-every verb above prompts, own-child sends included, unless session trust, YOLO
-or the operator's `hooks.auto_approve_tools` covers it (for one,
-`@kirocrew-work/work_ledger_record`).
+every verb above can prompt, own-child sends included.
 A prompt is a tool approval, never a reason to
 hand a worker's choice to the person: decide it as Patrol step 2 says.

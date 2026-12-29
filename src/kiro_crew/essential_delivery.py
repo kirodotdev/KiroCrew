@@ -24,6 +24,7 @@ from kiro_crew.agent_sdk import (
 )
 from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT, CONTEXT_TOOL_OPEN_STATUSES
 from kiro_crew.prompt_segments import replace_in_injected
+from kiro_crew.session_head import note_replayed
 
 EventT = TypeVar("EventT", bound=ContextStreamEvent)
 
@@ -44,23 +45,53 @@ RECEIPT_RESETTING_COMMANDS = frozenset({"/compact", "/clear"})
 ESSENTIALS_SLOT = "essentials"
 #: The slot of the reply-format rules block, which any interactive turn carries.
 RULES_SLOT = "reply-format-rules"
-#: The slot of a follow-up's ``[RUNTIME]`` line, which names the turn's surface.
+#: The slot of the rules' ``suggest_followup`` paragraph, which only a turn a person
+#: sent carries: apart from :data:`RULES_SLOT`, so a turn that leaves it out does
+#: not change the rules block's digest.
+FOLLOWUP_SLOT = "followup-guidance"
+#: The slot of a follow-up's ``[RUNTIME]`` line, which names the turn's surface (with
+#: the diff rule a channel's line brings), and of a start's ``[RUNTIME]`` header, bound
+#: as the line it stands for.
 RUNTIME_SLOT = "runtime"
 #: The slot of the ``[PROJECT]`` line, which names the turn's project.
 PROJECT_SLOT = "project"
+#: The slot of a caller's standing guidance at the head of its request prefix
+#: (a Bot conversation's reply-first paragraph).
+PREFIX_GUIDANCE_SLOT = "prefix-guidance"
+#: The slot of the ``[SLACK THREAD CONTEXT]`` block that only names the thread.
+THREAD_SLOT = "slack-thread-ids"
+#: Every send-once slot ``build_message`` binds beside a member's essentials.
+SEND_ONCE_SLOTS = frozenset(
+    {
+        RULES_SLOT,
+        FOLLOWUP_SLOT,
+        RUNTIME_SLOT,
+        PROJECT_SLOT,
+        PREFIX_GUIDANCE_SLOT,
+        THREAD_SLOT,
+    }
+)
+
+#: Kept beside the receipts, never acknowledged: the files the conversation's last full
+#: send left out because the harness loads them itself (:meth:`EssentialDelivery.note_left_out`).
+LEFT_OUT_SLOT = "left-out-files"
 
 #: What each native conversation has acknowledged, by (session key, native session
-#: id): per slot, the digest and the volatile digest. Written as a receipt commits
+#: id): per slot, the digest, the volatile digest and the native digest. Written as a receipt commits
 #: and dropped when one is voided, so a provider that resumes the same native
 #: session after the one that earned them ended (an idle expiry, then
 #: ``session/load``) can adopt them (:meth:`EssentialDelivery.adopt_retained`)
-#: instead of re-sending what the restored history holds. Digests only.
+#: instead of re-sending what the restored history holds. Digests, and the paths
+#: under :data:`LEFT_OUT_SLOT`.
 #: shortcut: in-process only, so the first resume after a gateway restart sends
 #: the blocks once more; keep them in the session map if that resume matters.
-_RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str]]] = OrderedDict()
+_RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str, str]]] = OrderedDict()
 _RETAINED_LOCK = threading.Lock()
 #: Conversations kept; the oldest goes first, and its next resume sends in full.
 _RETAINED_MAX = 512
+#: Bytes of file names kept for one conversation or live session. It guards the gateway's
+#: memory: :data:`_RETAINED` outlives the sessions, and a name can be long.
+LEFT_OUT_MAX_BYTES = 32_768
 
 
 def reset_retained_for_tests() -> None:
@@ -91,6 +122,10 @@ class EssentialReceipt:
     #: ``digest`` then covers the rest of the envelope only.
     volatile: str = ""
     volatile_digest: str = ""
+    #: The digest of *native_envelope* when it differs from *envelope*, else ``""``.
+    #: Kept apart from ``digest`` so a bind with no native form (a held resume)
+    #: still matches a receipt a bind with one earned.
+    native_digest: str = ""
 
 
 def _digest(scope: tuple[object, ...], text: str) -> str:
@@ -113,11 +148,12 @@ class EssentialDelivery:
     """One provider's current candidates and last acknowledged conversation state.
 
     Each candidate sits in its own slot (:data:`ESSENTIALS_SLOT`,
-    :data:`RULES_SLOT`, :data:`RUNTIME_SLOT`, :data:`PROJECT_SLOT`), with its own
-    acknowledgment, so a member turn can carry its essentials, the reply-format
-    rules and the context lines and the conversation is sent each once. A forced
-    bind drops only its own slot's acknowledgment; anything that can drop what
-    the conversation holds drops every slot's.
+    :data:`RULES_SLOT`, :data:`FOLLOWUP_SLOT`, :data:`RUNTIME_SLOT`,
+    :data:`PROJECT_SLOT`, :data:`PREFIX_GUIDANCE_SLOT`, :data:`THREAD_SLOT`), with its own
+    acknowledgment, so a member turn can carry its essentials, the reply-format rules and
+    the context lines and the conversation is sent each once. A forced bind drops only
+    its own slot's acknowledgment, and :meth:`forget` only the slots it names; anything
+    that can drop what the conversation holds drops every slot's.
 
     A bind may name one *volatile* span of its envelope (a member's briefing).
     While the rest is acknowledged, a send that changed only that span carries
@@ -137,7 +173,7 @@ class EssentialDelivery:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, EssentialReceipt] = {}
-        self._acknowledged: dict[str, tuple[object, str, int, str]] = {}
+        self._acknowledged: dict[str, tuple[object, str, int, str, str]] = {}
         self._epoch = 0
         self._clock = clock
         #: ``None`` until the first stream starts.
@@ -147,6 +183,54 @@ class EssentialDelivery:
         self._settled: dict[str, tuple[object, object]] = {}
         #: The ``_RETAINED`` key of the native conversation this delivery serves.
         self._conversation: tuple[str, str] | None = None
+        #: The next send's :meth:`note_left_out`, until its stream starts.
+        self._left_out: tuple[frozenset[str], str] | None = None
+        #: A resumed conversation may lack steering that no message since has landed with.
+        self.steering_owed = False
+        #: What the messages that landed here show of the agent prompt, in the record keys
+        #: a replayed history uses (:func:`kiro_crew.session_head.note_replayed`).
+        self.shown: dict[str, str] = {}
+
+    def note_left_out(self, files: frozenset[str], context: str) -> None:
+        """Say which *files* the message that carries *context* counts on the harness to load.
+
+        Kept for the conversation once the next stream lands, if it sent that message. A
+        stream that does not land, or that a compaction interrupts, keeps nothing.
+        """
+        with self._lock:
+            self._left_out = (files, context)
+
+    def kept_left_out(self) -> frozenset[str] | None:
+        """The files this conversation's history went without, ``None`` when not known."""
+        with self._lock, _RETAINED_LOCK:
+            kept = _RETAINED.get(self._conversation) if self._conversation else None
+            if kept is None or LEFT_OUT_SLOT not in kept:
+                return None
+            return frozenset(name for name in kept[LEFT_OUT_SLOT][0].split("\0") if name)
+
+    def resume_loading(self, files: frozenset[str]) -> None:
+        """Settle what a resume whose new process loads *files* owes this conversation.
+
+        A file its history went without, and that is not in *files*, is in neither place, so
+        the steering is owed. Otherwise *files* are kept as the ones the history went without:
+        no message carried one that was linked after the last send, so a later resume that
+        does not load it owes it too.
+        """
+        kept = self.kept_left_out()
+        self.steering_owed = kept is None or not kept <= files
+        if not self.steering_owed:
+            self._keep_left_out(files, self._epoch)
+
+    def _keep_left_out(self, files: frozenset[str], epoch: int) -> None:
+        with self._lock:
+            if self._epoch == epoch:
+                names = "\0".join(sorted(files))
+                if len(names.encode("utf-8", "surrogatepass")) > LEFT_OUT_MAX_BYTES:
+                    # Not known, never a part of it: the next resume sends the steering again.
+                    self._drop_retained(LEFT_OUT_SLOT)
+                else:
+                    self._retain(LEFT_OUT_SLOT, names, "")
+                self.steering_owed = False
 
     def name_conversation(self, session_key: str | None, native_session_id: object) -> None:
         """Name the native conversation whose receipts this delivery keeps in ``_RETAINED``.
@@ -165,8 +249,9 @@ class EssentialDelivery:
         compacted since those receipts were earned: each slot this delivery has not
         acknowledged itself takes the kept digest for *incarnation*, so a send whose
         content is unchanged carries none of it, and a changed one goes out as a
-        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below).
-        Returns whether anything was adopted.
+        warm turn's would. The ``[RUNTIME]`` line's receipt is not taken (below):
+        the resume's own header stands for it instead (``build_message`` binds it
+        with *stands_for*). Returns whether anything was adopted.
         """
         with self._lock:
             if self._conversation is None:
@@ -174,28 +259,43 @@ class EssentialDelivery:
             with _RETAINED_LOCK:
                 kept = dict(_RETAINED.get(self._conversation) or {})
             adopted = False
-            for slot, (digest, volatile_digest) in kept.items():
+            for slot, (digest, volatile_digest, native_digest) in kept.items():
                 # A resume builds no [RUNTIME] follow-up line, while its session
                 # header names the resume's own surface: an adopted digest from the
                 # earlier provider would strip the next turn's line when that turn
                 # is back on the earlier surface.
-                if slot == RUNTIME_SLOT:
+                if slot in (RUNTIME_SLOT, LEFT_OUT_SLOT):
                     continue
                 if slot not in self._acknowledged:
-                    self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
+                    self._acknowledged[slot] = (
+                        incarnation,
+                        digest,
+                        self._epoch,
+                        volatile_digest,
+                        native_digest,
+                    )
                     adopted = True
             return adopted
 
-    def _retain(self, slot: str, digest: str, volatile_digest: str) -> None:
+    def _retain(
+        self, slot: str, digest: str, volatile_digest: str, native_digest: str = ""
+    ) -> None:
         """Keep *slot*'s new receipt for the next provider of this conversation."""
         if self._conversation is None:
             return
         with _RETAINED_LOCK:
             kept = _RETAINED.pop(self._conversation, None) or {}
-            kept[slot] = (digest, volatile_digest)
+            kept[slot] = (digest, volatile_digest, native_digest)
             _RETAINED[self._conversation] = kept
             while len(_RETAINED) > _RETAINED_MAX:
                 _RETAINED.popitem(last=False)
+
+    def _drop_retained(self, slot: str) -> None:
+        """Drop *slot*'s kept receipt alone."""
+        if self._conversation is None:
+            return
+        with _RETAINED_LOCK:
+            _RETAINED.get(self._conversation, {}).pop(slot, None)
 
     def _forget_retained(self) -> None:
         """Drop this conversation's kept receipts, once its history may lack what they name."""
@@ -240,27 +340,43 @@ class EssentialDelivery:
         native_envelope: str | None = None,
         slot: str = ESSENTIALS_SLOT,
         volatile: str = "",
+        stands_for: str | None = None,
     ) -> None:
         """Stage trusted builder output in *slot*; retain complete text until wire dispatch.
 
         *force* drops *slot*'s acknowledgment, so the next send carries it.
         *volatile* names a span of *envelope* acknowledged on its own; it is
         ignored unless it occurs in *envelope*, and in *native_envelope*, once.
+        *stands_for* is the text whose digest this receipt records, when the
+        message states the same fact in another wording (a session start's
+        ``[RUNTIME]`` header for the follow-up line): a later bind of that text in
+        this slot then finds it acknowledged. It is not combined with *volatile*.
         Callers must serialize builds/sends with their existing session lease.
         Previews omit the delivery object and cannot change live receipts.
         """
         native = native_envelope or envelope
+        if stands_for is not None:
+            volatile = ""
         if not volatile or envelope.count(volatile) != 1 or native.count(volatile) != 1:
             volatile = ""
         stable = envelope.replace(volatile, "\0", 1) if volatile else envelope
+        # The native form can carry text the complete form left out, so an edit
+        # to it alone must still go out; its digest is kept apart (see
+        # ``native_digest``).
+        native_digest = ""
+        if native != envelope and stands_for is None:
+            native_digest = _digest(
+                scope, native.replace(volatile, "\0", 1) if volatile else native
+            )
         receipt = EssentialReceipt(
             envelope,
-            _digest(scope, stable),
+            _digest(scope, stands_for if stands_for is not None else stable),
             native,
             incarnation,
             self._epoch,
             volatile,
             _digest(scope, volatile) if volatile else "",
+            native_digest,
         )
         with self._lock:
             if force:
@@ -279,6 +395,24 @@ class EssentialDelivery:
             for slot in slots:
                 self._pending.pop(slot, None)
 
+    def forget(self, *slots: str) -> None:
+        """Drop *slots*' acknowledgments, here and in ``_RETAINED``.
+
+        For a build that consumed a compaction mark without binding these slots:
+        the compaction it reports may have taken them, so the next send that
+        carries one sends it in full. Pending candidates stay (:meth:`withdraw`
+        takes those).
+        """
+        with self._lock:
+            for slot in slots:
+                self._acknowledged.pop(slot, None)
+            if self._conversation is not None:
+                with _RETAINED_LOCK:
+                    kept = _RETAINED.get(self._conversation)
+                    if kept:
+                        for slot in slots:
+                            kept.pop(slot, None)
+
     def invalidate(self) -> None:
         """Compaction, clear or replacement makes prior delivery evidence unusable."""
         with self._lock:
@@ -286,6 +420,16 @@ class EssentialDelivery:
             self._acknowledged.clear()
             self._settled.clear()
             self._forget_retained()
+
+    def note_event(self, event: ContextStreamEvent) -> None:
+        """Invalidate when *event* shows that the conversation lost or rewrote its history.
+
+        :meth:`stream` asks this of each event of a prompt's turn. A turn no prompt
+        opened (the agent or its engine started it) passes no :meth:`stream`, so its
+        reader asks for each event itself.
+        """
+        if event.kind in RECEIPT_INVALIDATING_EVENTS:
+            self.invalidate()
 
     def prepare_command(self, command: str) -> bool:
         """Invalidate before a history-discarding slash command reaches the wire.
@@ -349,6 +493,9 @@ class EssentialDelivery:
             epoch = self._epoch
             acknowledged = dict(self._acknowledged)
             report, self._report = self._report, None
+            left_out, self._left_out = self._left_out, None
+        if left_out is not None and left_out[1] not in message:
+            left_out = None
         if report is not None and report[0] is not message:
             report = None
         # The candidates this message carries; only these are acknowledged or voided.
@@ -357,7 +504,12 @@ class EssentialDelivery:
             if candidate.envelope not in message:
                 continue
             ack = acknowledged.get(slot)
-            if ack is not None and ack[:3] == (identity, candidate.digest, epoch):
+            if (
+                ack is not None
+                and ack[:3] == (identity, candidate.digest, epoch)
+                # A bind with no native form matches on the complete form alone.
+                and candidate.native_digest in ("", ack[4])
+            ):
                 # The rest is held; only a changed volatile span goes out.
                 replacement = "" if ack[3] == candidate.volatile_digest else candidate.volatile
             elif candidate.incarnation == identity and candidate.epoch == epoch:
@@ -381,8 +533,7 @@ class EssentialDelivery:
         try:
             async with _closing_events(send(message)) as events:
                 async for event in events:
-                    if event.kind in RECEIPT_INVALIDATING_EVENTS:
-                        self.invalidate()
+                    self.note_event(event)
                     if event.kind == EVENT_TOOL_CALL or (
                         event.kind == EVENT_TEXT_CHUNK and event.text and not event.control_notice
                     ):
@@ -417,6 +568,10 @@ class EssentialDelivery:
                         )
                         if attempt and landed and productive and incarnation() == identity:
                             self._acknowledge(attempt, identity, epoch)
+                        if left_out is not None and landed and productive:
+                            self._keep_left_out(left_out[0], epoch)
+                        if landed and productive:
+                            note_replayed(self.shown, message)
                     yield event
         except GeneratorExit:
             # Collectors may close immediately after consuming a raw terminal.
@@ -463,5 +618,8 @@ class EssentialDelivery:
                         candidate.digest,
                         epoch,
                         candidate.volatile_digest,
+                        candidate.native_digest,
                     )
-                    self._retain(slot, candidate.digest, candidate.volatile_digest)
+                    self._retain(
+                        slot, candidate.digest, candidate.volatile_digest, candidate.native_digest
+                    )

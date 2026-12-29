@@ -649,6 +649,43 @@ def test_what_a_frame_says_about_who_works(msg, root_worked, unproven) -> None:
     assert (state.root_worked, state.unproven) == (root_worked, unproven)
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        pytest.param(
+            _frame(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": CALL,
+                    "_meta": {"claudeCode": {"parentToolUseId": "toolu_a"}},
+                }
+            ),
+            id="stamped",
+        ),
+        pytest.param(
+            _frame({"sessionUpdate": "tool_call_update", "toolCallId": CALL}, "child"),
+            id="on-the-childs-session",
+        ),
+        pytest.param(
+            JsonRpcMessage(
+                id=5,
+                method="session/request_permission",
+                params={"sessionId": "child", "toolCall": {"toolCallId": CALL}},
+            ),
+            id="asked-by-the-child",
+        ),
+    ],
+)
+def test_a_call_named_a_childs_later_is_not_claudes_own(named: JsonRpcMessage) -> None:
+    """The adapter sends the call naming no one when its permission is asked early."""
+    state = ws.WorkflowSteer()
+    ws.note_agent_turn_frame(state, "s1", _frame(_call()))
+    assert state.unproven == {CALL}
+    ws.note_agent_turn_frame(state, "s1", named)
+    ws.note_agent_turn_frame(state, "s1", _frame(_call()))
+    assert not state.unproven and not state.root_worked
+
+
 def _said(caplog) -> list[str]:
     """What the module under test logged, without another test's late record."""
     return [r.getMessage() for r in caplog.records if r.name == ws.logger.name]

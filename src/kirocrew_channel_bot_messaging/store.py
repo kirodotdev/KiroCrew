@@ -227,6 +227,11 @@ class Store:
     def cursors(self) -> dict[str, int]:
         return {m: int(s) for m, s in self.db.execute("SELECT member, seq FROM cursors")}
 
+    def last_seq_before(self, ts: float) -> int:
+        """The seq of the last row written before *ts*, 0 for none."""
+        row = self.db.execute("SELECT max(seq) FROM events WHERE ts < ?", (ts,)).fetchone()
+        return int(row[0] or 0)
+
     def last_seq(self) -> int:
         row = self.db.execute("SELECT max(seq) FROM events").fetchone()
         return int(row[0] or 0)

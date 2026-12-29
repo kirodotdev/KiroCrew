@@ -56,6 +56,7 @@ from kiro_crew import irq
 from kiro_crew import validation as _validation
 from kiro_crew.credential_cut import MARK, cut_head, cut_head_noting, without_unread_keys
 from kiro_crew.decisions import gate as _gate
+from kiro_crew.decisions.scan_text import UNREAD, without_unread
 from kiro_crew.decisions.types import Answer, Answers, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,7 @@ def evidence_item(
     ``None`` for an unknown *kind*, for empty text, and for text the seam's scrub
     refuses. So is text whose cut left a credential out, here or where the reading was
     fetched (*credential_cut*): the scrub finds nothing in what is kept. Text the cut
-    keeps nothing of but the mark (one long run with no space) is refused too, since the
+    keeps nothing of but a mark (one long run with no space) is refused too, since the
     judge would read an item that says nothing. A refused item is DROPPED rather than
     redacted: a redaction could leave a partly cleaned credential in third-party text,
     and losing one observation only spends the turn anyway.
@@ -296,7 +297,9 @@ def evidence_item(
     if kind not in EVIDENCE_KINDS:
         logger.debug("nudge.wake: dropping evidence of unknown kind")
         return None
-    body, cut_here = cut_head_noting(text, MAX_ITEM_CHARS) if isinstance(text, str) else ("", False)
+    # Before the cut: a run escaped too deep to read goes whole, never a piece of it.
+    readable = without_unread(text) if isinstance(text, str) else ""
+    body, cut_here = cut_head_noting(readable, MAX_ITEM_CHARS)
     if not body:
         return None
     item = {
@@ -309,8 +312,10 @@ def evidence_item(
     # tiny state, with no questions, so a hit is attributable to THIS item. The
     # gate re-scans the whole assembled request before anything is sent, so this
     # is the per-item drop the design asks for, not the only scan.
-    # Also a key the gate would not read behind the quotes of a JSON field.
-    lost = credential_cut or cut_here or body == MARK or without_unread_keys(body) != body
+    # Also a key the gate would not read behind the quotes of a JSON field, and a text of
+    # which nothing is left but the mark: the judge would call calm what it never read.
+    unread = not body.replace(UNREAD, "").strip()
+    lost = credential_cut or cut_here or unread or body == MARK or without_unread_keys(body) != body
     if lost or _gate.scrub_reason({"text": body}, []) is not None:
         logger.debug("nudge.wake: dropping evidence item the scrub refused")
         if refusals is not None:

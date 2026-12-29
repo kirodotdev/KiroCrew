@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
-from kirocrew_channel_slack.owner import (
+from kirocrew_channel_kit.owner import (
     close_proof_fd,
     exit_with_parent,
     hold_state_dir,
@@ -24,11 +25,15 @@ from kirocrew_channel_slack.owner import (
 BUNDLED_BINARY = Path(__file__).resolve().parent / "bin" / "kirocrew-channel-slack"
 
 
-def bundled_binary() -> Path | None:
-    """The Rust build to run in place of this server, or None to run Python."""
+def bundled_binary(env: Mapping[str, str] | None = None) -> Path | None:
+    """The Rust build to run in place of this server, or None to run Python.
+
+    *env* is the environment this process starts with (``os.environ`` by default);
+    the channel host asks it of the environment it starts the server with."""
     # shortcut: opt-in until the bundled build has run against real Slack on each
     # platform wheel (macOS and manylinux); make it the default once it has.
-    if os.name != "posix" or os.environ.get("SLACK_RUST_SERVER") != "1":
+    env = os.environ if env is None else env
+    if os.name != "posix" or env.get("SLACK_RUST_SERVER") != "1":
         return None
     if BUNDLED_BINARY.is_file() and os.access(BUNDLED_BINARY, os.X_OK):
         return BUNDLED_BINARY

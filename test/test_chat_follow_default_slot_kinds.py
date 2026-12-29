@@ -96,6 +96,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the gone-run fallback passes no model=, and a turn writes slot.model "
         "only from a crewmate pin, which _on_pinned_crewmate leaves alone"
     ),
+    ("dashboard/webhook_delivery.py", "_new_chat"): "excluded: origin=SlotOrigin.WEBHOOK",
     ("dashboard/openai_compat.py", "api_completions"): (
         "no kept model: the request's model field names an agent (slot.agent); slot.model is "
         "never written here, and a turn writes it only from a crewmate pin"

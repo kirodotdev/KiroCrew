@@ -230,6 +230,18 @@ async def test_the_save_route_writes_env_file_only(home, monkeypatch) -> None:
     assert CRED_POD_KIRO_API_KEY not in _child_env_names()
 
 
+def test_the_gateway_side_pod_cli_child_never_gets_the_key(home, monkeypatch) -> None:
+    """``ctx.pods.cli`` starts ``pod up`` from the gateway on a detached host; a copy an
+    older build left in the gateway's environment must not ride along. The detached boot
+    it leads to reads the key from the host's ``.env`` itself (the test below)."""
+    from kiro_crew.apps import pods_cli
+
+    monkeypatch.setenv(CRED_POD_KIRO_API_KEY, _KEY)
+    monkeypatch.setenv("KIROCREW_POD_ROOT", str(home / "pods"))
+    env = pods_cli.child_env()
+    assert CRED_POD_KIRO_API_KEY not in env and env["KIROCREW_POD_ROOT"] == str(home / "pods")
+
+
 def test_the_pod_boot_still_reads_the_key_from_env_file(home) -> None:
     from kiro_crew.pod import sign_in as pod_sign_in
 

@@ -112,7 +112,8 @@ class _StartStep(DeferredTool):
         self.approval = approval
         self.finish = finish
         self.outcome = "success"
-        self.errors = 0
+        self.errors = 0  # lost replies since the last pending answer
+        self.misses = 0  # failed collects since the last pending answer, lost or never sent
         self.next_due = mcp_core.time.monotonic()
         #: The gateway holds no parked start for this call, or its withdraw is sent.
         self.closed = False
@@ -162,13 +163,15 @@ class _StartStep(DeferredTool):
         # keepalive after it is harvested before another collect is sent.
         d = self.send({**self.body, "approval": self.approval}, timeout=ASK_WAIT_SLICE_SECS + 15)
         if isinstance(d, dict) and d.get("code") == "workflow_start_pending":
-            self.errors = 0
+            self.errors = self.misses = 0
             self._keepalive()
             self.next_due = mcp_core.time.monotonic()
             return None
-        if isinstance(d, dict) and d.get("transport_error"):
-            self.errors += 1
-            if self.errors < _START_COLLECT_MAX_ERRORS:
+        if isinstance(d, dict) and (d.get("transport_error") or d.get("not_sent")):
+            # Only a lost reply can hide a start; a collect never sent cannot.
+            self.errors += bool(d.get("transport_error"))
+            self.misses += 1
+            if self.misses < _START_COLLECT_MAX_ERRORS:
                 self._keepalive()
                 self.next_due = mcp_core.time.monotonic() + 2
                 return None

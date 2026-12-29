@@ -103,6 +103,7 @@ from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError, TunnelStat
 from kiro_crew.instances.validation import UnsupportedConnectionMethodError
 from kiro_crew.instances.warm_set import resolve_warm_set_cap
 from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
+from kiro_crew.search_shown_text import WITHHELD, installed_text, rules_added
 from kiro_crew.security import redact
 from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.validation import sanitize_string
@@ -411,11 +412,11 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "connection_method/ssm_target/aws_profile/aws_region cannot be "
-                    "edited on an instance Kiro Crew launched — Stop/Start/Delete "
-                    "resolve the real EC2 stack through these fields, so changing "
-                    "them here would strand a running, billing instance with no "
-                    "dashboard path to reach it"
+                    (
+                        "Connection method, SSM target, AWS profile and AWS region cannot be "
+                        "edited on a crew that Kiro Crew launched. Stop, Start and Delete use "
+                        "them to reach the running instance."
+                    )
                 ),
                 "code": "cloud_instance_addressing_locked",
             },
@@ -503,8 +504,10 @@ async def api_instances_update(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not close the current tunnel, so the new settings were "
-                    "not saved; disconnect this crew and try again"
+                    (
+                        "The current tunnel could not be closed. Disconnect this crew,"
+                        " then try again."
+                    )
                 ),
                 "code": "tunnel_teardown_failed",
             },
@@ -605,8 +608,10 @@ async def api_instances_remove(request: web.Request) -> web.Response:
                     return web.json_response(
                         {
                             "error": (
-                                f"crew {candidate} could not be disconnected, so its forward "
-                                f"is still running. Nothing was removed. Retry once it is down."
+                                (
+                                    f"Crew {candidate} could not be disconnected. Remove this crew again "
+                                    "once that crew is disconnected."
+                                )
                             ),
                             "code": "remove_teardown_failed",
                         },
@@ -1248,9 +1253,12 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 # Length clamp BEFORE redaction: a hostile/broken peer must not
                 # ship megabyte strings to the browser (or feed the redaction
                 # regexes unbounded input).
+                long = len(value) > _PEER_FIELD_MAX_CHARS
                 value = value[:_PEER_FIELD_MAX_CHARS]
-                if field in SESSION_SEARCH_TEXT_FIELDS:
-                    value = redact(value)
+                if field in SESSION_SEARCH_TEXT_FIELDS and long and rules_added():
+                    value = WITHHELD  # an added rule can need a label past the cut
+                elif field in SESSION_SEARCH_TEXT_FIELDS:
+                    value = installed_text(value) if rules_added() else redact(value)
                 out[field] = value
         # RFC session semantic search 8.2: a peer's match kind is kept when it is
         # one of the two kinds; a row without one reads as a text match.
@@ -1286,7 +1294,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
             for field in SESSION_SEARCH_TEXT_FIELDS:
                 value = row.get(field)
                 if isinstance(value, str) and value:
-                    row[field] = redact(value)
+                    row[field] = installed_text(value) if rules_added() else redact(value)
             redacted_local.append(row)
         # Local rows only: a peer row is rebuilt by ``_clean`` from an allowlist
         # without ``open``, so another gateway's tabs never rank as open here.
@@ -1388,6 +1396,10 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             {"error": "slot must be a non-empty string", "code": "transfer_missing_slot"},
             status=400,
         )
+    from kiro_crew.dashboard import tab_waits
+
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot = state._slots.get(slot_key)
     if slot is None:
         _audit("send_session", "denied", request_id=instance_id, error="slot not found")
@@ -1649,6 +1661,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PEER_SLOT_STR_FIELDS,
         _PROXY_ALLOWED_PREFIXES,
         _PROXY_ALLOWED_ROUTES,
+        _PROXY_APPROVAL_ROUTES,
         _PROXY_METHODS,
         _PROXY_PATH_DENIED_REASON,
         _PROXY_RESP_ALLOW_CONTENT_TYPES,
@@ -1668,6 +1681,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_peer_parent,
         _clean_peer_slot,
         _peer_version,
+        _proxy_approval_target_ok,
         _proxy_canonical_path,
         _proxy_room_post_body,
         _proxy_route_matches,

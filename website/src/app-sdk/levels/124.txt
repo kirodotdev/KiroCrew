@@ -1,0 +1,2 @@
+#26967
+useAppEvents delivers what the app's own backend publishes with ctx.events to that app's pages and desktop windows. A page in an older host is never called for them.

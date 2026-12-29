@@ -14,6 +14,7 @@ import json
 import logging
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -262,7 +263,9 @@ class TestEditionDefault:
         assert voice_reply.resolve_configured_provider({}) == "polly"
 
 
-def _boot_with(monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None):
+def _boot_with(
+    monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None, *, policy_only: bool = False
+):
     cfg = cfg or KiroCrewConfig()
     companion = dataclasses.replace(
         build_default_context(cfg, profile=PROFILE_ENTERPRISE), speech=registry
@@ -272,6 +275,8 @@ def _boot_with(monkeypatch, registry: Any, cfg: Optional[KiroCrewConfig] = None)
     monkeypatch.setattr(
         bootstrap_mod, "discover_companion_context", lambda profile, cfg, **_kw: companion
     )
+    if policy_only:
+        return bootstrap_mod._compose_unbooted()
     return bootstrap_mod.bootstrap_context(cfg)
 
 
@@ -377,6 +382,20 @@ class TestBootRefusesShadowing:
         ctx = _boot_with(monkeypatch, _Registry(stt=("acme",), tts=("acme",)))
         assert [p.name for p in ctx.speech.stt_providers()] == ["acme"]
         assert "acme" in voice_reply.valid_providers()
+
+    def test_only_a_full_boot_keeps_the_duplex_providers_and_for_good(self, monkeypatch) -> None:
+        acme = SimpleNamespace(name="acme", description="Kept nowhere.")
+        registry = _Registry()
+        registry.duplex_providers = lambda: (acme,)  # type: ignore[attr-defined]
+        _boot_with(monkeypatch, registry, policy_only=True)
+        assert speech_providers.duplex_providers() == ()
+        once = iter([(acme,)])  # a second listing in the same boot would keep none
+        registry.duplex_providers = lambda: next(once, ())  # type: ignore[attr-defined]
+        _boot_with(monkeypatch, registry)
+        registry.duplex_providers = lambda: 1 / 0  # type: ignore[attr-defined]
+        assert speech_providers.duplex_providers() == (acme,)
+        with pytest.raises(PlatformCompositionError, match="could not be read"):
+            _boot_with(monkeypatch, registry)
 
 
 class TestBootRefreshesThePreBootConfig:

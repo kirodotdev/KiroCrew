@@ -9,10 +9,6 @@
  * intentionally-empty roster's one call to action, with the Advanced door.
  * `MembersPageRosterColumn` (MembersPageRoster.tsx) renders both; above md the
  * thread column (MembersPageThread.tsx) carries the hero instead.
- *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
 import { memo } from 'react'
 import { Plus } from 'lucide-react'

@@ -19,7 +19,12 @@ from kiro_crew.decisions import consent, gate
 
 DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 POINT = "voice.addressed"
-OTHER_SCOPES = ("tool_args", "compaction", "memory_text", "nudge_evidence")
+OTHER_SCOPES = (
+    "tool_args",
+    "compaction",
+    consent.STATE_KEY_MEMORY_TEXT,
+    consent.STATE_KEY_NUDGE_EVIDENCE,
+)
 
 
 @pytest.fixture
@@ -336,7 +341,7 @@ class TestTheRowNamesAModelTooSlowForThePoint:
 
         consent.save_enabled(True, endpoint=DEFAULT_ENDPOINT, desktop_text=True)
         monkeypatch.setattr(
-            "kiro_crew.dashboard.handlers.decisions._sampling_admits_anybody", lambda: True
+            "kiro_crew.dashboard.handlers.decisions._sampling_admits_anybody", lambda *_a: True
         )
         latency = {"ms": REALTIME_LATENCY_MS}
         monkeypatch.setattr(

@@ -65,6 +65,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.remote_turn import is_one_turn
 from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
@@ -74,10 +75,12 @@ from kiro_crew.runtime_ownership import (
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
     _bot_chat_mount_key,
+    _claude_auto_memory_needs_cold_start,
     _claude_spawn_ask_needs_cold_start,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
+    _is_desktop_chat_key,
     _resume_would_move_the_session,
     _session_masks_need_cold_start,
     _worker_tool_limited_servers,
@@ -509,6 +512,17 @@ async def get_or_create(
         # permit and must not be swallowed as the old one's.
         self._owner.adopt_turn(reserved_key)
         return result
+
+
+def _start_failed(exc: BaseException, speculative: bool) -> bool:
+    """Whether *exc* says that the agent could not start.
+
+    A start ahead of a message that found nothing to load, or that the next click or
+    message cancelled, did not fail: the chat starts with its message.
+    """
+    if isinstance(exc, SpeculativeResumeRefused):
+        return False
+    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _remember_capability_failure(
@@ -997,6 +1011,13 @@ async def _get_or_create_impl(
         # crewmate's own worker takes the member backend too, so it bypasses
         # for the same reason (an in-memory set lookup).
         pool_decision = "bypass_member"
+    elif _is_desktop_chat_key(key):
+        # A pooled child listed its tools with no session key, so it holds none of the
+        # desktop agent's session tools, and a client reads that list once.
+        pool_decision = "bypass_desktop_agent"
+    elif is_one_turn(key):
+        # Same list: a pooled child has no ``submit_result`` for this turn's ``json_schema``.
+        pool_decision = "bypass_one_turn"
     elif app_launch_agent:
         # A pooled child was spawned as the pool's agent, never as this copy.
         pool_decision = "bypass_app_launch"
@@ -1073,6 +1094,10 @@ async def _get_or_create_impl(
         # A pooled claude process asked the spawn policy for no session; this one's
         # profile adds the sub-agent asks, which only a session/new built for it carries.
         pool_decision = "bypass_spawn_policy"
+    elif owner._cfg.agent.acp_backend == ACP_BACKEND_CLAUDE and (
+        _claude_auto_memory_needs_cold_start(key)
+    ):
+        pool_decision = "bypass_restricted_context"
     elif owner._cfg.agent.acp_backend == ACP_BACKEND_KAS and await asyncio.to_thread(
         background_tasks.jobs_need_cold_start, key, agent
     ):
@@ -1579,7 +1604,7 @@ async def _get_or_create_impl(
                     else:
                         break
             except (asyncio.CancelledError, Exception) as exc:
-                if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
+                if preparation.revision and _start_failed(exc, speculative):
                     self._remember_capability_failure(key, preparation)
                 # A start cancelled or failed after it took a shared-runtime lease
                 # (e.g. in the post-handoff zero-tool check) must return that lease
@@ -1723,6 +1748,7 @@ async def _get_or_create_impl(
                 session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
+                session.subagent_run = extra_factory_kwargs.get("subagent_run") or ""
                 session.extra_env = dict(caller_env) if caller_env else None
                 session.reasoning_effort_override = extra_factory_kwargs.get(
                     "reasoning_effort_override"
@@ -1877,8 +1903,8 @@ async def _get_or_create_impl(
                 session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
-    except BaseException:
-        if preparation.revision:
+    except BaseException as exc:
+        if preparation.revision and _start_failed(exc, speculative):
             self._remember_capability_failure(key, preparation)
         # The ONE of these cleanup paths that can be past registration: this
         # handler spans the lock section that registers the session, so a

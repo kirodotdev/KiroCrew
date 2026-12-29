@@ -145,6 +145,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _member_thread_slot,
         _member_workspace_project,
         _seed_member_approval,
+        _thread_busy,
+        _thread_open,
         api_member_thread,
         open_member_thread,
         retire_stale_member_slot,
@@ -187,6 +189,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.conditional_get import (  # noqa: F401
         conditional_json_response,
+    )
+    from kiro_crew.dashboard.crew_api_owner_remote import (  # noqa: F401
+        admitted,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         require_owner_dashboard_request,

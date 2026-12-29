@@ -908,6 +908,39 @@ describe('AgentBackendTab standing caveats', () => {
     await waitFor(() => expect(screen.getByText('Run: codex login')).toBeInTheDocument())
   })
 
+  it.each(['missing', 'installed'])('says which account Codex uses above its state, when %s', async installed => {
+    // Outside the closed About fold, so it is read before Codex is installed or picked.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('codex', { installed, ...card() })],
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'codex']))
+    wrap()
+    await waitFor(() => expect(row('OpenAI Codex')).toBeInTheDocument())
+    highlight('OpenAI Codex')
+    const line = await screen.findByTestId('agent-harness-description')
+    expect(line).toHaveTextContent(
+      'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
+    )
+    expect(line.closest('details')).toBeNull()
+  })
+
+  it('says which release OpenCode must be when its own cannot be read, and still offers it', async () => {
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'opencode']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('opencode', { required_version: '1.x', ...card() })],
+    })
+    wrap()
+    await waitFor(() => expect(row('OpenCode')).toBeInTheDocument())
+    highlight('OpenCode')
+    await waitFor(() =>
+      expect(detail().textContent).toContain(
+        "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x. With another one, the first message is refused.",
+      ),
+    )
+    expect(detail().textContent).not.toContain('ready to use')
+    expect(useButton('OpenCode')).toBeEnabled()
+  })
+
   it('says nothing when the harness does not sign in separately', async () => {
     // A harness authenticating through Crew's own identity store has no separate
     // sign-in to finish.

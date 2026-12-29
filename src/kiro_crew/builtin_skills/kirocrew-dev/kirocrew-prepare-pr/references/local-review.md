@@ -10,7 +10,7 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 2 step 2).
 
    | Lane | CI check | Runs when |
    |---|---|---|
-   | `gpt` | GPT Review | always; 3 parallel samples |
+   | `gpt` | GPT Review | always; 4 parallel samples, one lens each |
    | `opus` | Opus Review | always |
    | `ux` | UX Review | the workflow's `id: scope` step matches (UI paths) |
    | `first-principles` | First Principles Review | its `id: scope` step matches (product or CI paths) |
@@ -19,7 +19,8 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 2 step 2).
 
    - **Skipped lanes:** a lane whose workflow `id: scope` step would skip this diff prints `SKIPPED` and gets no brief. Do not dispatch it, and keep it out of `pr_status.py --reviewers` (pin `gpt,opus`): a pinned lane that skipped reads as stale.
    - **An owner-decided finding:** draft its override before the push and post it after the lane publishes (`references/overrides.md`, *A known owner decision*).
-   - **Samples:** `SAMPLES: [gpt] dispatch 3 parallel subagents` means three subagents on the same brief. Any sample's valid BLOCK is a BLOCK.
+   - **Samples:** `SAMPLES: [gpt] dispatch 4 parallel subagents` means four subagents on the same brief. Give each one a different `LENS` of the brief by number, as CI's first review does. Any sample's valid BLOCK is a BLOCK.
+   - **Why the first local round matters most:** CI's first GPT review sets the list, and a later one reads only what you changed. A defect you find here never becomes a round.
    - **Screenshots:** a lane that reads a screenshot list (UX) refuses a UI diff with none: exit 2, every other brief still written. Pass the same files the body attaches, or commit them under `temp-screenshots/`.
    - **PR body:** the UX, First Principles and Design lanes read `<git-dir>/prepare-pr-body.md` as the description (`--body-file` names another). Write the body before the round.
    - **Blind stage:** UX prints `ux-blind -> <brief>`. Run that brief first, alone. If its reply ends with `[UX-BLIND-READ]`, save it verbatim at the printed path; otherwise save `BLIND READ UNAVAILABLE: the blind reader returned no complete report.` there, as CI does. Then dispatch the `ux` brief.

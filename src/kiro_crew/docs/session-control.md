@@ -502,7 +502,11 @@ person's message still runs first.
   to 200 characters.
 - `move` puts one of YOUR entries at `position`. It can always move later. It can
   move earlier only past your own entries, so it never jumps ahead of a person's
-  message or another session's (`move_blocked`).
+  message or another session's (`move_blocked`). Messages that went back on the
+  queue together after a sign-out stay together, as on the queue card: an entry
+  moved among them lands after them, one of them moved earlier takes the rest
+  along, one moved later stays with them, and the reply names the position the
+  entry landed at. Once a Run now has split them, each part moves on its own.
 - A `move` behaves exactly like the queue card's own drag. It changes the queue in memory, tells open tabs, and is saved by the next
   periodic flush. A gateway restart before that flush can bring the old queue
   order back, just as it can after a person drags a card.
@@ -1342,6 +1346,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `target_not_found` | No open session matches that key or title. A closed tab is out of scope for every verb except session_revive, whose target is precisely an archived session. The message names that way back (session_history_list, then session_revive) in the same words for every target, so it never says whether this one was closed |
 | `target_already_live` | session_revive only: the session is open already. The message carries its live key — address it directly |
 | `ambiguous_target` | The string matches more than one session across the three forms below. Address it by its session key |
+| `title_names_session` | session_rename, session_create or session_fork: the title is exactly another open session's key or transcript name (case-insensitive), which would make that session `ambiguous_target`. A title that only contains a key, or a session's own key as its own title, is accepted. Choose another title |
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
 | `not_creator` | The caller is fenced to sessions it created itself (a Bot's DM slot, a scheduled run, and anything either of them created) |
 | `workspace_mismatch` | Peers must be in the same workspace — that is the memory boundary. When you are also fenced from the target, the message names that reason too, since moving workspaces would not clear it |
