@@ -15,6 +15,7 @@ import os
 import secrets
 import signal
 import sys
+from unittest.mock import AsyncMock
 
 import pytest
 from test_acp_runtime_tool_commands import (
@@ -118,6 +119,42 @@ async def test_a_stop_after_the_harness_died_ends_its_command(tmp_path):
         assert _session_running(cmd)
 
         await finished(client.shutdown(), "the shutdown")
+        assert not _session_running(cmd)
+        assert _group_running(runner)
+        assert cmd not in client._unreaped_pids
+        assert client._tool_commands == {}
+    finally:
+        _reap_instance(instance)
+        _reap_session(cmd)
+        _kill_group(proc.pid)
+        await finished(proc.wait(), "the engine reap")
+
+
+@pytest.mark.asyncio
+@_needs_pidfd
+@pytest.mark.usefixtures("_quick")
+async def test_respawn_ends_a_dead_harness_command_without_reading_eof(tmp_path, monkeypatch):
+    instance = secrets.token_hex(8)
+    proc, cmd, runner = await _start_engine(tmp_path, instance)
+    try:
+        client = _client(tmp_path, proc, instance)
+        await _read_until_recorded(client, cmd)
+        os.kill(proc.pid, signal.SIGKILL)
+        await finished(proc.wait(), "the engine reap")
+        assert _session_running(cmd)
+
+        async def spawn() -> None:
+            # Cleanup must finish before a replacement can start its own work.
+            assert client._process is None
+            assert not _session_running(cmd)
+
+        spawn_mock = AsyncMock(side_effect=spawn)
+        monkeypatch.setattr(client, "_spawn", spawn_mock)
+        monkeypatch.setattr(client, "_initialize_session", AsyncMock())
+        monkeypatch.setattr(client, "_snapshot_process_tree", AsyncMock())
+
+        await finished(client.ensure_ready(), "the respawn")
+        spawn_mock.assert_awaited_once()
         assert not _session_running(cmd)
         assert _group_running(runner)
         assert cmd not in client._unreaped_pids
