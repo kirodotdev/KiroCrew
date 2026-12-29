@@ -74,10 +74,12 @@ def _without_completions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _end_rows(slot: Any) -> list[dict[str, Any]]:
     """The rows that say whether *slot*'s thread ends on a limit (:func:`_without_completions`):
-    none when a tool ran after its newest error, since that turn got past the limit."""
+    none when a tool ran or the Bot replied after its newest error, since that turn got
+    past the limit. A reply worded like a completion counts (:func:`_is_answer`), though
+    ``usage_limit_row`` reads past one."""
     rows = _without_completions(_rows(slot))
-    newest = next((m for m in reversed(rows) if m.get("role") in ("error", "tool")), {})
-    return [] if newest.get("role") == "tool" else rows
+    newest = next((m for m in reversed(rows) if m.get("role") == "error" or _is_answer(m)), {})
+    return rows if newest.get("role") == "error" else []
 
 
 def _same_session_retry_queued(slot: Any, since: list[dict[str, Any]]) -> bool:
