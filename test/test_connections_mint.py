@@ -1039,6 +1039,22 @@ async def test_get_carries_the_row_token(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [{"X-Test-User": "slack:U0OTHER"}, {"X-Test-App": "some-app"}])
+async def test_get_is_owner_only_like_the_post(monkeypatch: pytest.MonkeyPatch, headers):
+    # The view carries the row token and the consent URL, which completes a
+    # machine-wide grant, so the poll is gated as the POST that starts it is.
+    view = {"state": "waiting", "token": "tok77", "oauth_url": "https://example.test/a"}
+    monkeypatch.setattr(mint, "pending_mint_for", lambda slug: view)
+    client = await _client(monkeypatch)
+    try:
+        resp = await client.get("/api/connections/mint?slug=notion", headers=headers)
+        assert resp.status == 403
+        assert await resp.json() == {"error": "owner authorization required", "code": "owner_only"}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_post_schedules_a_mint_for_a_registry_provider(monkeypatch: pytest.MonkeyPatch):
     started: list[tuple[str, str]] = []
 

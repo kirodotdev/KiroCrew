@@ -695,6 +695,14 @@ function showSessionExpiredBanner(lead?: string): void {
       // the banner stays up and says the token was not accepted, which is the
       // accurate reading of a 200 that proves neither.
       if (_staleOwnerBanner && !(tokenAccepted && ownerOk)) {
+        // An accepted token still replaced the session cookie, so the caller may
+        // be another one now (a teammate passes the owner gate yet reads
+        // `owner_ok` false): the reads refused for the old caller ask again, here
+        // and in the other tabs. The prompt stays up as before.
+        if (tokenAccepted) {
+          callerMayHaveChanged()
+          callerChanged?.postMessage(null)
+        }
         failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
         input.focus()
         return

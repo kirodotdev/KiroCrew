@@ -25,7 +25,7 @@ export type SetupSaved = 'applied' | 'notApplied' | 'failed'
 
 export function useConnectionsPageActions(page: ConnectionsPageState) {
   const queryClient = useQueryClient()
-  const { locallyWaiting, oauthByServer, mintByServer, setLocallyWaiting, setDismissedOAuth, setFeedback, setBusy, probeRound, probeAll: probe } = page
+  const { locallyWaiting, oauthByServer, mintByServer, setLocallyWaiting, setDismissedOAuth, setFeedback, setBusy, probeRound, probeAll: probe, ownMintStarted } = page
 
   const say = (slug: string, line: Feedback) => setFeedback(current => ({ ...current, [slug]: line }))
 
@@ -138,6 +138,7 @@ export function useConnectionsPageActions(page: ConnectionsPageState) {
     // names the row THIS tab started, so a sibling tab's terminal state cannot be
     // mistaken for ours.
     const started = await api.connectionsMint(provider.slug)
+    ownMintStarted()
     setDismissedOAuth(current => without(current, [provider.slug]))
     setLocallyWaiting(current => ({
       ...current,

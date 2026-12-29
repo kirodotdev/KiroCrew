@@ -17,6 +17,7 @@ import urllib.request
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
 
 from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
@@ -500,7 +501,7 @@ async def test_a_busy_callback_port_names_its_port_to_the_card(monkeypatch, gith
 
     app = web.Application()
     app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
-    async with TestClient(TestServer(app)) as client:
+    async with TestClient(TestServer(as_owner(app))) as client:
         resp = await client.get("/api/connections/mint", params={"slug": "github"})
         body = await resp.json()
     assert body["reason"] == "crew_oauth_callback_port_busy"

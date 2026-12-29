@@ -178,6 +178,22 @@ card-initiated mint (`idle|minting|waiting|granted|failed|expired`, with
 `oauth_url` only while `waiting`), and the frontend keeps polling it at its own
 cadence. Approval-URL ownership stays with the mint engine.
 
+Both are behind the owner gate (`require_owner_dashboard_request`): the GET's
+view carries the row `token` and the consent `oauth_url`, so a caller the POST
+refuses is refused the poll too, and a Shared Crew teammate passes both. Each
+refusal writes a `denied` audit row (`connections_mint_state`). The Connections
+page stops asking when the GET answers the gate's refusal, read from the body
+code alone: 403 `owner_only` without `X-Auth-Required`, or 401
+`stale_session_reauth`. Every other failure keeps the two-second poll. The page
+has no timer for a refused tab. It asks again when a sign-in may have changed
+the caller (`mc-caller-changed`: a sign-in in this tab's banner, the desktop
+app's sign-in, a sign-in in another dashboard tab, or another dashboard tab
+opened with a `?token=` link), when this tab's own Connect passes the gate, and,
+after a 403 only, once when another sign-in starts. Two changes send no such
+signal, so a tab that the gate now lets in can show no approval link until you
+reload the tab: the owner id changing while the tab is open, and a sign-in by a
+`?token=` link opened on a page that is not the dashboard.
+
 The POST, like `POST /api/connections/test`, refuses a registry provider the
 gallery hides (`registry.is_visible`, the predicate behind `get_visible_providers`)
 with the same 400 `unknown_provider` as an unknown slug, so a stale tab or a

@@ -23,6 +23,7 @@ import {
   STALE_OWNER_SESSION_CODE,
   __resetAuthRecoveryStateForTests,
 } from '../api/client'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
 import { respondApproval } from '../apps/mochi/panel/panelBridge'
 
@@ -234,6 +235,39 @@ describe('stale pre-owner session re-auth prompt', () => {
         'sign-in URL was not accepted',
       )
     })
+  })
+
+  it('says the caller may have changed when an accepted token keeps the prompt up', async () => {
+    fetchMock.mockResolvedValueOnce(staleDenial())
+    await api.chatMode('trust').catch(() => null)
+    expect(bannerEl()).not.toBeNull()
+    const heard = vi.fn()
+    window.addEventListener(CALLER_CHANGED_EVENT, heard)
+    try {
+      // A teammate's token: accepted, so the cookie is now theirs, and it passes
+      // the owner gate though `owner_ok` reads false. The refused reads ask again.
+      await pasteIntoBanner('a-teammates-token', exchanged(true, false))
+      await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1))
+      expect(bannerEl()).not.toBeNull()
+    } finally {
+      window.removeEventListener(CALLER_CHANGED_EVENT, heard)
+    }
+  })
+
+  it('says nothing changed when the exchange authenticated on the old cookie', async () => {
+    fetchMock.mockResolvedValueOnce(staleDenial())
+    await api.chatMode('trust').catch(() => null)
+    const heard = vi.fn()
+    window.addEventListener(CALLER_CHANGED_EVENT, heard)
+    try {
+      await pasteIntoBanner('not-a-token', exchanged(false))
+      await vi.waitFor(() => {
+        expect(bannerEl()!.querySelector('[role="status"]')!.textContent).toContain('sign-in URL was not accepted')
+      })
+      expect(heard).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(CALLER_CHANGED_EVENT, heard)
+    }
   })
 
   it('says the gateway was unreachable rather than claiming the token was refused', async () => {
