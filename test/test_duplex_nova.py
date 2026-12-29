@@ -717,6 +717,26 @@ class TestTheSignedStream:
         payload = json.dumps({"bytes": inner}).encode()
         return EventStreamMessageSerializer().serialize(headers, payload)
 
+    def test_an_empty_body_waits_before_it_is_asked_again(self) -> None:
+        """The library asks at once each time, on its network thread: that took a whole core."""
+        pytest.importorskip("amazon_transcribe")
+        body, waited = duplex_nova._body(), []
+        body._more = SimpleNamespace(wait=waited.append, clear=lambda: None, set=lambda: None)
+        with pytest.raises(BlockingIOError):
+            body.read(4)
+        assert waited == [duplex_nova._ASK_SECS]
+        body.write(b"sound")
+        assert (body.read(4), body.read(4)) == (b"soun", b"d")
+        body.end_stream()
+        assert body.read(4) == b""
+        assert len(waited) == 1
+
+    def test_what_is_sent_ends_the_wait(self) -> None:
+        pytest.importorskip("amazon_transcribe")
+        body = duplex_nova._body()
+        body.write(b"sound")
+        assert body._more.is_set()
+
     @pytest.mark.asyncio
     async def test_the_request_is_signed_and_its_events_come_back(
         self, wire: SimpleNamespace

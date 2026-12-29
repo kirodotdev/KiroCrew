@@ -428,8 +428,11 @@ async def execute_single_task(
     run.last_task_time = _time.time()
 
     review_unverified = False
-    if success and await git_coord.left_run_branch(run, task):
-        success, review_unverified = False, True
+    if success:
+        # Before the first await: another step's save must not record this one as passed.
+        task.status = TaskStatus.REVIEWING
+        if await git_coord.left_run_branch(run, task):
+            success, review_unverified = False, True
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -440,7 +443,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        task.status = TaskStatus.REVIEWING
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -478,8 +480,10 @@ async def execute_single_task(
                 session_key,
                 **_exec_kw,
             )
-            if success and await git_coord.left_run_branch(run, task):
-                success, review_unverified = False, True
+            if success and run.branch_name:
+                task.status = TaskStatus.REVIEWING
+                if await git_coord.left_run_branch(run, task):
+                    success, review_unverified = False, True
             if success and run.branch_name:
                 again = ""
                 try:
@@ -489,7 +493,6 @@ async def execute_single_task(
                 if await git_coord.re_run_needs_review(run, task, before):
                     # Rejected, and the re-run may still lack the work: it passes only when
                     # the reviewer finds the task done in the files as they are.
-                    task.status = TaskStatus.REVIEWING
                     success = await self_review(
                         run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
                     )
@@ -1588,12 +1591,12 @@ async def execute_task(
                 task.status = TaskStatus.FAILED
                 return False
 
-        task.status = TaskStatus.PASSED
         task.error = ""
         # The ONE place the resume hint is cleared: a question to the person or a failed
         # test ends an attempt, not the step. See Task.resume_hint.
         task.resume_hint = ""
         await _consume_applied_answers()
+        task.status = TaskStatus.PASSED
         return True
 
     task.status = TaskStatus.FAILED

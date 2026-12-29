@@ -90,6 +90,9 @@ def _write_new_skill_md(skill_dir: Path, content: str) -> None:
             info = os.fstat(f.fileno())
             ident = (info.st_dev, info.st_ino)
             f.write(content)
+            if not sk.on_event_loop():
+                f.flush()
+                os.fsync(f.fileno())
     except BaseException:
         # After the with: Windows refuses to unlink an open file.
         if ident is not None:
@@ -181,7 +184,13 @@ def _create_skill_pinned(
         # create of user content passes, for the same reason. A tighter default
         # for user-authored skill bodies is a policy change that has to cover
         # both branches and both platforms.
-        sk.pinned_fs.write_new_file_pinned(dir_fd, "SKILL.md", content.encode("utf-8"), mode=0o666)
+        sk.pinned_fs.write_new_file_pinned(
+            dir_fd,
+            "SKILL.md",
+            content.encode("utf-8"),
+            mode=0o666,
+            fsync=not sk.on_event_loop(),
+        )
     except BaseException:
         # Roll the directory back through its descriptor. Caught broadly rather
         # than on OSError: a KeyboardInterrupt or a MemoryError building the buffer
@@ -303,6 +312,7 @@ def _write_skill_md(skill_file: Path, content: str, *, dir_fd: int | None) -> bo
             preserve_access_control_from=src_fd,
             parent_dir_fd=dir_fd,
             preserve_windows_dacl=True,
+            fsync=not sk.on_event_loop(),
         )
     finally:
         if src_fd is not None:
@@ -398,7 +408,7 @@ def set_pinned(loader: SkillsLoader, name: str, pinned: bool) -> bool:
     # Atomic write (temp + rename): a partial write must never truncate the
     # live SKILL.md and lose the skill's content on a full-disk failure.
     # newline="" writes the text as built, with no line-ending translation.
-    sk.atomic_write(skill_file, new_content, newline="")
+    sk.atomic_write(skill_file, new_content, newline="", fsync=not sk.on_event_loop())
     loader._invalidate_iter_cache()
     logger.info("%s auto skill: %s", "Pinned" if pinned else "Unpinned", name)
     return True

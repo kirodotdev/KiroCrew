@@ -66,11 +66,13 @@ it('starts from the dictation profile, and one press confirms the account and tu
   // On: the account and the region show, and Turn off is the one way to stop it.
   expect(await screen.findByTestId('aws-consent-region', {}, CHAIN)).toHaveTextContent('us-east-1')
   expect(screen.queryByRole('button', { name: 'Withdraw confirmation' })).toBeNull()
+  const green = screen.getByText('Confirmed').className
 
   await userEvent.click(off)
   expect(await screen.findByRole('button', { name: USE }, CHAIN)).toBeVisible()
   expect(await screen.findByRole('button', { name: 'Withdraw confirmation' }, CHAIN)).toBeVisible()
   expect(screen.getByText(/It is off and costs nothing/)).toBeVisible()
+  expect(screen.getByText('Confirmed').className).not.toBe(green)
 })
 
 it('offers Use when the account was confirmed and turning it on failed', async () => {
