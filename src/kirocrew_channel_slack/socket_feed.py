@@ -493,14 +493,21 @@ class SocketFeed:
         attempt.start()
         attempt.join()
 
-    def _open(self) -> None:
-        new, failed = self._new_client(), ""
+    def _connect(self, client: _Client) -> str:
+        """Connect *client*: "" once it is up, else the error Slack or the socket
+        gave, logged. The watch tries again after a failure, waiting longer."""
         try:
-            new.connect()
+            client.connect()
         except Exception as exc:  # noqa: BLE001 - the next attempt waits longer
             error = exc.response.get("error") if isinstance(exc, SlackApiError) else None
             failed = str(error or type(exc).__name__)
             self.log("socket_connect_failed", error=failed)
+            return failed
+        return ""
+
+    def _open(self) -> None:
+        new = self._new_client()
+        failed = self._connect(new)
         self._opened_at = self._clock()
         with self._lock:
             # The old one is closed only once the new one is up, so a connection
@@ -1216,7 +1223,19 @@ class SocketFeed:
             return
         # No hello yet: a first connect that never gets one reads unreachable too.
         self.down_since = self._clock()
-        self.client.connect()
+        # On a thread that ends with the attempt, as each reconnect's: an error the
+        # connect meets must not stay on the caller's thread, which the server reuses.
+        failed: list[str] = []
+        attempt = threading.Thread(
+            target=lambda: failed.append(self._connect(self.client)),
+            name="slack-connect",
+            daemon=True,
+        )
+        attempt.start()
+        attempt.join()
+        if failed and failed[0]:
+            # The server keeps running: the watch tries again, as after a failed connect.
+            self._drop = ("connect_failed", failed[0])
         self._opened_at = self._clock()
         threading.Thread(target=self._watch, name="slack-reconnect", daemon=True).start()
 

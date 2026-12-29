@@ -12,6 +12,7 @@ from typing import Any
 
 import anyio
 import pytest
+from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
 from kiro_crew.testing.wait import async_wait_until, default_timeout
@@ -115,6 +116,41 @@ def test_a_connect_that_fails_waits_longer_and_keeps_the_client_in_place(tmp_pat
     assert waits == [5, 10, 20] and feed.client is made[0] and not made[0].closed
     assert all(new.closed for new in made[1:])
     assert logs.count(("socket_connect_failed", {"error": "OSError"})) == 3
+
+
+def test_a_refused_first_connect_keeps_the_feed_and_reads_unreachable_after_a_minute(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Slack signs the bot in but refuses Socket Mode (an app token revoked, Socket Mode off).
+    feed, now, waits, _made, logs, _up = _down_link(
+        tmp_path, SlackApiError("refused", {"error": "invalid_auth"})
+    )
+    watching = threading.Event()
+    monkeypatch.setattr(feed, "_watch", watching.set)
+    ran_on: list[str] = []
+    first = feed.client
+    connect = first.connect
+
+    def recorded() -> None:
+        ran_on.append(threading.current_thread().name)
+        connect()
+
+    # This feed's client only: a worker another test left running connects its own.
+    monkeypatch.setattr(first, "connect", recorded)
+    started_at = now[0]
+    feed.start()
+    assert watching.wait(10)
+    # Off the caller's thread: the server's worker threads never meet the error.
+    assert ran_on == ["slack-connect"]
+    assert logs == [("socket_connect_failed", {"error": "invalid_auth"})]
+    # The watch finds the socket down a second later and waits as after any
+    # connect that failed before it tries again.
+    now[0] += 1
+    feed._reconnect()
+    assert waits == [5.0] and logs[1][1]["cause"] == "connect_failed"
+    # A minute from the start without a hello reads unreachable.
+    now[0] = started_at + status.UNREACHABLE_AFTER_S
+    assert feed.link_state() == status.UNREACHABLE
 
 
 def test_a_slow_first_connect_does_not_count_as_session_life(
@@ -291,11 +327,12 @@ def test_the_minute_runs_from_a_start_while_its_connect_hangs(
     entered, release = threading.Event(), threading.Event()
     released: list[bool] = []
 
-    def hang(client: _FakeClient) -> None:
+    def hang() -> None:
         entered.set()
         released.append(release.wait(10))
 
-    monkeypatch.setattr(_FakeClient, "connect", hang)
+    # This feed's client only: a worker another test left running connects its own.
+    monkeypatch.setattr(feed.client, "connect", hang)
     monkeypatch.setattr(feed, "_watch", lambda: None)
     starting = threading.Thread(target=feed.start, daemon=True)
     starting.start()

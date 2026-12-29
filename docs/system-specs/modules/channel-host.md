@@ -947,7 +947,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   hands over (no file is no word for Slack), holding the state-directory lock
   while it does, so a server still running there keeps its own; give `slack-rs`
   the file before it leaves opt-in.
-  The #59934 limit holds here too. Session time starts when the first connect
+  The #59934 limit holds here too. A first connect that fails, such as one Slack
+  refuses for a revoked app token, leaves the server running: the watch tries
+  again as after a failed connect, and the minute counts from the start. The first
+  attempt, like each reconnect's, runs on a thread that ends with it. Session time starts when the first connect
   returns or a reconnect attempt finishes, whether that attempt succeeds or fails. Each reconnect, Slack's own `disconnect`
   refresh included, opens a new `slack_sdk` client and then closes the old one,
   from a thread of the feed's own, and the SDK's own reconnect is off: CPython
