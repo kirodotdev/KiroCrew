@@ -149,6 +149,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # ConnectionReset) retries on the interactive stream path. Distinct
     # budget from prompt-busy / pipe-death; reset on a completed turn.
     self._transient_5xx_retries = 0
+    # The turn a crash cut, as a Resume's prompt carries it, until such a prompt lands
+    # (``cut_turn``). In memory only: a restarted gateway builds it again.
+    self._owed_cut_turn = ("", "")
     # time.monotonic() at the current transient ladder's first retry, the
     # start of the network-drop recovery window. Re-stamped whenever the
     # ladder starts from zero, so it needs no reset of its own.
@@ -499,6 +502,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # where a teammate may stand behind it (`deny_override.others_may_steer`). In
     # memory only; a restored slot starts True.
     self._others_wrote = False
+    self._yolo_creator = None
     # Whether anyone but the owner and the chat's verified creator
     # (`background_tasks.creator_vouches`) wrote here: read only by a job's wake
     # under the Shared Crew preview (`background_tasks.wake_withholds_grants`). In

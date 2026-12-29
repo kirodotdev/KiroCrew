@@ -102,14 +102,19 @@ def _api_port() -> int:
 def _api_base() -> str:
     """Gateway API base URL, resolved on first use and cached.
 
-    Pinned to the IPv4 literal ``127.0.0.1`` rather than ``localhost``: these
-    requests carry ``X-Internal-Secret``, and a hostname lookup could resolve
-    to ``::1`` where a different (possibly foreign) process may be listening —
-    the gateway itself binds IPv4 loopback. Mirrors ``cli_server._CLI_LOOPBACK``.
+    Pinned to a loopback literal rather than ``localhost``: these requests carry
+    ``X-Internal-Secret``, and a hostname lookup could resolve to the loopback
+    family the gateway does not hold, where a different (possibly foreign)
+    process may be listening. The literal is ``loopback_dial_host(port)``: ``::1`` when
+    the gateway exported ``KIROCREW_BOUND_HOST=::1`` for this port (it holds only
+    IPv6 loopback), else ``127.0.0.1``. Mirrors the CLI's own dial host.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     global _API
     if _API is None:
-        base = f"http://127.0.0.1:{_api_port()}"
+        port = _api_port()
+        base = f"http://{loopback_url_host(port)}:{port}"
         if _API_PORT is None:
             # Port resolution fell through to the default — do not pin a URL
             # built on no evidence (see _api_port).
@@ -182,6 +187,8 @@ def _resolve_api_target() -> tuple[str, str]:
     ownership once, not twice; the verb's ``_internal_secret`` read resolves the
     port separately.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     global _API, _API_UNIX_SOCKET
     if _API is not None and _API_UNIX_SOCKET is not None:
         # Answer exactly what the standalone getters would. Do not also require
@@ -189,7 +196,7 @@ def _resolve_api_target() -> tuple[str, str]:
         # holds, and tests pre-seed these two directly.
         return _API, _API_UNIX_SOCKET
     port = _api_port()
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     sock = _socket_path_for(port)
     if _API_PORT is not None:
         # Stable source (env / bound / config): pin exactly as the individual
@@ -270,11 +277,13 @@ def _replay_target(refused_base: str) -> tuple[str, str] | None:
     when a replay is allowed. ``None`` means "do not replay", not "report this
     particular text".
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     _invalidate_api_base()
     port, source = _resolve_api_port()
     if source == "default":
         return None
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     if base == refused_base:
         return None
     return base, _socket_path_for(port)
@@ -366,11 +375,13 @@ def _reverify_refused_target(refused_base: str) -> tuple[str, str] | None:
     was checked, keeping :func:`_resolve_api_target`'s "both transports derive
     from one resolution" invariant.
     """
+    from kiro_crew.loopback_http import loopback_url_host
+
     _invalidate_api_base()
     port, source = _resolve_api_port()
     if source == "default":
         return None
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
     if base != refused_base:
         return None
     # Cheapest checks first: the two above are string work, this one forks a
@@ -384,15 +395,14 @@ def _internal_secret() -> str:
     """Credential for the gateway this client will dial, paired to its port.
 
     Thin wrapper over ``config.loader.read_local_secret``, which owns the
-    per-listener-then-shared order. The port is passed rather than re-resolved
-    because ``_api_port`` already resolved and cached it for this process. The
-    dial host is the IPv4 loopback literal every ``_api_base`` in this module
-    addresses, so the credential is resolved for that listener and refuses when
-    the address-keyed entry is absent rather than falling back to the port-keyed
-    read.
+    per-listener-then-shared order. Resolve the port once and select the
+    credential for the same loopback family that ``_api_base`` would dial.
     """
+    from kiro_crew.loopback_http import loopback_dial_host
+
     try:
-        return read_local_secret(_api_port(), dial_host="127.0.0.1")
+        port = _api_port()
+        return read_local_secret(port, dial_host=loopback_dial_host(port))
     except Exception:
         return ""
 
@@ -656,7 +666,7 @@ def _send(
         req = urllib.request.Request(
             f"{base}{path}", data=data, headers=hdrs if hdrs is not None else headers, method=method
         )
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_resolve_api_target(): 127.0.0.1 plus a port from config/env or a run-marker whose ownership is re-verified per request) + a fixed internal path; never user-controlled  # noqa: E501
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- URL is the loopback gateway (_resolve_api_target(): a loopback literal plus a port from config/env or a run-marker whose ownership is re-verified per request) + a fixed internal path; never user-controlled  # noqa: E501
         with _api_urlopen(req, timeout=timeout, unix_socket_path=socket_path) as resp:
             return json.loads(resp.read())
 

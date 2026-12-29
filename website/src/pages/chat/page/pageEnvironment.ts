@@ -3,6 +3,7 @@ import { useNavigate, useNavigationType, useLocation, useSearchParams } from 're
 import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useShellSlot } from '../../../hooks/useShellSlot'
+import { useChatAddress } from '../useChatAddress'
 import { useMobileNavRail } from '../../../components/MobileNavRailContext'
 import { useVisualViewport } from '../../../hooks/useVisualViewport'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
@@ -102,7 +103,8 @@ export function useChatPageEnvironment({
   const deleteTerminalSession = useDeleteTerminalSession()
   const deleteTerminalSessionRef = useRef(deleteTerminalSession)
   deleteTerminalSessionRef.current = deleteTerminalSession
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
+  const address = useChatAddress()
   // Declared with the other top-of-component hooks because the ?sid= URL-sync
   // effect reads it (mobile replaces rather than pushes a session switch), and
   // ChatPage defines that effect well before the layout hooks start.
@@ -273,7 +275,7 @@ export function useChatPageEnvironment({
     ? appPanelCfg?.auto_open_conductor_board !== false
     : undefined
   return {
-    dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, setSearchParams, isMobile, topbarSlot, topbarTrailSlot,
+    dispatch, moveSlotToFolder, navigate, navigationType, location, queryClient, provider, deleteTerminalSessionRef, searchParams, address, isMobile, topbarSlot, topbarTrailSlot,
     mobileNavRail, titleInTopbar, langGen, vv, keyboardInset, slots, switchSlotGone, filteredSlots, filteredSlotsRef, personSlots, surfaceUnreadSlots, catalogRefreshTrigger, connected, creatingSlot, foregroundCreateId,
     foregroundCreateIdRef, lastCreatedActivationRef, unresumableResume, undeletableHistory, activeSlot, boundStore, voiceRecoverySlot, setVoiceRecoverySlot, appToolCallIds, mcpAppPanel,
     autoOpenGitPanel, autoOpenGitPanelKnown, sidePanelAlwaysOpen, sidePanelAlwaysOpenKnown, sidePanelPinSummary, autoOpenConductorBoard,
