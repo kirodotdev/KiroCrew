@@ -570,6 +570,11 @@ before AWS is called; the message says what is wrong in plain words ("That does 
 look like a web address."), then shows the access portal URL's shape, and the
 answer's `reason` names the broken rule (`characters`, `not_a_url`, `not_https`,
 `credentials`, `port`, `hostname`), carried from `LoginTargetError.reason`.
+A Region in an AWS partition Kiro does not run in (`kiro_cps_hosts.is_served`: China,
+the ISO partitions, the European Sovereign Cloud) is refused with `region_not_served`
+before AWS is called, for every sign-in that takes a Region. A China portal is refused
+with `invalid_start_url`, `reason` `region_not_served`, whatever Region is typed. A
+commercial Region without a Kiro control plane is not refused.
 A `400 invalid_request` from `StartDeviceAuthorization` for a company start URL is
 `StartUrlRejectedError` (HTTP 400, not the 502 of an auth-service failure): its
 message says to use the access portal URL when AWS names the start URL
@@ -578,7 +583,7 @@ field, since a portal that does not exist and a portal looked up in the wrong re
 both answer a bare `Invalid request`; that answer names neither field, so it is
 `start_url_or_region_rejected`; AWS's own refusal of the start URL answers
 `invalid_start_url` with `reason` `aws_rejected`. The dashboard's company SSO form
-reads the code, not the text: `invalid_region`, `invalid_start_url` and
+reads the code, not the text: `invalid_region`, `region_not_served`, `invalid_start_url` and
 `start_url_or_region_rejected` get a headline naming the Region, the start URL or
 both, and those inputs are marked `aria-invalid` and described by the error; every
 other begin error keeps the "Check your connection" headline. Under the headline the
