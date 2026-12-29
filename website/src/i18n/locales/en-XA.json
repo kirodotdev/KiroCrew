@@ -1185,6 +1185,14 @@
       "select_items_to_import": "[Şèĺèçţ ìţèɱş ţø ìɱþøŕţ ···············]",
       "the_gateway_returned_an_unexpected_error": "[Ţĥè ğàţèẁàý ŕèţùŕñèð àñ ùñèẋþèçţèð èŕŕøŕ. ·····················]",
       "the_import_did_not_finish_please_try_again": "[Ţĥè ìɱþøŕţ ðìð ñøţ ƒìñìşĥ. Þĺèàşè ţŕý àğàìñ. ······················]",
+      "came_over": "[Çàɱè øṽèŕ ··············]",
+      "not_new": "[Ñøţ ñèẁ ···········]",
+      "not_brought_over": "[Ñøţ ƀŕøùğĥţ øṽèŕ ··············]",
+      "skills_came_over_one": "[{{n}} şķìĺĺ çàɱè øṽèŕ. ···············]",
+      "skills_came_over_other": "[{{n}} şķìĺĺş çàɱè øṽèŕ. ················]",
+      "instructions_came_over": "[Ìñşţŕùçţìøñş ƒŕøɱ {{tools}} çàɱè øṽèŕ. ····················]",
+      "no_new_instructions": "[Ñø ñèẁ ìñşţŕùçţìøñş çàɱè ƒŕøɱ {{tools}}. ················]",
+      "nothing_new_came_over": "[Ñø ñèẁ şķìĺĺş øŕ ìñşţŕùçţìøñş çàɱè øṽèŕ. ····················]",
       "your_selected_setup_is_ready_in_kiro_crew": "[Ýøùŕ şèĺèçţèð şèţùþ ìş ŕèàðý ìñ {{productName}}. ·················]"
     },
     "agentSpecNotRewrittenNotice": {
