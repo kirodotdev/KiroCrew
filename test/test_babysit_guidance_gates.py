@@ -22,6 +22,7 @@ from pathlib import Path
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.autonudge_authz import authorize_and_add_nudge
+from kiro_crew.mcp_tools.control_parts.schemas import schemas
 from kiro_crew.monitoring import github_pull_request
 from kiro_crew.monitoring.github_pull_request import _normalize_checks
 from kiro_crew.probes.targets import infer
@@ -231,3 +232,17 @@ def test_the_skill_answers_the_irreproducible_verdict_it_warns_about() -> None:
         "restore the hazard"
     )
     assert "re-run that lane on the unchanged head" in body
+
+
+def test_a_check_at_a_set_time_goes_to_the_tool_a_message_cannot_end() -> None:
+    """A queued message ends a ``wait``, so a check that rests on one is lost. The skill and
+    the tool's own description both name ``schedule``: an agent often takes ``wait`` without
+    reading the skill."""
+    body = " ".join(BABYSIT_SKILL.read_text(encoding="utf-8").split())
+    row = next(line for line in body.split("| ") if line.startswith("A check the user wants"))
+    assert "in 3 minutes" in row
+    assert "a check they want at a set time goes to `schedule`" in body
+
+    wait = next(tool for tool in schemas() if tool["name"] == "wait")["description"]
+    assert "at a time or after a delay" in wait
+    assert "use `schedule` if you have it" in wait

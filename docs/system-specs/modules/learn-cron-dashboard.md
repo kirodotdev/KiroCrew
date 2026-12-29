@@ -5666,6 +5666,10 @@ While the MCP `wait` tool sleeps, the transcript shows a live countdown and an
 "End wait" button that returns the tool early **without ending the turn**. Both
 ride `POST /api/session-keepalive`, whose reply carries the control data.
 
+A queued message ends a `wait` for good, so a check a person asks for at a time or
+after a delay does not belong in one: the tool's description and the `babysit` skill
+send it to `schedule` ([channel-host](channel-host.md)), which starts a new turn then.
+
 Why that endpoint and not a cancel path. The tool sleeps in a separate MCP
 subprocess that runs **no inbound listener** — communication is outbound
 `urllib` only. The one channel that can interrupt it, `notifications/cancelled`
@@ -5728,8 +5732,9 @@ Contract:
   ``Wait ended early by session `<key>` (session_end_wait) after …`` for a
   session-requested end, and
   `Wait ended early after …: a message is queued for this session. It reaches
-  you only after this turn ends, so end the turn instead of waiting again. Was
-  waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
+  you only after this turn ends, so end the turn instead of waiting again. If the
+  user asked for this at a set time and you have 'schedule', first schedule it in
+  the <n>s left: else it is lost. Was waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
   background job of this session ended, and you read its result next. Wait again
   only for something other than that job. Was waiting for: <reason>` for a job's
   end. A cancelled sleep returns no text.

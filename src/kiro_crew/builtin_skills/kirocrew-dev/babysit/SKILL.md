@@ -25,7 +25,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
+| A check the user wants at a time or after a delay, minutes included ("check in 3 minutes whether the build finished") | `schedule` (`in_seconds` or `at`) with the check as its text, then end the turn |
+| User is waiting, no time named, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
@@ -59,7 +60,8 @@ See [references/arming-preference.md](references/arming-preference.md).
 ### In-turn wait and poll
 
 For a user who is waiting and work that fits in about 30 minutes, poll it yourself
-rather than arming a loop:
+rather than arming a loop. Any message the user sends ends a `wait`, so a check
+they want at a set time goes to `schedule`, never here:
 
 1. Make the change and publish it (push the revision, submit the review).
 2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
