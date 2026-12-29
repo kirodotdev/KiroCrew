@@ -156,7 +156,7 @@ def test_every_runtime_lists_the_real_servers_tools_over_one_session(tmp_path):
                     cwd=str(tmp_path),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
+                    encoding="utf-8",
                 )
             )
         results = [p.communicate(timeout=default_timeout()) for p in procs]
