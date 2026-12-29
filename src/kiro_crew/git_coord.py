@@ -1315,10 +1315,15 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
     try:
         await _git_effect(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
     except Exception:
-        # git's own text stays in the log: a checkout filter or a hook can put a secret in it.
-        logger.warning("worktree re-add on retry failed", exc_info=True)
+        # git's own text goes nowhere, not even to the log: a checkout filter or a hook can
+        # put a secret in it.
         if folder := await _folder_with_branch(run):
             run.error = f"its branch {run.branch_name} is checked out in {folder}"
+        logger.warning(
+            "run %s: its worktree could not be added on retry%s",
+            run.task_id,
+            f": {run.error}" if folder else "",
+        )
         return False
     run.work_dir = wt_dir
     run.worktree_path = wt_dir

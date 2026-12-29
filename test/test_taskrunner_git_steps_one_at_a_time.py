@@ -616,10 +616,10 @@ async def test_a_retry_names_the_folder_that_has_the_runs_branch(tmp_path: Path)
 
 @requires_git
 @pytest.mark.asyncio
-async def test_what_git_printed_on_a_failed_retry_is_not_in_the_runs_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_what_git_printed_on_a_failed_retry_is_not_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A checkout filter's output is part of what git says, and the error is shown and sent."""
+    """A checkout filter's output is part of what git says: not for the error, nor the log."""
     run = await _git_run(tmp_path, Step(index=1, title="write a", description="a.txt"))
     await git_coord.finalize(run)
     token = github_classic()
@@ -636,6 +636,8 @@ async def test_what_git_printed_on_a_failed_retry_is_not_in_the_runs_error(
 
     assert run.error.endswith("could not be restored before retry")
     assert notified.await_args.args[1] == "Workspace could not be restored"
+    assert f"run {run.task_id}: its worktree could not be added" in caplog.text
+    assert "cannot use" not in caplog.text and token not in caplog.text
 
 
 @requires_git
