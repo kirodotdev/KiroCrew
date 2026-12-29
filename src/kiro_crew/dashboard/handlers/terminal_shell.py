@@ -17,8 +17,8 @@ import os
 import shutil
 
 from kiro_crew import platform_compat
-from kiro_crew.executors import discovery_executor
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
+from kiro_crew.executors import discovery_executor
 from kiro_crew.sandbox import without_python_env
 
 
