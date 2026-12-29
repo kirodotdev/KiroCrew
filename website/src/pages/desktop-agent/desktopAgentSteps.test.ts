@@ -241,6 +241,16 @@ describe('a step of another tool', () => {
   })
 })
 
+describe('the feed of a routine', () => {
+  const notice: ChatMessage = { role: 'notice', content: 'Routine: Weekday summary', cls: 'msg msg-info', meta: { routine: 'Weekday summary' } }
+
+  it('names the routine that runs, until the person asks for something else', () => {
+    expect(desktopAgentFeed([notice, tool('computer_click')]).routine).toBe('Weekday summary')
+    expect(desktopAgentFeed([notice, assistant('Written.'), user('and now mail')])).not.toHaveProperty('routine')
+    expect(desktopAgentFeed([{ ...notice, meta: {} }])).not.toHaveProperty('routine')
+  })
+})
+
 describe('a step that was not done', () => {
   const call = (id: string, meta: Record<string, unknown> = {}) => tool('computer_click', { tool_call_id: id, input: { app: 'Notes' }, done: true, ...meta })
   const permission = (id: string, resolved: string): ChatMessage =>

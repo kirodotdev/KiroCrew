@@ -2954,7 +2954,9 @@
       "timeout": "টাইমআউট",
       "timestamp": "টাইমস্ট্যাম্প",
       "trigger": "ট্রিগার",
-      "held": "ব্যবহারের সীমা"
+      "held": "ব্যবহারের সীমা",
+      "not_run": "চালানো হয়নি",
+      "stopped": "থামানো হয়েছে"
     },
     "exportSessionItem": {
       "export_json": "ইমপোর্টের জন্য এক্সপোর্ট করো (JSON)",
@@ -23742,6 +23744,7 @@
     "open_ask_app_failed": "“{{productName}}-কে জিজ্ঞাসা করো” খোলা যায়নি",
     "turn_on": "চালু করো",
     "panel": {
+      "routine": "রুটিন: {{name}}",
       "steps": "ধাপ",
       "deny": "অস্বীকার করো",
       "allow": "অনুমতি দাও",

@@ -292,7 +292,9 @@ def close_run(
         status = "cancelled"
     else:
         # A skipped run keeps the previous run's last_status; its row is the skip's.
-        status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
+        status = "success" if job.last_status == "ok" else "failure"
+        if job.run_skipped:
+            status = job.run_row or "skipped"
         if status == "failure" and job.usage_limit_held_run:
             # This run met a spent usage limit and held the job for its reset
             # (``usage_limit_cron_hold``): a wait, not a failure of the job.

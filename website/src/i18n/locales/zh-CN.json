@@ -2896,7 +2896,9 @@
       "timeout": "超时",
       "timestamp": "时间戳",
       "trigger": "触发方式",
-      "held": "用量限额"
+      "held": "用量限额",
+      "not_run": "未运行",
+      "stopped": "已停止"
     },
     "exportSessionItem": {
       "export_json": "导出用于导入 (JSON)",
@@ -23208,6 +23210,7 @@
     "open_ask_app_failed": "无法打开“问问 {{productName}}”",
     "turn_on": "开启",
     "panel": {
+      "routine": "例行任务：{{name}}",
       "steps": "步骤",
       "deny": "拒绝",
       "allow": "允许",

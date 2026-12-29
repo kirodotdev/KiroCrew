@@ -169,6 +169,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
+                # A routine is skipped while a desktop chat has a turn, or a send that
+                # reserved one.
+                ("desktop_routine.py", "_in_use"),
                 # A summon starts the panel's chat ahead only while no send has
                 # reserved it: that send starts the session itself.
                 ("handlers/computer_use_desktop_agent.py", "_start_ahead"),

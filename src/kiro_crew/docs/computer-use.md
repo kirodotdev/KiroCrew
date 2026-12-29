@@ -1139,6 +1139,22 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   left mouse button. Right clicks and drags are not held back like that. Reading the
   screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
   Crew stops the run, and the menu bar's Stop stays until it has.
+- **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
+  write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
+  card, and tells you its name, its time and the app it works in. Only your own request in the
+  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
+  click and keystroke asks you first, so somebody must be there; a step that nobody
+  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
+  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
+  going, while the Mac is locked and while Kiro Crew is closed. Open the panel once after you
+  start Kiro Crew, or the routine is skipped; you may hide it again, and it comes up when the
+  routine starts and stays there. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
+  with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
   waits for your answer, a small microphone while it listens, and how a run ended that you did
   not look at yet, a small check for done or a small triangle for not done. Each badge has its own

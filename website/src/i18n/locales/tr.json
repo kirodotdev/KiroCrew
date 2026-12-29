@@ -3719,7 +3719,9 @@
       "timeout": "Zaman aşımı",
       "timestamp": "Zaman damgası",
       "trigger": "Tetikleyici",
-      "held": "Kullanım sınırı"
+      "held": "Kullanım sınırı",
+      "not_run": "Çalıştırılmadı",
+      "stopped": "Durduruldu"
     },
     "exportSessionItem": {
       "export_json": "İçe aktarma için dışa aktar (JSON)",
@@ -23742,6 +23744,7 @@
     "open_ask_app_failed": "“{{productName}} uygulamasına sorun” açılamadı",
     "turn_on": "Aç",
     "panel": {
+      "routine": "Rutin: {{name}}",
       "steps": "Adımlar",
       "deny": "Reddet",
       "allow": "İzin ver",

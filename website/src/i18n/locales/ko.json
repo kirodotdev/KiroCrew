@@ -2896,7 +2896,9 @@
       "timeout": "시간 초과",
       "timestamp": "타임스탬프",
       "trigger": "트리거",
-      "held": "사용 한도"
+      "held": "사용 한도",
+      "not_run": "실행 안 됨",
+      "stopped": "중지됨"
     },
     "exportSessionItem": {
       "export_json": "가져오기용으로 내보내기 (JSON)",
@@ -23208,6 +23210,7 @@
     "open_ask_app_failed": "‘{{productName}}에게 질문’을 열 수 없습니다",
     "turn_on": "켜기",
     "panel": {
+      "routine": "루틴: {{name}}",
       "steps": "단계",
       "deny": "거부",
       "allow": "허용",
