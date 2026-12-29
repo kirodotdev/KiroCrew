@@ -1466,3 +1466,29 @@ async def test_an_edit_only_the_native_form_carries_is_sent_again():
         native_envelope="[ESSENTIALS] folder rule v2\n",
     )
     assert await _deliver(delivery, message) == "[ESSENTIALS] folder rule v2\nrequest"
+
+
+@pytest.mark.asyncio
+async def test_a_held_resume_with_no_native_form_keeps_the_native_turns_receipt():
+    """A warm turn's native form must not make a held resume send the essentials again."""
+    complete = "[ESSENTIALS] guide one, guide two\n"
+    message = complete + "request"
+    warm = EssentialDelivery()
+    warm.name_conversation("dashboard:chat", "native-conversation")
+    warm.bind(
+        complete,
+        scope=("essentials",),
+        incarnation="conversation",
+        native_envelope="[ESSENTIALS] guide two\n",
+    )
+    assert await _deliver(warm, message) == "[ESSENTIALS] guide two\nrequest"
+
+    resumed = EssentialDelivery()
+    resumed.name_conversation("dashboard:chat", "native-conversation")
+    assert resumed.adopt_retained("conversation")
+    resumed.bind(complete, scope=("essentials",), incarnation="conversation")
+    assert await _deliver(resumed, message) == "request", "the restored history holds it"
+
+    edited = "[ESSENTIALS] guide one v2, guide two\n"
+    resumed.bind(edited, scope=("essentials",), incarnation="conversation")
+    assert await _deliver(resumed, edited + "request") == edited + "request"

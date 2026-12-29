@@ -77,7 +77,7 @@ SEND_ONCE_SLOTS = frozenset(
 LEFT_OUT_SLOT = "left-out-files"
 
 #: What each native conversation has acknowledged, by (session key, native session
-#: id): per slot, the digest and the volatile digest. Written as a receipt commits
+#: id): per slot, the digest, the volatile digest and the native digest. Written as a receipt commits
 #: and dropped when one is voided, so a provider that resumes the same native
 #: session after the one that earned them ended (an idle expiry, then
 #: ``session/load``) can adopt them (:meth:`EssentialDelivery.adopt_retained`)
@@ -85,7 +85,7 @@ LEFT_OUT_SLOT = "left-out-files"
 #: under :data:`LEFT_OUT_SLOT`.
 #: shortcut: in-process only, so the first resume after a gateway restart sends
 #: the blocks once more; keep them in the session map if that resume matters.
-_RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str]]] = OrderedDict()
+_RETAINED: OrderedDict[tuple[str, str], dict[str, tuple[str, str, str]]] = OrderedDict()
 _RETAINED_LOCK = threading.Lock()
 #: Conversations kept; the oldest goes first, and its next resume sends in full.
 _RETAINED_MAX = 512
@@ -122,6 +122,10 @@ class EssentialReceipt:
     #: ``digest`` then covers the rest of the envelope only.
     volatile: str = ""
     volatile_digest: str = ""
+    #: The digest of *native_envelope* when it differs from *envelope*, else ``""``.
+    #: Kept apart from ``digest`` so a bind with no native form (a held resume)
+    #: still matches a receipt a bind with one earned.
+    native_digest: str = ""
 
 
 def _digest(scope: tuple[object, ...], text: str) -> str:
@@ -169,7 +173,7 @@ class EssentialDelivery:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, EssentialReceipt] = {}
-        self._acknowledged: dict[str, tuple[object, str, int, str]] = {}
+        self._acknowledged: dict[str, tuple[object, str, int, str, str]] = {}
         self._epoch = 0
         self._clock = clock
         #: ``None`` until the first stream starts.
@@ -255,7 +259,7 @@ class EssentialDelivery:
             with _RETAINED_LOCK:
                 kept = dict(_RETAINED.get(self._conversation) or {})
             adopted = False
-            for slot, (digest, volatile_digest) in kept.items():
+            for slot, (digest, volatile_digest, native_digest) in kept.items():
                 # A resume builds no [RUNTIME] follow-up line, while its session
                 # header names the resume's own surface: an adopted digest from the
                 # earlier provider would strip the next turn's line when that turn
@@ -263,17 +267,25 @@ class EssentialDelivery:
                 if slot in (RUNTIME_SLOT, LEFT_OUT_SLOT):
                     continue
                 if slot not in self._acknowledged:
-                    self._acknowledged[slot] = (incarnation, digest, self._epoch, volatile_digest)
+                    self._acknowledged[slot] = (
+                        incarnation,
+                        digest,
+                        self._epoch,
+                        volatile_digest,
+                        native_digest,
+                    )
                     adopted = True
             return adopted
 
-    def _retain(self, slot: str, digest: str, volatile_digest: str) -> None:
+    def _retain(
+        self, slot: str, digest: str, volatile_digest: str, native_digest: str = ""
+    ) -> None:
         """Keep *slot*'s new receipt for the next provider of this conversation."""
         if self._conversation is None:
             return
         with _RETAINED_LOCK:
             kept = _RETAINED.pop(self._conversation, None) or {}
-            kept[slot] = (digest, volatile_digest)
+            kept[slot] = (digest, volatile_digest, native_digest)
             _RETAINED[self._conversation] = kept
             while len(_RETAINED) > _RETAINED_MAX:
                 _RETAINED.popitem(last=False)
@@ -348,10 +360,14 @@ class EssentialDelivery:
         if not volatile or envelope.count(volatile) != 1 or native.count(volatile) != 1:
             volatile = ""
         stable = envelope.replace(volatile, "\0", 1) if volatile else envelope
-        if native != envelope:
-            # The native form can carry text the complete form left out, so an
-            # edit to it alone must still change the digest.
-            stable += "\0" + (native.replace(volatile, "\0", 1) if volatile else native)
+        # The native form can carry text the complete form left out, so an edit
+        # to it alone must still go out; its digest is kept apart (see
+        # ``native_digest``).
+        native_digest = ""
+        if native != envelope and stands_for is None:
+            native_digest = _digest(
+                scope, native.replace(volatile, "\0", 1) if volatile else native
+            )
         receipt = EssentialReceipt(
             envelope,
             _digest(scope, stands_for if stands_for is not None else stable),
@@ -360,6 +376,7 @@ class EssentialDelivery:
             self._epoch,
             volatile,
             _digest(scope, volatile) if volatile else "",
+            native_digest,
         )
         with self._lock:
             if force:
@@ -487,7 +504,12 @@ class EssentialDelivery:
             if candidate.envelope not in message:
                 continue
             ack = acknowledged.get(slot)
-            if ack is not None and ack[:3] == (identity, candidate.digest, epoch):
+            if (
+                ack is not None
+                and ack[:3] == (identity, candidate.digest, epoch)
+                # A bind with no native form matches on the complete form alone.
+                and candidate.native_digest in ("", ack[4])
+            ):
                 # The rest is held; only a changed volatile span goes out.
                 replacement = "" if ack[3] == candidate.volatile_digest else candidate.volatile
             elif candidate.incarnation == identity and candidate.epoch == epoch:
@@ -596,5 +618,8 @@ class EssentialDelivery:
                         candidate.digest,
                         epoch,
                         candidate.volatile_digest,
+                        candidate.native_digest,
                     )
-                    self._retain(slot, candidate.digest, candidate.volatile_digest)
+                    self._retain(
+                        slot, candidate.digest, candidate.volatile_digest, candidate.native_digest
+                    )

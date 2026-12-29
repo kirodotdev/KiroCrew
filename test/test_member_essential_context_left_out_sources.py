@@ -361,9 +361,29 @@ def test_guides_the_engine_does_not_hold_verbatim_are_still_left_out(env, record
         native_documents=native,
         native_envelope_out=native_out,
     )
-    assert "GUIDE_0_HEAD" in envelope and "GUIDE_3_HEAD" not in envelope
-    assert "[Essential source: essential-context#omitted]" in envelope
-    assert list(guides)[3] in envelope
+    for form in (envelope, native_out[0]):
+        assert "GUIDE_0_HEAD" in form and "GUIDE_3_HEAD" not in form
+        assert "[Essential source: essential-context#omitted]" in form
+        assert list(guides)[3] in form
+
+
+def test_the_notice_names_only_guides_the_engine_does_not_hold(env):
+    """With one guide held and the rest still over the cap, the notice skips the held one."""
+    guides = _over_budget_guides(env)
+    held = list(guides)[0]
+    native_out: list[str] = []
+    env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        native_documents={held: guides[held]},
+        native_envelope_out=native_out,
+    )
+    header = "[Essential source: essential-context#omitted]"
+    assert header in native_out[0]
+    notice = native_out[0].split(header, 1)[1].split("[Essential source:", 1)[0]
+    assert held not in notice
+    assert any(path in notice for path in list(guides)[1:])
 
 
 def test_a_fitting_envelope_carries_no_omission_notice(env):
