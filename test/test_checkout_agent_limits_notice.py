@@ -469,9 +469,15 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
 
     release = threading.Event()
     real = guards._way_forward
+    parked: list[threading.Thread] = []
+    exited: list[threading.Thread] = []
 
     def hung(*args):  # type: ignore[no-untyped-def]
-        assert release.wait(30)
+        parked.append(threading.current_thread())
+        # Far past both checks' 30 s ceilings, so a start held by a probe fails there.
+        released = release.wait(300)
+        exited.append(threading.current_thread())
+        assert released
         return real(*args)
 
     monkeypatch.setattr(guards, "_way_forward", hung)
@@ -491,6 +497,9 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
         await asyncio.wait_for(asyncio.to_thread(lambda: None), 30)
         await asyncio.wait_for(_start(project, agent="any-other-agent"), 30)
         await _told()
+        # Both ran while every probe was still parked.
+        assert parked and not exited
+        assert all(thread.is_alive() for thread in parked)
     finally:
         release.set()
         # The released probes go on to the real one and hold both slots meanwhile;
