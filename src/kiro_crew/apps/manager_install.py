@@ -91,6 +91,7 @@ from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
@@ -1256,7 +1257,7 @@ def update_app(
             protected_app_state.write_update_stem(name, stem)
             if _adoption is not None and _adoption.keep_old is not None:
                 # Before anything moves: the leftover sweep then never removes them.
-                _keep_mark(staging.parent, name, stem).touch()
+                _keep_mark(staging.parent, name, stem).touch(mode=OWNER_ONLY_FILE_MODE)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             # Everything above, the owner's yes included, was decided on the bytes read
             # first. Nothing locks the source folder, so the copied ones are compared.
@@ -1340,7 +1341,7 @@ def update_app(
             protected_app_state.write_update_stem(name, None)
         if _adoption is not None and _adoption.keep_old is not None:
             try:
-                _adoption.keep_old.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                mkdirs_owner_only(_adoption.keep_old.parent)
                 shutil.move(retired, _adoption.keep_old)
                 _adoption.kept.append(str(_adoption.keep_old))
             except (OSError, shutil.Error):
@@ -1348,7 +1349,7 @@ def update_app(
                 # where they are, under the mark that keeps them.
                 kept = retired.with_name(f".{name}-kept-{_adoption.keep_old.name}")
                 try:
-                    retired.rename(kept)
+                    rename_with_retry(retired, kept)
                 except OSError:
                     kept = retired
                 _adoption.kept.append(str(kept))

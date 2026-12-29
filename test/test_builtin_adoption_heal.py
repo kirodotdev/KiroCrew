@@ -25,6 +25,7 @@ from builtin_adoption_helpers import (
 )
 from trusted_apps_api_helpers import _client as trusted_apps_client
 
+from kiro_crew import platform_compat
 from kiro_crew.apps import (
     backend,
     boot_latch,
@@ -203,9 +204,10 @@ async def test_a_heal_killed_mid_swap_is_recovered_and_healed(world):
     dest = manager.app_dir(NAME)
     stem = "999-deadbeef"
     retired = ensure_update_staging_dir() / f"{manager._update_retired_tree_prefix(NAME)}{stem}"
-    (dest / "data").rename(dest.parent / f".{NAME}-data-tmp")
-    (dest / ".app_secret").rename(dest.parent / f".{NAME}-secret-tmp")
-    dest.rename(retired)
+    (dest / "data").rename(dest.parent / f".{NAME}-data-tmp")  # rename-ok: plants a killed swap
+    secret_tmp = dest.parent / f".{NAME}-secret-tmp"
+    (dest / ".app_secret").rename(secret_tmp)  # rename-ok: plants a killed swap
+    dest.rename(retired)  # rename-ok: plants a killed swap
     manager._update_marker_dir(NAME).mkdir()
     (manager._update_marker_dir(NAME) / stem).touch()
     protected_app_state.write_update_stem(NAME, stem)
@@ -375,7 +377,7 @@ async def test_a_kill_at_any_step_of_a_heal_loses_nothing(
     assert moved, "no step saw the old files out of the app folder"
     failures = []
     for step, shot in enumerate(shots):
-        shutil.rmtree(world.home)
+        assert platform_compat.rmtree_force(world.home)  # git packs are read-only
         shutil.copytree(shot, world.home, symlinks=True)
         if marker_restored:  # the owner put an earlier config back before the restart
             (world.home / "config.json").write_text(adopted_config, encoding="utf-8")

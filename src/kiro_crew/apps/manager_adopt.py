@@ -54,7 +54,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
 )
 from kiro_crew.atomic_write import rename_with_retry
-from kiro_crew.platform_compat import is_link_or_junction, pid_exists
+from kiro_crew.platform_compat import is_link_or_junction, pid_exists, pinned_directory
 
 if TYPE_CHECKING:
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -393,7 +393,7 @@ def _sweep_dead_leftovers(name: str) -> bool:
                 # Phase and stem only: the full tree name would read as a leftover again.
                 phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
                 kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
-                tree.rename(kept)
+                rename_with_retry(tree, kept)
                 logger.warning("The old files of %s are kept in %s", name, kept)
             else:
                 _remove_any_shape(tree)
@@ -407,14 +407,24 @@ def _sweep_dead_leftovers(name: str) -> bool:
 def _sweep_dead_keep_marks(name: str) -> None:
     """Remove *name*'s keep marks that no dead or live swap's old tree needs any more."""
     staging = app_dir(name).parent / UPDATE_STAGING_DIRNAME
-    if is_link_or_junction(staging):
+    try:
+        # Held open across the listing and the deletes: both act on this folder, not its name.
+        pin = pinned_directory(staging, links_only=True)
+    except (FileNotFoundError, NotADirectoryError):
         return
-    held = {_tree_stem(t) for t in _retired_trees(name, ("out", "old"), strict=True)}
-    prefix = _keep_mark(staging, name, "").name
-    for mark in staging.glob(f"{prefix}*"):
-        stem = mark.name[len(prefix) :]
-        if stem not in held and _leftover_owner_dead(stem):
-            mark.unlink(missing_ok=True)
+    with pin:
+        entries = pin.names()
+        held = {
+            entry[len(tree) :]
+            for tree in (_update_tree_prefix(name, phase) for phase in ("out", "old"))
+            for entry in entries
+            if entry.startswith(tree) and _LEFTOVER_STEM_RE.fullmatch(entry[len(tree) :])
+        }
+        prefix = _keep_mark(staging, name, "").name
+        for entry in entries:
+            stem = entry[len(prefix) :]
+            if entry.startswith(prefix) and stem not in held and _leftover_owner_dead(stem):
+                pin.unlink(entry)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:

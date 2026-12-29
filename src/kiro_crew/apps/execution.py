@@ -18,7 +18,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.apps import boot_latch
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -928,6 +927,9 @@ def _execution_admission(
     else:
         provenance = "provenance=unverified"
     if builtin or granted or third_party_execution_allowed():
+        # Imported here: an MCP helper loads this module and never reaches the latch.
+        from kiro_crew.apps import boot_latch
+
         if builtin or boot_latch.admit(app_name):
             return None, provenance
         # Unread: whoever takes its resources down keeps the owner's edits.

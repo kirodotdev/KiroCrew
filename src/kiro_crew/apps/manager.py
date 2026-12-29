@@ -75,6 +75,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _leftover_owner_dead,
         _recover_whole_tree_swap,
         _retired_trees,
+        _sweep_dead_keep_marks,
         _sweep_dead_leftovers,
         _tree_stem,
         adopt_builtin_record,
@@ -359,6 +360,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from dataclasses import (  # noqa: F401
         asdict,
         dataclass,
+        field,
         replace,
     )
     from pathlib import (  # noqa: F401
@@ -478,7 +480,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         LoopBoundLock,
     )
     from kiro_crew.owner_only_files import (  # noqa: F401
+        OWNER_ONLY_FILE_MODE,
         ensure_directory,
+        mkdirs_owner_only,
     )
     from kiro_crew.pinned_fs import (  # noqa: F401
         supports_pinned_walk,
@@ -490,6 +494,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform_compat import (  # noqa: F401
         is_link_or_junction,
         pid_exists,
+        pinned_directory,
         rmtree_force,
     )
     from kiro_crew.sel import (  # noqa: F401
