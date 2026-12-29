@@ -20,7 +20,9 @@ The gateway does two things:
   often. On a busy gateway (about 750k long-lived objects, two generation-1
   collections a second) CPython's default ran a 0.5-1 s full pass every ~24 s,
   3-10% of wall time with every thread stopped; at 100 a full pass needs about
-  a minute of generation-1 collections first.
+  a minute of generation-1 collections first. That holds only for a collector
+  that keeps the third threshold: CPython 3.14's incremental collector reads it
+  back as 0 and ignores it, so there the call changes nothing.
 * With ``KIROCREW_GC_WARM_FREEZE`` on, :func:`freeze_when_warm` calls
   ``gc.freeze()`` once, after warm-up finishes (the dashboard's
   ``startup_tabs_rebuilt`` event), so later full passes skip the heap that
@@ -60,10 +62,14 @@ def enabled() -> bool:
 
 
 def apply_threshold() -> bool:
-    """Set the generation-2 threshold to :data:`GEN2_THRESHOLD`, keeping the younger two."""
+    """Ask for a generation-2 threshold of :data:`GEN2_THRESHOLD`, keeping the younger two.
+
+    ``True`` when the collector reads it back, ``False`` on one that ignores the
+    third threshold (CPython 3.14's incremental collector).
+    """
     gen0, gen1, _gen2 = gc.get_threshold()
     gc.set_threshold(gen0, gen1, GEN2_THRESHOLD)
-    return True
+    return gc.get_threshold()[2] == GEN2_THRESHOLD
 
 
 def freeze_after_warm_up() -> bool:

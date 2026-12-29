@@ -1909,7 +1909,7 @@ Two changes follow (`kiro_crew/gc_tuning.py`). The threshold is always applied; 
 
 | Change | When | Effect |
 |---|---|---|
-| Generation-2 threshold `10` -> `100` (`GEN2_THRESHOLD`), always | Right after GC is turned back on | A full pass needs 100 generation-1 collections instead of 10, so objects that live for seconds or minutes trigger far fewer passes over the whole heap |
+| Generation-2 threshold `10` -> `100` (`GEN2_THRESHOLD`), always | Right after GC is turned back on | A full pass needs 100 generation-1 collections instead of 10, so objects that live for seconds or minutes trigger far fewer passes over the whole heap. Only on a collector that keeps the third threshold: CPython 3.14's incremental collector ignores it, so there the change does nothing |
 | One more `gc.freeze()`, with the switch on | Once the dashboard's `startup_tabs_rebuilt` is set, on a tracked background task | Later full passes skip the heap warm-up built. At most once per process: a later set of the event does not freeze again |
 
 The cost is memory: an object alive at that freeze which later becomes part of an unreachable cycle is never collected, and finalizers on that cycle never run. Freezing once bounds it to what was alive at that moment. The API-only server (`--no-dashboard`) has no tabs to restore, so it gets the threshold change only. With the switch off, the threshold is the only change after that.

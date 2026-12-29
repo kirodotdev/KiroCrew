@@ -478,6 +478,21 @@ class TestRunMethod:
         orch._shutdown.assert_awaited_once()
 
 
+def _record_threshold_requests(monkeypatch) -> list[tuple[int, ...]]:
+    """Record every ``gc.set_threshold`` call, still passing it to the real collector."""
+    import gc
+
+    real = gc.set_threshold
+    calls: list[tuple[int, ...]] = []
+
+    def spy(*args: int) -> None:
+        calls.append(args)
+        real(*args)
+
+    monkeypatch.setattr(gc, "set_threshold", spy)
+    return calls
+
+
 class TestRunFreezesBootHeap:
     """run() freezes the boot heap and turns cyclic GC back on once the socket is bound."""
 
@@ -512,6 +527,8 @@ class TestRunFreezesBootHeap:
             ),
         )
         was_enabled = gc.isenabled()
+        # run() raises the gen-2 threshold; restored below so this worker's GC stays as it was.
+        threshold = gc.get_threshold()
         # What the gateway's console-script entry leaves it in during the boot import.
         gc.disable()
         kiro_crew.shutdown_event.set()
@@ -532,22 +549,32 @@ class TestRunFreezesBootHeap:
             assert gc.isenabled(), "cyclic GC must be back on once boot is done"
         finally:
             kiro_crew.shutdown_event.clear()
+            gc.set_threshold(*threshold)
             if was_enabled:
                 gc.enable()
         return freezes
 
     @pytest.mark.asyncio
     async def test_dashboard_boot_freezes_once_after_the_dashboard_binds(self, monkeypatch):
+        import gc
+
+        before = gc.get_threshold()
         orch = _make_orchestrator()
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
         # Exactly once, after _init_dashboard was awaited, and before GC is re-enabled.
         assert freezes == [(1, 0, False)]
+        # The boot's threshold change does not outlive the test (no test side effects).
+        assert gc.get_threshold() == before
 
     @pytest.mark.asyncio
     async def test_api_only_boot_freezes_once_after_the_api_server_binds(self, monkeypatch):
+        import gc
+
+        before = gc.get_threshold()
         orch = _make_orchestrator(no_dashboard=True)
         freezes = await self._run_and_record_freezes(orch, monkeypatch)
         assert freezes == [(0, 1, False)]
+        assert gc.get_threshold() == before
 
 
 class TestRunGcWarmFreeze:
@@ -638,12 +665,14 @@ class TestRunGcWarmFreeze:
 
         from kiro_crew import gc_tuning
 
+        requests = _record_threshold_requests(monkeypatch)
         warm, freezes = await self._boot(monkeypatch, switch=None)
         warm.set()
         for _ in range(3):
             await asyncio.sleep(0)
         assert freezes == [False]
-        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert requests[-1] == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert gc.get_threshold()[:2] == (700, 10)
 
     @pytest.mark.asyncio
     async def test_switch_on_sets_threshold_and_freezes_once_after_warm_up(self, monkeypatch):
@@ -651,8 +680,10 @@ class TestRunGcWarmFreeze:
 
         from kiro_crew import gc_tuning
 
+        requests = _record_threshold_requests(monkeypatch)
         warm, freezes = await self._boot(monkeypatch, switch="1")
-        assert gc.get_threshold() == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert requests[-1] == (700, 10, gc_tuning.GEN2_THRESHOLD)
+        assert gc.get_threshold()[:2] == (700, 10)
         # Warm-up has not finished: only the bind-time freeze so far.
         assert freezes == [False]
 
