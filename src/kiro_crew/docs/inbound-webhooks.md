@@ -39,7 +39,8 @@ chat, and the agent answers it there, as if you had come back and told it.
    ```
 
 4. Look at the chat. The message appears under the connection's name, and the
-   agent starts on it.
+   agent starts on it. A Bot's chat shows only what the Bot says to you, so there
+   you see its answer and not the message.
 
 `"started"` means the agent is working on it now. `"queued"` means the chat was
 busy and your message is next in line. The HTTP answer never carries what the
