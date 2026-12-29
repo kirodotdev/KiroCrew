@@ -1443,7 +1443,7 @@ async def run_browser_op(
         None
         if granted_host
         else await browser_card_ask.gate(
-            state, session_key, op, args, approval, ctx.read_allowed, request
+            state, session_key, op, args, approval, ctx.read_allowed, request, supervisor
         )
     )
     if carded is None and allowed_host:
@@ -1523,7 +1523,7 @@ async def run_browser_op(
     if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
         carded = await browser_card_ask.open_card(
-            state, session_key, op, args, ctx.read_allowed, hidden=True, request=request
+            state, session_key, op, args, ctx.read_allowed, True, request, supervisor
         )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"

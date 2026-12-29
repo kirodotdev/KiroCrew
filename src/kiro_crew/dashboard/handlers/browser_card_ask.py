@@ -331,6 +331,7 @@ def _trust_host(
     session_key: str,
     op: str,
     args: dict[str, Any],
+    page_url: str,
     request: Any = None,
     hidden: bool = False,
 ) -> str:
@@ -338,14 +339,13 @@ def _trust_host(
 
     Only an ``upload`` or a current-tab ``js`` an "act" site grant would lift
     (:func:`site_grant_host`; a ``js`` that names a ``target_id`` is not one), on a
-    person's own dashboard slot, with the page the live hub last saw the chat on, and
+    person's own dashboard slot, with the page the chat's tab is on (*page_url*), and
     only where the Trust menu would offer the same grant: never in a Dashboard card's
     turn (:func:`_card_turn`), never when an operator ``confirm_tools`` pattern names
     the tool (:func:`_operator_confirms_browser`), and never on a card for a file the
     sandbox hides (*hidden*), which no site grant covers.
     """
     from kiro_crew import browser_host_trust as trust
-    from kiro_crew.browser_harness.live_hub import get_live_hub
     from kiro_crew.browser_harness.op_classes import CLASS_ACT, host_trust_class
 
     if hidden or op not in _GRANT_OPS or host_trust_class(op, args) != CLASS_ACT:
@@ -359,8 +359,7 @@ def _trust_host(
         in_card_turn = True
     if in_card_turn or _operator_confirms_browser(state):
         return ""
-    sess = get_live_hub().get(trust.browser_session_key(session_key))
-    return trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+    return trust.page_host(page_url)
 
 
 def _acts_on_current_tab(op: str, args: dict[str, Any]) -> bool:
@@ -381,19 +380,27 @@ def _acts_on_current_tab(op: str, args: dict[str, Any]) -> bool:
     return op == "upload"
 
 
-def _card_page_host(session_key: str, op: str, args: dict[str, Any]) -> str:
-    """The host of the page this call acts on as its card opens, or ``""``.
+async def _page_url(session_key: str, supervisor: Any) -> str:
+    """The address the chat's own tab is on now, asked of the browser (*supervisor*'s).
 
-    The page the live hub last saw the chat on. ``""`` for a call that does not act on
-    the current tab (:func:`_acts_on_current_tab`) and for a page with no host.
+    The live hub holds the address the last op saw, and a page can go on by itself after
+    it (a sign-in that redirects). The hub's address when the browser cannot say.
     """
     from kiro_crew import browser_host_trust as trust
     from kiro_crew.browser_harness.live_hub import get_live_hub
 
-    if not _acts_on_current_tab(op, args):
-        return ""
     sess = get_live_hub().get(trust.browser_session_key(session_key))
-    return trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+    seen = str(getattr(sess, "url", "") or "")
+    target = getattr(sess, "target_id", "")
+    send = getattr(getattr(supervisor, "relay", None), "send", None)
+    if not target or send is None:
+        return seen
+    try:
+        url = (await send("Target.getTargetInfo", {"targetId": target}))["targetInfo"]["url"]
+    except Exception:  # noqa: BLE001 - a closed tab or a stopped browser has no address
+        logger.debug("browser card: the tab's address was not read", exc_info=True)
+        return seen
+    return url if isinstance(url, str) else seen
 
 
 def _answer(ask: dict[str, Any]) -> str:
@@ -540,6 +547,7 @@ async def open_card(
     read_allowed: Callable[[str], bool] = lambda _path: True,
     hidden: bool = False,
     request: Any = None,
+    supervisor: Any = None,
 ) -> dict[str, Any]:
     """Put this call's card on the caller's slot: ``needs_approval`` or a refusal.
 
@@ -548,7 +556,8 @@ async def open_card(
 
     An upload's entries are expanded first, as the op would (*read_allowed* is the
     caller's governance read check), and the card lists what goes; an Allow sends
-    that list (:func:`approved_upload`).
+    that list (:func:`approved_upload`). The site the card names and keeps is the one the
+    tab is on now, read through *supervisor* (:func:`_page_url`).
     """
     # Off the loop: an upload's entries are probed on disk (a folder, a pattern).
     shown = await asyncio.to_thread(_shown, op, args)
@@ -570,6 +579,7 @@ async def open_card(
             return preview
         groups = preview
         shown += "\n" + await asyncio.to_thread(upload.card_summary, preview[0])
+    from kiro_crew.browser_host_trust import page_host as host_of
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
     from kiro_crew.dashboard.handlers.ask_question import _crew_worker_refusal
 
@@ -594,8 +604,9 @@ async def open_card(
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     digest = _digest(op, args)
-    trust_host = _trust_host(state, session_key, op, args, request, hidden)
-    page_host = _card_page_host(session_key, op, args)
+    page_url = await _page_url(session_key, supervisor) if _acts_on_current_tab(op, args) else ""
+    trust_host = _trust_host(state, session_key, op, args, page_url, request, hidden)
+    page_host = host_of(page_url)
     questions = card_questions(op, args, shown, hidden, trust_host)
     opening = _opening(state)
     key = (slot_key, session_key, digest)
@@ -915,6 +926,7 @@ async def gate(
     approval: str,
     read_allowed: Callable[[str], bool] = lambda _path: True,
     request: Any = None,
+    supervisor: Any = None,
 ) -> dict[str, Any] | None:
     """``None`` when *op* may run now; else the route's answer (a card to wait on, or a refusal).
 
@@ -927,7 +939,7 @@ async def gate(
         return take_approval(state, session_key, op, args, approval)
     if trusts_all_tools(state, session_key, op, request):
         return None
-    return await open_card(state, session_key, op, args, read_allowed, request=request)
+    return await open_card(state, session_key, op, args, read_allowed, False, request, supervisor)
 
 
 __all__ = [
