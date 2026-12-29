@@ -6095,6 +6095,24 @@ go in there. Trust and YOLO work in the tab as in every other dashboard chat. Cl
 whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
 chat").
 
+**Its memory tools.** What the prompt leaves out of a conversation that others read, the tools
+leave out too, whoever asks and on every agent. `dashboard/shared_conversation.py` asks
+`is_shared_session_key` for the session a tool call comes from:
+
+| Tool | In a conversation that others read |
+|---|---|
+| `memory_recall` (every mode), `learn_list`, `list_sessions`, `search_chat_history`, the `crew=` reads | one sentence (`SHARED_CONVERSATION_NOTICE`), status 403 `shared_conversation` |
+| `get_chat_session` | the conversation's own transcript is read as before, for a caller the transport attests; another one gets the sentence |
+| `learn_add` | saves as before, whichever store answers; the reply, and the row of a later lesson sweep, count the other stored lessons without quoting them, and the security log keeps what the save replaced (`lesson.replaced`) |
+| `pinned_memory` `list` | the sentence |
+| `diagnose_settings` | answers without `recent_changes` |
+
+The dashboard's own requests are not judged. Every other conversation is answered as before: the
+owner's chats, a direct chat with the owner, a scheduled job, a Bot's own chat, and a group on a
+channel whose turns carry the operator's context (Slack, Discord, Telegram). In Slack the
+mark of `dashboard/shared_turn.py` decides, by who wrote. The rule goes by the session, as the
+prompt's does, so a sub-agent the conversation starts is its own session.
+
 What an engine loads by itself at every start stays. The group's first message from the channel
 already starts it that way, so the tab adds nothing: kiro-cli and KAS load the steering files in
 `~/.kiro/steering`, and Claude Code loads the operator's `~/.claude/CLAUDE.md`,
