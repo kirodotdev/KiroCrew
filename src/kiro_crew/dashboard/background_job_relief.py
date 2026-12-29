@@ -52,46 +52,6 @@ _NOTICE = (
 # ── the processes of an engine's jobs ──
 
 
-def _job_pids(
-    engine_pid: int,
-    children_of: Callable[[int], Iterable[int]],
-    group_of: Callable[[int], int | None],
-) -> dict[int, list[int]]:
-    """The processes under *engine_pid* outside its own process group, by their group.
-
-    KAS runs each shell job in a process group of its own, so a group is one job's
-    command with everything it started. The engine's MCP servers stay in its own group.
-    """
-    own = group_of(engine_pid)
-    if own is None:
-        return {}
-    groups: dict[int, list[int]] = {}
-    seen: set[int] = set()
-    frontier = list(children_of(engine_pid))
-    while frontier:
-        pid = frontier.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        frontier.extend(children_of(pid))
-        group = group_of(pid)
-        if group is not None and group != own:
-            groups.setdefault(group, []).append(pid)
-    return groups
-
-
-def _linux_job_pids(engine_pid: int) -> dict[int, list[int]]:
-    """:func:`_job_pids` from ``/proc``."""
-    from kiro_crew.session_pid import _build_child_map
-
-    def group_of(pid: int) -> int | None:
-        info = platform_compat.read_proc_stat(pid)  # bytes: a non-UTF-8 name cannot break it
-        return None if info is None else info.pgrp
-
-    child_map = _build_child_map()
-    return _job_pids(engine_pid, lambda pid: child_map.get(pid, ()), group_of)
-
-
 def _darwin_group_of(pid: int) -> int | None:
     facts = platform_compat.darwin_process_facts(pid)
     return None if facts is None or facts.zombie or facts.pgid <= 0 else facts.pgid
@@ -104,10 +64,11 @@ def _job_trees(
 ) -> dict[int, dict[int, list[int]]]:
     """The commands under *engine_pid*: ``{command's group: {group: its processes}}``.
 
-    A command is a process group started from the engine's own group. A group started
-    from a process of another group (``timeout`` runs its command in one) belongs to
-    that group's command, so a command's groups are known from the tree, not from when
-    they started.
+    KAS runs each shell job in a process group of its own, and the engine's MCP servers
+    stay in the engine's. A command is a process group started from the engine's own
+    group. A group started from a process of another group (``timeout`` runs its command
+    in one) belongs to that group's command, so a command's groups are known from the
+    tree, not from when they started.
     """
     own = group_of(engine_pid)
     if own is None:
@@ -144,6 +105,18 @@ def _job_trees(
     return trees
 
 
+def _linux_job_trees(engine_pid: int) -> dict[int, dict[int, list[int]]]:
+    """:func:`_job_trees` from ``/proc``."""
+    from kiro_crew.session_pid import _build_child_map
+
+    def group_of(pid: int) -> int | None:
+        info = platform_compat.read_proc_stat(pid)  # bytes: a non-UTF-8 name cannot break it
+        return None if info is None else info.pgrp
+
+    child_map = _build_child_map()
+    return _job_trees(engine_pid, lambda pid: child_map.get(pid, ()), group_of)
+
+
 def darwin_job_groups(engine_pid: int) -> list[tuple[tuple[int, ...], float, int]]:
     """``(process groups, start time, memory MiB)`` of each command under *engine_pid*.
 
@@ -177,8 +150,8 @@ def job_groups(engine_pid: int) -> list[tuple[float, int]]:
     """``(start time, memory MiB)`` of each command *engine_pid* started, with all below it.
 
     The start time is the command's own process's, in epoch seconds. A command is a
-    process group on Linux and macOS and a direct child of the engine on Windows.
-    Blocking; empty where nothing could be read.
+    process group with those it started on Linux and macOS (:func:`_job_trees`) and a
+    direct child of the engine on Windows. Blocking; empty where nothing could be read.
     """
     if engine_pid <= 1:
         return []
@@ -194,13 +167,13 @@ def job_groups(engine_pid: int) -> list[tuple[float, int]]:
 
     now = time.time()
     found: list[tuple[float, int]] = []
-    for leader, pids in _linux_job_pids(engine_pid).items():
+    for leader, groups in _linux_job_trees(engine_pid).items():
         info = platform_compat.read_proc_stat(leader)
         if info is None or info.start_ticks is None:
             continue
         age = platform_compat.process_age_secs(info.start_ticks)
         if age is not None:
-            pages = sum(_read_rss_pages(pid) for pid in pids)
+            pages = sum(_read_rss_pages(pid) for pids in groups.values() for pid in pids)
             found.append((now - age, (pages * _PAGE_SIZE) // (1024 * 1024)))
     return found
 
@@ -222,8 +195,8 @@ def prefer_for_oom(engine_pid: int) -> None:
         return
     for _ in range(_MARK_PASSES):
         marked = False
-        for pids in _linux_job_pids(engine_pid).values():
-            for pid in pids:
+        for groups in _linux_job_trees(engine_pid).values():
+            for pid in (pid for pids in groups.values() for pid in pids):
                 marked = _mark_for_oom(f"/proc/{pid}/oom_score_adj") or marked
         if not marked:
             return
@@ -305,7 +278,6 @@ def match_groups(
     group_starts: list[float],
     *,
     asked: Sequence[float | None] = (),
-    leftovers: bool = True,
 ) -> dict[int, int]:
     """Which job each command group belongs to: ``{group index: job index}``.
 
@@ -313,11 +285,8 @@ def match_groups(
     *group_starts* their commands'. KAS reports no pid for a job, only when it started.
     A group is a job's when the job's start is within :data:`_JOB_START_SLACK_SECS` of
     the group's own, or of :data:`_AUTO_MOVE_SECS` after it. Nearest first, each job gets
-    one group, so jobs started together do not lose theirs to one of them; a group left
-    over (``timeout`` runs its command in a second one) goes to the job nearest to it.
-    With *leftovers* False a group no job matched one to one is no job's: a stop that
-    signals groups passes it, as such a group may be a command still running in the
-    foreground.
+    one group, so jobs started together do not lose theirs to one of them. A group no job
+    matched one to one is no job's: it may be a command still running in the foreground.
 
     *asked* holds, for each job a person moved, when the move was asked; such a job's
     start is its command's own (:func:`job_start`). KAS starts a step's next foreground
@@ -353,9 +322,6 @@ def match_groups(
         if g not in owner and i not in taken:
             owner[g] = i
             taken.add(i)
-    if leftovers:
-        for _gap, g, i in near:
-            owner.setdefault(g, i)
     return owner
 
 
@@ -386,23 +352,18 @@ def job_sizes(
 ) -> list[int | None]:
     """The MiB each of *running* holds, in its order; None for a job no group matched.
 
-    The groups are matched to the jobs by :func:`match_groups`. On macOS a command's
-    groups already hold every group it started (:func:`darwin_job_groups`), so a group
-    no job matched one to one is no job's: it may be a command run in the foreground. A
-    job moved by hand is matched by its command's own start there (:func:`job_start`). On
-    Linux and Windows every job is matched by KAS's start, so a job moved by hand soon
-    after its command began keeps its size there.
+    The groups are matched to the jobs by :func:`match_groups`, each job by its command's
+    own start (:func:`job_start`). A command's group already holds every group it started
+    (:func:`job_groups`).
     """
     sizes: list[int | None] = [None] * len(running)
-    mac = platform_compat.IS_MACOS
     owner = match_groups(
-        [job_start(task) if mac else _epoch(task.started_at) for task in running],
+        [job_start(task) for task in running],
         [started for started, _mb in groups],
-        asked=[move_asked(task) if mac else None for task in running],
-        leftovers=not mac,
+        asked=[move_asked(task) for task in running],
     )
     for g, i in owner.items():
-        sizes[i] = (sizes[i] or 0) + groups[g][1]
+        sizes[i] = groups[g][1]
     return sizes
 
 

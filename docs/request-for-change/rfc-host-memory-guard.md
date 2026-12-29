@@ -656,14 +656,14 @@ so losing the engine loses every one of them (`dashboard/background_job_relief.p
 
 KAS gives no pid for a job, so a job is matched to its processes by start time
 (`job_sizes`). A job KAS moved to the background after 60 s names the moment of the move,
-so its process may have started 60 s earlier. On macOS a job a person moved is matched
-by its command's own start, and a group no job matched one to one counts for no job in
-`job_sizes` too, so the per-engine memory limit never counts a foreground command against
-a job. On Linux and Windows every job is matched by the start KAS names. The engine of a
-job's session is the runtime pid the guard itself reads for the live sessions and for the
-runtimes no session entry holds, such as a sub-agent's companion runtime
-(`session_memory_guard_hold.session_engines`). A cron run's or a sub-agent's session is
-found by the engine it runs on.
+so its process may have started 60 s earlier. A job a person moved is matched by its
+command's own start on every platform, and a command no job matched one to one counts for
+no job, so the per-engine memory limit never counts a foreground command against a job.
+On Linux too a command is its process group with the groups its processes started
+(`_job_trees`). The engine of a job's session is the runtime pid the guard itself reads
+for the live sessions and for the runtimes no session entry holds, such as a sub-agent's
+companion runtime (`session_memory_guard_hold.session_engines`). A cron run's or a
+sub-agent's session is found by the engine it runs on.
 
 ### 4.7 The loop watchdog through a host memory stall
 
