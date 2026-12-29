@@ -77,6 +77,11 @@ REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
 _SIGNED_IN_PAGE = (
     "Login complete. You can close this window and go back to the Kiro Crew dashboard."
 )
+# A company or organization sign-in that lists one Kiro profile. The dashboard saves it
+# after this page, unless a newer sign-in or a sign-out came first.
+APPROVED_PAGE = (
+    "Sign-in approved. You can close this window and go back to the Kiro Crew dashboard."
+)
 # A company or organization sign-in that lists several Kiro profiles: approved, not stored yet.
 CHOOSE_PROFILE_PAGE = (
     "Almost done. Go back to the Kiro Crew dashboard and choose a Kiro profile to "
@@ -499,7 +504,7 @@ async def wait_for_callback(
     changes nothing, nor does any other hit with that state after the hand-off.
 
     *signed_in_page* picks the tab's words from what ``finish`` returned, for a
-    sign-in that still has a step left in the dashboard; without it, or when it
+    sign-in that listed its Kiro profiles; without it, or when it
     answers ``""``, they are "Login complete".
 
     *reach* answers the dashboard's question whether the browser gets here.

@@ -611,8 +611,9 @@ Company SSO adds:
   those: it would end the same way. The organization's own rule (`organization_blocked`)
   is named too, whichever step meets it, and no code takes over: the registration and the
   device code answer a coded 400, the token and the profiles the poll.
-- **The sign-in generation is read again after the lookup**, for Work account too: when a
-  newer sign-in landed, the tab says to go back and see why, not "Login complete".
+- **With one profile the tab says "Sign-in approved"**, not "Login complete", for Work
+  account too: the poll saves it afterwards, unless a newer sign-in or a sign-out came
+  first.
 - **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
   has `reason` `code_only`, so the code screen explains no switch.
 

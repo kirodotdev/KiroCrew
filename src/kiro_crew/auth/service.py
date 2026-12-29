@@ -1611,8 +1611,6 @@ class KasLoginService:
             viewer_cps_url=await _relay_viewer_cps_url(),
             token_type=token_type,
         )
-        newest = await asyncio.to_thread(self._store.signin_generation)
-        listed.superseded = newest != listed.signin_gen
         return listed.signin_gen
 
     async def _run_loopback(

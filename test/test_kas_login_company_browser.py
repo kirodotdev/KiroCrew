@@ -108,7 +108,7 @@ async def test_it_signs_in_at_the_company_region_and_stays_in_its_partition(
     service, begin, host, query = await _begin(tmp_path, aws, start_url, typed)
     assert host == f"oidc.{sso_region}.amazonaws.com"
     page, result = await _approve(service, begin, query)
-    assert "Login complete" in page
+    assert "Sign-in approved" in page
     assert result == {"status": "authorized", "provider": "Enterprise"}
     assert set(aws.hosts) == {host} | {f"management.{r}.kiro.dev" for r in asks}
 
@@ -271,7 +271,7 @@ async def test_a_newer_sign_in_during_the_lookup_is_kept(tmp_path, loopback_shap
 
     service, begin, _, query = await _begin(tmp_path, _Slow({"us-east-1": ["Dev"]}))
     tab, result = await _approve(service, begin, query)
-    assert "to see why" in tab and "Login complete" not in tab
+    assert "Sign-in approved" in tab and "Login complete" not in tab
     assert result == {"status": "error", "code": "signed_in_during_login"}
     assert TokenStore(tmp_path).load("identity_center") is None
 

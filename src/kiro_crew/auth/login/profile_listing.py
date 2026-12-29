@@ -83,8 +83,6 @@ class ProfileListed:
     no_profile: bool = False
     # Kiro did not list a company sign-in's profiles: nothing is stored.
     failure: control_plane.ControlPlaneError | None = None
-    # A newer sign-in was saved during the lookup, so this one will not be.
-    superseded: bool = False
 
     async def read(
         self,
@@ -113,9 +111,9 @@ class ProfileListed:
             self.no_profile = not listing.profiles
 
     def page(self, token: KasToken) -> str:
-        """The tab's words for an approved *token*; ``""`` for "Login complete"."""
+        """The tab's words for *token*, true whether or not the poll then saves it."""
         if token.profile_arn:
-            return portal.SEE_WHY_PAGE if self.superseded else ""
+            return portal.APPROVED_PAGE
         if self.failure is not None:
             return portal.SEE_WHY_PAGE
         # Several profiles: the dashboard still asks which one.
