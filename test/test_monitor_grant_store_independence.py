@@ -236,6 +236,8 @@ async def _stop_inside_the_write(
     arm.cancel()  # the owner presses Stop inside the awaited write
     svc.release.set()
     outcome = (await asyncio.gather(arm, return_exceptions=True))[0]
+    # The cancel reaches the caller at once; the write finishes on its own.
+    await asyncio.gather(*list(autonudge_authz._DETACHED_ARMS), return_exceptions=True)
     return monitor, outcome
 
 
@@ -319,6 +321,8 @@ async def test_a_stop_inside_a_replacing_write_keeps_one_granted_watch(
     arm.cancel()
     release.set()
     outcome = (await asyncio.gather(arm, return_exceptions=True))[0]
+    # The cancel reaches the caller at once; the write finishes on its own.
+    await asyncio.gather(*list(autonudge_authz._DETACHED_ARMS), return_exceptions=True)
 
     assert isinstance(outcome, asyncio.CancelledError)
     live = svc.get_by_slot(prior.slot_key)

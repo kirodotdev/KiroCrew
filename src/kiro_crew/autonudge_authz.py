@@ -21,7 +21,6 @@ Spec: the AutoNudge section of ``docs/system-specs/modules/learn-cron-dashboard.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import uuid
 from copy import deepcopy
@@ -1761,8 +1760,6 @@ async def authorize_and_add_nudge(
     except asyncio.CancelledError:
         _DETACHED_ARMS.add(write)
         write.add_done_callback(_settle_detached_arm)
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.wait({write})
         raise
     if status != 200 or error is not None:
         return loop, error, status
