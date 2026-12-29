@@ -11963,6 +11963,8 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
+        "link_peeks": "Link peeks",
+        "link_peeks_desc": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",
