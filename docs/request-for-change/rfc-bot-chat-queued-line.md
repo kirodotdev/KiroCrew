@@ -40,10 +40,12 @@ A Bot's chat draws the same queued line the Sessions chat draws, under the same 
 |---|---|
 | Row | Picked by one shared hook, `useQueuedLabel`, which both chats call. A turn waiting on a row the Bot chat hides (a drained notification) gets no line. A send the gateway has not echoed yet (`meta.optimistic`) and a parked-message bubble (`meta.queuedBubble`) never take the line. |
 | Controls | Queued, Cancel and Start now, owner-only as today (`useOwnerOnlyAction('start_now.use')`). Same requests, same server rules. |
-| Cost | Shown as one short line under the buttons and no wider than them (`sharedCrew.start_now_cost`): "Skips the queue. Two can skip at once." "Queue" matches the "Queued" beside it. Under it, from the capacity read's `start_now`, how many early starts are free right now ("1 of 2 early starts free"). It names no one limit, since either the personal or the Crew limit can hold the turn. The longer detail (it starts over whichever limit holds it; other waiting turns keep their place) stays only in the sidebar row's tooltip (`sharedCrew.start_now_detail`). |
+| Cost | Shown as one short line under the buttons and no wider than them (`sharedCrew.start_now_cost`): "Starts this message now." Under it, from the capacity read's `start_now`, how many early starts are free right now (`sharedCrew.start_now_free`: "{{free}} of {{max}} early starts left"). It names no one limit, since either the personal or the Crew limit can hold the turn. The longer detail stays only in the sidebar row's tooltip (`sharedCrew.start_now_detail`): "Starts now, over the limit it waits on. Other waiting turns keep their place." |
 | Started | Once the turn leaves the queue, the row reads "Started" until the run ends. |
 | Names | Cancel and Start now set no `aria-label`, so each is named by its visible text. |
 | Errors | Notices on this line offer no "Ask the agent" hand-off, since leaving the page drops a staged quote. The line reports a failed capabilities read itself, since this pane has no `SessionCollabStrip`. |
+
+The Sessions chat changes the same way. The visible cost text, the reworded strings and the removed `aria-label` all land in the shared `QueuedSendLabel` and `StartNowButton`, which both chats render.
 
 The reason is that a Bot chat is where its owner talks to the Bot. A hidden wait there looks like a stuck Bot, and the only way to act on it is a second page.
 
