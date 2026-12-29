@@ -366,12 +366,12 @@ async def stop_running(
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``left_running`` (confirmed, but see below), ``refused`` (the engine
-    itself answered with an error) or ``unanswered``, so a person's Stop can say which, job by job. A stop KAS confirmed
-    that left a process running in a session of its own, or whose check could not
-    run, is not confirmed (``agent_sdk.job_leftovers``): *left*, when given, gets
-    that job's id with what an answer's row says of it (``left_running`` or
-    ``left_unchecked``).
+    ``confirmed``, ``left_running``, ``refused`` (the engine itself answered with an
+    error) or ``unanswered``, so a person's Stop can say which, job by job. A stop KAS
+    confirmed that left a process running in a session of its own, or whose check
+    could not run, is ``left_running`` and not confirmed (``agent_sdk.job_leftovers``):
+    *left*, when given, gets that job's id with what an answer's row says of it
+    (``left_running`` or ``left_unchecked``).
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
