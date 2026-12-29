@@ -1788,7 +1788,7 @@ class KasLoginService:
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
         if isinstance(err, portal.AccountRefusedError):
-            # A code would fail for this account too, so the dashboard offers none.
+            # The dashboard offers a code as usual, with the way to Support beside it.
             return {"status": "error", "code": "account_refused"}
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"

@@ -39,7 +39,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
-import { NO_CODE_FALLBACK, openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -59,6 +59,7 @@ const FELL_BACK_LINE = {
   loopback_wrong_address: 'components.kasLogin.loopback_fell_back_wrong_address',
   loopback_exchange_failed: 'components.kasLogin.loopback_fell_back_exchange_failed',
   loopback_failed: 'components.kasLogin.loopback_fell_back_failed',
+  account_refused: 'components.kasLogin.account_refused_body',
 } as const
 // Where Kiro sends a person whose account it refused.
 const KIRO_SUPPORT_URL = 'https://support.aws.amazon.com/#/contacts/kiro'
@@ -214,6 +215,11 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
     <ErrorNotice
       className={className}
       message={fellBack ? i18nT(FELL_BACK_LINE[fellBack]) : null}
+      footer={
+        fellBack === 'account_refused' ? (
+          <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
+        ) : undefined
+      }
       noHandoffReason="a sign-in is in progress on this screen and the agent may run as the very sign-in being set up or replaced; the code below is the way on"
       testId="kas-login-fell-back"
     />
@@ -1103,7 +1109,6 @@ function SignInProblem({
   // Kiro answered "too many requests": the account is fine and a later try
   // works, so the body says that and the button is a plain retry.
   const throttled = answered && code === 'profile_lookup_throttled'
-  const accountRefused = answered && code === 'account_refused'
   const lookupAnswer = answered && refusal && code?.startsWith('profile_lookup_') ? refusal : undefined
   const coded = expired
     ? ''
@@ -1117,9 +1122,7 @@ function SignInProblem({
             ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
             : code === 'profile_lookup_failed'
               ? i18nT('components.kasLogin.profile_lookup_failed_body')
-              : accountRefused
-                ? i18nT('components.kasLogin.account_refused_body')
-                : ''
+              : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
   // the headline, and the status and type Kiro sent.
@@ -1180,8 +1183,6 @@ function SignInProblem({
             <span className="font-mono text-[12px]" data-testid="kas-login-problem-refusal">
               {refusalLine(lookupAnswer)}
             </span>
-          ) : accountRefused ? (
-            <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
           ) : undefined
         }
         testId="kas-login-problem-detail"
@@ -1418,13 +1419,13 @@ function KasLoginFlow({
     const effective = pollQuery.error ? 'error' : (pollQuery.data?.status ?? 'pending')
     const terminal = effective === 'expired' || effective === 'error'
     // A loopback terminal state is handled by the hook's degradation effect (it
-    // restarts on the device flow); only a failure a code cannot help with — or a
-    // transport error on the poll itself — is a dead end worth a problem screen.
+    // restarts on the device flow); only a token-store failure — or a transport
+    // error on the poll itself — is a dead end worth a problem screen.
     const loopbackDeadEnd =
       session.kind === 'loopback' &&
       terminal &&
       (pollQuery.error != null ||
-        NO_CODE_FALLBACK.has(pollQuery.data?.code) ||
+        pollQuery.data?.code === 'token_store_failed' ||
         session.provider === 'external_idp')
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
       const detail = pollQuery.error?.message || pollQuery.data?.error || ''

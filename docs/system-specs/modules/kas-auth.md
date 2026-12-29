@@ -1298,12 +1298,12 @@ started in a new process, runs on whatever account the vault holds then.
   portal URL plus the polling handle. A coded 409 `loopback_unavailable` (the install
   shape does not support loopback, or every allowlisted port is busy) sends the client
   to the device flow, and so does a timeout or a failure poll answer other than
-  `token_store_failed` and `account_refused`. `account_refused` is a 401 on the code
-  exchange whose message links to Support (`portal.exchange_code`): the account itself is
-  refused, so a code would fail too. The card and the tab say so and link to Support. The code screen then says why in one line chosen by the
+  `token_store_failed`. The code screen then says why in one line chosen by the
   poll's code: `loopback_wrong_address` (the browser came back with this sign-in's
   state to a path the listener does not serve), `loopback_exchange_failed` (the code
-  exchange failed, an unreachable auth service included) and `loopback_failed` (any
+  exchange failed, an unreachable auth service included), `account_refused` (a 401 on
+  that exchange whose message links to Support: the line links there too, since only
+  Support can lift it when the code does not work either) and `loopback_failed` (any
   other listener failure, such as the sign-in page returning an error) each name what
   happened in an error notice, since the browser did come back; a `loopback_timeout`,
   the 409 and the user's own "Use a code instead" keep "couldn't come back to this

@@ -194,17 +194,17 @@ async def _browser_sign_in(store: TokenStore) -> tuple[str, dict]:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_account_gets_a_support_link_and_no_code(
+async def test_a_refused_account_gets_a_support_link(
     tmp_path, social, loopback_shape  # noqa: F811
 ):
     social.exchange = (401, {"message": _SUPPORT})
     store = TokenStore(tmp_path)
     page, result = await _browser_sign_in(store)
     assert result == {"status": "error", "code": "account_refused"}
-    # The tab says the same, and sends nobody to a code that would fail too.
+    # The tab says the same, and names the code as well.
     assert "Kiro couldn&#x27;t sign in with this account" in page
     assert "https://support.aws.amazon.com/#/contacts/kiro" in page
-    assert "code shown there" not in page
+    assert "try the code in the Kiro Crew dashboard" in page
     assert "ref-1" not in page
     assert store.resolve() is None
 

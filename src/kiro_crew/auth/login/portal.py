@@ -71,7 +71,10 @@ _EXCHANGE_FAILED_PAGE = (
 )
 #: Where Kiro sends a person whose account it refused.
 SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
-_REFUSED_PAGE = f"Kiro couldn't sign in with this account. Contact Support for help: {SUPPORT_URL}"
+_REFUSED_PAGE = (
+    "Kiro couldn't sign in with this account. You can try the code in the Kiro Crew "
+    f"dashboard. Contact Support for help: {SUPPORT_URL}"
+)
 # A hit after the first outcome, and a tab of a sign-in a newer one replaced.
 _FINISHED_PAGE = (
     "This sign-in has already finished. Go back to the Kiro Crew dashboard to see the result."
@@ -112,7 +115,7 @@ class PortalAuthError(Exception):
 class AccountRefusedError(PortalAuthError):
     """The service refused the account itself and sent the person to Support.
 
-    Distinct so the caller does not offer a device code, which this account fails too.
+    Distinct so the dashboard can name Support beside the code it offers.
     """
 
 
