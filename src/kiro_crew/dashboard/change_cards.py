@@ -1455,6 +1455,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_dashboard_state,
         _import_rules_digest,
         _import_state,
+        _mask_removed_check_ins,
         _mcp_detail,
         _mcp_exists,
         _mcp_global_entry,
