@@ -208,6 +208,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.pin-summary-in-side-panel': ['session summary panel', 'pin summary', 'summary side panel'],
   'chat.pin-the-latest-turn': ['sticky last turn', 'keep last reply visible', 'pin last message'],
   'chat.plain-diffs': ['simple diffs', 'no syntax highlighting in diffs', 'plain text diff'],
+  'chat.message-previews-on-session-cards': ['last message', 'message snippet', 'session preview', 'hide previews'],
   'chat.pr-and-issue-chips-on-session-cards': ['pull request chips', 'github chips', 'pr badges', 'issue badges'],
   'chat.preferred-reply-language': ['reply language', 'answer in chinese', 'answer in english', 'response language', 'language the agent replies in', 'agent language'],
   'chat.prevent-sleep-while-running': ['keep awake', 'caffeinate', 'stop the computer sleeping', 'no sleep'],
