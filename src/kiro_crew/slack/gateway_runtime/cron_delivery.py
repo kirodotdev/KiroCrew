@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         LLMProvider,
         build_cron_ack_block,
         ensure_cron_slot,
+        escape_mrkdwn,
         inject_cron_result_to_dashboard,
         logger,
         prefetch_cron_history,
@@ -423,7 +424,7 @@ async def _deliver_cron_agent_result(
                 # A table here stays bullets, on purpose, unlike an
                 # uncaptioned reply (post_reply_text): the mrkdwn caption
                 # and the ack button share the first part's section.
-                default_header = f"⏰ *Cron: {job.name}*\n\n"
+                default_header = f"⏰ *Cron: {escape_mrkdwn(job.name)}*\n\n"
                 if caption is None:
                     slack_header = default_header
                 else:
@@ -587,9 +588,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
                 # A table stays bullets here too: the mrkdwn caption leads the post.
-                parts = render_for_slack(
-                    text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
-                )
+                header = f"⏰ *Reminder: {escape_mrkdwn(job.name)}*\n\n"
+                parts = render_for_slack(text, limit=_CRON_MSG_LIMIT, header=header)
                 root = await self.slack.post_message(channel, parts[0], job.thread_ts)
                 for part in parts[1:]:
                     await self.slack.post_message(channel, part, job.thread_ts or root)
