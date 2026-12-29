@@ -5368,6 +5368,10 @@ spawn_run(task="grep the 2 GB build log for the first traceback")
 spawn_run(tasks=["search docs for X", "check pipeline status", "review CR-123"])
 ```
 
+A call that gives both `task` and `tasks` is refused before anything starts: a batch
+reads `tasks` alone, so shared instructions in `task` would reach no subagent. An
+empty `task` beside `tasks`, or an empty `tasks` beside `task`, counts as not given.
+
 `tasks` and `agents` each hold at most `SPAWN_BATCH_MEMBERS_MAX` (128) members,
 the one bound `spawn_sub_agents.agents` shares, refused by the schema before any
 deferred state is built: a parked step retains its member list until submission

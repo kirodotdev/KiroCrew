@@ -32,7 +32,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import owner_import_scan
 import pytest
@@ -156,6 +156,9 @@ class _Run:
             events.append(("reconnect", session.reason))
             self.reconnect_poolable.append(poolable)
             self.reconnect_payloads.append(payload)
+            if self.edit_env is not None:
+                self.edit_env()
+                self.reread_launch = await read_launch() if read_launch else {}
             for name, value in self.reconnect_marks.items():
                 setattr(session, name, value)
             return self.reattach.pop(0)

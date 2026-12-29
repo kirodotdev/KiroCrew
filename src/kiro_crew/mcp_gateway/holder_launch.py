@@ -18,7 +18,6 @@ stub's, so a launch the operator has not approved is refused as before.
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 from pathlib import Path
 

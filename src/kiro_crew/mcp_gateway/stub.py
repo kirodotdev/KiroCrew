@@ -80,6 +80,7 @@ from kiro_crew.mcp_gateway.stub_register import (
     _default_socket_path,
     _resolve_channel_id,
     build_register_payload,
+    current_launch,
 )
 
 # --- Import budget ----------------------------------------------------------
@@ -965,6 +966,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             poolable=payload["poolable"],
             pool_label=pool_label,
             refresh=_build_payload,
+            read_launch=lambda: loop.run_in_executor(
+                subprocess_executor(), current_launch, args
+            ),
         )
         if attached is None:
             logger.warning(

@@ -491,6 +491,17 @@ def _launch_fields(
     }, stub_code_fingerprint
 
 
+def current_launch(args: argparse.Namespace) -> dict[str, str]:
+    """The :func:`_launch_fields` of *args* as its env file holds them now.
+
+    Raises when that file cannot be read. :func:`_launch_fields` reads a damaged one
+    as no env at all, which would name a launch nobody declared.
+    """
+    if args.env_file:
+        json.loads(Path(args.env_file).read_text(encoding="utf-8"))
+    return _launch_fields(args)[0]
+
+
 def build_register_payload(args: argparse.Namespace) -> dict:
     """Compute every PoolKey field and assemble the Register frame.
 
