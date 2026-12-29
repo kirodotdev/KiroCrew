@@ -188,7 +188,7 @@ describe('Code channels card', () => {
     ])
     const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
     await waitFor(() => expect(within(card).getByLabelText('Default folder')).toHaveTextContent('two folders have this name'))
-    expect(card).toHaveTextContent('Two top-level folders are named Code channels')
+    expect(card).toHaveTextContent('Several top-level folders are named Code channels')
     const preview = screen.getByTestId('slack-code-preview')
     expect(preview).toHaveTextContent('Unfiled')
     expect(preview).not.toHaveTextContent('created on first use')

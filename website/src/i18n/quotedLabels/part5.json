@@ -8,10 +8,6 @@
     "label": "pages.settings.securityPanel.configPending.discard"
   },
   {
-    "message": "pages.settings.securityPanel.denyScope.disable_all_on",
-    "label": "pages.settings.securityPanel.denyScope.disable_all_clear"
-  },
-  {
     "message": "pages.settings.slackPanel.connect_error_owner_id_missing",
     "label": "pages.settings.slackPanel.reconnect"
   },
