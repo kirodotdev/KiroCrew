@@ -220,6 +220,10 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.
         "found_version": state.found_version if state.installed == MISSING else "",
+        # The release an installed binary must be when its own could not be read
+        # (``BackendInstallState.required_version``); INSTALLED-only, so the panel
+        # says that instead of "ready to use".
+        "required_version": state.required_version if state.installed == INSTALLED else "",
         # The harness's own CLI, found while its ACP adapter is the missing component
         # (``BackendInstallState.present_components``); MISSING-only, like the
         # components it sits beside, so the panel asks for the adapter by name.

@@ -40,9 +40,11 @@ from test_gateway_prompt_pictures import (
 )
 
 from kiro_crew import context as context_module
+from kiro_crew import reply_language
 from kiro_crew.acp.prompt_blocks import build_prompt_blocks
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.sections import KiroCrewAgentConfig
+from kiro_crew.context_assembly.sections import _auto_language_rule
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.dashboard.chat_utils_injected_rows import _dequeue_next_message
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, segments_of
@@ -226,7 +228,9 @@ async def test_launch_text_without_a_picture_reaches_the_model_as_typed_text_doe
     tmp_path, monkeypatch, manual_clock
 ):
     """Text that names no picture reaches the model as the same prompt whoever wrote
-    it. Only the prompt's provenance differs, which the gateway's own readers act on.
+    it. Only the prompt's provenance differs, which the gateway's own readers act on, and
+    the reply-language line: words the person did not type may not start it from English,
+    since a launch may be in another language than the chat.
 
     Both sends read one instant for the context's ``[CURRENT DATE]`` line, which
     carries minutes, and an ample host, so no ``[RESOURCES]`` line can appear in only
@@ -239,8 +243,13 @@ async def test_launch_text_without_a_picture_reaches_the_model_as_typed_text_doe
     )
     typed = await _started_prompt(tmp_path / "typed", monkeypatch, {"message": text})
 
-    assert build_prompt_blocks(launch) == build_prompt_blocks(typed)
-    [block] = build_prompt_blocks(launch)
+    own, follow = (
+        _auto_language_rule(code)
+        for code in (reply_language.OWN_REQUEST, reply_language.FOLLOW_USER)
+    )
+    [block], [typed_block] = build_prompt_blocks(launch), build_prompt_blocks(typed)
+    assert (block["text"].count(follow), typed_block["text"].count(own)) == (1, 1)
+    assert block == {**typed_block, "text": typed_block["text"].replace(own, follow)}
     assert block["type"] == "text"
     assert text in block["text"]
     # The launch is context throughout; the typed text is the person's own segment.

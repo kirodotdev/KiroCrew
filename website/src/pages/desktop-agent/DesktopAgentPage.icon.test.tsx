@@ -212,13 +212,13 @@ describe('the icon: nothing is lost', () => {
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening')
   })
 
-  it('a card that waits calls also while the run is paused', async () => {
+  it('a card that waits shows its mark also while the run is paused, and holds still', async () => {
     const view = mount(state('running'))
     await iconRuns()
     act(() => { LIVE[2][2](view) })
     act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('paused')) })
     await waitFor(() => expect(mark()).toBe('needs'))
-    expect(life()).toBe('call')
+    expect(life()).toBe('none')
   })
 
   it('an answer that did not land is heard on the icon, whose card still waits', async () => {
@@ -322,7 +322,7 @@ describe('the icon: nothing is lost', () => {
     expect(screen.queryByTestId(not)).toBeNull()
   })
 
-  it('a step left to the person: the bell and the wave, no warning, until it was seen; the hover says all of it', async () => {
+  it('a step left to the person: the bell, no warning, until it was seen; the hover says all of it', async () => {
     const view = mount(state('running'))
     await iconRuns()
     const said = 'I filled in the form. '.repeat(12).trim()
@@ -334,7 +334,7 @@ describe('the icon: nothing is lost', () => {
     await ringIs('attention')
     onlyTheIcon()
     expect(mark()).toBe('needs')
-    expect(life()).toBe('call')
+    expect(life()).toBe('none')
     const frame = screen.getByTestId('desktop-agent-frame')
     fireEvent.pointerEnter(frame, { pointerType: 'mouse' })
     await viewIs('mark')

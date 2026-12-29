@@ -18,7 +18,7 @@ import { inSight } from './openModalDialog'
 import { PAGE_AREA_LAYER_CLASS } from './pageAreaLayer'
 import { tickTracker } from '../test/GuideLayerTestUtils'
 import { mainStackingClass } from '../utils/terminalFullscreen'
-import { MORE_BELOW_MASK } from '../components/moreBelowMask'
+import { MORE_BELOW_MASK } from '../hooks/useScrollEdges'
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog'
 import './PageGuide'
 

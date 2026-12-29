@@ -1194,34 +1194,45 @@ def _restricted_by_author(spec: dict[str, Any], names: set[str]) -> bool:
     """Whether the spec's own ``permissions`` deny or ask for a skill under one of
     *names*. Such a rule does not match a copy's new name, so that skill gets no
     copy."""
-    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
-
     block = spec.get("permissions")
     rules = block.get("rules") if isinstance(block, dict) else None
     for rule in rules if isinstance(rules, list) else []:
         if not isinstance(rule, dict) or rule.get("effect") not in ("deny", "ask"):
             continue
-        capability = rule.get("capability")
-        if not isinstance(capability, str):
-            continue
-        if SKILL_CAPABILITY not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
-            continue
-        match = rule.get("match")
-        # No ``match``, or an empty one, is every skill to KAS (``isUnconditionalMatch``).
-        listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
-        patterns = listed or ["*"]
-        exclude = rule.get("exclude")
-        excluded = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
-        for name in names:
-            if any(_rule_matches(name, p) for p in patterns) and not any(
-                _cedar_like(name, p) for p in excluded
-            ):
-                return True
+        if any(rule_covers(rule, SKILL_CAPABILITY, name) for name in names):
+            return True
     return False
 
 
+def rule_capability(rule: dict[str, Any], capability: str) -> bool:
+    """Whether *rule* is about *capability*: its own, or one KAS expands to it
+    (``kas_permissions.META_CAPABILITY_EXPANSION``)."""
+    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
+
+    named = rule.get("capability")
+    return isinstance(named, str) and capability in META_CAPABILITY_EXPANSION.get(named, (named,))
+
+
+def rule_covers(rule: dict[str, Any], capability: str, resource: str) -> bool:
+    """Whether KAS applies *rule* to *resource* of *capability*, read as KAS compiles it.
+
+    The rule is about *capability* (:func:`rule_capability`), a ``match`` entry covers the
+    resource (:func:`_rule_matches`; an absent or empty ``match`` is every resource,
+    ``isUnconditionalMatch``) and no ``exclude`` entry does (:func:`_cedar_like`).
+    """
+    if not rule_capability(rule, capability):
+        return False
+    match = rule.get("match")
+    listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
+    exclude = rule.get("exclude")
+    spared = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
+    return any(_rule_matches(resource, p) for p in listed or ["*"]) and not any(
+        _cedar_like(resource, p) for p in spared
+    )
+
+
 def _cedar_like(text: str, pattern: str) -> bool:
-    """KAS's skill-name match (``policy/cedar-compiler.ts``, ``globToCedarLike``):
+    """KAS's match of a rule pattern (``policy/cedar-compiler.ts``, ``globToCedarLike``):
     Cedar ``like``, where ``*`` is any run of characters and every other
     character, ``?`` and ``[`` included, is itself."""
     parts = pattern.split("*")

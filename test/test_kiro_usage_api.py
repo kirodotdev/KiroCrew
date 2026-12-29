@@ -827,6 +827,7 @@ class TestWindowsCliStore:
         db.parent.mkdir(parents=True)
         con = sqlite3.connect(str(db))
         con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        con.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         con.execute(
             "INSERT INTO auth_kv VALUES (?, ?)",
@@ -866,6 +867,7 @@ class TestWindowsCliStore:
         db.parent.mkdir(parents=True)
         con = sqlite3.connect(str(db))
         con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+        con.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
         future = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         con.execute(
             "INSERT INTO auth_kv VALUES (?, ?)",
@@ -915,8 +917,8 @@ class TestUsageEndpoint:
         assert api._usage_endpoint(arn) == "https://management.eu-central-1.kiro.dev/"
 
     def test_table_equals_the_sign_in_control_plane_table(self):
-        # A copy, not an import (importing kiro_crew.auth at dashboard boot is
-        # refused), so equality is what keeps the two from drifting apart.
+        # Both read kiro_cps_hosts (importing kiro_crew.auth at dashboard boot is
+        # refused), so the two cannot drift apart.
         from kiro_crew.auth.login import control_plane
 
         assert api._USAGE_ENDPOINTS == control_plane._CPS_ENDPOINTS

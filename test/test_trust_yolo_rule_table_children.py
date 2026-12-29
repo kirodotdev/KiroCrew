@@ -78,7 +78,7 @@ from kiro_crew.dashboard.workflow_session_port import WorkflowSessionPort
 from kiro_crew.dashboard.workflow_step_mode import RunLaunch
 from kiro_crew.hooks import HookManager, ToolHookResult
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
-from kiro_crew.safety_override import safety_override
+from kiro_crew.safety_override import SafetyOverride, safety_override
 from kiro_crew.security import soft_confirm
 from kiro_crew.slack import gateway as gw
 from kiro_crew.subagent import SubagentInfo, SubagentManager
@@ -446,6 +446,24 @@ async def test_a_session_yes_pressed_after_trust_ended_answers_its_own_card_alon
     assert list(pending) == [other] and not second.done()
     run.answer(other, "rejected")
     assert not (await await_until(second, what="the call being settled")).approved
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["sub_agent", "sub_agent_of_a_sub_agent"])
+@pytest.mark.asyncio
+async def test_an_expiring_trust_answers_a_sub_agent_only_while_it_lasts(
+    run_under, monkeypatch, nested
+):
+    """A nested run is asked under the chat too (``turn_session._chain_chat_asks``)."""
+    run = run_under(CHAT, "normal", gate=lambda _event: ToolHookResult.allow())
+    if nested:
+        run.info.parent_session_key, run.info.root_session_key = "subagent:kid01", CHAT
+    lasts = [True]
+    monkeypatch.setattr(SafetyOverride, "is_scope_active", lambda _self, _scope: lasts[0])
+    run.slot._trust_scope = "scope:x"
+    assert (await run.call(shell(1, "ls", **_ROUTED))).approved and run.cards == []
+    lasts[0] = False
+    assert not (await run.call(shell(2, "ls", **_ROUTED), answer="rejected")).approved
+    assert len(run.cards) == 1
 
 
 @pytest.mark.asyncio

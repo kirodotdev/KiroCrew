@@ -3281,7 +3281,11 @@ above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, or lists or searches the files of the pod's
 computer, or reads the audit rows, the memory history, a chat's export, the knowledge
-export or a prompt as it was sent, which only the owner reaches, through
+export or a prompt as it was sent, or reads the prompts, the steering files, the agent
+catalog, a project folder's tree or git state or anything under `/api/skills`, or a
+cloud launch job or the decision model presets, or looks something up outside the pod
+(an app store, MCP server or update check, a Discord or Slack app's status), which only
+the owner reaches, through
 `kirocrew pod api`), `"ownership_unproven"` (the Gateway could not prove which process holds the pod's port),
 `"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `mint_token` also
 `"no_request"`, `"app_token"` or `"not_owner"`. A call that was made but did not

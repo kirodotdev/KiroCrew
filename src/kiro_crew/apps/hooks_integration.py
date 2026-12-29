@@ -54,6 +54,7 @@ from kiro_crew.apps.sel_routes import register_sel_routes
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.token_auth import replace_legacy_app_secret
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.pre_exec_stops import register_force_exit_stop
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -1350,15 +1351,38 @@ def _backends_to_stop() -> list[str]:
 #: backend's tracking and pidfile records before it signals, so once it runs,
 #: only this table still knows the stop is unfinished: the exit sweep waits on it
 #: before the hard exit. Added on the loop, dropped from the worker thread that
-#: finishes the stop.
-_unfinished_stops: dict[concurrent.futures.Future[bool], str] = {}
-_unfinished_stops_lock = threading.Lock()
+#: finishes the stop. Each also carries whether it is on the shared subprocess
+#: pool, which may never start it: the only stops a sweep may cancel and replace. A stop on an exit sweep's
+#: own pool starts at once and is never cancelled, so a sweep waiting on it never
+#: ends its wait on a cancellation while the live stop runs elsewhere.
+_unfinished_stops: dict[concurrent.futures.Future[bool], tuple[str, bool]] = {}
+#: Re-entrant: cancelling a queued stop under it runs ``_forget_stop`` at once.
+_unfinished_stops_lock = threading.RLock()
 
 
-def _submit_stop(executor: Executor, name: str) -> concurrent.futures.Future[bool]:
-    future = executor.submit(stop_app_backend, name)
+def _submit_stop(
+    executor: Executor, name: str, *, own_pool: bool = False
+) -> concurrent.futures.Future[bool]:
+    """Start *name*'s stop, or hand back the one another sweep already started.
+
+    A second stop of a backend finds it untracked and returns at once, so a sweep
+    waiting on that one would not wait for the stop that signalled it. An exit
+    sweep (*own_pool*, a worker per backend) cancels and replaces a stop still
+    queued on the shared pool, which has signalled nothing and may never leave a
+    saturated pool; every other stop it finds is shared. Submitted and recorded
+    under one hold of the lock: the stop can drop the backend's tracking as soon
+    as it runs, and a sweep that then finds it in neither place would leave it
+    unwaited.
+    """
     with _unfinished_stops_lock:
-        _unfinished_stops[future] = name
+        for running, (owner, shared) in list(_unfinished_stops.items()):
+            if owner != name or running.done():
+                continue
+            # ``cancel`` succeeds only on a stop no worker has picked up yet.
+            if not (own_pool and shared and running.cancel()):
+                return running
+        future = executor.submit(stop_app_backend, name)
+        _unfinished_stops[future] = (name, not own_pool)
     future.add_done_callback(_forget_stop)
     return future
 
@@ -1439,17 +1463,43 @@ async def stop_spawned_backends_at_exit() -> None:
     shared subprocess pool, so every SIGTERM goes out at once. With nothing
     running and nothing tracked, it returns at once.
     """
+    # The tracked backends first, then the unfinished stops: a stop that drops a
+    # backend's tracking was recorded before it could run (``_submit_stop``), so a
+    # backend another sweep is stopping meanwhile is in one list or the other.
+    names = await asyncio.to_thread(_backends_to_stop)
     with _unfinished_stops_lock:
         unfinished = list(_unfinished_stops.items())
-    # ``cancel`` succeeds only on a stop no worker has picked up yet.
-    stops = [(name, future) for future, name in unfinished if not future.cancel()]
-    names = await asyncio.to_thread(_backends_to_stop)
+        # ``cancel`` succeeds only on a stop no worker has picked up yet, and such
+        # a stop has not dropped its backend's tracking, so ``names`` holds it.
+        # Only a shared-pool stop: another exit sweep's own stop starts at once.
+        stops = [
+            (name, future)
+            for future, (name, shared) in unfinished
+            if not (shared and future.cancel())
+        ]
     if not names:
         if stops:
             await _await_stops(stops)
         return
     pool = ThreadPoolExecutor(max_workers=len(names), thread_name_prefix="mc-exit-backend-stop")
     try:
-        await _await_stops(stops + [(name, _submit_stop(pool, name)) for name in names])
+        await _await_stops(
+            stops + [(name, _submit_stop(pool, name, own_pool=True)) for name in names]
+        )
     finally:
         pool.shutdown(wait=False)
+
+
+def stop_spawned_backends_blocking() -> None:
+    """:func:`stop_spawned_backends_at_exit` for the second signal's force exit.
+
+    That exit runs on a thread of its own and ends in a hard exit, which would
+    leave every backend still tracked running under PID 1. The sweep stops each
+    backend on a worker of its own and only waits for them, so it needs no
+    particular loop and runs on a fresh one here. Bounded by the sweep's budget.
+    """
+    asyncio.run(stop_spawned_backends_at_exit())
+
+
+# Imported with the dashboard, which is what spawns backends, so registered then.
+register_force_exit_stop("App backends", stop_spawned_backends_blocking)

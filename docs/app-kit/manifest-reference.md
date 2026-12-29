@@ -1024,7 +1024,7 @@ installed at runtime.
 | `label` | string | Row label, max 120 characters (an app-owned literal — not a core i18n key) |
 | `icon` | string | Host glyph name: one of `Shield`, `Bot`, `Search`, `Tag`, `Users`, `Zap`, `Star`, `Package`, `Cat`, `AudioLines`, `Mic`. Any other name falls back to `Package` |
 | `endpoint` | string | App route core POSTs to; **must** sit under `/api/apps/<your-app>/` (in-gateway, for a `backend.hooks.routes` app) or `/apps/<your-app>/api/` (the reverse proxy, for a `backend.entryPoint` app). Core refuses to follow a redirect out of it, so the route must answer directly rather than forward |
-| `surfaces` | string[] | Any of `file-overflow`, `tree-context`, `folder-row` |
+| `surfaces` | string[] | Any of `file-overflow`, `tree-context`, `folder-row`, `file-change-row` (the file-change row under an assistant reply: the first row is a button on the file's row, the rest sit in a small menu beside it; shown only for a file the turn left on disk) |
 | `when.extensions` | string[] | Match these file extensions (lowercase, no dot; empty = any) |
 | `when.kinds` | string[] | Match `file` and/or `dir` (empty = any) |
 

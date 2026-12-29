@@ -665,3 +665,15 @@ class TestAutoUpdateEffectOnTheStatusFrame:
         # shells out to git from its status path.
         assert status_fields_of(_fresh)["update_auto_effect"] == "unknown"
         assert _fresh._auto_effect_task is None
+
+
+def test_the_snapshot_says_why_the_data_home_is_not_saving(
+    state: DashboardState, monkeypatch
+) -> None:
+    """Every status emitter carries the watchdog's cause, so the page can say that
+    new messages are not being saved; None while saving works."""
+    from kiro_crew.dashboard import persistence_watchdog as pw
+
+    assert state.status_snapshot().get("data_home_not_saving", "<absent>") is None
+    monkeypatch.setattr(pw, "_not_saving", "disk_full", raising=False)
+    assert state.status_snapshot().get("data_home_not_saving") == "disk_full"

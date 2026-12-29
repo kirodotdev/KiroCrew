@@ -11,11 +11,12 @@ import { KiroCliModelsSignInNotice, type KiroCliSignIn } from './KiroCliSignInIn
 import { routeModelPickerKeys } from './modelPickerKeyRouting'
 
 import { useImeGuard } from '../hooks/useImeGuard'
-import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { MORE_BELOW_MASK, useScrollEdgesY } from '../hooks/useScrollEdges'
 import { i18nT } from '../i18n/t'
-import { MORE_BELOW_MASK } from './moreBelowMask'
 
-// Its existing importers read it from here.
+/** The model list's bottom fade: the list ends at the effort block's top
+ *  border, and a half row against that border read as overlap. Defined beside
+ *  `useScrollEdgesY`; re-exported for the modules that import it from here. */
 export { MORE_BELOW_MASK }
 
 interface Props {

@@ -36,6 +36,7 @@ from kiro_crew.dashboard.external_turns import (
     spawned_memory_mode,
     turn_saves_nothing,
 )
+from kiro_crew.dashboard.messaging_api.spawn import _spawn_request_memory_mode
 from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.history import ConversationLog, HistoryConsolidator, allow_on_loop_persist
 from kiro_crew.memory import MemoryStore
@@ -441,12 +442,15 @@ async def test_a_child_of_the_turn_keeps_nothing_and_neither_does_its_report(des
 
     async def _spawn() -> None:
         modes.append(spawned_memory_mode(desk.state, SESSION, "persistent"))
+        # What the route its spawn tool calls admits the child in.
+        request = SimpleNamespace(headers={"X-Session-Key": SESSION})
+        modes.append(await _spawn_request_memory_mode(desk.state, request, SESSION))
 
     desk.agent.during = _spawn
     await desk.send(made["token"], "main is red")
     await desk.quiet(slot)
     desk.agent.during = None
-    assert modes == ["incognito"]
+    assert modes == ["incognito", "incognito"]
     assert spawned_memory_mode(desk.state, SESSION, "persistent") == "persistent"
 
     # The report reopens the chat once the turn that spawned the child is over.

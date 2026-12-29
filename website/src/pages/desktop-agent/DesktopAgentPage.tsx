@@ -287,7 +287,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const { focusField } = panel
   const runs = live || view.ending !== null
   const { expand } = view
-  const openRun = useCallback(() => { hold(); expand() }, [hold, expand])
+  // A panel that kept the keys hears no focus: what goes with the field's words is read here.
+  const openRun = useCallback(() => { hold(); expand(); refreshContext() }, [hold, expand, refreshContext])
   const openIcon = useCallback(() => {
     if (runs) { openRun(); return }
     hold()
@@ -354,12 +355,15 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // written down go by themselves, so they are on their way.
   const ring = icon && panel.sendsHeard && !live && !listening ? 'sending' : orbRing(icon && listening ? { ...orb, ending: null } : orb)
   const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' }) : 'none'
-  const life: GhostLife = !inView || stopping ? 'none' : ghost === 'waiting' ? 'call' : orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
+  const life: GhostLife = !inView || stopping || orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
   // The menu bar item's face, taken in the render that rules it, so the
   // state report that carries it goes with the live state it belongs to. A
   // badge comes only once the surface shows the face it is of, so an ending
   // read as it shows puts none there first.
   const menuBar = trayFace({ ...orb, card: calls })
+  // Not while the folded face still covers it, or the panel is out of view.
+  const runOpen = opened && inView && view.shown
+  if (panel.runOpen !== runOpen) panel.setRunOpen(runOpen)
   if (panel.tray !== menuBar && (menuBar === 'rest' || view.shown)) panel.setTray(menuBar)
   // A question's card says the question it opens at, once, as it comes: its
   // answers so far are read then, and not again as the person gives more.
