@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew import history, history_search, mcp_core
 from kiro_crew.history import ConversationLog
+from kiro_crew.mcp_tools import sessions
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CALLER = "dashboard:global-v1"
@@ -166,13 +167,29 @@ def test_a_repeat_call_builds_no_row_past_the_metadata_cache_size(base, monkeypa
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="counts /proc/self/fd")
-def test_many_calls_in_one_process_leave_no_open_file(base):
+def test_many_calls_in_one_process_leave_no_open_file(base, monkeypatch):
     _list(), _search("walrus")
-    before = len(os.listdir("/proc/self/fd"))
+    # No periodic reconcile may hold a transcript open at the count.
+    monkeypatch.setattr(sessions._listing_log()._listing_index, "_submit", lambda job: None)
+    before = _open_files_under(base.parent)
     for n in range(40):
         _list()
         _search("walrus" if n % 2 else "question")
-    assert len(os.listdir("/proc/self/fd")) <= before
+    assert _open_files_under(base.parent) == before
+
+
+def _open_files_under(home: Path) -> list[str]:
+    """The files this process holds open under *home*: other threads of the test
+    process (the xdist channel, logging) open and close their own files at any time."""
+    held = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            target = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue  # closed between the listing and the read
+        if target.startswith(str(home)):
+            held.append(target)
+    return sorted(held)
 
 
 def test_a_call_during_another_calls_reconcile_sees_a_change_made_before_it(base):
