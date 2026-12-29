@@ -6,9 +6,11 @@ import { namesOtherRow, queuedLabelRow, type QueuedLabelAnchor } from './queuedA
  *  `queueKey` is `admission_queue_ids` joined by newlines; undefined when no list is sent. */
 export interface AdmissionFields { queued: boolean; workId: string; queueKey: string | undefined; rowMid: string }
 
-export function admissionFields(row: {
+type AdmissionRow = {
   admission_queued?: boolean; admission_work_id?: string; admission_queue_ids?: readonly string[]; admission_row_mid?: string
-} | undefined): AdmissionFields {
+} | undefined
+
+export function admissionFields(row: AdmissionRow): AdmissionFields {
   return {
     queued: !!row?.admission_queued,
     workId: row?.admission_work_id ?? '',
@@ -17,8 +19,8 @@ export function admissionFields(row: {
   }
 }
 
-/** The row that carries the queued line, in the Sessions chat and a Bot's chat alike. `allRows`
- *  holds rows `messages` hides (a Bot's notifications): a turn waiting on one gets no line. */
+/** The queued line's row in either chat; `allRows` holds rows `messages` hides (a Bot's notifications),
+ *  and a turn waiting on one gets no line. */
 export function useQueuedLabel(
   messages: readonly ChatMessage[],
   slot: string,
@@ -26,7 +28,7 @@ export function useQueuedLabel(
   allRows?: readonly ChatMessage[],
 ): { row: number; workId?: string } {
   const anchorRef = useRef<QueuedLabelAnchor | null>(null)
-  return useMemo(() => {
+  const next = useMemo(() => {
     if (queued && allRows && namesOtherRow(allRows, rowMid)) {
       anchorRef.current = null
       return { row: -1 }
@@ -36,4 +38,7 @@ export function useQueuedLabel(
     anchorRef.current = next.anchor
     return { row: next.row, workId: next.anchor?.workId || undefined }
   }, [messages, allRows, slot, queued, workId, queueKey, rowMid])
+  // An equal slot-list frame must hand back the same object, or the page's row renderer rebuilds.
+  const { row, workId: rowWorkId } = next
+  return useMemo(() => ({ row, workId: rowWorkId }), [row, rowWorkId])
 }

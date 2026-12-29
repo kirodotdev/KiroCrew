@@ -1,7 +1,6 @@
 import { useState, useCallback, useMemo } from 'react'
 import { createTranscriptRenderers, type TranscriptRendererOptions } from '../pages/chat/transcriptRenderers'
-import { useQueuedLabel } from '../pages/chat/shared-crew/useQueuedLabel'
-import { slotRowByKey } from '../store/slotIndex'
+import { admissionFields, useQueuedLabel, type AdmissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
 import type { ComposerBusyMode } from './ChatInput'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
 import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
@@ -11,7 +10,7 @@ import { earlierConversationRenderer, foldEarlierConversation } from './EarlierC
 import { crewmateLiveCardRenderers } from './chat/crewmateLiveCards'
 import CrewmateStarters from './chat/CrewmateStarters'
 import type { ChatPaneProps } from './ChatPaneProps'
-import { useAppDispatch, useAppSelector } from '../store'
+import { useAppDispatch } from '../store'
 import { speakReply } from '../pages/chat/speakReply'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 
@@ -30,7 +29,9 @@ type Messages = Parameters<typeof foldEarlierConversation>[0]
  *  says this surface offers Kiro Crew's sign-in, so there is nothing to call. */
 const SIGN_IN_IN_PLACE = () => {}
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
+const NO_ADMISSION = admissionFields(undefined)
+
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, appInPanel, onOpenApp, onSessionOpen, sessions, activeSession, messages, admissionRows, admission = NO_ADMISSION, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
@@ -48,6 +49,9 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   /** The slot's rows before the crewmate filter, which drops notification rows: the
    *  row a waiting turn runs on is looked up there. Defaults to `messages`. */
   admissionRows?: Messages
+  /** The slot row's admission fields (`admissionFields`), from the row the pane already
+   *  reads, so this hook adds no store read. Omitted: nothing waits. */
+  admission?: AdmissionFields
   foldBefore?: string
   /** The Resume press for this slot (`useChatPaneContinue`), for the newest error row. */
   resume: { continuable: boolean; interrupted: boolean; continuing: boolean; onContinue: () => void }
@@ -94,12 +98,6 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
   )
   // A crewmate's chat draws the Shared Crew queued line and Start now on the row
   // the waiting turn runs on, chosen by the same rule as the Sessions chat.
-  const admission = {
-    queued: useAppSelector((s) => !!crewmate && !!slotRowByKey(s.dashboard.slots, slotKey)?.admission_queued),
-    workId: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_work_id ?? ''),
-    queueKey: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_queue_ids?.join('\n')),
-    rowMid: useAppSelector((s) => slotRowByKey(s.dashboard.slots, slotKey)?.admission_row_mid ?? ''),
-  }
   const queuedLabel = useQueuedLabel(listMessages, slotKey, admission, admissionRows ?? listMessages)
   const queuedTs = crewmate && queuedLabel.row >= 0 ? listMessages[queuedLabel.row]?.ts ?? '' : ''
   const queuedSend = useMemo(

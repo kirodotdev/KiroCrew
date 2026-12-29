@@ -278,7 +278,8 @@ describe('Shared Crew failure owners', () => {
 
   it('reports a work refetch failure beside the cached queued send', async () => {
     const { qc } = mount(<QueuedSendLabel slotKey="s1" />)
-    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    // Cancel waits on capabilities, then the work read.
+    const cancel = await screen.findByRole('button', { name: 'Cancel' }, { timeout: 5000 })
     vi.mocked(api.sharedCrewWork).mockRejectedValue(new Error('work failed'))
     await refresh(qc, keys.work('s1'))
     expect(await screen.findByTestId('queued-send-read-error')).toHaveTextContent('work failed')

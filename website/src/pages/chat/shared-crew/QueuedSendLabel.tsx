@@ -68,6 +68,7 @@ export function QueuedSendLabel({
   const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const [notice, setNotice] = useState('')
   const [startNowSlot, setStartNowSlot] = useState<HTMLDivElement | null>(null)
+  const [startNowFeedback, setStartNowFeedback] = useState(false)
   const workItems = work.data?.items ?? []
   const item = queueOn
     ? admissionWorkId
@@ -111,8 +112,14 @@ export function QueuedSendLabel({
   }
   const why = queuedReason(item.reason, capacity.data, own)
   const startedAhead = notOwner && !!capacity.data?.crew_concurrency_set && (capacity.data.start_now?.in_use ?? 0) > 0
+  const early = capacity.data?.start_now
+  // With every early start in use, Start now is refused: the button stays and the line says why.
+  const usedUp = !!early && early.in_use >= early.max
+  // Sized to the button row (w-0 min-w-full), so each line reads as part of this send's controls;
+  // balanced, so a wrapped line never leaves one word alone.
+  const line = 'w-0 min-w-full text-[12px] leading-4 text-muted text-right text-balance break-words'
   return (
-    <div className="flex flex-col items-end gap-0.5 mb-1 pr-1 min-w-0" data-testid="queued-send" data-work-id={item.work_id}>
+    <div className="ml-auto grid w-fit max-w-full justify-items-end gap-0.5 mb-1 pr-1" data-testid="queued-send" data-work-id={item.work_id}>
       <div className="inline-flex items-start gap-1.5 text-[12px] leading-5 font-medium text-muted">
         <span role="status" className="inline-flex items-center gap-1 h-6">
           <Clock size={12} className="shrink-0" aria-hidden="true" /> {i18nT('sharedCrew.queued_send')}
@@ -124,13 +131,14 @@ export function QueuedSendLabel({
         >
           {i18nT('sharedCrew.cancel_work')}
         </Btn>
-        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown handOff={handOff} />}
+        {startNowShown && <StartNowButton slotKey={slotKey} workId={admissionWorkId} feedbackSlot={startNowSlot} costShown usedUp={usedUp} handOff={handOff} onFeedback={setStartNowFeedback} />}
       </div>
-      <div ref={setStartNowSlot} className="empty:hidden min-w-0" />
+      <div ref={setStartNowSlot} className="empty:hidden w-0 min-w-full" />
+      {/* A refused press shows the limit sentence itself; the line would repeat it word for word. */}
+      {startNowShown && !(usedUp && startNowFeedback) && <p className={line} data-testid="queued-send-start-now-cost">{i18nT(usedUp ? 'sharedCrew.start_now_limit' : 'sharedCrew.start_now_cost')}</p>}
       {/* What the send waits behind, with the live running count: it waits as long as the chat stays open. */}
-      {why && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-why">{why}</p>}
-      {startNowShown && <p className="text-[12px] leading-4 text-muted text-right text-balance break-words" data-testid="queued-send-start-now-cost">{i18nT('sharedCrew.start_now_cost')}</p>}
-      {startedAhead && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}
+      {why && <p className={line} data-testid="queued-send-why">{why}</p>}
+      {startedAhead && <p className={line} data-testid="queued-send-started-ahead">{i18nT('sharedCrew.started_ahead')}</p>}
       {readErrors}
       {failed && <ErrorNotice message={i18nT('sharedCrew.cancel_failed')} report={failed.report} variant="inline" askAgent={handOff} testId="queued-send-cancel-error" />}
     </div>

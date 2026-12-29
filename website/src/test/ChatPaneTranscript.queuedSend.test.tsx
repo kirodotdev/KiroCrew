@@ -8,6 +8,9 @@ import { screen } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from './helpers'
 import dashboardReducer from '../store/dashboardSlice'
 import { useChatPaneRenderers } from '../components/ChatPaneTranscript'
+import { admissionFields } from '../pages/chat/shared-crew/useQueuedLabel'
+import { useAppSelector } from '../store'
+import { slotRowByKey } from '../store/slotIndex'
 import { resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import type { ChatMessage, ChatSlot } from '../types'
 
@@ -36,6 +39,8 @@ function ctxFor(i: number, rows: ChatMessage[] = messages): MessageRenderContext
 }
 
 function Pane({ row, crewmate = true, admissionRows, rows = messages }: { row: number; crewmate?: boolean; admissionRows?: ChatMessage[]; rows?: ChatMessage[] }) {
+  // As ChatPane does: the key comes from the slot row it already reads, a crewmate's pane only.
+  const slotRow = useAppSelector((st) => slotRowByKey(st.dashboard.slots, 'bot-1'))
   const { renderers } = useChatPaneRenderers({
     slotKey: 'bot-1',
     busyMode: 'split',
@@ -43,6 +48,7 @@ function Pane({ row, crewmate = true, admissionRows, rows = messages }: { row: n
     crewmateTranscript: undefined,
     messages: rows,
     admissionRows,
+    admission: crewmate ? admissionFields(slotRow) : undefined,
     resume: { continuable: false, interrupted: false, continuing: false, onContinue: () => {} },
   })
   const m = rows[row]

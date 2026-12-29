@@ -259,13 +259,53 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow(messages, true, 'w-c', [])).toBe(2)
   })
 
-  it('says what Start now does and its limit in one sentence on the line, not behind a tooltip', async () => {
+  it('says what Start now does and its limit in one short line, not behind a tooltip', async () => {
     mount()
     const button = await findQueueState('start-now')
-    const line = 'Starts this turn, with any messages grouped into it, past the Crew limit; up to two turns in this Crew can start early at once.'
+    const line = 'Runs your message now, ahead of the limit. Other waiting messages keep their place.'
     expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(line)
     expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(line)
+    expect(document.body).not.toHaveTextContent('Runs this turn over the limit it waits on')
     expect(within(button.parentElement as HTMLElement).queryByRole('button', { name: 'More information' })).toBeNull()
+  })
+
+  it('keeps one cost line with an early start free, above the reason and sized to the buttons', async () => {
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity({ start_now: { in_use: 1, max: 2 } }))
+    mount()
+    const button = await findQueueState('start-now')
+    expect(button).toBeEnabled()
+    const cost = screen.getByTestId('queued-send-start-now-cost')
+    expect(cost).toHaveTextContent('Runs your message now, ahead of the limit. Other waiting messages keep their place.')
+    expect(document.body).not.toHaveTextContent('Early starts left')
+    const why = screen.getByTestId('queued-send-why')
+    expect(cost.compareDocumentPosition(why) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    for (const el of [cost, why]) expect(el).toHaveClass('w-0', 'min-w-full', 'text-balance')
+  })
+
+  it('keeps Start now pressable but dimmed when every early start is taken, and says a press is refused until one ends', async () => {
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity({ start_now: { in_use: 2, max: 2 } }))
+    startNow.mockResolvedValue({ ok: false, code: 'start_now_limit' })
+    mount()
+    const button = await findQueueState('start-now')
+    const reason = "Two messages already started early. Try again when one ends. Until then, Start now is refused."
+    await waitFor(() => expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(reason))
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(reason)
+    expect(document.body).not.toHaveTextContent('Runs your message now')
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    expect(button).toHaveClass('opacity-60')
+    expect(button).toBeEnabled()
+    fireEvent.click(button)
+    expect(await findQueueState('start-now-refusal')).toHaveTextContent(reason)
+    expect(screen.queryByTestId('queued-send-start-now-cost')).toBeNull()
+    expect(startNow).toHaveBeenCalledTimes(1)
+    cleanup()
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(capacity())
+    mount()
+    await findQueueState('queued-send-why')
+    expect(screen.getByTestId('start-now')).toBeEnabled()
+    expect(screen.getByTestId('start-now')).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByTestId('start-now')).not.toHaveClass('opacity-60')
+    expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent('Runs your message now, ahead of the limit. Other waiting messages keep their place.')
   })
 
   it('names Cancel and Start now by the words they show, so voice control can reach them', async () => {
@@ -282,6 +322,14 @@ describe('Start now on the queued line', () => {
     const messages = [
       { role: 'user', content: 'waiting send', meta: { mid: 'm-a' } },
       { role: 'user', content: 'just typed', meta: { optimistic: true, sendId: 's-b' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-a', [])).toBe(0)
+  })
+
+  it("keeps the line off a Bot chat's parked-message bubble", () => {
+    const messages = [
+      { role: 'user', content: 'waiting send', meta: { mid: 'm-a' } },
+      { role: 'user', content: 'parked', meta: { queuedBubble: true } },
     ] as ChatMessage[]
     expect(queuedAdmissionRow(messages, true, 'w-a', [])).toBe(0)
   })
@@ -372,7 +420,7 @@ describe('Start now on the queued line', () => {
   })
 
   it.each([
-    ['start_now_limit', 'Two turns already started early. Try again when one ends.'],
+    ['start_now_limit', 'Two messages already started early. Try again when one ends. Until then, Start now is refused.'],
     ['memory_floor', 'The host cannot confirm enough memory is available. Try again soon.'],
   ] as const)('a %s refusal offers a hand-off and keeps the button', async (code, line) => {
     startNow.mockResolvedValue({ ok: false, code })

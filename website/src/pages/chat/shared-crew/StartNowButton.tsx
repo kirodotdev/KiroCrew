@@ -36,6 +36,8 @@ export function StartNowButton({
   feedbackSlot,
   costShown = false,
   handOff = true,
+  usedUp = false,
+  onFeedback,
 }: {
   slotKey: string
   workId: string | undefined
@@ -47,6 +49,10 @@ export function StartNowButton({
   costShown?: boolean
   /** "Ask the agent" on a failure notice. Off where leaving the page loses a staged draft. */
   handOff?: boolean
+  /** Every early start is in use: the button stays and describes why. */
+  usedUp?: boolean
+  /** Whether a refusal or failure notice is shown, so a caller can drop a line that says the same. */
+  onFeedback?: (shown: boolean) => void
 }) {
   const allowed = useStartNowAllowed()
   const queryClient = useQueryClient()
@@ -58,6 +64,7 @@ export function StartNowButton({
   const [failed, setFailed] = useState<{ report?: ErrorReport } | null>(null)
   const feedback = refusal ? i18nT(REFUSAL_LINE[refusal]) : failed ? i18nT('sharedCrew.start_now_failed') : ''
   const overlayOpen = feedbackOverlay && !!feedback
+  useEffect(() => { onFeedback?.(!!feedback) }, [feedback, onFeedback])
   useEffect(() => {
     if (!overlayOpen) return
     // The popover follows the button, but once the list scrolls the row it names may be out of view.
@@ -89,7 +96,8 @@ export function StartNowButton({
       setBusy(false)
     }
   }
-  const cost = i18nT('sharedCrew.start_now_cost')
+  // The visible line is the short cost; the tooltip, where one remains, carries the detail.
+  const cost = i18nT(usedUp ? 'sharedCrew.start_now_limit' : costShown ? 'sharedCrew.start_now_cost' : 'sharedCrew.start_now_detail')
   const notice = feedback && (
     <ErrorNotice
       message={feedback}
@@ -104,8 +112,10 @@ export function StartNowButton({
     <Btn
       ref={buttonRef}
       // A selected sidebar row is tinted, and the default edge disappears on it in dark themes.
-      className={`h-6 px-2 text-[12px]${feedbackOverlay ? ' border-border-strong bg-bg-elevated' : ''}`}
+      className={`h-6 px-2 text-[12px]${feedbackOverlay ? ' border-border-strong bg-bg-elevated' : ''}${usedUp ? ' opacity-60' : ''}`}
       busy={busy}
+      // Looks and reads unavailable, yet a press still reaches the server, whose refusal notice says why.
+      aria-disabled={busy || usedUp || undefined}
       aria-describedby={costId}
       data-testid="start-now"
       onKeyDown={stop}
