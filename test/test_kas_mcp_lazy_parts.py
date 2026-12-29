@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import kas_mcp_lazy, kas_mcp_lazy_records
+from kiro_crew import kas_mcp_lazy, kas_mcp_lazy_records, program_resolution
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -488,3 +488,16 @@ def test_main_carries_on_when_a_signal_cannot_be_handled(monkeypatch: pytest.Mon
     monkeypatch.setattr(kas_mcp_lazy.LazyServer, "run", lambda self, stdin: 0)
     monkeypatch.setattr(kas_mcp_lazy.signal, "signal", refuse)
     assert kas_mcp_lazy.main(["--recheck", "0.01", "--", "srv"]) == 0
+
+
+@pytest.mark.parametrize("home", ["someone", ""], ids=["a home folder", "the root"])
+def test_the_launchers_copy_of_the_home_collapse_answers_as_the_shared_one(
+    monkeypatch: pytest.MonkeyPatch, home: str
+) -> None:
+    """The launcher imports nothing of the package, so it keeps its own copy."""
+    root = os.path.abspath(os.sep)
+    home = os.path.join(root, home) if home else root
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+    for path in (home, home + "-other", os.path.join(home, "bin", "npx"), root, "npx", ""):
+        assert kas_mcp_lazy._home_collapsed(path) == program_resolution.home_collapsed(path)

@@ -488,13 +488,15 @@ def windows_child_resolution(command: str, env: dict[str, str]) -> tuple[str | N
 
 
 def _home_collapsed(path: str) -> str:
-    home = os.path.expanduser("~").rstrip("/\\")
+    home, fold = os.path.expanduser("~"), os.path.normcase
     if not home or home == "~":
         return path
-    rest = path[len(home) :]
-    if os.path.normcase(path[: len(home)]) == os.path.normcase(home) and (
-        not rest or rest[0] in "/\\"
-    ):
+    if fold(path) == fold(home):
+        return "~"
+    seps = os.sep + (os.altsep or "")
+    stem = home.rstrip(seps)
+    rest = path[len(stem) :]
+    if fold(path[: len(stem)]) == fold(stem) and (rest[0] in seps if rest else bool(stem)):
         return "~" + rest
     return path
 
