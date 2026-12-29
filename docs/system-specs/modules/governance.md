@@ -2662,6 +2662,7 @@ four on-disk states:
     at the read is required: `UnicodeDecodeError` is not an `OSError`, so without
     it a corrupt-encoding file would escape uncaught and crash boot inside
     `assert_profiles_within_ceiling`.
+  - The warning for a parse error is written after bind recovery. A recovered bind logs `falling back to deny-all`. If no bind was recovered on this load, the warning says so and names no surface. `kirocrew policy validate` prints `INVALID, unbound (no bind recovered on this load)` for a file in `unrecoverable_files()` and `INVALID→deny-all` for any other fallback. Its failure summary is `⚠  some profiles failed validation`.
 - *Directory unenumerable* — `iterdir()` on the profiles dir raises. ONLY a
   `FileNotFoundError` is the NORMAL "no profiles configured" case (a fresh data
   home): publish an EMPTY index (policy-only), no warning. Every other `OSError`
