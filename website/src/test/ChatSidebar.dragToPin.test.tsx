@@ -299,7 +299,7 @@ describe('drag to pin', () => {
     // Pin reconciliation reads the app singleton; point it at this test's Provider store.
     vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
     drop('c', 'a', { place: 'after' })
-    expect(await screen.findByText("The move wasn't saved, so the last saved order is back. Try the move again.")).toBeTruthy()
+    expect(await screen.findByText('The move was not saved. Try the move again.')).toBeTruthy()
     expect(store.getState().dashboard.slots.find(s => s.key === 'c')?.pinned).toBe(false)
     rerenderFromStore()
 
