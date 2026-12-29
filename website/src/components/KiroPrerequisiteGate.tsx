@@ -366,13 +366,22 @@ function remedySteps(remedy: string): React.ReactNode {
         </ul>
       )
     case 'no_user_ns':
-    case 'wsl_no_user_ns':
       return (
         <p className="mt-2 text-sm leading-relaxed text-muted">
-          {i18nT(remedy === 'wsl_no_user_ns'
-            ? 'components.kiroPrerequisiteGate.remedy_wsl_no_user_ns'
-            : 'components.kiroPrerequisiteGate.remedy_no_user_ns')}
+          {i18nT('components.kiroPrerequisiteGate.remedy_no_user_ns')}
         </p>
+      )
+    case 'wsl_no_user_ns':
+      // The switch is a command, so it gets a copy button like every other one.
+      return (
+        <ul className="mt-2 list-none space-y-3">
+          <li className="text-sm leading-relaxed text-muted">
+            {i18nT('components.kiroPrerequisiteGate.remedy_wsl_no_user_ns')}
+            <CopyCommand>
+              <code>{'wsl --set-version <distribution name> 2'}</code>
+            </CopyCommand>
+          </li>
+        </ul>
       )
     default:
       return null

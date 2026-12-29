@@ -217,6 +217,10 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
     const fix = await screen.findByTestId('sandbox-blocked-wsl-fix', {}, WAIT)
     expect(fix).toHaveTextContent('wsl --set-version <distribution name> 2')
+    // The command sits in its own copy block, not in the sentence as backticks.
+    expect(within(fix).getByText('wsl --set-version <distribution name> 2').tagName).toBe('CODE')
+    expect(within(fix).getByRole('button', { name: /copy/i })).toBeInTheDocument()
+    expect(fix.textContent).not.toContain('`')
   })
 
   it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {

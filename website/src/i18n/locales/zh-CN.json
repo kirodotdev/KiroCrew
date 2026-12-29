@@ -3669,7 +3669,7 @@
       "remedy_spec_rejected_rewrite": "在网关主机上从零重写规格。此操作会丢弃 {{productName}} 现有 MCP 工具选择，并按默认值重建。",
       "remedy_spec_rejected_update": "升级 {{productName}}。若 Kiro CLI 已改用当前版本无法写出格式，这就是解决办法。",
       "remedy_userns_denied": "内核拒绝创建用户命名空间。在 Debian 系主机上请检查这个旧版开关，并将其持久化到 /etc/sysctl.d/，以便重启后依然生效。在容器内，通常是容器自身的 seccomp 过滤器拒绝了 unshare，这需要通过容器运行参数解决，而不是主机设置。",
-      "remedy_wsl_no_user_ns": "WSL 1 不支持用户命名空间。请先备份文件，再在 Windows 中运行 `wsl --set-version <distribution name> 2` 切换到 WSL 2。若 WSL 2 使用自定义内核，该内核须启用 CONFIG_USER_NS。",
+      "remedy_wsl_no_user_ns": "WSL 1 不支持用户命名空间；若 WSL 2 使用自定义内核，该内核须启用 CONFIG_USER_NS。请先备份文件，再在 Windows 中运行下方命令切换到 WSL 2。",
       "repair_rewrites_the_specs_kiro_crew_owns": "“重新检查”会请 Kiro CLI 再次加载规格，但不会重写规格文件，因为覆盖磁盘上已有规格会丢弃你改过 MCP 工具权限。若重新检查仍无法解决，请改用下列两种办法之一。",
       "retry_the_gateway_check_before_starting_a_sessio": "开始会话前请重试网关检查。",
       "run_kirocrew_doctor_on_the_gateway_host_for_a_ful": "请在网关主机上运行此命令以获取完整的前置条件报告，包括哪一个沙箱步骤失败。",

@@ -131,9 +131,10 @@ export function AgentNotReadyDetail({
             </div>
           )}
           {sandboxRemedy === 'wsl_no_user_ns' && (
-            <p data-testid="sandbox-blocked-wsl-fix">
-              {i18nT('components.kiroPrerequisiteGate.remedy_wsl_no_user_ns')}
-            </p>
+            <div data-testid="sandbox-blocked-wsl-fix">
+              <p>{i18nT('components.kiroPrerequisiteGate.remedy_wsl_no_user_ns')}</p>
+              <CopyCommand><code>{'wsl --set-version <distribution name> 2'}</code></CopyCommand>
+            </div>
           )}
           {/* An AppImage puts no `kirocrew` on the PATH: only its own command can run there. */}
           {!(sandboxFixCommand && sandboxRemedy === 'apparmor_userns') && (
