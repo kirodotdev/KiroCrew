@@ -1081,8 +1081,8 @@ def person_chat_section(prompt: str, session_key: str) -> str:
 # (``background_job_contract.contract_jobs_mode``): there a long command belongs in a job,
 # whose end reaches the agent by itself, between two tool calls or as a new turn, and a
 # ``wait`` only holds the turn. A person's chat and a run that waits for its own jobs (a
-# cron run, a ``spawn_run`` sub-agent) are told in their own words. Every other session
-# keeps them word for word. KAS's own job tools carry their own usage text.
+# cron run, a ``spawn_run`` sub-agent) are told in their own words. Every session without
+# jobs keeps them word for word. KAS's own job tools carry their own usage text.
 RUNTIME_PROCESS_RULE = (
     "- **A process you start ends with your runtime.** Anything you launch from the shell, "
     "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
@@ -1115,7 +1115,7 @@ _JOBS_FLAG = (
     "`start_in_background: true`, although the shell tool's own text keeps that flag for "
     "servers. Never start one with `&`, `nohup`, `setsid` or `disown`: that makes no job, "
     "so nothing tells you when it ends, and it stops without notice when your runtime is "
-    "recycled"
+    "recycled. The one exception is a daemon the task itself asks you to detach"
 )
 _JOBS_RULE_HEAD = (
     "- **Run long commands as background jobs and keep working.** Start a command likely "
@@ -1192,15 +1192,21 @@ JOBS_RUN_AGENT_READER_WAIT_SENTENCE = (
 
 
 def background_jobs_section(prompt: str, *, run: bool = False) -> str:
-    """*prompt* with its process-lifetime rule and ``wait`` advice for jobs.
+    """*prompt* with the background-jobs rule and the ``wait`` advice for jobs.
 
     *run* words them for a run that waits for its own jobs (``CONTRACT_JOBS_RUN``),
-    which also gets its own line on waiting for an outside system. Each is replaced
-    once where it appears word for word; a prompt without them (a custom agent, an
-    edited ``prompt.md``) is returned unchanged.
+    which also gets its own line on waiting for an outside system. The rule takes the
+    place of the process-lifetime rule. Only ``config/prompt.md`` holds that one, so a
+    prompt without it (a conductor, a worker, a custom agent, an edited ``prompt.md``,
+    no prompt at all) gets the rule at its end: a session with jobs that is not told
+    how to start one detaches it with ``nohup … &``, and nothing wakes it. The ``wait``
+    lines are replaced once where they appear word for word.
     """
     rule = JOBS_RUN_RUNTIME_PROCESS_RULE if run else JOBS_RUNTIME_PROCESS_RULE
-    prompt = prompt.replace(RUNTIME_PROCESS_RULE, rule, 1)
+    if RUNTIME_PROCESS_RULE in prompt:
+        prompt = prompt.replace(RUNTIME_PROCESS_RULE, rule, 1)
+    else:
+        prompt = f"{prompt}\n\n{rule}" if prompt else rule
     if run:
         prompt = prompt.replace(AGENT_READER_WAIT_SENTENCE, JOBS_RUN_AGENT_READER_WAIT_SENTENCE, 1)
     return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
@@ -1234,14 +1240,6 @@ def background_jobs_role_rule(kind: str) -> str:
     from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
 
     return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
-
-
-def names_background_jobs_rules(prompt: str) -> bool:
-    """Whether *prompt* holds a text :func:`background_jobs_section` replaces."""
-    return any(
-        text in prompt
-        for text in (RUNTIME_PROCESS_RULE, WAIT_UNTIL_PID_SENTENCE, AGENT_READER_WAIT_SENTENCE)
-    )
 
 
 def windows_cron_section(prompt: str) -> str:
