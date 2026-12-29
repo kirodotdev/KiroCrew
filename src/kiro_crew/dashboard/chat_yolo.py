@@ -449,6 +449,13 @@ def _covering_grant(session: str) -> ChatGrant | None:
         child = creator
 
 
+def borrowed_or_unsynced(session: str) -> bool:
+    """Whether *session*'s stored ``"auto"`` may be one its creator's grant wrote, or one
+    an ended grant left that is not re-derived yet. A memory read."""
+    with _store.lock:
+        return session in _store.borrowed or session in _store.unsynced
+
+
 def borrows_from(session: str, creator: str) -> bool:
     """Whether *session* takes its YOLO from *creator*'s own grant now."""
     if not live(session):
