@@ -225,7 +225,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
         )}
         {activeSlot && onOpenSearch && (
           <>
-            <SearchMenuRow onSelect={() => menuLayer.openLayer(onOpenSearch)} testId="chat-header-search" />
+            <SearchMenuRow onSelect={() => menuLayer.openField(onOpenSearch)} testId="chat-header-search" />
             <DropdownMenuSeparator />
           </>
         )}
@@ -318,7 +318,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
           ) : undefined}
           onReveal={onReveal}
           onAutoTitle={onAutoTitle}
-          onRename={onRename && (() => menuLayer.openLayer(onRename))}
+          onRename={onRename && (() => menuLayer.openField(onRename))}
           // The header controls its own menu, so close it after a colour pick.
           onColorPicked={() => setOpen(false)}
         />

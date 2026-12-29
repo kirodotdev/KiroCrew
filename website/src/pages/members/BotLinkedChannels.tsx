@@ -128,7 +128,7 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
 
         {onOpenSearch && (
           <>
-            <SearchMenuRow onSelect={() => menuLayer.openLayer(onOpenSearch)} testId="member-header-search" />
+            <SearchMenuRow onSelect={() => menuLayer.openField(onOpenSearch)} testId="member-header-search" />
             <DropdownMenuSeparator />
           </>
         )}

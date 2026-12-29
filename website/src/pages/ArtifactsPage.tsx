@@ -1135,7 +1135,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                   {isMobile && (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={() => addMenuLayer.openLayer(handleNewFolder)}>
+                      <DropdownMenuItem onSelect={() => addMenuLayer.openField(handleNewFolder)}>
                         <FolderPlus size={13} className="text-muted shrink-0" /> {i18nT('pages.artifactsPage.new_folder')}
                       </DropdownMenuItem>
                     </>
