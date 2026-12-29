@@ -513,6 +513,17 @@ async def get_or_create(
         return result
 
 
+def _start_failed(exc: BaseException, speculative: bool) -> bool:
+    """Whether *exc* says that the agent could not start.
+
+    A start ahead of a message that found nothing to load, or that the next click or
+    message cancelled, did not fail: the chat starts with its message.
+    """
+    if isinstance(exc, SpeculativeResumeRefused):
+        return False
+    return not (speculative and isinstance(exc, asyncio.CancelledError))
+
+
 def _remember_capability_failure(
     self: SessionAllocationService, key: str, preparation: Any
 ) -> None:
@@ -1589,7 +1600,7 @@ async def _get_or_create_impl(
                     else:
                         break
             except (asyncio.CancelledError, Exception) as exc:
-                if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
+                if preparation.revision and _start_failed(exc, speculative):
                     self._remember_capability_failure(key, preparation)
                 # A start cancelled or failed after it took a shared-runtime lease
                 # (e.g. in the post-handoff zero-tool check) must return that lease
@@ -1889,7 +1900,7 @@ async def _get_or_create_impl(
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException as exc:
-        if preparation.revision and not isinstance(exc, SpeculativeResumeRefused):
+        if preparation.revision and _start_failed(exc, speculative):
             self._remember_capability_failure(key, preparation)
         # The ONE of these cleanup paths that can be past registration: this
         # handler spans the lock section that registers the session, so a

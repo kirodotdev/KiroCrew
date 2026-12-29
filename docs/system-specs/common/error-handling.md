@@ -598,15 +598,14 @@ A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame
 `PROVIDER_ERROR_CONNECTION`: connection wording (`_RE_CONNECTION`), a
-connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError` or
-`NetworkUnreachableError` (`_RE_KAS_NETWORK_ERROR` in
+connector dispatch failure, or KAS's `data.errorType` `ClientNetworkError`,
+`NetworkUnreachableError` or `ServerConnectionResetError` (`_RE_KAS_NETWORK_ERROR` in
 `acp/structured_error_data.py`), with no throttle, usage limit, auth or
 session-expiry rejection, or model-availability answer outranking it. The
 formatter checks the same connector patterns before the 5xx family, so a
 dispatch failure shows the "Could not reach the model backend" card rather than
-the generic 5xx prose; a KAS network error keeps KAS's own sentence. KAS's
-`ServerConnectionResetError` stays a 5xx: its sentence carries a retry hint,
-and its card and fallback row name a server error. The verdict still travels as
+the generic 5xx prose; a KAS network error keeps KAS's own sentence, also where that sentence carries a
+retry hint (`ServerConnectionResetError`). The verdict still travels as
 a tag so the retry layer never reads it back from the message. On an
 interactive dashboard turn
 (`chat_runner`'s pre-stream transient branch) a connection failure keeps
@@ -688,6 +687,14 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
   report lets the caller queue that steer again.
 - A JSON-RPC error that follows held chunks (codex's `usageLimitExceeded` writes
   the text and fails the prompt) is raised alone, so the failure is reported once.
+- codex-acp's bare answer to a failed turn names no cause: `getTurnFailure`'s
+  `{code: -32603, message: "Codex turn failed."}`, and, from 2.16.1 on an ACP v1
+  client with no typed session failures, `finishPromptTurn`'s `-32603` whose
+  `data` is `{message: "Codex turn failed.", codexErrorInfo}`, sent where 2.15.0
+  answered `end_turn`. Behind held chunks it fails the turn exactly as that
+  `end_turn` does. Alone, it raises as the text `Codex turn failed.`, with
+  `(HTTP N)` when any `codexErrorInfo` variant carries an `httpStatusCode`, so a
+  5xx is still transient (`codex_bare_turn_failure`).
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant

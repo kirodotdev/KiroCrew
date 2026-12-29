@@ -3808,7 +3808,7 @@
       "setup_intro_unknown_platform": "Bring einen Coding-Agenten auf dem <0>Gateway-Host</0> zum Laufen, dann öffnet sich das Dashboard automatisch.",
       "gateway_host": "Gateway-Host",
       "use_other_coding_agents": "Andere Coding-Agenten verwenden",
-      "other_agents_intro": "Nutzt du bereits einen anderen Coding-Agenten? {{productName}} kann ihn statt Kiro CLI ausführen. Wähle einen, der auf dem Gateway-Host installiert ist.",
+      "other_agents_intro": "Nutzt du bereits einen anderen Coding-Agenten? {{productName}} kann ihn statt Kiro Agent ausführen. Wähle einen, der auf dem Gateway-Host installiert ist.",
       "other_agents_checking": "Installierte Agenten werden geprüft…",
       "other_agents_unavailable": "Die anderen Agenten auf diesem Host konnten nicht geprüft werden. Du kannst später unter Einstellungen > Agent-Harness einen auswählen.",
       "could_not_check_coding_agent": "Es konnte nicht geprüft werden, welcher Coding-Agent eingerichtet ist.",
@@ -9785,6 +9785,7 @@
         "done": "Erledigt"
       },
       "errorCard": {
+        "signed_out_settled": "Kiro war hier abgemeldet. Spätere Nachrichten wurden beantwortet.",
         "kiro_cli_signed_out": "Du bist nicht bei Kiro angemeldet. Führe einen dieser Befehle in deinem Terminal aus.",
         "kiro_cli_signed_in": "Du bist bei Kiro angemeldet. Sende deine Nachricht erneut, um fortzufahren.",
         "resume": "Wieder aufnehmen",

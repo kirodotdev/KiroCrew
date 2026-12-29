@@ -4840,7 +4840,7 @@
       "open_kiro_cli_setup": "Kiro CLI kurulumunu aç",
       "or_run_in_terminal": "veya terminalde çalıştırın:",
       "other_agents_checking": "Hangi ajanların kurulu olduğu denetleniyor…",
-      "other_agents_intro": "Zaten başka bir kodlama ajanı mı kullanıyorsunuz? {{productName}}, Kiro CLI yerine onu çalıştırabilir. Ağ geçidi ana makinesinde kurulu olan birini seçin.",
+      "other_agents_intro": "Zaten başka bir kodlama ajanı mı kullanıyorsunuz? {{productName}}, Kiro Agent yerine onu çalıştırabilir. Ağ geçidi ana makinesinde kurulu olan birini seçin.",
       "other_agents_list_label": "Kodlama ajanları",
       "other_agents_none": "Bu derleme başka kodlama ajanı sunmuyor.",
       "other_agents_unavailable": "Bu ana makinedeki diğer ajanlar denetlenemedi. Daha sonra Ayarlar > Ajan Altyapısı bölümünden birini seçebilirsiniz.",
@@ -10930,6 +10930,7 @@
         "turn_credits_title": "Alt ajanlar dahil tüm turun kredisi. Motor, tek bir alt ajanın kredisini bildirmez."
       },
       "errorCard": {
+        "signed_out_settled": "Bu noktada Kiro oturumu kapalıydı. Sonraki mesajlar yanıtlandı.",
         "both_hint": "İkisini de yapın: “{{pick}}” bu oturumu düzeltir, “{{default}}” ise varsayılan bu modele ayarlıysa yeni oturumların aynı modelde başlamasını önler. Ardından mesajınızı yeniden gönderin.",
         "capabilities_changed": "Bu botun ajan dosyası Özelleştir dışında değiştirildi. Özelleştir'i açın, değişikliği inceleyip kaydedin, ardından mesajınızı yeniden gönderin.",
         "capabilities_foreign_copy": "Bu bot başka bir botun özel ajanını kullanıyor. {{name}} adlı botu açın, {{field}} altında kendine ait bir ajan seçin, ardından mesajınızı yeniden gönderin.",

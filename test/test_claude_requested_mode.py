@@ -1959,3 +1959,11 @@ async def test_only_a_mode_that_approves_on_its_own_is_left_before_a_switch(
     )
     assert client._claude_confirmed_mode == ("default" if moved else confirmed)
     assert killed == []
+
+
+def test_the_pinned_mode_notice_offers_only_a_harness_that_exists() -> None:
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    notice = session_mod._CLAUDE_MODE_PINNED_NOTICE.format(mode="auto")
+    assert "switch to the Kiro Agent harness" in notice
+    assert "Kiro CLI" not in notice
