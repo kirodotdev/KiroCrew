@@ -35,13 +35,18 @@ _DICTATION_NOTE = (
     "[This message was dictated. It may contain transcription errors, odd typos, "
     "misplaced words, or punctuation.]"
 )
+#: What a line that names a language says after the name.
+_GIVES_WAY = (
+    "If the user writes in a different language, follow the user. One exception comes first: "
+    "if the user asked for a reply language, in this conversation or in a saved preference "
+    "(`pref` line), reply in that language, whatever language they write in. Their latest "
+    "request counts. Skip a saved line about which language the assistant replies in: it "
+    "records a past answer, and the user did not ask for it."
+)
 _NAMED_LINE = (
-    "Reply in Chinese, in the script the user writes (Simplified or Traditional). "
-    "If the user writes in, or asks for, a different language, follow the user."
+    "Reply in Chinese, in the script the user writes (Simplified or Traditional). " + _GIVES_WAY
 )
-_ENGLISH_LINE = (
-    "Reply in English. If the user writes in, or asks for, a different language, follow the user."
-)
+_ENGLISH_LINE = "Reply in English. " + _GIVES_WAY
 _GENERIC_LINE = (
     "Reply in the language of the user's latest request, unless the user asked for another "
     "language."

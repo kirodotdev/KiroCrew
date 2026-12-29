@@ -1434,8 +1434,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             closed: list[str] = []
             failed: list[str] = []
         else:
+            agent = request.get("internal_auth") is True
             closed, failed = await close_as_person(
-                state, slot, name, pre_pop_check=check, before_worker=check.add
+                state, slot, name, pre_pop_check=check, before_worker=check.add, by_agent=agent
             )
     except SlotCloseError as exc:
         if exc.status == 403:
