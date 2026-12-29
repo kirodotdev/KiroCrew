@@ -14918,7 +14918,7 @@
         "period_tool_calls_other": "{{n}} 个工具",
         "output_tokens": "输出令牌",
         "plan": "套餐",
-        "refused_transcripts_warning": "{{productName}} 无法读取 {{count}} 个聊天记录，这些数字可能不完整。当你的 Windows 配置文件存储在网络驱动器上时可能会出现这种情况。",
+        "refused_transcripts_warning": "这些数字未包含 {{productName}} 无法读取的 {{count}} 个聊天记录。当你的 Windows 配置文件存储在网络驱动器上时可能会出现这种情况。",
         "unreadable_session_dirs_warning": "这些数字未包含 {{productName}} 无法读取的聊天历史。当你的 Windows 配置文件存储在网络驱动器上时可能会出现这种情况。",
         "resets": "重置时间",
         "session_activity_30_days": "会话活动（30 天）",

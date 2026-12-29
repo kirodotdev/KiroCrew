@@ -15308,7 +15308,7 @@
         "period_tool_calls_other": "{{n}} Werkzeuge",
         "output_tokens": "Ausgabe-Tokens",
         "plan": "Plan",
-        "refused_transcripts_warning": "{{productName}} konnte {{count}} Chat-Protokolle nicht lesen, die Zahlen können unvollständig sein. Das kann passieren, wenn dein Windows-Profil auf einem Netzlaufwerk gespeichert ist.",
+        "refused_transcripts_warning": "Diese Zahlen lassen {{count}} Chat-Protokolle aus, die {{productName}} nicht lesen konnte. Das kann passieren, wenn dein Windows-Profil auf einem Netzlaufwerk gespeichert ist.",
         "unreadable_session_dirs_warning": "Diese Zahlen lassen Chatverlauf aus, den {{productName}} nicht lesen konnte. Das kann passieren, wenn dein Windows-Profil auf einem Netzlaufwerk gespeichert ist.",
         "resets": "Zurücksetzungen",
         "session_activity_30_days": "Sitzungsaktivität (30 Tage)",

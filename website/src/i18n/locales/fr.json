@@ -15698,7 +15698,7 @@
         "period_tool_calls_other": "{{n}} outils",
         "output_tokens": "Tokens de sortie",
         "plan": "Forfait",
-        "refused_transcripts_warning": "{{productName}} n’a pas pu lire {{count}} transcriptions de chat, et ces chiffres peuvent être incomplets. Cela peut arriver quand ton profil Windows est stocké sur un lecteur réseau.",
+        "refused_transcripts_warning": "Ces chiffres excluent {{count}} transcriptions de chat que {{productName}} n’a pas pu lire. Cela peut arriver quand ton profil Windows est stocké sur un lecteur réseau.",
         "unreadable_session_dirs_warning": "Ces chiffres excluent un historique de chat que {{productName}} n’a pas pu lire. Cela peut arriver quand ton profil Windows est stocké sur un lecteur réseau.",
         "resets": "Réinitialisation",
         "session_activity_30_days": "Activité des sessions (30 jours)",

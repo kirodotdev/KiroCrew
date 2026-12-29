@@ -14918,7 +14918,7 @@
         "period_tool_calls_other": "도구 {{n}}개",
         "output_tokens": "출력 토큰",
         "plan": "요금제",
-        "refused_transcripts_warning": "{{productName}}이(가) 채팅 기록 {{count}}개를 읽지 못해 수치가 불완전할 수 있습니다. Windows 프로필이 네트워크 드라이브에 저장된 경우 이런 일이 생길 수 있습니다.",
+        "refused_transcripts_warning": "이 수치에는 {{productName}}이(가) 읽을 수 없었던 채팅 기록 {{count}}개가 빠져 있습니다. Windows 프로필이 네트워크 드라이브에 저장된 경우 이런 일이 생길 수 있습니다.",
         "unreadable_session_dirs_warning": "이 수치에는 {{productName}}이(가) 읽을 수 없었던 채팅 기록이 빠져 있습니다. Windows 프로필이 네트워크 드라이브에 저장된 경우 이런 일이 생길 수 있습니다.",
         "resets": "초기화",
         "session_activity_30_days": "세션 활동 (30일)",

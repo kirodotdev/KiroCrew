@@ -17202,7 +17202,7 @@
         "period_tool_calls_one": "{{n}} araç",
         "period_tool_calls_other": "{{n}} araç",
         "plan": "Plan",
-        "refused_transcripts_warning": "{{productName}} {{count}} sohbet dökümünü okuyamadı; bu sayılar eksik olabilir. Bu, Windows profiliniz bir ağ sürücüsünde saklandığında olabilir.",
+        "refused_transcripts_warning": "Bu sayılar, {{productName}} uygulamasının okuyamadığı {{count}} sohbet dökümünü kapsamıyor. Bu, Windows profiliniz bir ağ sürücüsünde saklandığında olabilir.",
         "resets": "Sıfırlanma",
         "session_activity_30_days": "Oturum etkinliği (30 gün)",
         "sessions": "Oturumlar",

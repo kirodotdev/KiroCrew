@@ -14918,7 +14918,7 @@
         "period_tool_calls_other": "{{n}} ツール",
         "output_tokens": "出力トークン",
         "plan": "計画",
-        "refused_transcripts_warning": "{{productName}} は {{count}} 件のチャットの記録を読み込めず、数値が不完全な可能性があります。Windows のプロファイルがネットワークドライブに保存されている場合に起こることがあります。",
+        "refused_transcripts_warning": "これらの数値には、{{productName}} が読み取れなかった {{count}} 件のチャットの記録が含まれていません。Windows のプロファイルがネットワークドライブに保存されている場合に起こることがあります。",
         "unreadable_session_dirs_warning": "これらの数値には、{{productName}} が読み取れなかったチャット履歴が含まれていません。Windows のプロファイルがネットワークドライブに保存されている場合に起こることがあります。",
         "resets": "リセット",
         "session_activity_30_days": "セッションアクティビティ（30日）",

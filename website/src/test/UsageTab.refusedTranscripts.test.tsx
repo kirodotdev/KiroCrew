@@ -75,7 +75,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     await waitFor(() => {
       expect(screen.getByText(/couldn't read/i)).toBeInTheDocument()
     })
-    expect(screen.getByText(/may be incomplete/i)).toBeInTheDocument()
+    expect(screen.getByText(/numbers leave out/i)).toBeInTheDocument()
     // The count is interpolated into the message.
     expect(screen.getByText(/\b7\b/)).toBeInTheDocument()
   })

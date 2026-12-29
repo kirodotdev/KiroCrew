@@ -15698,7 +15698,7 @@
         "period_tool_calls_other": "{{n}} ferramentas",
         "output_tokens": "Tokens de saída",
         "plan": "Plano",
-        "refused_transcripts_warning": "O {{productName}} não conseguiu ler {{count}} transcrições de chat, e estes números podem estar incompletos. Isso pode acontecer quando seu perfil do Windows fica em uma unidade de rede.",
+        "refused_transcripts_warning": "Estes números deixam de fora {{count}} transcrições de chat que o {{productName}} não conseguiu ler. Isso pode acontecer quando seu perfil do Windows fica em uma unidade de rede.",
         "unreadable_session_dirs_warning": "Estes números deixam de fora históricos de chat que o {{productName}} não conseguiu ler. Isso pode acontecer quando seu perfil do Windows fica em uma unidade de rede.",
         "resets": "Renovação",
         "session_activity_30_days": "Atividade das sessões (30 dias)",
