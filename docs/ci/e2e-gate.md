@@ -668,9 +668,12 @@ Its backend payload is a real python-build-standalone runtime carrying the wheel
 users install). The job repeats the same assembly
 `packaging/build-desktop.sh`'s `build_backend_windows` performs -- PBS runtime,
 `pip install`, the relocatable `bin/kirocrew.cmd` shim, a self-containment check
-under `PYTHONNOUSERSITE=1`, then `packaging/precompile_windows.py` for the
-measured gateway import closure -- minus the voice extras, which add a
-pywhispercpp and numpy download for a code path a gateway boot never reaches.
+under `PYTHONNOUSERSITE=1` -- and then calls the same function as the release does,
+`finish_windows_backend` (`packaging/desktop-bytecode.sh`): the prune, the bytecode of
+the measured gateway import closure, the two archives of Python modules, the boot image
+and the path budget. So the installed and started tree has the layout users get. It
+lacks the local recogniser and the memory index, which add a pywhispercpp and numpy
+download for a code path a gateway boot never reaches.
 
 `KIROCREW_KIRO_BIN` points at a `.cmd` shim running
 `kiro_crew.testing.fake_acp_backend` out of the INSTALLED payload through the
@@ -681,8 +684,8 @@ ceiling.
 Two ceilings are load-bearing. The install-duration ceiling measures a real
 install, at 200 s, about twice the slowest measured green install.
 `MinStartupPycs` is passed as 750 rather than the script's 1000 default, because
-the default describes the full release bundle and this job omits the voice
-extras: the core closure of `kiro_crew.cli_server` measures about 990 sources, so
+the default describes the full release bundle and this job omits the local
+recogniser: the core closure of `kiro_crew.cli_server` measures about 990 sources, so
 750 leaves headroom for the win32 closure differing while still catching what the
 assertion exists for, which is bytecode filtered out of the artifact or a
 launcher redirecting imports into an empty user cache. Both land near zero.
