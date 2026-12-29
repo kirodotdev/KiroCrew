@@ -193,7 +193,8 @@ Privacy and in `kirocrew telemetry status`.
 Unlike your own collectors, it exports whenever recording is on, by default or
 by choice: no `"enabled": true` has to be written, and nothing waits for a notice
 to be acknowledged. The data points carry a hash of the install id and nothing
-that names you (see below). Settings -> Privacy shows that it is on, and a start
+that names you (see below); the app usage events in the preset carry the event
+names and values a store app declared. Settings -> Privacy shows that it is on, and a start
 prints one line saying so, once per notice version.
 
 It does not stop the Settings switch or `kirocrew telemetry enable` from turning
@@ -496,7 +497,11 @@ Three things to take from this if you operate a collector:
 
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
-every attribute value on it comes from a closed set. Histograms,
+every attribute value on it comes from a closed set. For `app.event` and
+`app.amount` that set is the one each store app declares in its own manifest:
+the event names and values are the app's identifiers, not a list Kiro Crew
+reviewed, bounded in shape (short lowercase identifiers, nothing credential-shaped)
+and sent only for an app with a public store id. Histograms,
 `kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
 
 | Group | Metrics (`kirocrew.` prefix omitted) |

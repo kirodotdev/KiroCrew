@@ -1026,7 +1026,8 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         # bounded by the queue cap.
         _published(inbox, run)
         return 0
-    if not state[0] or _label(app) is None:
+    label = _label(app)  # read once: a refresh may swap the map between two reads
+    if not state[0] or label is None:
         if state[0] and not feature_usage.app_identity_known(app):
             _published(inbox, run)  # turned unknown since the check above (a refresh): wait
             return 0
@@ -1038,8 +1039,6 @@ def _drain_pinned(app: str, telemetry: _Folder, inbox: _Folder, spec: Any, run: 
         return 0
     from kiro_crew.metrics import app_consent
 
-    label = _label(app)
-    assert label is not None
     moves = app_consent.name_moves(app)
     install = _install_of(app)
     if install is _UPDATING:

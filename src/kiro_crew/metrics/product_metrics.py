@@ -114,7 +114,10 @@ _FEATURES = frozenset(
         # An app's own usage events (metrics/app_events.py): Entity / entity_version
         # as above, `event` and every other value from the closed lists the app
         # declares in its manifest's `telemetry` block, with `other` as the
-        # remainder; `unit` on amount is one of telemetry_block.UNITS.
+        # remainder; `unit` on amount is one of telemetry_block.UNITS. Those lists
+        # are each store app's own schema, not one this module's review covers:
+        # telemetry_block bounds their shape (short identifiers, no credential-shaped
+        # value), and only an app with a public store id records either name.
         "kirocrew.app.event",
         "kirocrew.app.amount",
         "kirocrew.channel.message.received",
