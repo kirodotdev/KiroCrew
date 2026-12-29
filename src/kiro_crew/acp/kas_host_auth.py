@@ -48,9 +48,10 @@ from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
-#: Delays before the second and third try of a refresh that failed on the
-#: network (DNS, connect, a dropped or timed-out request). A refused grant is
-#: never retried: only a new sign-in fixes it.
+#: Delays before the second and third try of a refresh that failed in transit
+#: (DNS, connect, a dropped or timed-out request) or that the issuer answered
+#: with a 5xx or 429, as kiro-cli's SDK retries them. A refused grant, or any
+#: other 4xx, is never retried: asking again gets the same answer.
 REFRESH_RETRY_DELAYS_SECS: tuple[float, ...] = (0.5, 1.5)
 
 #: No retry starts once this long has passed since the first try, so a
@@ -58,14 +59,47 @@ REFRESH_RETRY_DELAYS_SECS: tuple[float, ...] = (0.5, 1.5)
 #: answers the engine instead of holding its callback open.
 REFRESH_RETRY_WINDOW_SECS = 10.0
 
+#: What the engine is told when the sign-in service failed and the login is kept.
+SIGN_IN_UNAVAILABLE = (
+    "refresh failed: the sign-in service is unavailable right now. "
+    "Your login was kept, so try again in a few minutes."
+)
 
-def _is_transient_refresh_error(exc: BaseException) -> bool:
-    """A failure that says nothing about the grant: the issuer was not reached, or
-    its answer did not come back. aiohttp's DNS and connect errors are both
-    ``ClientConnectionError``; ``ServerTimeoutError`` is also a timeout."""
+
+def _is_network_refresh_error(exc: BaseException) -> bool:
+    """The issuer was not reached, or its answer did not come back. aiohttp's DNS
+    and connect errors are both ``ClientConnectionError``; ``ServerTimeoutError``
+    is also a timeout."""
     import aiohttp  # deferred with the rest of the refresh stack (module docstring)
 
     return isinstance(exc, (aiohttp.ClientConnectionError, asyncio.TimeoutError))
+
+
+def _is_transient_refresh_error(exc: BaseException) -> bool:
+    """A failure that says nothing about the grant: a network failure, or an
+    issuer answer of 5xx or 429."""
+    from kiro_crew.auth.refresh import RefreshError, RefreshRejected
+
+    if isinstance(exc, RefreshError) and not isinstance(exc, RefreshRejected):
+        status = exc.status
+        return status is not None and (status >= 500 or status == 429)
+    return _is_network_refresh_error(exc)
+
+
+def _refresh_failure_text(exc: BaseException) -> str:
+    """The token-free text the engine gets for a refresh that failed.
+
+    A transient failure, or a 4xx the issuer did not name as a refusal, leaves
+    the login stored, and the text says so; the status is a number, never
+    response bytes.
+    """
+    from kiro_crew.auth.refresh import RefreshError, RefreshRejected
+
+    if _is_transient_refresh_error(exc):
+        return SIGN_IN_UNAVAILABLE
+    if isinstance(exc, RefreshError) and not isinstance(exc, RefreshRejected) and exc.status:
+        return f"refresh failed: HTTP {exc.status}. Your login was kept."
+    return "refresh failed"
 
 
 class HostAuthCallbackError(Exception):
@@ -115,7 +149,9 @@ class HostSignInNotRenewed(HostAuthCallbackError):
     """The stored sign-in could not be renewed now; it was not refused."""
 
 
-async def answer_get_access_token(*, bundle: bool = False) -> dict:
+async def answer_get_access_token(
+    *, bundle: bool = False, rejected_digest: str | None = None
+) -> dict:
     """Build the ``_kiro/auth/getAccessToken`` response from Crew's vault.
 
     Returns the covenant shape (``accessToken``, ``expiresAt``, optional
@@ -131,6 +167,9 @@ async def answer_get_access_token(*, bundle: bool = False) -> dict:
     given the host's socket (:mod:`kiro_crew.pod_host_sign_in`) whose own vault
     holds nothing, the host's Crew sign-in answers. A relay engine never asks the
     host, preview or not.
+
+    *rejected_digest* is the :func:`token_digest` of a token the engine says Kiro
+    refused (its ``forceRefresh``): see :func:`answer_from_vault`.
     """
     from kiro_crew import workload_identity
 
@@ -144,7 +183,7 @@ async def answer_get_access_token(*, bundle: bool = False) -> dict:
     from kiro_crew import pod_host_sign_in
 
     try:
-        return await answer_from_vault()
+        return await answer_from_vault(rejected_digest=rejected_digest)
     except HostNotSignedIn:
         if not (bundle and pod_host_sign_in.active()):
             raise
@@ -155,13 +194,18 @@ async def answer_get_access_token(*, bundle: bool = False) -> dict:
         raise HostAuthCallbackError(str(exc)) from exc
 
 
-async def answer_from_vault() -> dict:
+async def answer_from_vault(*, rejected_digest: str | None = None) -> dict:
     """:func:`answer_get_access_token` from this data home's vault alone.
 
     No workload identity, no environment API key and no host: what the vault
     holds, refreshed under its lock, :class:`HostNotSignedIn` when it holds
     nothing, or :class:`HostSignInNotRenewed` when the renewal failed without a
     refusal. The host answers a pod with this.
+
+    *rejected_digest*: while the vault still holds the token with that digest,
+    it is renewed before its expiry (``rejected_access_token``, under the refresh
+    lock); a token a peer already replaced is served as it is, so many runtimes
+    refused at once make one refresh.
     """
     # Deferred: see the module docstring (boot-path and cryptography gates).
     from kiro_crew.auth.bridge import default_token_store, handle_get_access_token
@@ -176,12 +220,18 @@ async def answer_from_vault() -> dict:
         # Vault only: an ambient KIRO_API_KEY in the gateway's environment must not
         # stand in for an identity the operator signed out of (and the engine would
         # send it with the wrong token type anyway -- it is not an OIDC bearer).
-        provider = KasAuthProvider(default_token_store(), allow_env_api_key=False)
+        store = default_token_store()
+        provider = KasAuthProvider(store, allow_env_api_key=False)
         started = time.monotonic()
         for delay in (*REFRESH_RETRY_DELAYS_SECS, None):
             try:
-                return await handle_get_access_token(provider)
-            except Exception as exc:  # noqa: BLE001 - only network failures retry
+                rejected = None
+                if rejected_digest is not None:
+                    stored = await asyncio.to_thread(store.resolve)
+                    if stored is not None and token_digest(stored.access_token) == rejected_digest:
+                        rejected = stored.access_token
+                return await handle_get_access_token(provider, rejected_access_token=rejected)
+            except Exception as exc:  # noqa: BLE001 - only transient failures retry
                 if (
                     delay is None
                     or not _is_transient_refresh_error(exc)
@@ -208,10 +258,14 @@ async def answer_from_vault() -> dict:
     except Exception as exc:  # noqa: BLE001
         # An unexpected exception's message could carry response bytes from a
         # refresh endpoint; expose only its type, and only in the local log.
-        logger.warning("KAS auth callback: refresh failed (%s)", type(exc).__name__)
+        logger.warning(
+            "KAS auth callback: refresh failed (%s, status %s)",
+            type(exc).__name__,
+            getattr(exc, "status", None),
+        )
         if renewal_may_work_later(exc):
-            raise HostSignInNotRenewed("refresh failed") from exc
-        raise HostAuthCallbackError("refresh failed") from exc
+            raise HostSignInNotRenewed(_refresh_failure_text(exc)) from exc
+        raise HostAuthCallbackError(_refresh_failure_text(exc)) from exc
 
 
 async def sign_in_refused(served_digest: str | None, *, bundle: bool = False) -> bool:

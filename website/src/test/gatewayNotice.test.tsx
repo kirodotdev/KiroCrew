@@ -935,6 +935,23 @@ describe('the KAS signed-out row', () => {
     cleanup()
   })
 
+  it.each([
+    ['a finished turn with text', 'Hello again', { turn_stats: { elapsed_ms: 1 } }, false],
+    ['only the file changes of its own turn', '', { turn_stats: { elapsed_ms: 1 } }, true],
+    ['the reply of a local command', 'Commands: /help', { localCommand: true }, true],
+  ])('keeps its Sign in button until a later answer: %s', (_name, content, meta, keeps) => {
+    const r = row({ route: 'bundle' })
+    const later = [msg('user', { content: 'hi' }), msg('assistant', { content, meta })]
+    renderWith(mergeRenderers(createTranscriptRenderers({ slot: 's1', onOpenSignIn: () => undefined })), r, { messages: [r, ...later] })
+    if (keeps) {
+      expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+    } else {
+      expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+      expect(screen.getByTestId('notice-card')).toHaveTextContent('Kiro was signed out at this point. Later messages were answered.')
+    }
+    cleanup()
+  })
+
   it('names the route and the Settings path on a surface with no sign-in button', () => {
     const r = row({ route: 'bundle' })
     expect(resolveGatewayNotice(r, [r], 0)).toEqual({ text: lead(BUNDLE, GN.kas_signed_out), card: 'error' })

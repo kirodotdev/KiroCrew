@@ -407,6 +407,10 @@ def _auto_language_rule(code: object) -> str:
     adds nothing. A named code spells out ``reply_language.NAMES``, and
     ``OWN_REQUEST`` names English with the same way out; every other value asks to
     follow the user's latest request.
+
+    A line that names a language also has to say that a saved preference wins: without
+    it the name beats "The user wants replies in German" in memory. A saved line that
+    only tells how the assistant answered must not win, so the line says that too.
     """
     from kiro_crew import reply_language
 
@@ -420,8 +424,12 @@ def _auto_language_rule(code: object) -> str:
         )
     return (
         "## Reply language\n\n"
-        f"Reply in {name}. If the user writes in, or asks for, a different "
-        "language, follow the user."
+        f"Reply in {name}. If the user writes in a different language, follow the user. "
+        "One exception comes first: if the user asked for a reply language, in this "
+        "conversation or in a saved preference (`pref` line), reply in that language, "
+        "whatever language they write in. Their latest request counts. Skip a saved line "
+        "about which language the assistant replies in: it records a past answer, and the "
+        "user did not ask for it."
     )
 
 
@@ -1138,7 +1146,7 @@ _JOBS_RULE_HEAD = (
 _JOBS_STOP_RULE = (
     "A job may run for at most 2 hours: Kiro Crew then stops it, a server too. A notice's "
     '`stopReason="user"` can mean Kiro Crew stopped the job: at 2 hours, or before that to free memory or '
-    "because a time-limited Trust ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
+    "because the YOLO that approved it ended. So never say a person did unless one told you. A job that failed on a kill signal nobody "
     "here sent was probably stopped to free memory: check free memory before you run it again."
 )
 JOBS_RUNTIME_PROCESS_RULE = (

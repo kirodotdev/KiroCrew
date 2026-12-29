@@ -372,7 +372,9 @@ async def _answer_get_access_token(self: AcpRuntime, request_id: int | str) -> N
     await self._answer_host_request(request_id, METHOD_KAS_AUTH_GET_ACCESS_TOKEN)
 
 
-async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: str) -> None:
+async def _answer_host_request(
+    self: AcpRuntime, request_id: int | str, method: str, params: Any = None
+) -> None:
     """Answer a connection-level request this host's harness claims.
 
     Runs OFF the reader loop. The response is built by the HARNESS that named
@@ -390,9 +392,16 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
     drawing its credential from Crew" signal, logged once per runtime and
     only AFTER a response was actually written, so a callback that failed
     never counts as served.
+
+    A credential request whose *params* carry ``forceRefresh: true`` (the
+    engine's word that the service refused the token it holds) names the
+    token this runtime last served, so the answer renews it instead of
+    serving it again.
     """
+    force = isinstance(params, dict) and params.get("forceRefresh") is True
+    rejected = self._kas_served_token_digest if force else None
     try:
-        result = await self._harness.answer_request(method)
+        result = await self._harness.answer_request(method, rejected_digest=rejected)
     except HostAuthCallbackError as exc:
         # str(exc) is token-free by construction (see kas_host_auth). WARNING
         # once per reason: the engine re-asks about twice a second while signed

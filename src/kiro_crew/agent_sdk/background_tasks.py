@@ -307,6 +307,8 @@ class BackgroundTask:
     #: the gateway's alone; None: no note). Neither is on the wire.
     under_timed_grant: bool = False
     timed_grant_holder: str | None = None
+    #: Trust approves its call with no card (``dashboard.background_grant_end``). Not on the wire.
+    trusted_call: bool = False
     #: The gateway-wide limits have judged it once (``first_running``); not on the wire.
     limits_seen: bool = False
     #: A stop Kiro Crew asked for failed; the memory relief asks no more. Not on the wire.
@@ -621,10 +623,13 @@ class BackgroundTaskStore:
         task.updated_at = _now_iso()
         self._notify(session_id, self._records[session_id], task)
 
-    def mark_under_timed_grant(self, sid: str, task_id: str, holder: str | None = None) -> None:
+    def mark_under_timed_grant(
+        self, sid: str, task_id: str, holder: str | None = None, *, trusted: bool = False
+    ) -> None:
         task = self.get(sid, task_id)
         if task is not None:
             task.under_timed_grant = True
+            task.trusted_call = trusted
             task.timed_grant_holder = task.timed_grant_holder if holder is None else holder
 
     def under_timed_grant(self) -> list[tuple[str, BackgroundTask]]:
@@ -1333,8 +1338,7 @@ async def provider_job_call(
     if call is None or method not in JOB_CALL_METHODS:
         return None
     moving = method == METHOD_JOB_MOVE
-    if moving:
-        background_job_moves.asking(STORE, params.get("toolCallId"))
+    move = background_job_moves.asking(STORE, params.get("toolCallId")) if moving else None
     result: Any = None
     refused = False
     try:
@@ -1352,7 +1356,9 @@ async def provider_job_call(
         raise JobCallError(message, refused=refused) from exc
     finally:
         if moving:
-            background_job_moves.answered(STORE, params.get("toolCallId"), result, refused=refused)
+            background_job_moves.answered(
+                STORE, params.get("toolCallId"), move, result, refused=refused
+            )
     return result if isinstance(result, dict) else None
 
 

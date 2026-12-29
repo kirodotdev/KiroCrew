@@ -277,6 +277,8 @@ _CLEARED_IN_PLACE = {
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
+    # The calls Trust would approve with no card.
+    _DASH + "background_grant_end": ("TRUSTED_CALLS",),
     # The chats an earlier test's crash left waiting for a reconnect.
     _DASH + "kas_workflow_triggers": ("_RECONNECTS",),
     # Each test sees its own first scoped-hook miss logged, and its own first search the
@@ -417,6 +419,16 @@ def _forget_followed_crew_boards():
     for name in ("_asks", "_asks_only"):
         if held := getattr(mod, name, None):
             held.clear()
+
+
+@per_test_guard
+def _forget_workers_a_person_ended():
+    """Drop the workers ``worker_ended`` notes as stopped or closed by a person.
+
+    Tests reuse worker keys, so one test's Stop would make a later test's item stale.
+    """
+    if mod := sys.modules.get("kiro_crew.worker_ended"):
+        mod._ended.clear()
 
 
 @per_test_guard

@@ -205,14 +205,14 @@ class KasAuthProvider:
 
     # ---- acp-callback ----------------------------------------------------------
 
-    async def get_access_token_callback(self) -> dict:
+    async def get_access_token_callback(self, *, rejected_access_token: str | None = None) -> dict:
         """Build the ``_kiro/auth/getAccessToken`` response.
 
         expiresAt is delivered as ISO-8601 UTC; ``current`` guarantees it is beyond the
         3-minute refresh margin. Refresh token is intentionally excluded — KAS only ever
-        sees the access token.
+        sees the access token. *rejected_access_token*: see :meth:`current`.
         """
-        token = await self.current()
+        token = await self.current(rejected_access_token=rejected_access_token)
         resp: dict = {
             "accessToken": token.access_token,
             "expiresAt": token.expires_at.astimezone(timezone.utc).isoformat(),

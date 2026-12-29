@@ -286,7 +286,9 @@ The watcher shows it each version it loads (`loaded`), and each save of the gate
 it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
 another process. Half of them or more, one of one included, is a loss. What the gateway's own save
 removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
-**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+**Replace** import is the owner's too (`owner_replaces`). So is `kirocrew restore --mode replace`, which runs
+while the gateway is down: a replace that installs `config.json` keeps it as the newest version and ends an
+open loss (`owner_restored`), so the next start compares with the restored settings. A Bot is the same when its row, its `member_id`
 or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
 one `member_id` included. A load that ran beside
 a save says nothing, because it may hold the version from before it. At a start the version that was
@@ -2579,7 +2581,9 @@ is silent too on a field holding its own schema default (`_is_own_default`,
 which never equates a bool with a number): that value behaves exactly as an
 absent key, and the default-config writer serializes every field, so a config
 Kiro Crew has just created carries `agent.provider: "acp"` and the
-loader would otherwise warn about its own write on the first launch. For
+loader would otherwise warn about its own write on the first launch. A saved
+`agent.kas_bundle` is not announced either (`_IGNORED_AND_SELF_WRITTEN`): it changes
+nothing, and earlier builds wrote it themselves with an API key. For
 each populated field, `validation` warns once per process for each distinct
 `repr(value)`. It stores only a SHA-256 digest of that representation in the
 warning registry, so configured credentials do not stay there as raw text. A
@@ -4702,6 +4706,7 @@ class AgentConfig:
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
     subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
     subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
+    subagent_max_depth: int = 4  # DEFAULT_SUBAGENT_MAX_DEPTH (config/sections_agent_capacity.py); deepest sub-agent a spawn may create (a root session's child is depth 1). Range [1, 10]; a value outside it is refused at load (warned, default applies), never clamped. Live: point-of-use read (subagent_parts.run_limits._max_spawn_depth reads live.snapshot() at the admission gate). See modules/subagent.md § admission order
     subagent_result_ttl_secs: int = 3600  # seconds a delivered subagent's result.txt is retained before the reaper prunes it
     chat_turn_timeout_secs: int = 14400  # wall-clock ceiling for one chat turn. Load-time clamped to [300, 86400]; the ACP prompt wait follows it (resolve_prompt_timeout)
     tool_approval_timeout_secs: int = 600  # how long a chat turn waits for a human to answer a tool-approval prompt. Load-time clamped to [30, 7200] AND to 60s below chat_turn_timeout_secs
@@ -6194,9 +6199,14 @@ with it). Every turn then carries the Auto `## Reply language` line
 (`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
 language owns (Han as "Chinese" in the user's own script, kana as Japanese,
 Hangul as Korean), else, on a turn that answers at least three words the person
-typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in,
-or asks for, a different language, follow the user." With no language named, a model
-answered English requests in German after a tool result. Every other turn (a wake, a
+typed in the composer (`reply_language.OWN_REQUEST`, never stored), "Reply in English. If the user writes in
+a different language, follow the user." With no language named, a model
+answered English requests in German after a tool result. A line that names a language
+goes on with one exception that comes first: a reply language the user asked for, in
+the conversation or in a saved preference, the latest request first. Without it the name beat a saved "The user
+wants replies in German". It also says to skip a saved line about which language the
+assistant replies in: an older memory pass stored such lines from the assistant's own
+wrong answers. Every other turn (a wake, a
 worker report, a channel's message, a button's label, words too few or not surely the
 person's: `dashboard/turn_own_words.py`) says "Reply in the language of the user's
 latest request, unless the user asked for another language.", since the English line

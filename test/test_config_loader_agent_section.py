@@ -653,6 +653,17 @@ class TestDynamicSubagentSizingFields:
             _load_from_dict(fresh)
         assert not [r for r in caplog.records if "deprecated field" in r.getMessage()]
 
+    @pytest.mark.parametrize("saved", [True, False])
+    def test_a_saved_kas_bundle_is_not_announced(self, monkeypatch, caplog, saved) -> None:
+        """Earlier builds wrote it with an API key; every command would warn about it."""
+        from kiro_crew.config import validation
+
+        monkeypatch.setattr(validation, "_REPORTED_DEPRECATED_FIELDS", set())
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            loaded = _load_from_dict({"agent": {"kas_bundle": saved}})
+        assert loaded.agent.kas_bundle is saved
+        assert not [r for r in caplog.records if "kas_bundle" in r.getMessage()]
+
     def test_a_bool_is_never_a_numeric_default(self) -> None:
         """``False == 0`` in Python; a deprecated flag set to ``False`` was chosen."""
         from kiro_crew.config.validation import _is_own_default
