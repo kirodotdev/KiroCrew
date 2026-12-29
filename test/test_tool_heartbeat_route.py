@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers import sessions
 from kiro_crew.dashboard.handlers.sessions import api_session_keepalive
 from kiro_crew.dashboard.handlers.sessions_parts import live_turn
 
@@ -60,7 +61,7 @@ class _PinnedTime:
 def _pinned_clocks(_floor_monkeypatch):
     """Both clocks at ``_NOW``, so a stamp crosses from ``awake_now`` unchanged."""
     _floor_monkeypatch.setattr(live_turn, "awake_now", lambda: _NOW)
-    _floor_monkeypatch.setattr(live_turn, "time", _PinnedTime(_NOW))
+    _floor_monkeypatch.setattr(sessions, "time", _PinnedTime(_NOW))
 
 
 def _ago(secs: float) -> float:
@@ -284,7 +285,7 @@ def test_a_stamp_on_the_awake_clock_reaches_the_call_as_its_age(monkeypatch):
     the call's timer takes a ``time.monotonic()`` stamp, which it does. The age the
     child was quiet while awake is what crosses, so a sleep is not read as silence."""
     monkeypatch.setattr(live_turn, "awake_now", lambda: 1_000.0 + 2_000.0)
-    monkeypatch.setattr(live_turn, "time", _PinnedTime(1_000.0 + 2_000.0 + 8 * 3600.0))
+    monkeypatch.setattr(sessions, "time", _PinnedTime(1_000.0 + 2_000.0 + 8 * 3600.0))
     children = {"a1": _child(_last_activity_mono=1_000.0)}
     provider = _Provider()
     live_turn._note_tool_heartbeat(
