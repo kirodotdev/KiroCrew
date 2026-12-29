@@ -23,13 +23,13 @@ retype every conversation.
 
 | Scope | Location | Loaded for |
 |---|---|---|
-| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on kiro-cli and KAS; default-agent sessions on Claude Code, Codex, OpenCode and Pi |
+| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on kiro-cli and KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
 | Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions on those backends whose project directory is that project |
 
-kiro-cli and KAS load these roots natively. On Claude Code, Codex, OpenCode and Pi, the
+kiro-cli and KAS load these roots natively. On Claude Code, Codex, OpenCode, Pi and Antigravity, the
 gateway loads them for the Kiro Crew default agent when project context is
 included. Custom agents on those backends, and every session on Copilot, Goose,
-DeepSeek, Strands, MiMo Code and Antigravity, load neither root: there a
+DeepSeek, Strands and MiMo Code, load neither root: there a
 steering document reaches the model only when a chat folder lists its
 directory under folder steering, where it shares that section's character cap.
 
