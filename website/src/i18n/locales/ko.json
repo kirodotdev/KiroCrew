@@ -1776,7 +1776,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "앱 소스 관리",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "앱 디렉터리 경로"
+        "app_directory_path_label": "앱 디렉터리 경로",
+        "choose_folder": "폴더 선택",
+        "folder_chooser_failed": "폴더 선택 창을 열 수 없습니다. 대신 경로를 입력하세요."
       },
       "updateAsk": {
         "title": "{{app}} {{version}}에 새 권한이 필요합니다",

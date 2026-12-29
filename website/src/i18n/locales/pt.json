@@ -1917,7 +1917,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Gerenciar fontes de apps",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "Caminho do diretório do app"
+        "app_directory_path_label": "Caminho do diretório do app",
+        "choose_folder": "Escolher pasta",
+        "folder_chooser_failed": "Não foi possível abrir o seletor de pastas. Digite o caminho."
       },
       "types": {
         "built_in": "Integrado",

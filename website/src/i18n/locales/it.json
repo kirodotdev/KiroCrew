@@ -1917,7 +1917,9 @@
         "kirocrew_app_install_path": "kirocrew app install <percorso>",
         "manage_app_sources": "Gestisci le origini delle app",
         "path_to_app_directory": "/percorso/della/directory-app",
-        "app_directory_path_label": "Percorso della cartella dell’app"
+        "app_directory_path_label": "Percorso della cartella dell’app",
+        "choose_folder": "Scegli cartella",
+        "folder_chooser_failed": "Impossibile aprire il selettore di cartelle. Digita invece il percorso."
       },
       "types": {
         "built_in": "Integrato",

@@ -1839,7 +1839,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "管理应用来源",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "应用目录路径"
+        "app_directory_path_label": "应用目录路径",
+        "choose_folder": "选择文件夹",
+        "folder_chooser_failed": "无法打开文件夹选择器。请直接输入路径。"
       },
       "types": {
         "built_in": "内置",

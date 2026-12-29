@@ -1188,8 +1188,9 @@ gateway keep the in-app picker alone. `pick(startFolder)` invokes
 `dashboard:pick-folder`, which runs the same checks and then opens Electron's own
 `dialog.showOpenDialog` parented to the sender's window with fixed
 `openDirectory` options. The page can only suggest where the dialog starts: the
-project picker sends the folder it lists (else the chat's project folder), and
-the theme **Browse…** button sends the folder typed in its field.
+project picker sends the folder it lists (else the chat's project folder), the
+theme **Browse…** button sends the folder typed in its field, and the App Store's
+**Install from Path** folder button sends the path in its box.
 [`folder-pick.js`](../../website/electron/folder-pick.js) uses that suggestion
 only when it is an absolute path to an existing local directory, refuses a path
 that starts with two separators (a network share or a Windows device path)

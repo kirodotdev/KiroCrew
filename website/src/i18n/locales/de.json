@@ -1878,7 +1878,9 @@
         "kirocrew_app_install_path": "kirocrew app install <pfad>",
         "manage_app_sources": "App-Quellen verwalten",
         "path_to_app_directory": "/pfad/zum/app-verzeichnis",
-        "app_directory_path_label": "Pfad zum App-Verzeichnis"
+        "app_directory_path_label": "Pfad zum App-Verzeichnis",
+        "choose_folder": "Ordner auswählen",
+        "folder_chooser_failed": "Die Ordnerauswahl konnte nicht geöffnet werden. Gib den Pfad stattdessen ein."
       },
       "types": {
         "built_in": "Integriert",

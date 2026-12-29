@@ -1776,7 +1776,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "アプリソースを管理",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "アプリのディレクトリのパス"
+        "app_directory_path_label": "アプリのディレクトリのパス",
+        "choose_folder": "フォルダーを選択",
+        "folder_chooser_failed": "フォルダー選択ダイアログを開けませんでした。代わりにパスを入力してください。"
       },
       "types": {
         "built_in": "組み込み",

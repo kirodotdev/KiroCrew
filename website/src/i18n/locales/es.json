@@ -1917,7 +1917,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Gestionar los orígenes de apps",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "Ruta del directorio de la app"
+        "app_directory_path_label": "Ruta del directorio de la app",
+        "choose_folder": "Elegir carpeta",
+        "folder_chooser_failed": "No se pudo abrir el selector de carpetas. Escribe la ruta en su lugar."
       },
       "types": {
         "built_in": "Integrada",

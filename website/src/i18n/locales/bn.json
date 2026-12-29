@@ -1878,7 +1878,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "অ্যাপ সোর্স পরিচালনা করুন",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "অ্যাপ ডিরেক্টরির পাথ"
+        "app_directory_path_label": "অ্যাপ ডিরেক্টরির পাথ",
+        "choose_folder": "ফোল্ডার বাছো",
+        "folder_chooser_failed": "ফোল্ডার বাছাইয়ের উইন্ডো খোলা যায়নি। এর বদলে পাথটি টাইপ করো।"
       },
       "types": {
         "built_in": "বিল্ট-ইন",
