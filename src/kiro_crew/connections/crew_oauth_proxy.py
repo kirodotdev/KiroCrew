@@ -594,6 +594,9 @@ async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: s
 
 #: Marks an answer as the proxy's own refusal, not a status relayed from the vendor.
 REFUSAL_HEADER = "X-Crew-Proxy-Refusal"
+#: Marks an answer as the provider's, relayed. The provider cannot set it: only
+#: :data:`_RELAYED_RESPONSE_HEADERS` pass from its answer.
+PROVIDER_HEADER = "X-Crew-Proxy-Provider"
 
 
 def _refuse(status: int, error: str, code: str) -> Any:
@@ -799,6 +802,8 @@ async def handle(request: Any) -> Any:
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)
         }
         ctype = relayed.get("Content-Type", "")
+        # Every relayed answer carries the marker; the proxy's own refusals never do.
+        relayed[PROVIDER_HEADER] = "1"
         if lists_tools and upstream.status == 200 and "text/event-stream" in ctype.lower():
             # A stream may stay open after its answer (keep-alives), so each event is
             # rewritten and sent as it completes rather than at EOF.
@@ -822,9 +827,7 @@ async def handle(request: Any) -> Any:
                     502, "the provider's tool list could not be read", "tools_unreadable"
                 )
             return web.Response(status=200, body=rewritten, headers=relayed)
-        out = web.StreamResponse(status=upstream.status)
-        for name, value in relayed.items():
-            out.headers[name] = value
+        out = web.StreamResponse(status=upstream.status, headers=relayed)
         try:
             await out.prepare(request)
             async for chunk in upstream.content.iter_any():

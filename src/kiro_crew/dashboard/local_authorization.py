@@ -123,6 +123,7 @@ from kiro_crew.dashboard.local_authorization_errors import (
 )
 from kiro_crew.dashboard.local_authorization_errors import ScopesNotRequested as ScopesNotRequested
 from kiro_crew.dashboard.local_authorization_errors import UnknownRequest as UnknownRequest
+from kiro_crew.dashboard.local_authorization_given import GIVEN, Given, given_by
 from kiro_crew.dashboard.local_authorization_revoke_asked import Attempt
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -519,20 +520,24 @@ def _kept_apart() -> tuple[str, str]:
     return str(config_dir()), os.path.join(str(workspace_root()), "apps")
 
 
-def _in_force(grants: dict[str, Any], now: float) -> tuple[frozenset[str], dict[str, int]]:
-    """What the first of :data:`_WORKING` and :data:`_RENEWED` hold for a record of *grants*.
+def _in_force(
+    grants: dict[str, Any], now: float
+) -> tuple[frozenset[str], dict[str, int], dict[str, Given]]:
+    """What the first of :data:`_WORKING`, :data:`_RENEWED` and :data:`GIVEN` hold for *grants*.
     A damaged grant counts as stopped, and the others are read all the same."""
     working: set[str] = set()
     renewed: dict[str, int] = {}
+    given: dict[str, Given] = {}
     for grant_id, grant in grants.items():
         try:
             if _works_now(grant, now) and grant["status"] == ACTIVE:
                 working.add(grant_id)
+                given[grant_id] = given_by(grant)
             if grant.get(RENEWALS):
                 renewed[grant_id] = grant[RENEWALS]
         except (AttributeError, KeyError, TypeError):
             working.discard(grant_id)
-    return frozenset(working), renewed
+    return frozenset(working), renewed, given
 
 
 def _works_now(grant: Any, now: float) -> TypeGuard[dict[str, Any]]:
@@ -789,10 +794,11 @@ class LocalAuthorization:
         self._instance_events = instance_events
         #: The grants the last :meth:`_encode` dropped as expired. :data:`_LOCK`.
         self._pruned: list[str] = []
-        #: What :data:`_WORKING` and :data:`_RENEWED` hold once the last :meth:`_encode` is
-        #: written. :data:`_LOCK`.
+        #: What :data:`_WORKING`, :data:`_RENEWED` and :data:`GIVEN` hold once the last
+        #: :meth:`_encode` is written. :data:`_LOCK`.
         self._working: frozenset[str] = frozenset()
         self._renewed: dict[str, int] = {}
+        self._given: dict[str, Given] = {}
         #: The grants a successful write dropped, whose streams are still to be
         #: removed (:meth:`_revocations`). :data:`_LOCK`.
         self._gone: list[str] = []
@@ -853,7 +859,7 @@ class LocalAuthorization:
         """:meth:`_read`, and keep which of its grants work in :data:`_WORKING`: another
         process may have changed them. Call it under :data:`_LOCK`."""
         data, path = self._read(), str(self._path)
-        working, _RENEWED[path] = _in_force(data["grants"], self._clock())
+        working, _RENEWED[path], GIVEN[path] = _in_force(data["grants"], self._clock())
         _WORKING[path] = (working, frozenset())
         return data
 
@@ -866,7 +872,7 @@ class LocalAuthorization:
         kept = {gid: g for gid, g in held.items() if damaged.outlasts(g, now) or _renewable(g)}
         self._pruned = [gid for gid in held if gid not in kept]
         whole = {gid: g for gid, g in state["grants"].items() if gid in kept}
-        self._working, self._renewed = _in_force(whole, now)
+        self._working, self._renewed, self._given = _in_force(whole, now)
         requests = {rid: rec for rid, rec in state["requests"].items() if _kept(rec, kept, now)}
         # A damaged request goes, unless its code used again still has a grant to revoke.
         requests.update(damaged.led_to(state, kept))
@@ -903,7 +909,7 @@ class LocalAuthorization:
             raise
         # The file is replaced: its stops are written, before a directory sync can fail.
         _WORKING[path] = (self._working, frozenset())
-        _RENEWED[path] = self._renewed
+        _RENEWED[path], GIVEN[path] = self._renewed, self._given
         # Persist the replacement and the record directory's own entry before acknowledging.
         try:
             self._sync()
@@ -1224,6 +1230,10 @@ class LocalAuthorization:
         return bool(self.in_memory_stop(grant_id)) or (
             renewals is not None and _RENEWED.get(str(self._path), {}).get(grant_id, 0) > renewals
         )
+
+    def given_in_memory(self, grant_id: str) -> Given | None:
+        """Grant *grant_id*'s entry in :data:`GIVEN`. No file."""
+        return GIVEN.get(str(self._path), {}).get(grant_id)
 
     def ends_at(self, grant_id: str) -> float:
         """When grant *grant_id* runs out, as the record says now; ``0`` when it is paused or
