@@ -1,6 +1,6 @@
-"""Who hears that Kiro Crew stopped a background job or its turn, and in which chat.
+"""Who hears that a background job or its turn was stopped, and in which chat.
 
-Two readers, both told by ``dashboard.background_tasks.crew_stop``:
+A stop of Kiro Crew's own has two readers, both told by ``dashboard.background_tasks.crew_stop``:
 
 * **The person**, with a notice in the job's chat (:func:`stop_place`). A job of a cron run
   or a sub-agent has no chat of its own: its notice goes to the chat that shows the run, for
@@ -8,6 +8,11 @@ Two readers, both told by ``dashboard.background_tasks.crew_stop``:
 * **The model**, with a note on the job's own session (:func:`tell_model`). KAS names every
   stop a client asks for ``stopReason="user"`` in the job's end notice, so without the note
   the model tells the person that they cancelled the job.
+
+A person's own Stop (the dashboard's Stop and Stop all, a run's Stop, a Slack thread's
+``!jobs stop``) reads the same in that notice, so the model is told of it too
+(:func:`tell_model_person_stop`): otherwise it cannot tell who stopped the job, and starts it
+again.
 
 The hourly limit of job turns has the same two readers: ``background_tasks.wake_allowed``
 writes the person's notice, and :func:`tell_model_turns_paused` tells the model, whose
@@ -21,6 +26,7 @@ import logging
 import math
 import time
 import uuid
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -50,6 +56,10 @@ _STOP_NOTE = (
 _STOP_FAILED_NOTE = (
     'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
     "not report it as stopped."
+)
+_PERSON_STOP_NOTE = (
+    "A person stopped {jobs} on purpose. Do not start {it} again, nor the same command another "
+    "way, unless they ask. If you mention the stop, say that they stopped {it}."
 )
 _TURNS_PAUSED_NOTE = (
     "Kiro Crew stopped the turn that a background job started: background jobs started as "
@@ -218,6 +228,67 @@ async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundT
     await _tell(provider, session_id, task.id, text)
 
 
+def asked_by_person(request: Any) -> bool:
+    """Whether a person at the dashboard sent *request*: no app, and no agent, whose calls
+    carry the internal secret."""
+    return (
+        not request.get("app", "")
+        and request.get("is_dashboard_user") is True
+        and request.get("internal_auth") is not True
+    )
+
+
+async def tell_model_person_stop(provider: Any, tasks: Sequence[bt.BackgroundTask]) -> None:
+    """Tell the model that a person stops *tasks*, before the engine is asked to.
+
+    A job Kiro Crew is stopping already is left out: its note names Kiro Crew.
+    """
+    stopped = [t for t in tasks if t.status == bt.STATUS_RUNNING and t.stop_reason is None]
+    session_id = bt.provider_session(provider)[0]
+    if not stopped or not session_id:
+        return
+    named = [
+        f'"{bt.one_line(t.description or t.id, bt.DESCRIPTION_MAX)}" ({t.id})' for t in stopped
+    ]
+    one = len(stopped) == 1
+    jobs = f"the background job{'' if one else 's'} {bt.one_line(', '.join(named), _NOTICE_MAX)}"
+    text = _PERSON_STOP_NOTE.format(jobs=jobs, it="it" if one else "them")
+    await _tell(provider, session_id, stopped[0].id, text)
+
+
+async def tell_model_still_runs(provider: Any, tasks: Sequence[bt.BackgroundTask]) -> None:
+    """Tell the model of each of *tasks* a person's stop did not reach and that still runs."""
+    session_id = bt.provider_session(provider)[0]
+    for task in tasks:
+        now = bt.STORE.get(session_id, task.id) if session_id else None
+        if now is not None and now.status == bt.STATUS_RUNNING and now.stop_reason is None:
+            await tell_model_failed(provider, session_id, now)
+
+
+async def stop_for_person(
+    provider: Any, *, only: str | None = None, timeout: float | None = None, person: bool = True
+) -> dict[str, str]:
+    """Stop a run's or a thread's running jobs (*only* one of them) as KAS's own stop: how
+    each ended (``background_settle.stop_running``'s ``results``).
+
+    The model is told that a person did it, unless *person* is False: an app or an agent
+    pressed it.
+    """
+    from kiro_crew.agent_sdk import background_settle
+
+    running = bt.STORE.running(bt.provider_session(provider)[0]) if person else []
+    tasks = [t for t in running if only is None or t.id == only]
+    limit = background_settle._CANCEL_TIMEOUT_SECS if timeout is None else timeout
+    results: dict[str, str] = {}
+    await tell_model_person_stop(provider, tasks)
+    await background_settle.stop_running(
+        provider, "", reason=None, timeout=limit, only=only, results=results
+    )
+    failed = [t for t in tasks if results.get(t.id) in ("refused", "unanswered")]
+    await tell_model_still_runs(provider, failed)
+    return results
+
+
 async def tell_model_turns_paused(
     state: Any,
     provider: Any,
@@ -268,9 +339,13 @@ __all__ = [
     "STOP_NOTICE_KIND",
     "minutes_left",
     "post_to_channel",
+    "asked_by_person",
+    "stop_for_person",
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_person_stop",
+    "tell_model_still_runs",
     "tell_model_turns_paused",
     "tell_slack_thread",
     "threads_told",
