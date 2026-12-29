@@ -22478,6 +22478,7 @@
       "bot_channels_status_credentials_rejected": "Не подключено: WeCom отклонил этот Bot ID или Secret. Открой, проверь Bot ID и Secret и сохрани.",
       "bot_channels_status_same_bot_twice": "Не подключено: {{name}} уже использует этот Bot ID. Введи здесь другой Bot ID.",
       "bot_channels_status_unreachable": "Не удаётся связаться с WeCom. Пробуем снова.",
+      "bot_channels_status_unreachable_slack": "Не удаётся связаться со Slack. Пробуем снова.",
       "bot_channels_wecom_hears_nobody": "Подключено, но пока никого не слушает. Напиши этому Bot в WeCom: твой ID появится здесь.",
       "bot_channels_wecom_refused": "Нет в списке: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Добавить",
