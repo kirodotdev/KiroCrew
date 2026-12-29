@@ -4416,7 +4416,10 @@ Resume belongs to the turn right above it. The Resume keeps the limits of the cu
 (`rows_to_continue`), and its prompt names that request (next section), because the newest
 one the session holds is the wake-up's. `is_turn_interrupted` itself is unchanged: its
 other readers ask about the newest turn. The bulk Resume's age limit reads the cut turn,
-not the wake-up after it. The restored tail of an unopened chat keeps the
+not the wake-up after it. When the newest wake-up finished, the row says
+`interrupted_below_wakes` too: `interrupted` is then about the older turn, for Resume only,
+and the choices that the wake-up's reply offers stay open (`_offered` of the inbox route,
+`offeredReplyOptions` in the dashboard), as the send gate judges them. The restored tail of an unopened chat keeps the
 delivery ids for this.
 
 ### Interrupted-turn context restore

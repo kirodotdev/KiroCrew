@@ -601,6 +601,9 @@ class SlotProjection:
         )
         cut_end = None if in_flight else cut_turn_end(rows)
         interrupted = not in_flight and (cut_end is not None or is_turn_interrupted(rows))
+        # Whether only an older turn was cut: wake-ups followed it and the newest one
+        # finished, so its reply's choices still wait (`_offered`, `offeredReplyOptions`).
+        interrupted_below_wakes = cut_end is not None and not is_turn_interrupted(rows)
         # Still `interrupted` for the row and the composer; only the bulk Resume
         # leaves it out (the sidebar's count and `collect_interrupted_idle`). A wake-up
         # after the cut turn, failed or not, is no use of the chat: the cut turn's age counts.
@@ -777,6 +780,7 @@ class SlotProjection:
             ),
             "interrupted_stale": interrupted_stale,
             "interrupted_by_sign_in": interrupted_by_sign_in,
+            "interrupted_below_wakes": interrupted_below_wakes,
             "stop_state": slot._stop_state,
             "wait_state": slot._wait_state,
             "created": slot.created_at,

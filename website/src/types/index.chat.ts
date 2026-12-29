@@ -536,6 +536,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The interrupted turn ended on a sign-in error with nothing after it
    * (`newest_error_is_sign_in`), so the sidebar row names the sign-in first. */
   interrupted_by_sign_in?: boolean
+  /** `interrupted` is about an older turn: only wake-ups followed it, and the newest one
+   * finished, so the choices its reply offers still wait. Absent from an older gateway. */
+  interrupted_below_wakes?: boolean
   /** A resume run holds this interrupted chat behind its bound; its turn starts by itself. */
   resume_waiting?: boolean
   /** A loop wake is opening the running turn and its row is not in the
