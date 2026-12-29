@@ -23,7 +23,7 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_kind``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
-``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``,
+``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``, ``_working_seen_ts``,
 ``holds_engine_state``, ``last_compaction_transient``, ``last_infra_error``,
 ``last_prompt_stats``, ``prompts_written``, ``undelivered_host_refusals``.
 
@@ -679,6 +679,7 @@ async def _run_turn(
     self._prompt_written = False
     self._retire_liveness_state()
     self._working_logged_ts = _WORKING_NEVER_LOGGED
+    self._working_seen_ts = _WORKING_NEVER_LOGGED
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()

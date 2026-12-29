@@ -116,6 +116,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "c809563db429",
         "session_handle_claude_children",
     ),
+    "last_liveness_verdict": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "_raw_sdk": ("property", False, "b028d93ed84c", "session_handle_class"),
     "spec_shell_allowlist": ("data", False, "", ""),
     "spec_write_allowlist": ("data", False, "", ""),

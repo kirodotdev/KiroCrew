@@ -8771,7 +8771,9 @@ markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
 `waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
 `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait
-reason and no liveness-oracle `WORKING` verdict. A permission wait is never a
+reason and no liveness-oracle `WORKING` verdict (`AcpSessionHandle.last_liveness_verdict`:
+the turn's watchdog held off within the last minute because the oracle saw the call work,
+so a silent command whose process is alive is `running`). A permission wait is never a
 stall however old; a queued task is queue wait, not execution; a long tool call
 that keeps producing events is running. The snapshot (`snapshot_state`) is
 taken on the loop because it walks live objects; the classification
