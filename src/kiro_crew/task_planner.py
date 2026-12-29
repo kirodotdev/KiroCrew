@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -193,14 +192,16 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
 def dep_indices(deps: list, index: int, first: int = 1) -> list[int]:
     """The entries of *deps* naming a step from *first* up to the one before *index*.
 
-    NaN and infinity (valid JSON) are dropped.
+    Only a whole number names a step: NaN, infinity (valid JSON), a fraction and a
+    boolean are dropped.
     """
     return [
         int(d)
         for d in deps
         if isinstance(d, (int, float))
-        and (isinstance(d, int) or math.isfinite(d))
-        and first <= int(d) < index
+        and not isinstance(d, bool)
+        and (isinstance(d, int) or d.is_integer())
+        and first <= d < index
     ]
 
 
@@ -212,20 +213,26 @@ def _first_step_number(data: list[Any]) -> int:
 
     A step cannot depend on itself, so a dependency on the step just before it in a
     count from 1 rules a count from 0 out, and a dependency on 0 rules a count from 1
-    out. With neither, the reply's own ``step`` numbers decide.
+    out. With neither, the reply's own ``step`` numbers decide, when they agree. Only
+    what ``parse_tasks`` itself reads counts: entries with a title, and dependencies
+    that name an earlier step, which the first step has none of.
     """
     names_zero = False
+    offsets: set[int] = set()
     for position, item in enumerate(data, 1):
-        deps = item.get("depends_on") if isinstance(item, dict) else None
-        for dep in deps if isinstance(deps, list) else []:
-            if isinstance(dep, bool) or not isinstance(dep, (int, float)):
-                continue
-            if position > 1 and dep == position - 1:
-                return 1
-            names_zero = names_zero or dep == 0
-    first = data[0].get("step") if data and isinstance(data[0], dict) else None
-    counts_from_zero = names_zero or (first == 0 and first is not False)
-    return 0 if counts_from_zero else 1
+        if not isinstance(item, dict) or "title" not in item:
+            continue
+        number = item.get("step")
+        if isinstance(number, int) and not isinstance(number, bool):
+            offsets.add(position - number)
+        deps = item.get("depends_on")
+        if position == 1 or not isinstance(deps, list):
+            continue
+        named = dep_indices(deps, position, first=0)
+        if position - 1 in named:
+            return 1
+        names_zero = names_zero or 0 in named
+    return 0 if names_zero or offsets == {1} else 1
 
 
 def _plan_shaped(parsed: Any) -> bool:

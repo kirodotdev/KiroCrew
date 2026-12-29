@@ -757,8 +757,10 @@ The planning prompt asks for steps numbered from 1, each with its own `step` num
 one from 1 drops the first dependency and moves the others back by one step.
 `parse_tasks` therefore decides the count for the whole reply (`_first_step_number`): a
 step that depends on the number just before its own position counts from 1, since from 0
-it would wait for itself; else a dependency on 0 counts from 0; else the first step's
-`step` number decides; else 1. The stored `Task.index` and `depends_on` always count from
+it would wait for itself; else a dependency on 0 counts from 0; else the reply's `step`
+numbers decide when they agree; else 1. Only what the parser itself reads takes part: an
+entry without a title, the first step's own dependencies, a boolean and a fraction name no
+step and decide nothing. The stored `Task.index` and `depends_on` always count from
 1, and so do plan edits, which are not re-read this way (pinned by
 `test/test_plan_reply_step_numbers.py`).
 

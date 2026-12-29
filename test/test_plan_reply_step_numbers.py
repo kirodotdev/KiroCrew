@@ -47,6 +47,8 @@ def test_a_fan_out_counted_from_zero_keeps_its_groups() -> None:
 def test_zero_for_no_dependency_does_not_move_a_count_from_one() -> None:
     """``[0]`` on step 1 beside ``[1]`` on step 2: a step 2 that waits for itself is no plan."""
     assert _plan([0], [1], [2]) == [[], [1], [2]]
+    fetch_then_parse = _plan([0], [], [1], [], [3], numbers=[1, 2, 3, 4, 5])
+    assert fetch_then_parse == _plan([], [], [1], [], [3], numbers=[1, 2, 3, 4, 5])
 
 
 def test_the_step_numbers_decide_when_the_dependencies_do_not() -> None:
@@ -54,6 +56,25 @@ def test_the_step_numbers_decide_when_the_dependencies_do_not() -> None:
     assert _plan([], [], [1], [2], numbers=[0, 1, 2, 3]) == [[], [], [1, 2], [3]]
     assert _plan([], [], [1], [2], numbers=[1, 2, 3, 4]) == [[], [], [1, 2], [1, 2]]
     assert _plan([], [], [1], [2]) == [[], [], [1, 2], [1, 2]]
+
+
+def test_a_missing_first_number_leaves_the_others_to_decide() -> None:
+    steps: list[dict] = [{"title": t, "depends_on": d} for t, d in zip("abcd", ([], [], [1], [2]))]
+    for number, step in enumerate(steps[1:], 1):
+        step["step"] = number
+    parsed = parse_tasks(json.dumps({"steps": steps}))
+    assert [t.depends_on for t in parsed] == [[], [], [1, 2], [3]]
+
+
+def test_an_entry_that_is_no_step_does_not_decide_the_count() -> None:
+    steps = [{"title": "a"}, {"title": "b", "depends_on": [0]}, {"depends_on": [2]}]
+    assert [t.depends_on for t in parse_tasks(json.dumps({"steps": steps}))] == [[], [1]]
+
+
+@pytest.mark.parametrize("value", [False, True, -0.5, 0.5])
+def test_a_boolean_or_a_fraction_names_no_step(value: object) -> None:
+    assert _plan([], [0], [value]) == [[], [1], []]
+    assert _plan([], [value], [2]) == [[], [], [1, 2]]
 
 
 def test_values_that_name_no_step_are_still_dropped() -> None:
