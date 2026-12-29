@@ -5541,7 +5541,9 @@ with background jobs on read such a turn. Design record:
   hidden turn still comes after it. The wake caps count it. One notice row tells the person
   to send a message to go on when its retries are spent, and when it may not start: the
   chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
-  other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
+  other than its owner may have started, an app's chat). With the Runtime Fabric on, a hidden
+  turn the dead-turn bell leaves to `worker_recovery` or `transient_resume` gets no such row:
+  it goes on by itself (`turn.goes_on_later`). A `spawn_run` run goes on in the same
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
   goes to its parent as any prompt's does. A cron run ends as unfinished and says so, and a
   native Slack thread posts that the turn could not finish.

@@ -289,6 +289,34 @@ def test_the_cap_is_the_setting_and_past_it_the_bell_rings(monkeypatch, rung) ->
     assert tr.streak(slot.messages)[0] == 2 and slot.key in rec.due  # the 2nd wait stands
 
 
+@pytest.mark.parametrize("tries", [2, 0])
+def test_a_job_turn_that_resumes_later_is_not_called_given_up(monkeypatch, rung, tries) -> None:
+    """The row that says Kiro Crew does not try again is for a turn nothing resumes."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard import background_tasks as dash_bt
+    from kiro_crew.dashboard import chat_runner, failed_job_turns
+    from kiro_crew.dashboard.chat_turn import turn_reply_seams as seams
+
+    ledger = SimpleNamespace(auto_resume=True, auto_resume_tries=tries)
+    monkeypatch.setattr(live, "adopted", lambda: SimpleNamespace(work_ledger=ledger))
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda _turn: False)
+    told: list[str] = []
+    monkeypatch.setattr(dash_bt, "_notice", lambda _s, key, _text, _meta=None: told.append(key))
+    slot = _died_slot()
+    state = _state(slot)
+    turn = _turn(state, slot)
+    turn._prompt_depth, turn._job_wake, turn.died_notice = 0, True, "chat_stopped_error"
+
+    async def main() -> None:
+        seams._notify_turn_died(turn, turn.died_notice)
+        if timer := wr.recovery(state).task:
+            timer.cancel()
+        failed_job_turns.note_turn_end(state, slot, turn)
+
+    asyncio.run(main())
+    assert (told, rung) == (([], []) if tries else ([slot.key], ["chat_stopped_error"]))
+
+
 def test_the_setting_is_clamped() -> None:
     from kiro_crew.config.section_builders import _build_work_ledger_config
 

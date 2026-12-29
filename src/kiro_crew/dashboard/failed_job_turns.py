@@ -62,7 +62,9 @@ def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
         if _stopped(turn):
             return
         if turn._job_wake and turn.died_notice:
-            dash_bt._notice(state, slot.key, _NOTICE)
+            # ``goes_on_later``: the bell left the turn to the recovery that resumes it.
+            if not getattr(turn, "goes_on_later", False):
+                dash_bt._notice(state, slot.key, _NOTICE)
         elif _lost_news(turn) or (before is not None and turn.is_slash):
             # A command's prompt carries no notice, so what waited before it still does.
             _waiting(state)[slot.key] = turn
