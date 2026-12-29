@@ -1013,7 +1013,12 @@ take the hold in `cli.main` after argument parsing.
   `DashboardState._restart_cron_claims`, folded in by
   `restart_admission.with_cron_claims`; the commit's `admit_restart` refuses
   `work_in_flight` over it), as do `POST /api/restart {"force": false}`,
-  `GET /api/restart` and the bind-refresh restart (`updates_apply._restart_census`). Every commit answer also carries `cron_claims`
+  `GET /api/restart` and the bind-refresh restart (`updates_apply._restart_census`).
+  All of them count a chat's live background job (running, or Claude's `launched`) the same way
+  (`restart_admission.background_jobs`, joined to the cron claims by
+  `gate_uncounted_work`, holder kind `background_job`, named by its chat): its turn
+  ended, so the census has nothing for it, but the restart stops its engine and the job
+  with it. A cron run's or a sub-agent's job is not counted again beside its run. Every commit answer also carries `cron_claims`
   (`restart_admission.cron_claims`, wired as `DashboardState._cron_claims`):
   every claimed run plus unfinished cron fires. The desktop app stops an idle
   older gateway with no dialog only when it is 0. The CLI's `--when-idle` restart

@@ -5696,6 +5696,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "{{n}}개 더",
       "work_kind_approval": "승인 대기 중",
+      "work_kind_background_job": "백그라운드 작업",
       "work_kind_callback": "수신 메시지",
       "work_kind_channel_handler": "채널 메시지",
       "work_kind_other": "기타 작업",
