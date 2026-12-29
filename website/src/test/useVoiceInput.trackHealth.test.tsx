@@ -47,6 +47,8 @@ function makeStream() {
   return { getAudioTracks: () => [track], getTracks: () => [track] }
 }
 
+const getUserMedia = vi.fn(() => Promise.resolve(makeStream()))
+
 const recorders: MockMediaRecorder[] = []
 class MockMediaRecorder {
   static isTypeSupported() { return true }
@@ -71,8 +73,9 @@ beforeEach(() => {
   tracks.length = 0
   recorders.length = 0
   sttTranscribe.mockClear()
+  getUserMedia.mockReset()
   Object.defineProperty(navigator, 'mediaDevices', {
-    value: { getUserMedia: vi.fn(() => Promise.resolve(makeStream())), enumerateDevices: vi.fn().mockResolvedValue([]) },
+    value: { getUserMedia, enumerateDevices: vi.fn().mockResolvedValue([]) },
     configurable: true,
     writable: true,
   })
@@ -112,6 +115,21 @@ describe('batch capture track health', () => {
     expect(hook.result.current.error).toBe(i18nT(MUTED))
     expect(hook.result.current.recording).toBe(false)
     expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('holds the reason for a capture holding its reports, until they are released', async () => {
+    const { useVoiceInput } = await import('../hooks/useVoiceInput')
+    const hook = renderHook(() => useVoiceInput(vi.fn()))
+    await act(async () => { await hook.result.current.start({ holdReports: true }) })
+    expect(hook.result.current.recording).toBe(true)
+
+    act(() => { tracks.at(-1)!.dispatchEvent(new Event('ended')) })
+    await advance(0)
+    expect(hook.result.current.recording).toBe(false)
+    expect(hook.result.current.error).toBeNull()
+
+    act(() => { hook.result.current.releaseReports() })
+    expect(hook.result.current.error).toBe(i18nT(ENDED))
   })
 
   it('keeps recording through a brief mute', async () => {
@@ -164,7 +182,7 @@ describe('batch capture track health', () => {
     const hook = renderHook(() => useVoiceInput(vi.fn()))
     const failing = makeStream()
     tracks.at(-1)!.muted = true
-    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce(failing as unknown as MediaStream)
+    getUserMedia.mockResolvedValueOnce(failing)
     const start = vi.spyOn(MockMediaRecorder.prototype, 'start').mockImplementationOnce(() => {
       throw new DOMException('inactive stream', 'NotSupportedError')
     })

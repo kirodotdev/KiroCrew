@@ -727,10 +727,11 @@ export function useVoiceInput(
       // A track the browser ends or keeps muted stops the recording with the
       // reason; what was captured before still goes to the transcriber. onstop
       // detaches it, and the guard ignores it for a recorder that is not live.
+      // A capture holding its reports keeps the reason until it is released.
       const unwatchTrack = watchTrackHealth(stream, message => {
         if (mediaRef.current !== mr) return
-        setError(message)
-        setErrorCode('')
+        if (heldRef.current) Object.assign(heldRef.current, { error: message, code: '' })
+        else { setError(message); setErrorCode('') }
         stopRef.current()
       })
       mr.onstop = async () => {

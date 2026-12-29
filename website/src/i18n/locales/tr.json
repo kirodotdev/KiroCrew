@@ -8367,7 +8367,7 @@
       "openPage": "Sayfayı aç"
     },
     "mic": {
-      "browser_muted_the_microphone": "Tarayıcı mikrofonu sessize aldı. Bekleyen döküm geldikten sonra yeniden izin vermek için sayfayı yeniden yükleyin.",
+      "browser_muted_the_microphone": "Tarayıcı mikrofonu sessize aldı. Yeniden izin vermek için sayfayı yeniden yükleyin. Yeniden yüklemek, süren dökümü kaybettirir.",
       "microphone_disconnected_by_browser": "Mikrofonun bağlantısı tarayıcı tarafından kesildi.",
       "could_not_start_the_microphone": "Mikrofon başlatılamadı.",
       "microphone_is_unavailable_another_app_may_be_usi": "Mikrofon kullanılamıyor — başka bir uygulama kullanıyor olabilir.",

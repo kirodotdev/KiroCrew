@@ -163,6 +163,21 @@ describe('streaming capture track health', () => {
     expect(hook.result.current.recording).toBe(false)
   })
 
+  it('announces the stop through the caller, so a capture holding its reports holds it too', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onStopped = vi.fn()
+    const notified = vi.fn()
+    window.addEventListener('mc-notification', notified)
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onError: vi.fn(), onStopped }))
+    await act(async () => { await hook.result.current.start() })
+
+    act(() => { tracks.at(-1)!.dispatchEvent(new Event('ended')) })
+    window.removeEventListener('mc-notification', notified)
+
+    expect(onStopped).toHaveBeenCalledTimes(1)
+    expect(notified).not.toHaveBeenCalled()
+  })
+
   it('says nothing for a late event on the track of a stopped capture', async () => {
     const { hook, onError, track } = await startCapture()
 

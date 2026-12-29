@@ -8332,7 +8332,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "El navegador silenció el micrófono. Cuando llegue la transcripción pendiente, recarga la página para volver a concederle acceso.",
+      "browser_muted_the_microphone": "El navegador silenció el micrófono. Recarga la página para volver a concederle acceso. Al recargar se pierde cualquier transcripción en curso.",
       "microphone_disconnected_by_browser": "El navegador desconectó el micrófono.",
       "could_not_start_the_microphone": "No se pudo iniciar el micrófono.",
       "microphone_is_unavailable_another_app_may_be_usi": "El micrófono no está disponible — puede que otra aplicación lo esté usando.",

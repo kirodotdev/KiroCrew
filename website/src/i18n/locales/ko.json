@@ -8024,7 +8024,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "브라우저가 마이크를 음소거했습니다. 받아쓰기 결과가 도착한 뒤 페이지를 새로 고쳐 다시 허용하세요.",
+      "browser_muted_the_microphone": "브라우저가 마이크를 음소거했습니다. 페이지를 새로 고쳐 다시 허용하세요. 새로 고치면 진행 중인 받아쓰기 결과는 사라집니다.",
       "microphone_disconnected_by_browser": "브라우저가 마이크 연결을 끊었습니다.",
       "could_not_start_the_microphone": "마이크를 시작할 수 없습니다.",
       "microphone_is_unavailable_another_app_may_be_usi": "마이크를 사용할 수 없습니다 — 다른 앱이 사용 중일 수 있습니다.",

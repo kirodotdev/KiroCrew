@@ -334,7 +334,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     unwatchTrackRef.current = watchTrackHealth(stream, message => {
       unwatchTrackRef.current = null
       if (captureStoppedRef.current) return
-      dispatchMcNotification(DICTATION_STOPPED_KIND)
+      // Through the caller's announce and error paths, so a capture holding its
+      // reports (a press that may still turn out to be a shortcut) holds these too.
+      announceStopped(onStoppedRef.current)
       onErrorRef.current?.(message)
       stop()
     })
