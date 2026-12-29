@@ -546,6 +546,23 @@ def holds_spoken_row(messages: list[dict]) -> bool:
     )
 
 
+def unspoken_request_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the turn at the end of *rows*, from the message that opened it, when no
+    person typed that message (a webhook's, a cron delivery's); else none.
+
+    Not for a heartbeat's prompt, which is the owner's own text.
+    """
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        meta = row.get("meta")
+        kind = meta.get("injectKind") if isinstance(meta, dict) else None
+        if row.get("role") == "inject" and kind in TURN_OPENING_INJECT_KINDS:
+            return [] if kind == "heartbeat" else rows[i:]
+        if row.get("role") in ("user", "nudge", "subagent"):
+            return []
+    return []
+
+
 def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
     """True when *messages*, a slot's window, hold a real turn to continue FROM.
 

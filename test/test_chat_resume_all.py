@@ -396,7 +396,7 @@ def test_a_webhook_chat_cut_in_its_first_turn_goes_on_as_that_turn_ran(
     tmp_path, dispatched, outside, card
 ):
     """The webhook's message is the only request in the chat. The continuation keeps the
-    mode its turn ran with; a row that does not say it gives no person's authority."""
+    mode its turn ran with, and never gets a person's authority."""
     from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
 
@@ -415,7 +415,7 @@ def test_a_webhook_chat_cut_in_its_first_turn_goes_on_as_that_turn_ran(
     assert entry["content"] == _MANUAL_RESUME_MSG
     assert entry["meta"].get(CARD_ORIGIN_META_KEY) is (True if card else None)
     assert entry["meta"][OUTSIDE_TEXT_META_KEY] is bool(outside)
-    assert bool(entry.get("_directive_user_origin")) is not card
+    assert not entry.get("_directive_user_origin")
 
 
 def test_a_long_turn_with_no_request_on_disk_continues_with_a_cards_limits(tmp_path, dispatched):

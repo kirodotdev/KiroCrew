@@ -803,6 +803,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     parse_cls_meta,
     request_slot_origin,
     row_mid,
+    unspoken_request_rows,
 )
 from kiro_crew.dashboard.stop_retires_approval import (
     retire_stopped_cards,

@@ -79,9 +79,14 @@ mark on any prompt or steer in it counts. The newest row that says whether its r
 the chat's mode answers for the second, so a crew row (a loop's, a cron delivery's) that
 says it did is not overridden by an older one; without any, the prompt's author does.
 A tab with no archive is read a page at a time by the same rule
-(`archived_prefix._live_marks_before`). A chat whose only floor is such an `inject` row
-goes on with the mode that row's turn ran with; a row that does not say it is taken as a
-card's. For a tab with an archive the order is each
+(`archived_prefix._live_marks_before`). In a chat where nobody has spoken yet, a webhook's
+message (a cron delivery's, any such opener but a heartbeat's) is the request, and the
+continuation has that turn's rights and no more
+(`transcript_rows.unspoken_request_rows`): only the rows from that opener on are read, so
+the message before it says nothing for it, a row that does not say its mode is taken as a
+card's, and the entry carries no origin mark of the person who pressed Resume. The text is
+the sender's, so under Shared Crew the press must not make it the owner's turn. For a tab
+with an archive the order is each
 file's live rows, then its archive, then the file before it. On a window with no
 floor, a chat with no request at all (a heartbeat prompt opened the turn) is taken
 as a card's, so the continuation never gets a person's authority the request may not
