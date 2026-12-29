@@ -19,6 +19,7 @@ def _no_proc(is_windows: bool):
     return (
         patch.object(platform_compat, "IS_LINUX", False),
         patch.object(platform_compat, "IS_WINDOWS", is_windows),
+        patch.object(platform_compat, "IS_MACOS", not is_windows),
         patch.object(
             platform_compat, "proc_subtree_sample", return_value=SubtreeSample(-1, 0, None, None)
         ),
@@ -30,8 +31,14 @@ def _no_proc(is_windows: bool):
     [(True, "proc_rss_tree_mb_for_pid"), (False, "darwin_footprint_tree_mb")],
 )
 def test_without_proc_the_tree_footprint_is_reported_in_kib(is_windows: bool, probe: str) -> None:
-    linux, windows, sample = _no_proc(is_windows)
-    with linux, windows, sample, patch.object(platform_compat, probe, return_value=12.5) as tree:
+    linux, windows, macos, sample = _no_proc(is_windows)
+    with (
+        linux,
+        windows,
+        macos,
+        sample,
+        patch.object(platform_compat, probe, return_value=12.5) as tree,
+    ):
         assert pool_mod.backend_rss_kb(4242) == 12800
     tree.assert_called_once_with(4242)
 
@@ -41,8 +48,8 @@ def test_without_proc_the_tree_footprint_is_reported_in_kib(is_windows: bool, pr
     [(True, "proc_rss_tree_mb_for_pid"), (False, "darwin_footprint_tree_mb")],
 )
 def test_an_unreadable_tree_stays_unknown(is_windows: bool, probe: str) -> None:
-    linux, windows, sample = _no_proc(is_windows)
-    with linux, windows, sample, patch.object(platform_compat, probe, return_value=None):
+    linux, windows, macos, sample = _no_proc(is_windows)
+    with linux, windows, macos, sample, patch.object(platform_compat, probe, return_value=None):
         assert pool_mod.backend_rss_kb(4242) == -1
         assert pool_mod.backend_rss_kb(None) == -1
 
