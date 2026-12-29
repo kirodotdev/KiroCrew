@@ -4,8 +4,7 @@ Two routes back Settings > Kiro account's "Use a Kiro API key" form:
 
 ``POST /api/kas-login/api-key`` ``{key?, first?}``
     Saves *key* as ``KIRO_API_KEY`` in the data home's ``.env`` (0600), and turns on
-    what makes the engine sign in with it: ``agent.kas_bundle`` (the key signs in
-    Kiro Crew's own engine only), ``agent.acp_backend`` (KAS),
+    what makes the engine sign in with it: ``agent.acp_backend`` (KAS),
     ``agent.kas_api_key_sign_in``, and
     ``agent.kas_api_key_first`` set to *first* when supplied, otherwise unchanged.
     With no *key*, only the settings change, which needs a key already set.
@@ -40,7 +39,6 @@ logger = logging.getLogger(__name__)
 #: The settings the form writes, in the ``agent`` section.
 _SIGN_IN = "kas_api_key_sign_in"
 _FIRST = "kas_api_key_first"
-_BUNDLE = "kas_bundle"
 _BACKEND = "acp_backend"
 
 #: A key is one token of printable ASCII, so it is one ``.env`` line that every
@@ -118,7 +116,7 @@ def _key_set() -> bool:
         return False
 
 
-def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
+def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST)) -> bool:
     """This build ignores a local value for one of the settings the form writes."""
     from kiro_crew.edition_locks import config_path_locked
 
@@ -126,7 +124,7 @@ def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
 
 
 def settings_refusal_reason(
-    names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
+    names: tuple[str, ...] = (_SIGN_IN, _FIRST),
 ) -> tuple[str, str] | None:
     """``(code, sentence)`` when the build or the local overlay holds a setting. Blocking."""
     from kiro_crew.config.loader import overlay_pins
@@ -143,7 +141,7 @@ def settings_refusal_reason(
 
 
 def _settings_refusal(
-    names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
+    names: tuple[str, ...] = (_SIGN_IN, _FIRST),
 ) -> web.Response | None:
     """Refuse settings held by the build or local overlay before writing. Blocking."""
     reason = settings_refusal_reason(names)
@@ -153,14 +151,10 @@ def _settings_refusal(
 
 
 def sign_in_values(first: bool | None = None) -> dict[str, bool | str]:
-    """The ``agent`` settings a save writes: the engine, its harness, the key sign-in.
-
-    Enabling the bundle stops the loader remapping a stored CLI pick to KAS, so the
-    engine switch and its harness choice are written, and rolled back, together.
-    """
+    """The ``agent`` settings a save writes: the KAS harness and the key sign-in."""
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
 
-    values: dict[str, bool | str] = {_BUNDLE: True, _BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
+    values: dict[str, bool | str] = {_BACKEND: ACP_BACKEND_KAS, _SIGN_IN: True}
     if isinstance(first, bool):
         values[_FIRST] = first
     return values

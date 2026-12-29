@@ -963,7 +963,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                           {silenced ? (
                             <span className="text-[10px] text-muted italic flex items-center gap-1"><BellOff className="lucide-inline" /> {i18nT('components.notifications.notificationFeed.muted_2')}</span>
                           ) : !n.acked && !settled ? (
-                            <span className={`w-1.5 h-1.5 rounded-full animate-dot-breathe ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
+                            <span className={`w-1.5 h-1.5 rounded-full ${prio === 'critical' ? 'bg-danger' : 'bg-accent'}`} data-priority={prio} />
                           ) : null}
                         </div>
                       </Clickable>

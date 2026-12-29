@@ -642,7 +642,7 @@ class TestSavedRestrictionsDoNotWiden:
         monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda _m: "pixel")
         monkeypatch.setattr(
             "kiro_crew.acp.kas_agents.load_agent_spec",
-            lambda _d, _n: _mate(prompt="", allowedTools=["@jira/delete_issue"]),
+            lambda _d, _n, **_kw: _mate(prompt="", allowedTools=["@jira/delete_issue"]),
         )
         merged = mate_worker.resolve_worker_spec(BASE, "pixel")
         assert "@jira/delete_issue" in merged["excludedTools"]

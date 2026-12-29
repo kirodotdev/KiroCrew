@@ -966,6 +966,23 @@ fact on the Memory page). History prose, episodes, the other identity facts and
 the memory provider's free-text items rest on the prompt alone.
 Pinned by `test_consolidation_person_facts.py`.
 
+**What the person asked for, and for how long.** `PERSON_FACTS_RULE` carries two more
+rules, for both prompts. A preference is what the user asked for: how the assistant
+answered (its language, length, format or tone) and the language of the chat are not
+one. Before, a pass stored "the assistant replies in German" as
+`pref.response_language`, and later chats answered an English writer in German. A
+preference about the reply language is written as a sentence ("The user wants replies
+in <language>"), because the per-turn language line follows that and may pass over a
+bare name ([config](config.md), `_auto_language_rule`). And an instruction or a
+permission the user gave for one chat, one task or the work of the next while is never
+a fact, a preference, a project rule or a lesson; a summary or an episode that tells the
+work also says that it held only there. Before, "for the next hour, retry with --force"
+became a lasting `pref.*` fact that other chats followed. An instruction or a
+prohibition with no such limit is kept, and one for every chat until a date is kept with
+its date.
+Both rest on the prompt alone: no code reads the meaning of a fact, and stored rows
+are not changed.
+
 Per-consolidation extraction caps (`vector_memory_constants.py`, also
 interpolated into the LLM prompt so the model is told the same numbers):
 `_MAX_SEMANTIC_PER_CONSOLIDATION = 20`, `_MAX_EPISODIC_PER_CONSOLIDATION = 10`,
@@ -6932,6 +6949,8 @@ The canonical command and flag inventory is in the [CLI spec](cli.md#member-memo
 
 **CJK segmentation is a knowledge-only behaviour today.** `_sqlite_compat.py` also exports `fts5_segment_for_index` and `fts5_cjk_match_groups`, the pair that makes a word inside a spaceless CJK run addressable (see `knowledge.md` §4), plus the two primitives both search surfaces share: `is_cjk_char` (the character ranges) and `script_runs` (the same-script split). Those two live there because session search needs them as well, and hand-maintained second copies would drift apart, so `history_search_query.py` re-uses both rather than restating them. Two product FTS5 tables share the root cause and only `items_fts` is fixed. `memory_fts` does **not** use them: it is created `tokenize='porter unicode61'` and still matches through `fts5_quote_tokens`, so a spaceless CJK memory query is one token matched against one token and recalls only an exact whole-run hit. The helpers live in the shared module rather than under `knowledge/` precisely so that surface can adopt them; it needs its own index rebuild and its own decision about AND-vs-OR semantics, which is why it is not done here.
 
+**The plain search looks a second time, inside the text.** Where no row has every word of the question, and the question has a letter or digit that is not ASCII, `memory_recall.rows_with_text` returns the rows whose text holds each word between its spaces, as typed, newest path first. So `memory search 部署` finds the word inside a Chinese sentence, with no index rebuild.
+
 **Empty index is not absence.** `MemoryStore.index_row_count()` returns the FTS row count, or `None` when the index cannot be read, so a caller can separate three states that `search` collapses into one empty list: unreadable, empty, genuinely no match. An unbuilt or unreadable index is reported as such rather than as "no match".
 
 **No agent-facing tool.** The index is reachable from the CLI only. An MCP tool that reads memory on demand would have to enforce the temporary-session read boundary itself, and that boundary is not readable from an out-of-process stdio server: `memory_mode` lives on the dashboard's chat slot (`_ChatSlot`), while Slack and Telegram carry it in `privacy_mode.is_temporary`, and a temporary Slack thread writes no transcript metadata at all. Exposing the index to agents needs a governance capability scope, the way `learn_add` gates durable writes through `capabilities.memory_writes`, and that is left to separate work.
@@ -10300,7 +10319,7 @@ first read after `_ITER_CACHE_TTL_SECS` is a session start's own, that is the pr
 build, after the person has sent the message, and the two compete for the path gate.
 A person opening a chat a minute or more after the last session start is the ordinary
 case. The dashboard already announces a slot on composer focus and on a key press (the
-`slot_focused` frame, at most one for each of the two per ten seconds per slot), so on an owner's frame
+`slot_focused` frame, at most one for each of the two per ten seconds per visit to the slot), so on an owner's frame
 `dashboard/skill_read_ahead.read_ahead` asks the loader for that slot's scope
 (`scoped_skills`, on a worker thread): a list that is still fresh is returned as it is,
 and an expired one queues its re-walk then. It reads only for a slot whose next turn

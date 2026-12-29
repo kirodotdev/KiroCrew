@@ -10,7 +10,8 @@ const REFUSAL_KEYS: Record<string, string> = {
   allowed_elsewhere: 'pages.overview.mcpTab.ask_refused_allowed_elsewhere',
 }
 
-export function refusalText(code: string | undefined): string {
+export function refusalText(code: string | undefined, server = ''): string {
   if (!code) return ''
+  if (code === 'no_tool_list') return i18nT('pages.overview.mcpTab.ask_refused_no_tool_list', { server })
   return i18nT(REFUSAL_KEYS[code] ?? 'pages.overview.mcpTab.always_allow_refused_other')
 }

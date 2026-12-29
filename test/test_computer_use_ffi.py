@@ -266,6 +266,7 @@ class _FakeCF:
         self.CFURLGetString = _FakeFn(self.heap.payload)
         self.CFBooleanGetValue = _FakeFn(lambda ref: bool(heap.payload(ref)))
         self.CFDataGetTypeID = _FakeFn(lambda: _TID_DATA)
+        self.CFDataCreate = _FakeFn(self._data_from)
         self.CFDataCreateMutable = _FakeFn(self._data_create)
         self.CFDataGetLength = _FakeFn(self._data_length)
         self.CFDataGetBytePtr = _FakeFn(self._data_bytes)
@@ -387,6 +388,11 @@ class _FakeCF:
         return True
 
     # ── data ──
+
+    def _data_from(self, alloc, raw, length):
+        handle = self.heap.new(0, raw)
+        self._data_buffers[handle] = bytes(raw[: _num(length)])
+        return handle
 
     def _data_create(self, alloc, capacity):
         handle = self.heap.new(0, b"")
@@ -590,6 +596,8 @@ class _FakeCG:
         self.CGPreflightScreenCaptureAccess = _FakeFn(lambda: self.preflight)
         #: ``CGEventType`` -> what ``CGEventSourceSecondsSinceLastEventType`` answers.
         self.idle_seconds: dict[int, float] = {}
+        #: The same for the combined session state, where it differs from the HID one.
+        self.session_idle_seconds: dict[int, float] = {}
         self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
@@ -610,7 +618,8 @@ class _FakeCG:
         self.calls.append(
             ("CGEventSourceSecondsSinceLastEventType", (_num(state), _num(event_type)))
         )
-        return self.idle_seconds.get(_num(event_type), 3600.0)
+        age = self.idle_seconds.get(_num(event_type), 3600.0)
+        return self.session_idle_seconds.get(_num(event_type), age) if _num(state) == 0 else age
 
     def _window_info(self, options, window_id):
         self.calls.append(("CGWindowListCopyWindowInfo", (_num(options), _num(window_id))))

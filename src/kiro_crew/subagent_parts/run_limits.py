@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 
+from kiro_crew.config.sections_agent_capacity import DEFAULT_SUBAGENT_MAX_DEPTH
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_MAX_CREDITS,
     DEFAULT_SUBAGENT_MAX_TURNS,
@@ -24,7 +25,23 @@ _MAX_CONCURRENT = 3
 # child depth 2, and so on. A spawn whose child would sit deeper is refused at
 # admission. Without a cap a recursive chain keeps spawning, and the child
 # reserve hands nested rows the last slots, so one runaway tree can hold them.
-_MAX_SPAWN_DEPTH = 4
+# The cap is ``agent.subagent_max_depth``; this is its fallback before config loads.
+_MAX_SPAWN_DEPTH = DEFAULT_SUBAGENT_MAX_DEPTH
+
+
+def _max_spawn_depth() -> int:
+    """The nesting cap in force now: the live ``agent.subagent_max_depth``.
+
+    Read at the admission gate, so a change applies to the next spawn without a
+    restart. The loader already refused a value outside its range; this falls back
+    to ``_MAX_SPAWN_DEPTH`` when no config watcher is running (a bare manager).
+    """
+    from kiro_crew.config import live
+
+    snap = live.snapshot()
+    if snap is None:
+        return _MAX_SPAWN_DEPTH
+    return int(snap.agent.subagent_max_depth)
 
 
 # Width of a run id, in hex characters. 16 characters is 8 bytes, and every one

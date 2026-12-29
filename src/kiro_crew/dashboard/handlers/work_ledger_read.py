@@ -18,7 +18,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import conductor_patrol, ledger_wake, work_ledger
+from kiro_crew import conductor_patrol, ledger_wake, work_ledger, worker_ended
 from kiro_crew.dashboard import session_control
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
@@ -428,6 +428,8 @@ def _row_with_flags(
     row["unpatrolled"] = item.state == "open" and not patrolled
     row["pending_overdue"] = work_ledger.is_pending_overdue(item)
     row["report_undelivered"] = report_undelivered
+    ended = worker_ended.by_person(item)
+    row["ended_by_person"] = ended.how if ended is not None else None
     return row
 
 
@@ -507,6 +509,7 @@ _COMPACT_ROW_FIELDS: tuple[str, ...] = (
     "unpatrolled",
     "pending_overdue",
     "report_undelivered",
+    "ended_by_person",
 )
 
 #: Query-string spellings of ``compact``. ``true`` / ``false`` is what the tool

@@ -110,6 +110,18 @@ export interface ScrollEdgesY {
   bottom: boolean
 }
 
+/** Bottom fade for a vertical scroller whose last visible row would otherwise
+ *  be cut mid-line by whatever sits under it: a half row against that border
+ *  read as overlap. The gradient ends at a third of full opacity, not at
+ *  nothing: a row that faded out completely read as no row at all, and a
+ *  reader took the row below it for filtered out. Apply only while
+ *  `useScrollEdgesY` reports content below the fold: a fade on a box that is
+ *  fully visible dims a real last row for nothing. It lives beside the hook,
+ *  not in a component's module, so a caller does not load that component to
+ *  wear the fade. */
+export const MORE_BELOW_MASK =
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-20px),color-mix(in_srgb,black_35%,transparent))]'
+
 /**
  * The vertical twin of `useScrollEdges`, for a column that scrolls inside a
  * fixed-height box. It exists for the same reason the horizontal one does: a

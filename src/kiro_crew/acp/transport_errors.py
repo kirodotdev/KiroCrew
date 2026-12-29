@@ -82,6 +82,7 @@ from kiro_crew.acp.runtime_models import (
     resolve_pin_spelling_on,
 )
 from kiro_crew.acp.structured_error_data import (
+    _RE_KAS_NETWORK_ERROR,
     CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
     UNEXPLAINED_INTERNAL_ERROR_TEXT,
@@ -1231,7 +1232,8 @@ def _format_acp_error_worded(
         elif (
             _RE_5XX_NAMED.search(haystack)
             or _RE_5XX_STATUS.search(haystack)
-            or _RE_5XX_HINT.search(haystack)
+            # A KAS network error's own sentence carries the hint too, and keeps it.
+            or (_RE_5XX_HINT.search(haystack) and not _RE_KAS_NETWORK_ERROR.search(haystack))
         ):
             # Transient backend 5xx — Bedrock/Codewhisperer surfaces a
             # momentary InternalServerError (often wrapped in a

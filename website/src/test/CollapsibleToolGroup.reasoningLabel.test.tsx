@@ -46,6 +46,6 @@ describe('CollapsibleToolGroup — a reasoning-only group says what it holds', (
     )
     const btn = headerOf(container)
     expect(btn.textContent).not.toContain('Worked through')
-    expect(btn.querySelector('.animate-ping')).not.toBeNull()
+    expect(btn.querySelector('.bg-warn')).not.toBeNull()
   })
 })

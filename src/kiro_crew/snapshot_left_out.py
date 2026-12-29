@@ -36,6 +36,14 @@ _VIEW_FILES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", "Desktop.ini"}
 _DATABASE_SIDECARS = ("-wal", "-shm", "-journal")
 _SQLITE_HEADER = b"SQLite format 3\0"
 
+#: What making and restoring a bundle with ``config`` says of the webhook store: no
+#: component carries its connections, their tokens or the watches kept beside them.
+EVENT_SOURCES_LEFT_OUT = (
+    "Webhook connections and watches (webhooks/) are not in the bundle. On a new machine, "
+    "make them again and give each program that posts to one its new token, and its new "
+    "signing secret if the connection asks for signatures."
+)
+
 
 @dataclass
 class LeftOut:
@@ -50,6 +58,21 @@ class LeftOut:
 
     def as_manifest_entry(self) -> dict[str, Any]:
         return {"left_out_names": sorted(self.names)} if self.names else {}
+
+
+def bot_files_left_out(*, restoring: bool) -> str:
+    """That no component carries what each Bot was given: those files are outside the data
+    home (``config.paths.mate_agents_dir``). Said by both commands wherever ``config``, which
+    carries the Bots themselves, rides."""
+    if restoring:
+        return (
+            "the tools, MCP servers and skills that each Bot was given, and the approvals you "
+            "took back, are not included in this restore. Set them again for each Bot."
+        )
+    return (
+        "The tools, MCP servers and skills that each Bot was given, and the approvals you took "
+        "back, are not in this bundle. On another machine, set them again for each Bot."
+    )
 
 
 def _is_sqlite(path: Path) -> bool:

@@ -230,12 +230,16 @@ def _caller_bounds(request: web.Request) -> tuple[dict[str, str], int]:
     token = published if isinstance(published, str) else ""
     carried: dict[str, str] = {}
     ttl_ceiling = MAX_SESSION_TTL_SECS
-    from kiro_crew.dashboard.origin import is_ssm_request
+    from kiro_crew.dashboard.origin import is_ssm_request, is_trusted_front_request
 
-    if request.get("auth_tailnet_direct") is True or is_ssm_request(request):
-        # A token-free direct tailnet or SSM request has no session to lend, and
-        # a bearer link minted from it would work without the daemon's whois or
-        # the invite, and outlive a revoke.
+    if (
+        request.get("auth_tailnet_direct") is True
+        or is_ssm_request(request)
+        or is_trusted_front_request(request)
+    ):
+        # A token-free direct tailnet, SSM or trusted-front request has no session
+        # to lend, and a bearer link minted from it would work without the daemon's
+        # whois, the invite or the front, and outlive a revoke.
         return {"no_refresh": "1"}, 0
     if not token:
         # Authenticated without a readable token (unexpected on this surface):

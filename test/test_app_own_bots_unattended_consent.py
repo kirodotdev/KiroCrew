@@ -388,6 +388,22 @@ async def _post(monkeypatch: Any, body: Any, caller: dict[str, Any]) -> tuple[in
     return answer.status, json.loads(answer.body)  # type: ignore[arg-type]
 
 
+def test_the_enable_answer_names_the_held_approval_apart_from_other_warnings(
+    tmp_path, monkeypatch
+) -> None:
+    done = card_install(manager.install_app, _source(tmp_path, scopes=()))
+    assert done.ok, done.error
+    _approved_before_the_range_existed()
+    assert manager.enable_app(APP).ok
+
+    consent = {"grantsConsent": {"crewApi": [BOTS]}}
+    status, body = asyncio.run(_post(monkeypatch, consent, _CALLERS["owner"][0]))
+
+    assert (status, body["notice"]) == (200, "approval_not_in_effect")
+    assert body["approval_held"].startswith("The permissions you approved are saved.")
+    assert body["approval_held"] in body["warnings"]
+
+
 def test_a_trust_check_reads_no_grant_row(tmp_path, monkeypatch) -> None:
     """It can run on the event loop, where the rows' reads would hold up every request."""
     _install(tmp_path)

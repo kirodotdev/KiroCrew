@@ -7,9 +7,9 @@
   "src/components/fileChangeChipsCss.ts": 2,
   "src/lib/kiroGhostAvatar.ts": 20,
   "src/lib/widgetSrcdoc.ts": 1,
-  "src/styles/chat-transcript.css": 10,
+  "src/styles/chat-transcript.css": 9,
   "src/styles/focus-and-state-cues.css": 2,
   "src/styles/layout-morph.css": 4,
   "src/styles/sidebar-and-side-panel.css": 1,
-  "src/tailwind-theme.css": 16
+  "src/tailwind-theme.css": 15
 }
