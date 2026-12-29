@@ -171,3 +171,92 @@ def test_the_mirrored_chat_notice_names_the_checkout_agents_limits(project, tmp_
     assert spec_tools_settings_unapplied(_AGENT, str(bare), session_spec=bare_spec) == []
     # With no projected spec to read, the notice reads as it always has.
     assert spec_tools_settings_unapplied(_AGENT, str(project)) == []
+
+
+@pytest.mark.asyncio
+async def test_two_racing_starts_say_the_line_once(project):
+    lines: list[str] = []
+    sessions = SimpleNamespace(get_agent=lambda _key: _AGENT)
+    infos = [
+        SimpleNamespace(
+            root_session_key="",
+            parent_session_key="",
+            execution_context=None,
+            guard_consent=None,
+            cwd=str(project),
+        )
+        for _ in range(2)
+    ]
+    coord = SimpleNamespace(_manager=None)
+    step = {
+        "agent": _AGENT,
+        "cwd": str(project),
+        "origin_key": "",
+        "opened": True,
+        "backend_kwargs": {"backend_override": "claude"},
+        "on_notice": lines.append,
+    }
+    await asyncio.wait_for(
+        asyncio.gather(
+            *(guards.judge_step_session(sessions, f"wf:r:{n}", None, **step) for n in range(2)),
+            *(
+                guards._judge_run(
+                    coord,
+                    info,
+                    _AGENT,
+                    ACP_BACKEND_KAS,
+                    session_key="",
+                    say=True,
+                    folder=str(project),
+                )
+                for info in infos
+            ),
+        ),
+        30,
+    )
+    await _told()
+    # Both tasks of each pair passed the check before the lock; one of each writes.
+    assert len(lines) == 1
+    assert sum(bool(getattr(info, "guard_note", "")) for info in infos) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_probe_runs_before_say_onces_lock(project, monkeypatch):
+    """Another start's line does not wait on the checkout line's harness probe."""
+    import threading
+
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    real = guards._way_forward
+
+    def held(*args):  # type: ignore[no-untyped-def]
+        loop.call_soon_threadsafe(entered.set)
+        release.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(guards, "_way_forward", held)
+    info = SimpleNamespace(
+        root_session_key="",
+        parent_session_key="",
+        execution_context=None,
+        guard_consent=None,
+        cwd=str(project),
+    )
+    await guards._judge_run(
+        SimpleNamespace(_manager=None),
+        info,
+        _AGENT,
+        ACP_BACKEND_KAS,
+        session_key="",
+        say=True,
+        folder=str(project),
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 30)
+        # While the probe runs, say_once's lock is free for any other line.
+        assert not guards._say_locks.setdefault(loop, asyncio.Lock()).locked()
+    finally:
+        release.set()
+    await _told()
+    assert getattr(info, "guard_note", "")

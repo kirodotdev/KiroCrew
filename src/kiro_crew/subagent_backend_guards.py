@@ -1126,17 +1126,27 @@ def _tell_checkout_loss(
     """Say a checkout-only agent's lost limits (:func:`checkout_lost_limits`) once.
 
     Beside the start, never in its way: the read and the line run as their own task,
-    so the start neither waits for them nor fails with them.
+    so the start neither waits for them nor fails with them. The checkout read and
+    the harness probe run before :func:`say_once`'s lock, which then covers only the
+    said check and the write, so no other start's line waits on them either.
     """
 
     async def _tell() -> None:
         try:
             told = await asyncio.to_thread(checkout_lost_limits, agent, folder, backend)
+            if not told or getattr(info, "done", False):
+                return
+            place = _line_place(origin_key, info, on_notice)
+            if place is None or await asyncio.to_thread(
+                already_said, agent, backend, told, place[0]
+            ):
+                return
+            way = await asyncio.to_thread(_way_forward, told, backend, origin_key)
             # shortcut: a run that already ended has reported; one ending during
             # say_once's own reads keeps the line off its report and unsaid until a
             # restart. Upgrade by settling the line before the run's report if that shows.
-            if told and not getattr(info, "done", False):
-                await say_once(agent, backend, told, origin_key, info, on_notice=on_notice)
+            if not getattr(info, "done", False):
+                await say_once(agent, backend, told, origin_key, info, on_notice=on_notice, way=way)
         except Exception:  # noqa: BLE001 - the line never stops a start
             logger.warning("checkout agent line could not be said", exc_info=True)
 
@@ -1283,11 +1293,13 @@ async def say_once(
     info: Any = None,
     *,
     on_notice: Callable[[str], None] | None = None,
+    way: tuple[str | None, str] | None = None,
 ) -> None:
     """Write the line for (*agent*, *backend*, *lost*) unless it was said there before.
 
     Marked only after the line was really written, with where it was written and
-    one security-log entry.
+    one security-log entry. *way* is :func:`_way_forward`'s answer when the caller
+    worked it out before this lock, so its probe holds up no other line.
     """
     loop = asyncio.get_running_loop()
     lock = _say_locks.setdefault(loop, asyncio.Lock())
@@ -1306,7 +1318,9 @@ async def say_once(
             return
         if await asyncio.to_thread(already_said, agent, backend, lost, where):
             return
-        other, switch = await asyncio.to_thread(_way_forward, lost, backend, origin_key)
+        if way is None:
+            way = await asyncio.to_thread(_way_forward, lost, backend, origin_key)
+        other, switch = way
         linked = where == SAID_IN_CHAT and switch == PLACE_SETTINGS
         try:
             write(
