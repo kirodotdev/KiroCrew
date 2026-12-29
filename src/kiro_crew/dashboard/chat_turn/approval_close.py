@@ -51,7 +51,10 @@ class _OpenApproval:
 
 
 async def _close_approval(
-    card: _OpenApproval, outcome: str, *, host_cause: str = "",
+    card: _OpenApproval,
+    outcome: str,
+    *,
+    host_cause: str = "",
     host_cancelled: bool = False,
     asked_again: bool = False,
 ) -> tuple[str, bool]:

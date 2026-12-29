@@ -8540,7 +8540,7 @@
       "used_below": "Unten verwendet",
       "used_none": "Hier nicht verwendet",
       "value_unknown": "(Name wird erst beim Ausführen festgelegt)",
-      "used_times_one": "Unten einmal verwendet",
+      "used_times_one": "Unten {{count}}-mal verwendet",
       "used_times_other": "Unten {{count}}-mal verwendet",
       "p_set_errexit": "Beim ersten Fehler anhalten",
       "p_set_xtrace": "Jeden Befehl beim Ausführen ausgeben",

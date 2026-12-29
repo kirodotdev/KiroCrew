@@ -496,8 +496,8 @@ describe('ToolCallLine inline expansion', () => {
 
   it('keeps a waiting row open when the composer card shows another request', () => {
     const msg = toolMsg()
-    const older: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_1', approval_id: 'app-1' } }
-    const newer: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_2', approval_id: 'app-2' } }
+    const older: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_2', approval_id: 'app-1' } }
+    const newer: ChatMessage = { role: 'permission', content: 'Approve?', cls: '', meta: { tool_call_id: 'tc_1', approval_id: 'app-2' } }
     const store = createTestStore({
       chat: {
         messages: [msg, older, newer],

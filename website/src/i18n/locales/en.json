@@ -3783,7 +3783,7 @@
       "used_below": "Used below",
       "used_none": "Not used here",
       "value_unknown": "(name set while it runs)",
-      "used_times_one": "Used once below",
+      "used_times_one": "Used {{count}} time below",
       "used_times_other": "Used {{count}} times below",
       "p_set_errexit": "Stop at the first error",
       "p_set_xtrace": "Print each command as it runs",

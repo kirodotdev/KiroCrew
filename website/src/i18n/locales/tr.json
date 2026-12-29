@@ -8520,7 +8520,7 @@
       "used_below": "Aşağıda kullanılıyor",
       "used_none": "Burada kullanılmıyor",
       "value_unknown": "(ad çalışırken belirlenir)",
-      "used_times_one": "Aşağıda bir kez kullanılıyor",
+      "used_times_one": "Aşağıda {{count}} kez kullanılıyor",
       "used_times_other": "Aşağıda {{count}} kez kullanılıyor",
       "p_set_errexit": "İlk hatada dur",
       "p_set_xtrace": "Her komutu çalışırken göster",
