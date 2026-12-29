@@ -215,9 +215,10 @@ async def test_a_govcloud_personal_crew_posts_no_lease_to_a_set_url(tmp_path):
         ("us-east-1", _GOV_ARN, []),
         ("us-east-1", _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
         ("eu-central-1", None, [api._USAGE_ENDPOINT]),
-        ("", None, [api._USAGE_ENDPOINT]),
+        # Nothing ties the token to a partition: it goes nowhere.
+        ("", None, []),
         ("", _GOV_ARN, []),
-        ("", _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
+        ("", _COMMERCIAL_ARN, []),
     ],
 )
 def test_a_discovered_token_is_offered_only_inside_its_partition(
@@ -250,12 +251,8 @@ def test_a_discovered_token_is_offered_only_inside_its_partition(
     assert list(dict.fromkeys(hosts)) == asked
 
 
-@pytest.mark.parametrize(
-    ("expected_arn", "asked"), [(_GOV_ARN, []), (_COMMERCIAL_ARN, [api._USAGE_ENDPOINT])]
-)
-def test_a_non_cli_token_with_no_region_is_never_sent_for_a_govcloud_profile(
-    monkeypatch, expected_arn, asked
-):
+@pytest.mark.parametrize("expected_arn", [_GOV_ARN, _COMMERCIAL_ARN])
+def test_a_non_cli_token_with_no_region_is_never_sent(monkeypatch, expected_arn):
     """An IDE or SSO cache token that names no Region: its partition is unknown."""
     hosts: list[str] = []
 
@@ -268,7 +265,88 @@ def test_a_non_cli_token_with_no_region_is_never_sent_for_a_govcloud_profile(
     monkeypatch.setattr(api, "_token_from_sqlite", lambda *_a: None)
     monkeypatch.setattr(api, "_post", _post)
     assert api.fetch_usage_limits(expected_arn).usage is None
-    assert list(dict.fromkeys(hosts)) == asked
+    assert hosts == []
+
+
+@pytest.mark.parametrize(
+    "extra, region",
+    [
+        ({"region": "us-gov-west-1", "profileArn": _COMMERCIAL_ARN}, "us-gov-west-1"),
+        ({"profileArn": _GOV_ARN}, "us-gov-west-1"),
+        ({"profileArn": _COMMERCIAL_ARN}, "us-east-1"),
+        ({"authMethod": "social", "provider": "Google"}, "us-east-1"),
+        ({"authMethod": "external_idp"}, ""),
+        ({"profileArn": "not-an-arn"}, ""),
+    ],
+)
+def test_an_sso_cache_token_takes_its_region_from_its_own_file(monkeypatch, extra, region):
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    blob = {"accessToken": "at", "expiresAt": (now + timedelta(hours=1)).isoformat(), **extra}
+    monkeypatch.setattr(api.hooks, "safe_read_file_internal", lambda _id: json.dumps(blob))
+    found = api._token_from_json("any", now)
+    assert found is not None and found.region == region
+
+
+def _organization_store(path: Path, profile: str | None) -> None:
+    """kiro-cli's store after a work account sign-in: the token row names no Region."""
+    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    token = {"access_token": "at", "expires_at": expires, "issuer_url": "https://idp.example.test"}
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE auth_kv (key TEXT, value TEXT)")
+        db.execute("CREATE TABLE state (key TEXT, value TEXT)")
+        db.execute(
+            "INSERT INTO auth_kv VALUES (?, ?)",
+            (api.AUTH_EXTERNAL_IDP_TOKEN_KEY, json.dumps(token)),
+        )
+        # Another kind's row, which an organization token must not take.
+        db.execute("INSERT INTO state VALUES ('auth.idc.region', 'us-gov-east-1')")
+        if profile is not None:
+            db.execute("INSERT INTO state VALUES (?, ?)", (api.AUTH_PROFILE_STATE_KEY, profile))
+
+
+@pytest.mark.parametrize(
+    "profile, expected_arn, asked",
+    [
+        # A commercial organization keeps its credits, with or without whoami's ARN.
+        (json.dumps({"arn": _COMMERCIAL_ARN}), _COMMERCIAL_ARN, [api._USAGE_ENDPOINT]),
+        (json.dumps({"arn": _COMMERCIAL_ARN}), None, [api._USAGE_ENDPOINT]),
+        # A GovCloud one is read at its own host, and never for a commercial profile.
+        (json.dumps({"arn": _GOV_ARN}), _GOV_ARN, [_GOV_WEST]),
+        (json.dumps({"arn": _GOV_ARN}), None, [_GOV_WEST]),
+        (json.dumps({"arn": _GOV_ARN}), _COMMERCIAL_ARN, []),
+        # Nothing names its partition: not sent.
+        (None, _COMMERCIAL_ARN, []),
+        (None, None, []),
+        ("not json", None, []),
+        (json.dumps(["arn"]), None, []),
+    ],
+)
+def test_an_organization_token_is_read_where_its_selected_profile_is(
+    tmp_path, monkeypatch, profile, expected_arn, asked
+):
+    store = tmp_path / "data.sqlite3"
+    _organization_store(store, profile)
+    arn = json.loads(profile)["arn"] if asked else ""
+    calls: list[tuple[str, str]] = []
+
+    def _post(_token, target, _payload, *, endpoint, token_type):
+        assert token_type == api.TOKEN_TYPE_EXTERNAL_IDP
+        calls.append((target, endpoint))
+        body: dict = {"profiles": [{"arn": arn}]}
+        if target == api._TARGET_GET_USAGE:
+            credit = {"resourceType": "CREDIT", "currentUsage": 1, "usageLimit": 50}
+            body = {"usageBreakdownList": [credit]}
+        return api._Resp(200, json.dumps(body))
+
+    monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
+    monkeypatch.setattr(api.hooks, "safe_read_file_internal", lambda _id: None)
+    monkeypatch.setattr(api, "_CLI_SQLITE_DBS", (store,))
+    monkeypatch.setattr(api, "_OTHER_SQLITE_DBS", ())
+    monkeypatch.setattr(api, "_PROFILE_ARN_CACHE", {})
+    monkeypatch.setattr(api, "_post", _post)
+    result = api.fetch_usage_limits(expected_arn)
+    assert list(dict.fromkeys(endpoint for _target, endpoint in calls)) == asked
+    assert (result.usage is not None) is bool(asked)
 
 
 @pytest.mark.parametrize(
@@ -335,7 +413,8 @@ def test_sqlite_idc_region_is_read_only_for_oidc_tokens(tmp_path, monkeypatch, k
     monkeypatch.setattr(api.hooks, "emit_internal_read_audit", lambda *_a: True)
     found = api._token_from_sqlite(store, now)
     assert found is not None
-    assert found.region == (blob_region or ("us-gov-east-1" if ":odic:" in key else ""))
+    without_blob = {api.AUTH_EXTERNAL_IDP_TOKEN_KEY: "", "kirocli:social:token": "us-east-1"}
+    assert found.region == (blob_region or without_blob.get(key, "us-gov-east-1"))
 
 
 @pytest.mark.asyncio
