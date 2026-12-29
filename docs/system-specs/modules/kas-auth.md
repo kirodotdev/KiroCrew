@@ -701,7 +701,9 @@ flight is not dropped as expired, by a poll or by the sweep a new login runs
 (`_poll_in_flight`): the code may have been redeemed just before it expired. A cancel
 or a sign-out still wins.
 
-With one profile the poll stores it and answers `authorized`. With several it stores
+With one profile the poll stores it and answers `authorized`. No listed profile
+answers `no_kiro_profile`, which the card and `kirocrew kas login` word as "ask your
+administrator": the organization assigns profiles. With several it stores
 nothing yet: it holds the approved token on the pending login (out of its repr) and
 answers `{"status": "choose_profile", "profiles": [{arn, name, region}],
 "selected": <arn>}`, token-free. `selected` is the profile the slot's stored sign-in
@@ -726,7 +728,8 @@ profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
 
 **Changing the profile after sign-in.** `POST /api/kas-login/profiles`
-(`begin_profile_choice`) puts a stored IAM Identity Center sign-in back into that same
+(`begin_profile_choice`) puts a stored company sign-in (IAM Identity Center or External
+IdP, whose listing sends `TokenType: EXTERNAL_IDP`) back into that same
 wait, with no device code and no browser approval. It lists the profiles with the
 stored sign-in's own access token (renewed first through `ensure_fresh` when it is
 due), by the same `list_available_profiles` call, and answers the `choose_profile` body
@@ -746,14 +749,14 @@ on its next token callback, and the credit reading goes to the new profile's Reg
 The pick is refused as `{"status": "error", "code": "sign_in_changed"}`, storing
 nothing, when the sign-in marker moved after the profiles were listed (another sign-in,
 or another profile choice, landed first). No choice is offered, as a coded `409`, when
-the stored sign-in is not an Identity Center one, an edition pins its profile, or the
+the stored sign-in is not a company one (Identity Center or External IdP), an edition pins its profile, or the
 build is LTS, where the account lock holds the profile the gateway started with
 (`profile_not_changeable`; `GET /api/kas-login`'s `can_change_profile` says so before
 the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
 when the lookup is refused, or lists fewer than two profiles while a control plane
 failed or stopped early, since that one may hold the other profile
-(`profile_lookup_failed`); and when no control plane failed and fewer than two profiles
-are listed (`no_other_profile`). A control plane that cannot be reached is the `502`
+(`profile_lookup_failed`); and when no control plane failed and none is listed
+(`no_kiro_profile`). One listed profile is offered as a list of one. A control plane that cannot be reached is the `502`
 a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
 The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
 that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
@@ -832,6 +835,10 @@ partitions needs the GovCloud Region and the work e-mail filled in):
 -> http://localhost:<port>/oauth/callback?code&state
 -> token_endpoint (form, client_id + code_verifier, no client secret)
 -> ListAvailableProfiles with TokenType: EXTERNAL_IDP -> profile ARN
+        (several: the tab says to finish in the dashboard, and the poll holds the
+         token and answers choose_profile, as IdC does, until PROFILE_CHOICE_WAIT
+         from approval, a first poll past it answering expired; none: the tab and
+         the poll's no_kiro_profile both say to ask the administrator)
 -> KasToken(identity=external_idp, provider=ExternalIdp, auth_method=external_idp,
             token_endpoint, scopes (as granted), audience, profile_arn, region)
 ```

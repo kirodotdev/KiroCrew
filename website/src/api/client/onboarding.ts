@@ -612,7 +612,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       ) as Promise<KasLoginPollResult>,
     // Lists the stored company sign-in's Kiro profiles again, with no new approval.
     // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
-    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    // A coded 409 says why there is nothing to choose (`no_kiro_profile`, ...).
     kasLoginBeginProfileChoice: () =>
       post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
