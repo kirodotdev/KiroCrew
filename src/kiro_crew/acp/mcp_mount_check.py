@@ -1,7 +1,7 @@
 """Session-open MCP mount check for the session-array harnesses.
 
 A harness in ``ACP_BACKENDS_SESSION_MCP_ARRAY`` can drop an ``mcpServers``
-element whose command does not start and still create the session (measured on goose 1.62.0,
+element whose command does not start and still create the session (measured on goose 1.63.0,
 ``test/fixtures/acp_frames/goose/mcp-stdio-dropped-live.jsonl``). Nothing it
 sends afterwards tells that session from a healthy one.
 
@@ -157,9 +157,9 @@ def broker_stub_roster(servers: Any) -> Roster:
 def _audit_missing(backend: str, session_id: str, session_key: str, names: list[str]) -> None:
     """One SEL row for one session's missing mounts. Never raises."""
     try:
-        from kiro_crew.sel import SecurityEvent, SecurityEventLog
+        from kiro_crew.sel import SecurityEvent, sel
 
-        SecurityEventLog().log(
+        sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
                 timestamp=datetime.now(tz=timezone.utc).isoformat(),

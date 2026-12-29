@@ -11,6 +11,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.slack.code_channels import surface
 from kiro_crew.slack.code_channels.workspace import checkout_reads
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord, WorkspaceStore
 
@@ -33,8 +34,6 @@ SHOW_WAIT_SECS = 30.0
 
 def _tell_owner(record: WorkspaceRecord) -> None:
     """A dashboard notice that a Code tab with helper agents' work could not be withdrawn."""
-    from kiro_crew.slack.code_channels import surface
-
     notify = getattr(surface.dashboard_state(), "notify", None)
     if not callable(notify):
         return
@@ -49,6 +48,17 @@ def _tell_owner(record: WorkspaceRecord) -> None:
         )
     except Exception:
         logger.debug("code channel %s: Code tab notice failed", record.channel_id, exc_info=True)
+
+
+def merged_refusal(current: WorkspaceRecord, record: WorkspaceRecord) -> str:
+    """The ``slack_off`` to store when a pass that ran on *record* merges into *current*.
+
+    A pass begun before the channel was adopted again brings none: its code would
+    undo what the adoption cleared (``publishing.forget_refusal``).
+    """
+    if current.slack_off or surface.adopted_since_pass(record.channel_id):
+        return current.slack_off
+    return record.slack_off
 
 
 class CodeTab:
@@ -313,16 +323,17 @@ class CodeTab:
         nothing is owed any more, or nothing can be sent (``slack_off``: kept on
         disk for the first pass after the channel's views come back).
         """
-        record = await asyncio.to_thread(self._store.get, team, channel)
-        if record is None or not record.diff_workers or record.slack_off:
-            return True
-        start = (record.view_id, record.diff_hash)
-        done = await self._clear_diff(record)
-        async with self._lock(record.key):
-            current = await asyncio.to_thread(self._store.get, team, channel)
-            if current is not None and (current.view_id, current.diff_hash) == start:
-                current.view_id, current.diff_hash = record.view_id, record.diff_hash
-                current.diff_workers = record.diff_workers
-                current.slack_off = current.slack_off or record.slack_off
-                await asyncio.to_thread(self._store.put, current)
-        return done
+        with surface.adoption_pass():
+            record = await asyncio.to_thread(self._store.get, team, channel)
+            if record is None or not record.diff_workers or record.slack_off:
+                return True
+            start = (record.view_id, record.diff_hash)
+            done = await self._clear_diff(record)
+            async with self._lock(record.key):
+                current = await asyncio.to_thread(self._store.get, team, channel)
+                if current is not None and (current.view_id, current.diff_hash) == start:
+                    current.view_id, current.diff_hash = record.view_id, record.diff_hash
+                    current.diff_workers = record.diff_workers
+                    current.slack_off = merged_refusal(current, record)
+                    await asyncio.to_thread(self._store.put, current)
+            return done

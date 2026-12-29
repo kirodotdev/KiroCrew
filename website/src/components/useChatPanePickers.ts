@@ -24,6 +24,7 @@ import { triggerRefresh, updateSlot } from '../store/dashboardSlice'
 import { inFlightSlotSwitchOutcome, performSlotSwitch, stagedSlotSwitchTarget } from '../lib/slotSwitch'
 import { performAgentSlotSwitch } from '../lib/agentSwitch'
 import { api } from '../api/client'
+import { usePaneOnline } from '../lib/offlineReading'
 import { retryThroughRestart } from '../api/queryClient'
 import { displayModel, modelChipMarker } from '../lib/model'
 import { useSettingsDefaultModel } from '../hooks/useSettingsDefaultModel'
@@ -97,7 +98,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
-    queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slotKey, signal),
     enabled: !!paneSlot && typeof api.chatSlotSelectionCapabilities === 'function',
     // A failure is a standing "could not verify" notice, so a gateway restart or a
     // dropped link is ridden out first (see `retryThroughRestart`).
@@ -154,6 +155,15 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const projectLocked = useAppSelector(s => selectProjectChipLocked(s, slotKey))
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
+  // A pick needs the gateway, so a pane gone offline closes its open pickers,
+  // as the main composer does, instead of closing on a refused pick.
+  const paneOnline = usePaneOnline()
+  const { setOpen: setAgentOpen } = agentDD
+  const { setOpen: setModelOpen } = modelDD
+  useEffect(() => {
+    if (paneOnline) return
+    setAgentOpen(false); setModelOpen(false); setProjectPickerOpen(false)
+  }, [paneOnline, setAgentOpen, setModelOpen])
   // See ChatPage: display what will actually run, not a pin the account lost
   // access to. The slot's own `model_withheld` verdict answers that when the
   // backend has one; the unconfirmed flag gates only the list-membership
@@ -263,6 +273,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   /** The pane's chat is a conductor mode root while a conductor is the default agent (`conductorDefaultPicker`); ChatPane gates the opener. */
   templatesOnly: boolean
 }) {
+  const paneOnline = usePaneOnline()
   // In-pane report of a per-slot setting write (agent / model / project switch) that did
   // not persist — the shared toast is transient feedback, not the error surface.
   // Held per chat, as the upload notice is (useChatPaneUploads): a host that rebinds
@@ -281,6 +292,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   // could resolve to a Bot), and the chat's Board tab goes once it lands.
   // Resolves `false` on a refused switch, which it reports itself (crewModeSwitch).
   const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template'): Promise<boolean> => {
+    if (!paneOnline) return false // an open picker in a pane gone offline: refuse the write
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {
       // Same protocol as switchModel below (#4523): the pane must not depend
@@ -295,12 +307,13 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       reportSlotWriteFailure(agentSwitchFailureNotice(e, name), dispatch, setSwitchError)
       return false
     }
-  }, [dispatch, queryClient, setSwitchError, slotKey, templatesOnly])
+  }, [dispatch, queryClient, setSwitchError, slotKey, templatesOnly, paneOnline])
   // Counted per slot, as the main chat's are, so overlapping picks clear the
   // spinner only when the last one ends, and a host that rebinds the pane to
   // another slot does not carry it along.
   const [projectSwitches, setProjectSwitches] = useState<Record<string, number>>({})
   const switchProject = useCallback(async (path: string) => {
+    if (!paneOnline) return // an open picker in a pane gone offline: refuse the write
     const slot = slotKey
     clearSlotWriteFailure(dispatch, setSwitchError)
     setProjectSwitches(prev => ({ ...prev, [slot]: (prev[slot] ?? 0) + 1 }))
@@ -321,9 +334,10 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         return n > 1 ? { ...rest, [slot]: n - 1 } : rest
       })
     }
-  }, [dispatch, setSwitchError, slotKey])
+  }, [dispatch, setSwitchError, slotKey, paneOnline])
   const projectSwitching = (projectSwitches[slotKey] ?? 0) > 0
   const switchModel = useCallback(async (name: string) => {
+    if (!paneOnline) return // an open picker in a pane gone offline: refuse the write
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {
       // A staged slider pick or a legacy pair level is carried; an effort
@@ -386,7 +400,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       // eslint-disable-next-line no-console
       console.error('[ChatPane] switchModel failed', e)
     }
-  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey])
+  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey, paneOnline])
 
   // Roving-focus keyboard nav for the pickers (mirrors ChatPage / StyledSelect):
   // ArrowUp/Down across options, Enter/Space select, Escape/Tab close + return

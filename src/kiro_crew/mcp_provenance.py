@@ -36,6 +36,7 @@ agent spec is rendered rather than owned, so both stay unmarked.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,12 @@ DERIVED_KEY = "x-kirocrew-derived"
 # routing switch must not read it as the user turning the server off.
 WITHHELD_KEY = "x-kirocrew-withheld"
 
+#: The :data:`WITHHELD_KEY` value of a mute the rebuild wrote because the organization's
+#: policy refuses the server (``mcp_server_policy``). Never ``True``, so
+#: :func:`is_withheld_mute` is false for it: routing a server through the gateway lifts
+#: the other mute and must not lift this one. The rebuild lifts both, on every pass.
+WITHHELD_BY_POLICY = "policy"
+
 # A FOURTH reserved key: the ``{app}:{server}`` source key of the app manifest
 # declaration this agent-spec entry was mounted from. Written only by the two
 # writers of app entries (the agent-spec rebuild and the app bridge's
@@ -107,10 +114,90 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # carries none and is never removed.
 COPIED_KEY = "x-kirocrew-copied"
 
+# A SIXTH reserved key: the agent-spec rebuild wrote this entry's
+# ``disabled: true`` itself, because its program was not found and the agent
+# spec is the entry's only copy (no MCP config file declares it). Dropping it
+# would lose the declaration for good; the mute keeps it out of every session
+# instead, and the rebuild lifts it the first pass the program resolves again.
+# It is not the user's mute: the MCP page lists the server with its "program not
+# found" note, and the drop record still names it.
+MISSING_KEY = "x-kirocrew-missing"
+
+# A SEVENTH reserved key, on an entry in the MCP page's store: a change card added
+# this server, so the rebuild mounts it and never gives it the whole-server grant
+# a page add gets. The card shows the launch line, not an approval, so its calls
+# keep asking. Only ever withholds: a hand-planted stamp costs that server its
+# grant alone, and removing the server removes the stamp with it.
+MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
+
+# An EIGHTH reserved key, beside the stamp above on an entry in the MCP page's store:
+# the tools a person set to Ask on a server they added there. The stamp withholds the
+# whole-server grant, and with this list the rebuild grants each other known tool by
+# name. Read from that store and only beside the stamp, so a build without this key
+# asks for every tool of the server and never runs one of these unasked.
+ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
+
+
+def ask_tools(entry: Any) -> list[str] | None:
+    """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""
+    if not isinstance(entry, dict) or entry.get(MOUNT_ONLY_KEY) is not True:
+        return None
+    listed = entry.get(ASK_TOOLS_KEY)
+    if not isinstance(listed, list) or not all(isinstance(t, str) for t in listed):
+        return None
+    return listed
+
+
+def asked_by_mount(
+    store: Mapping[str, Any], mounts: Mapping[str, str], mount_only: frozenset[str]
+) -> dict[str, set[str]]:
+    """The tools set to Ask on each mount the page's *store* keeps such a list for.
+
+    *mounts* maps each server name to its mount. Names that share one share its lists,
+    and one of them in *mount_only* with no list leaves the mount out: that one takes no
+    grant at all.
+    """
+    asked: dict[str, set[str]] = {}
+    for name, mount in mounts.items():
+        if (listed := ask_tools(store.get(name))) is not None:
+            asked.setdefault(mount, set()).update(listed)
+    for name, mount in mounts.items():
+        if name in mount_only and ask_tools(store.get(name)) is None:
+            asked.pop(mount, None)
+    return asked
+
+
+def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
+    """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp.
+
+    Every scope counts: an unstamped copy of the entry in another file must not
+    hand back the grant the stamp withholds.
+    """
+    return frozenset(
+        name
+        for scope in scopes
+        for name, entry in scope.items()
+        if isinstance(entry, dict) and entry.get(MOUNT_ONLY_KEY) is True
+    )
+
 
 def is_withheld_mute(entry: Any) -> bool:
     """True when *entry*'s mute is the rebuild's :data:`WITHHELD_KEY` mute."""
     return isinstance(entry, dict) and entry.get(WITHHELD_KEY) is True
+
+
+def is_missing_mute(entry: Any) -> bool:
+    """True when *entry*'s mute is the rebuild's :data:`MISSING_KEY` mute."""
+    return isinstance(entry, dict) and entry.get(MISSING_KEY) is True
+
+
+def is_rebuild_mute(entry: Any) -> bool:
+    """True when the rebuild muted *entry*, for whichever reason, and not the user."""
+    return (
+        is_withheld_mute(entry)
+        or is_missing_mute(entry)
+        or (isinstance(entry, dict) and entry.get(WITHHELD_KEY) == WITHHELD_BY_POLICY)
+    )
 
 
 # Inside the record: what the field was derived FROM, and what we EMITTED. The

@@ -96,7 +96,7 @@ export default function WhereYouLeftOffRow({ slot, busy }: {
   const movedOn = latched || changed
   const { data, isError, isFetchedAfterMount } = useQuery<SessionSummary>({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     enabled: enabled && !movedOn,
     // Each open reads again: the dashboard's default staleTime is Infinity, and
     // `stale` can turn true with no summary write to invalidate the entry.

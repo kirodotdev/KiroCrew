@@ -1,6 +1,6 @@
 ---
 name: frontend-design-workflow
-description: Workflow for frontend features and visual/product design changes — present mockup options before code, build on the project's design system, capture the right evidence (screenshots vs video), run a new-user usability review. Use when building or changing UI, styling, layout or animation.
+description: "Use when building or changing UI, visual/product design, styling, layout or animation: mockup options before code, the project's design system, screenshots/video evidence, new-user usability review."
 triggers: mockup, mockups, frontend, redesign, restyle, landing page, new component
 ---
 

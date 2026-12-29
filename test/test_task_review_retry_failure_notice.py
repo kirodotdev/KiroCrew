@@ -199,3 +199,82 @@ async def test_a_rerun_that_asks_a_question_sends_no_failure_notice(
     assert "Task 1 needs input" in titles, titles
     assert "Error: Task 1/1 failed" not in titles, titles
     assert lesson.await_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverted", [False, True], ids=["nothing undone", "commit reverted"])
+async def test_a_rejected_step_is_told_what_it_already_did(tmp_path: Path, reverted: bool) -> None:
+    """Without a commit to revert, a plain re-run would do an outside action twice."""
+    sessions = _make_mock_sessions()
+    provider, turns = _provider_done_then_raising(fail_from=99)
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    runner = TaskRunner(sessions=sessions, auto_test=False, work_dir=tmp_path)
+    runner._notify = AsyncMock()
+    run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+    run.branch_name = "task/1" if reverted else ""
+    step = Step(index=1, title="Deploy", description="run the deploy once")
+    run.tasks = [step]
+
+    with (
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects),
+        patch("kiro_crew.git_coord.commit_step", AsyncMock(return_value="abc123")),
+        patch("kiro_crew.git_coord.revert_step", AsyncMock()) as revert,
+    ):
+        assert await runner._execute_single_task(run, step, "key") is True
+
+    first, again = turns
+    assert "already ran once" not in first
+    assert ("already ran once" in again) is not reverted
+    assert ("widgets.py is never imported" in again) is not reverted
+    assert revert.await_count == int(reverted)
+    assert step.resume_hint == ""
+
+
+def test_a_review_with_no_diff_knows_the_step_and_that_it_may_leave_no_file() -> None:
+    from kiro_crew.task_review_verdict import no_diff_review_prompt
+
+    prompt = no_diff_review_prompt(Step(index=3, title="Tag", description="push the tag v1"))
+
+    assert "push the tag v1" in prompt
+    assert "can leave no file here" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["question", "failed test"])
+async def test_a_rejected_step_keeps_the_hint_until_it_passes(tmp_path: Path, ends: str) -> None:
+    """Its second turn ends in a question or a failed test: the next one knows it too."""
+    sessions = _make_mock_sessions()
+    provider = MagicMock(context_usage_pct=MagicMock(return_value=0.0))
+    turns: list[str] = []
+
+    async def _stream(message: str):
+        turns.append(message)
+        asks = ends == "question" and len(turns) == 2
+        yield LLMEvent(kind="text_chunk", text="Which one?\n\n[OPTIONS: a | b]" if asks else "ok")
+        yield LLMEvent(kind="complete")
+
+    provider.stream = _stream
+    sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+    runner = TaskRunner(
+        sessions=sessions, auto_test=ends != "question", test_cmd=["true"], work_dir=tmp_path
+    )
+    runner._notify = AsyncMock()
+    run = TaskRun(spec_path=str(tmp_path / "t.md"), spec_content="s", status="running")
+    step = Step(index=1, title="Deploy", description="run the deploy once")
+    run.tasks = [step]
+    tests = AsyncMock(side_effect=[(True, ""), (False, "1 failed"), (True, ""), (True, "")])
+
+    with (
+        patch("kiro_crew.task_executor.self_review", side_effect=_review_rejects) as review,
+        patch("kiro_crew.task_executor.run_tests", tests),
+    ):
+        done = await runner._execute_single_task(run, step, "key")
+        if ends == "question":
+            assert done is False and step.status == StepStatus.PENDING
+            review.side_effect = None
+            review.return_value = True
+            done = await runner._execute_single_task(run, step, "key")
+
+    assert done is True
+    assert ["already ran once" in turn for turn in turns] == [False, True, True]
+    assert step.resume_hint == ""

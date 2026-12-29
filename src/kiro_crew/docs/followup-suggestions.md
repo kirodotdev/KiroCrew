@@ -50,7 +50,10 @@ items:
 `title` and `description` are the human-facing label. `prompt` is the payload:
 it is written to be self-contained, because the agent that receives it may have
 none of the originating session's context. `branch` is optional — the card
-derives a `followup/<slug>` name from the title when it is absent.
+derives a `followup/<slug>` name from the title when it is absent. A title that
+keeps no ASCII letter or digit (a Chinese title, an emoji) gets
+`followup/suggestion-<digest>`, a digest of the title and prompt, so two such
+suggestions ask for two branches and a retry of one asks for the same branch again.
 
 Calling the tool is the agent's own judgement call; there is no turn-boundary hook that forces a suggestion every turn. Silence is the intended default when there is no substantive follow-up. A situational reminder rides with the reply-format rules. On kiro-cli, KAS, Codex and Claude Code those are sent on the first message of an engine conversation, again after anything that empties or restarts it (a compaction, `/clear`, a stopped turn, a restart) and when their text changes, in a chat with a crew member too; on every other harness they are sent with every message. The reminder is gated on an open dashboard surface (where the tool works) AND on the agent not having opted out of Crew context (`includeCrewContext: false`). It raises awareness — MCP Tool Search means the tool's own spec is not always in context — while telling the agent to DEFAULT TO SILENCE: raise a card only after a genuinely large task (multi-file changes, a full PR cycle, a major investigation), never after small ones, never per-turn, and never to ask a clarifying question.
 

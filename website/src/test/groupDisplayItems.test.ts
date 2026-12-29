@@ -158,7 +158,7 @@ describe('groupDisplayItems', () => {
       .toContain('# Renderer crash: root cause and what to do')
   })
 
-  it.each(['cron', 'user_replay', 'mcp_app', 'resource'])(
+  it.each(['cron', 'user_replay', 'mcp_app', 'resource', 'webhook'])(
     'leaves the region unfolded when an unrelated %s turn landed inside it',
     kind => {
       // The slot's queue is shared: a cron notification can drain while a wave is

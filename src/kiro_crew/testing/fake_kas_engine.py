@@ -39,6 +39,8 @@ FAKE_ACP_SERVER_NAME = "acp-server.js"
 _POSIX_LAUNCHER_NAME = "node"
 _WINDOWS_LAUNCHER_NAME = "node.cmd"
 _INSTALL_RECORD_NAME = "install.json"
+#: The access token :func:`seed_placeholder_sign_in` stores. Never sent anywhere.
+_PLACEHOLDER_TOKEN = "e2e-placeholder-token"  # noqa: S105 - not a credential
 
 
 def _cmd_literal(value: str) -> str:
@@ -134,9 +136,19 @@ def seed_placeholder_sign_in(home: Path) -> None:
     target = Path(home).resolve()
     if target == _default_home().resolve():
         raise ValueError(f"refusing to seed a placeholder sign-in into the default home {target}")
-    TokenStore(target).save(
+    store = TokenStore(target)
+    # A home that already holds a sign-in (a reused pod) keeps it: the save would
+    # replace that account. Only an empty vault, or this placeholder, is written.
+    if not store.holds_no_identity():
+        held = store.load("builder_id")
+        if held is None or held.access_token != _PLACEHOLDER_TOKEN:
+            raise ValueError(
+                f"refusing to seed a placeholder sign-in into {target}: it already holds a "
+                "sign-in; use a fresh home"
+            )
+    store.save(
         KasToken(
-            access_token="e2e-placeholder-token",
+            access_token=_PLACEHOLDER_TOKEN,
             expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
             provider="BuilderId",
             identity="builder_id",

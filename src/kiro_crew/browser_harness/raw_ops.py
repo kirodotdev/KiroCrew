@@ -38,6 +38,7 @@ import re
 from typing import Any
 
 from kiro_crew.browser_harness import ops as _ops
+from kiro_crew.browser_harness import url_gate
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ _CDP_LOCAL_PATH_METHODS = frozenset(
 )
 
 _NOT_AGENT_TAB = "only a tab you opened can be named; leave it out to run on the current tab"
+_NOT_AGENT_CONTEXT = "that browser context is another chat's; a chat drives only its own window"
 #: Longest ``iframe_target`` substring accepted.
 URL_SUBSTR_MAX = 2048
 
@@ -153,7 +155,7 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     )
 
 
-def _audit(op: str, resource: str) -> None:
+def _audit(op: str, resource: str, outcome: str = "invoked") -> None:
     """SEL row: the op and its method or URL. Never the expression, params, headers or body."""
     try:
         from kiro_crew.sel import sel
@@ -161,7 +163,7 @@ def _audit(op: str, resource: str) -> None:
         sel().log_api_access(
             caller="browser",
             operation=f"browser.{op}",
-            outcome="invoked",
+            outcome=outcome,
             source="browser",
             resources=resource,
         )
@@ -235,6 +237,11 @@ async def cdp(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     target = params.get("targetId")
     if target is not None and (not isinstance(target, str) or target not in ctx.agent_targets()):
         return _ops.refusal("not_agent_tab", f"cdp targetId: {_NOT_AGENT_TAB}")
+    context = params.get("browserContextId")
+    if isinstance(context, str) and context in ctx.other_contexts():
+        # No chat drives another chat's window: its context is named like its tabs.
+        _audit("cdp", f"method={method} code=not_agent_tab", "denied")
+        return _ops.refusal("not_agent_tab", f"cdp browserContextId: {_NOT_AGENT_CONTEXT}")
     await _ops._step(ctx, f"Send {method} to the browser")
     _audit("cdp", f"method={method}")
     return _answer(await ctx.helper("cdp", method=method, params=params))
@@ -274,13 +281,21 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     # so the name cannot be pointed somewhere else between this check and the socket.
     # A name that did not resolve here goes with no address: the worker looks it up
     # itself and holds its answers to the same rule (``helper_worker._checked_answers``).
+    # An IP literal goes with the address the gate judged it as, so the worker never
+    # dials the host text, which ``http.client`` and the OS resolver can read otherwise.
     # A request urllib sends to a proxy keeps no pin and no worker lookup
     # (``helper_worker._PinnedOpen``): the proxy looks the name up itself, so the
     # inward rule binds it only as far as the proxy's own destination rules.
     check = await ctx.check_host(url)
     if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
-    pin = {"addresses": list(check.addresses)} if check is not None else {}
+    literal = url_gate.literal_address(url)
+    if check is not None:
+        pin = {"addresses": list(check.addresses)}
+    elif literal is not None:
+        pin = {"addresses": [literal]}
+    else:
+        pin = {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)

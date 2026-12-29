@@ -102,7 +102,7 @@ Same two steps as a local machine (Python backend plus the React dashboard
 bundle). See the [install guide](install.md) for the full walkthrough:
 
 ```bash
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 
 # Build the frontend bundle and stage it into the package
@@ -502,6 +502,18 @@ the same and the difference is the whole security story:
   not widen the network bind or change authentication — every request still
   needs a dashboard session.
 
+  Under the Shared Crew preview with `dashboard.shared_crew.tailnet_direct` on and the
+  identity trust below, opening `https://<your-tailnet-name>/` from **another** device
+  signed in to your own Tailscale user needs no token: the daemon names you, you are the
+  owner, and nothing is stored, so it keeps working across gateway restarts and token
+  rotation. The machine running the gateway still needs a sign-in link, and so does
+  any request the kernel cannot prove came through the daemon. A teammate's device and
+  a tagged node need a link too, and must also pass the identity and allowlist checks.
+  Anyone who holds a device signed in to your Tailscale user is you, so lock the devices
+  you own. This works on macOS only for now: on Linux the kernel proof names only the
+  socket owner's user, so serve keeps asking for a token there. On Linux and Windows use
+  the HTTPS direct link in [Share one Crew with teammates](#share-one-crew-with-teammates) below instead.
+
   Optionally, opt in to **identity-pinned sessions** so the session pin binds to
   your device's daemon-verified tailnet identity instead of the tunnel's shared
   loopback address (and the audit trail names your login instead of
@@ -663,8 +675,21 @@ read-only.
 To expose only the Crew API (no dashboard page, no cookie), point the proxy at
 the entry port instead: set `dashboard.entry_port` to a port from 1024 to 65535
 with `kirocrew config set` and restart. The gateway then also listens on that
-port on `127.0.0.1` and `::1`. It serves Crew API routes only, refuses Owner
-routes, and treats every request as forwarded. The proxy must send a `Host` of
+port on `127.0.0.1` and `::1`. It serves Crew API routes only, and treats every
+request as forwarded. It refuses Owner routes, except the few that a credential
+made with `kirocrew grants create-remote` may use, such as answering a tool
+approval. A program that runs Bot turns with nobody at the gateway needs both
+`--scope responses:write` and `--scope approvals:answer`: a tool that needs
+approval waits for an answer and is declined after 10 minutes without one
+(`agent.tool_approval_timeout_secs`). Its turns follow
+Trust and YOLO as your own chats do: a Bot on Trust, which a Bot with no approval
+mode set is, uses ordinary tools without asking, and while YOLO is on whoever
+holds the credential can have nearly every tool used without asking, also with
+`responses:write` alone. That can include running commands and reading files, so
+what a Bot can read may be sent out. Give it the fewest scopes and days that do,
+and run `kirocrew grants revoke` when you stop using it.
+
+The proxy must send a `Host` of
 `127.0.0.1`, `[::1]` or `localhost`; any other `Host` gets `400`. Linux and
 macOS only for now. See
 [dashboard-token-auth.md](../system-specs/modules/dashboard-token-auth.md)
@@ -1082,6 +1107,31 @@ kirocrew config set dashboard.shared_crew.tailnet_direct true
 
 Set it back to `false` to keep only the loopback listener.
 
+**HTTPS on the direct link (macOS, Linux and Windows).** The plain link is `http`, so a
+phone browser withholds the microphone, the clipboard, QR scanning and web push on it.
+To serve the same listener over HTTPS with a certificate Tailscale issues for your
+MagicDNS name, turn on HTTPS for your tailnet in the Tailscale admin console, then:
+
+```bash
+kirocrew config set dashboard.shared_crew.tailnet_direct_https_port 8444
+```
+
+Restart the gateway and open `https://<your-machine>.<your-tailnet>.ts.net:8444/` from
+any other device on your tailnet. You are signed in without a token, exactly as on the
+plain link: Tailscale names the connection's own device, so this works the same on every
+operating system and across gateway restarts. The port has to differ from the
+dashboard's own and from any port `tailscale serve` already uses (443 and the
+`dashboard.tailscale.https_port`); `0` turns it off. On Linux `tailscale cert` needs root
+or `tailscale set --operator=$USER`, the same grant `tailscale serve` takes. The gateway host opening its own
+name is refused here too (use `localhost` there). The gateway asks Tailscale for the
+certificate again every day and moves the HTTPS link to a new certificate when Tailscale
+issues one. The key is kept in the data home's `tailnet-tls` folder, which an agent child
+running under an OS sandbox that enforces the mask cannot read; on Windows with the sandbox
+mode off, any child running as the gateway's account can read it. If the certificate cannot
+be issued, or the HTTPS port cannot be bound on every tailnet address, the plain link keeps
+working and `kirocrew gateway` logs why. On Windows an HTTPS listener that stops accepting
+stays down until the gateway restarts.
+
 The gateway binds only the Tailscale addresses (`100.x` and `fd7a:`), never your
 LAN or every interface. It does not start beside `KIROCREW_BIND`, or when
 Tailscale is not running; `GET /api/shared-crew/capabilities` then reports
@@ -1115,14 +1165,16 @@ kirocrew config set dashboard.tailscale.trust_identity true
 |---|---|---|
 | Linux, `tailscaled` as root | Each person is named | Each person is named |
 | Linux, `tailscaled` as any other user | Each person is named | Allowed people get in, shown as Unattributed |
-| macOS | Each person is named | Allowed people get in, shown as Unattributed |
+| macOS, Tailscale app from tailscale.com (root network extension), `netstat -anv` with a `process:pid` column | Each person is named | Each person is named |
+| macOS, daemon running as your own user, the App Store build, or a `netstat` without that column | Each person is named | Allowed people get in, shown as Unattributed |
 | Windows | Each person is named | Allowed people get in, shown as Unattributed |
 
-Through `tailscale serve` on a Mac, teammates who were invited get in but their
-sessions and messages read Unattributed, and Settings > People points at the
-direct link. `GET /api/shared-crew/capabilities` reports the serve-only case as
-`attribution` `unavailable` with reason `platform_unprovable` (macOS, Windows)
-or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
+Through `tailscale serve` on a Mac whose Tailscale daemon runs as your own user or whose
+`netstat -anv` has no `process:pid` column, or on Windows, teammates who were invited get in but their sessions and messages read
+Unattributed, and Settings > People points at the direct link.
+`GET /api/shared-crew/capabilities` reports the serve-only case as
+`attribution` `unavailable` with reason `platform_unprovable` (Windows, or a macOS
+whose `netstat` has no `process:pid` column) or `daemon_same_user`, and `degraded` with `daemon_not_found` when no
 `tailscaled` was running when the gateway started; with the direct link active
 it reports `available` and `attribution_via: tailscale_direct`.
 
@@ -1133,6 +1185,16 @@ one person or Unattributed, and remembers your choice for this Crew. A session a
 schedule or a webhook started reads `Scheduled: <job name>` or `Webhook: <name>`,
 never a person. Until anyone else connects and no sharing path is set up, the
 Crew is personal: the list shows no creator names and no filter.
+
+A teammate can do what you can on the Crew, with two exceptions that stay yours:
+
+- **Security settings:** inviting people, connecting channels, deny rules and the
+  other Settings > Security controls, credentials, the whole-Crew export and import,
+  the Terminal, and signing the Crew in to Kiro.
+- **Deleting your things for good:** sessions you or anyone else started, Bots,
+  artifacts, skills, prompts, steering files, knowledge, remote crews, and emptying
+  the session trash. A teammate can delete a
+  session they started.
 
 Only one person types in a session at a time. When a teammate starts typing,
 your message box turns read-only and its buttons give way to "<name> is
@@ -1429,6 +1491,7 @@ Restart=always
 RestartSec=10
 LimitNOFILE=65536
 LimitCORE=0
+SyslogLevelPrefix=no
 WorkingDirectory=$HOME
 Environment=HOME=$HOME
 Environment=PATH=$(dirname $KIROCREW_BIN):$HOME/.local/bin:$HOME/.nvm/versions/node/$(node -v 2>/dev/null || echo v20.0.0)/bin:/usr/local/bin:/usr/bin

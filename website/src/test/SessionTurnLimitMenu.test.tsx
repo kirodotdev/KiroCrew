@@ -98,7 +98,7 @@ describe('SessionTurnLimitButton', () => {
     })
     expect(follow).toHaveAttribute('aria-checked', 'true')
     expect(within(menu).getByRole('menuitemradio', { name: '8h' })).toHaveAttribute('aria-checked', 'false')
-    expect(mocks.chatSlotTurnTimeout).toHaveBeenCalledWith('slot-1')
+    expect(mocks.chatSlotTurnTimeout).toHaveBeenCalledWith('slot-1', expect.any(AbortSignal))
   })
 
   it('writes the picked limit and moves the check without closing the menu', async () => {

@@ -57,11 +57,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import stat
 import threading
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -137,7 +138,7 @@ def _tag(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:_TAG_HEX]
 
 
-def _app_prefix(app_name: str) -> str:
+def app_launch_prefix(app_name: str) -> str:
     return f"{APP_AGENT_LAUNCH_PREFIX}{_tag(app_name)}-"
 
 
@@ -270,7 +271,7 @@ def app_agent_launch_name(app_name: str, agent: str, *, unattended: bool = False
     """
     source = f"{app_name}/{agent}/unattended" if unattended else f"{app_name}/{agent}"
     agent_tag = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    return f"{_app_prefix(app_name)}{agent_tag[:_AGENT_TAG_HEX]}"
+    return f"{app_launch_prefix(app_name)}{agent_tag[:_AGENT_TAG_HEX]}"
 
 
 def is_owned_launch_spec(data: object) -> bool:
@@ -473,8 +474,12 @@ def publish_app_agent_launch(app_name: str, agent: str, *, unattended: bool = Fa
                 )
             raise AppAgentLaunchError("unverifiable", claim.detail)
         if current != launch:
+            from kiro_crew.host_import_ledger import crew_written
+
             try:
-                _atomic_json_write(target, launch)
+                payload = (json.dumps(launch, indent=2) + "\n").encode("utf-8")
+                with crew_written(target, launch.get("hooks"), payload=payload, copied=True):
+                    _atomic_json_write(target, launch)
             except Exception as exc:  # noqa: BLE001 -- every write failure refuses the turn
                 raise AppAgentLaunchError(
                     "write_failed", f"could not write {target}: {exc}"
@@ -521,6 +526,34 @@ def read_launch_copy(name: str, agents_dir: Path | None = None) -> dict[str, Any
     return data
 
 
+def is_app_agent_launch_copy(path: Path, *, prefix: str, kept: Collection[str]) -> bool:
+    """Whether *path* is this app's removable launch copy under *prefix*."""
+    if path.suffix != ".json" or path.name in kept or not path.name.startswith(prefix):
+        return False
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        from kiro_crew.agent_discovery import _read_agent_spec
+
+        data = _read_agent_spec(path, operation="app_agent_launch", source="unknown")
+        return is_owned_launch_spec(data)
+    except OSError:
+        return False
+
+
+def app_agent_launch_copy_predicate(
+    app_name: str, *, keep_agents: Collection[str] = ()
+) -> Callable[[Path], bool]:
+    """Build the launch-copy ownership check for one app removal sweep."""
+    prefix = app_launch_prefix(app_name)
+    kept = {
+        f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
+        for agent in keep_agents
+        for unattended in (False, True)
+    }
+    return lambda path: is_app_agent_launch_copy(path, prefix=prefix, kept=kept)
+
+
 def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = ()) -> int:
     """Remove the launch copies *app_name*'s agents left in the agents directory.
 
@@ -528,30 +561,19 @@ def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = (
     carrying :data:`OWNER_MARKER` are removed. Best-effort: an unreadable
     directory or file is skipped.
     """
-    from kiro_crew.agent_discovery import _read_agent_spec
     from kiro_crew.apps import bridges
 
     agents_dir = bridges._kiro_agents_dir()
-    prefix = _app_prefix(app_name)
-    kept = {
-        f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
-        for agent in keep_agents
-        for unattended in (False, True)
-    }
+    is_launch_copy = app_agent_launch_copy_predicate(app_name, keep_agents=keep_agents)
     removed = 0
     with _LAUNCH_FILE_LOCK:
         try:
-            entries = [p for p in agents_dir.iterdir() if p.name.startswith(prefix)]
+            names = bridges._agents_dir_names()
         except OSError:
             return 0
-        for path in entries:
-            if path.suffix != ".json" or path.name in kept:
-                continue
+        for path in (agents_dir / name for name in names):
             try:
-                if not stat.S_ISREG(os.lstat(path).st_mode):
-                    continue
-                data = _read_agent_spec(path, operation="app_agent_launch", source="unknown")
-                if not is_owned_launch_spec(data):
+                if not is_launch_copy(path):
                     continue
                 path.unlink()
                 removed += 1
@@ -670,6 +692,17 @@ def launch_provider_backend(provider: Any) -> str | None:
     if not isinstance(caps, SessionCapabilities):
         return None
     return caps.backend
+
+
+def provider_bills_credits(provider: Any) -> bool:
+    """Whether the harness serving *provider* reports what a prompt cost in credits.
+
+    One that names no backend does not (:func:`launch_provider_backend`).
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_BILL_CREDITS
+
+    backend = launch_provider_backend(provider)
+    return backend is not None and backend in ACP_BACKENDS_BILL_CREDITS
 
 
 def app_agent_backend_allowed(backend: str | None) -> bool:

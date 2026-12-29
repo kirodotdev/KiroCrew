@@ -145,4 +145,102 @@ describe('usePendingApprovals', () => {
     await waitFor(() => expect(busy.seen.length).toBeGreaterThanOrEqual(2), { timeout: 5000 });
     expect(refused.seen).toHaveLength(1);
   });
+
+  describe('a paused grant', () => {
+    let status: string;
+    let refused: () => Response;
+    const start = (grantRead = 'answers') => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      status = 'paused';
+      refused = () => refusal(403, 'grant_paused');
+      const { wrapper, seen } = gateway({
+        'GET /v1/crew/grant': () => {
+          if (status === 'revoked') return refusal(401, 'token_revoked');
+          if (grantRead === 'says active') return json(200, { status: 'active' });
+          return status === 'paused' && grantRead === 'is refused too' ? refusal(403, 'grant_paused') : json(200, { status });
+        },
+        'GET /v1/crew/events': (request) => {
+          if (status !== 'active') return refused();
+          return isStream(request) ? liveStream(request).response : json(200, { events: [], has_more: false, latest_seq: 5 });
+        },
+        'GET /v1/crew/approvals': () => json(200, list([approval('apr_1')])),
+      });
+      const calls = (path: string) => seen.filter((s) => s.url.pathname === path).length;
+      return { ...renderHook(() => usePendingApprovals('conv_1'), { wrapper }), calls };
+    };
+    const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+    it.each(['answers', 'is refused too'])('follows again once the owner resumes it, without repeating the refused call: the grant read %s', async (grantRead) => {
+      const { result, unmount, calls } = start(grantRead);
+      try {
+        await advance(60_000);
+        expect((result.current.error as { code?: string }).code).toBe('grant_paused');
+        expect(calls('/v1/crew/events')).toBe(1);
+        // Waits of 0.5, 1, 2, 4 and 8 seconds, then 10 seconds each.
+        expect(calls('/v1/crew/grant')).toBe(9);
+        status = 'active';
+        await advance(11_000);
+        expect(result.current.error).toBeUndefined();
+        expect(result.current.data?.map((a) => a.id)).toEqual(['apr_1']);
+      } finally {
+        unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops when it is refused again although the grant never read as paused', async () => {
+      const { result, unmount, calls } = start('says active');
+      try {
+        await advance(60_000);
+        expect((result.current.error as { code?: string }).code).toBe('grant_paused');
+        expect(calls('/v1/crew/events')).toBe(2);
+        expect(calls('/v1/crew/grant')).toBe(2);
+      } finally {
+        unmount();
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops, and says so, when the grant is revoked while it is paused', async () => {
+      const { result, unmount, calls } = start();
+      try {
+        await advance(1_000);
+        status = 'revoked';
+        await advance(10_000);
+        expect((result.current.error as { code?: string }).code).toBe('token_revoked');
+        const reads = calls('/v1/crew/grant');
+        await advance(60_000);
+        expect(calls('/v1/crew/grant')).toBe(reads);
+      } finally {
+        unmount();
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it.each([1, 3, 4])('reads the list again from page one when its cursor was answered %d times', async (times) => {
+    let answered = 0;
+    const { wrapper, seen } = gateway({
+      'GET /v1/crew/approvals': (_request, url) => {
+        if (!url.searchParams.has('after')) return json(200, { ...list([approval(`apr_${answered}`)]), has_more: true, last_id: `apr_${answered}` });
+        if (answered < times) {
+          answered += 1;
+          return refusal(400, 'invalid_request');
+        }
+        return json(200, list([approval('apr_last')]));
+      },
+    });
+    const { result } = renderHook(() => usePendingApprovals(), { wrapper });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    if (times <= 3) expect(result.current.data?.map((a) => a.id)).toEqual([`apr_${times}`, 'apr_last']);
+    else expect((result.current.error as { code?: string }).code).toBe('invalid_request');
+    expect(seen).toHaveLength(2 * Math.min(times + 1, 4));
+  });
+
+  it('does not repeat a first page that is refused with 400', async () => {
+    const { wrapper, seen } = gateway({ 'GET /v1/crew/approvals': () => refusal(400, 'invalid_request') });
+    const { result } = renderHook(() => usePendingApprovals(), { wrapper });
+    await waitFor(() => expect((result.current.error as { code?: string } | undefined)?.code).toBe('invalid_request'));
+    expect(seen).toHaveLength(1);
+  });
 });

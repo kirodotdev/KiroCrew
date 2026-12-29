@@ -84,7 +84,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
         "created_by"
     ),
-    ("dashboard/handlers/members_thread.py", "api_member_thread"): (
+    ("dashboard/handlers/members_thread.py", "open_member_thread"): (
         "excluded: mode=members_mod.DM_SLOT_MODE ('member') at birth"
     ),
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): (
@@ -96,6 +96,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the gone-run fallback passes no model=, and a turn writes slot.model "
         "only from a crewmate pin, which _on_pinned_crewmate leaves alone"
     ),
+    ("dashboard/webhook_delivery.py", "_new_chat"): "excluded: origin=SlotOrigin.WEBHOOK",
     ("dashboard/openai_compat.py", "api_completions"): (
         "no kept model: the request's model field names an agent (slot.agent); slot.model is "
         "never written here, and a turn writes it only from a crewmate pin"

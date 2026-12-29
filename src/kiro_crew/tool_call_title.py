@@ -250,6 +250,10 @@ MCP_SALIENT_KEYS = [
     "repo",
     "id",
 ]
+# A minted slot key (``chat-<n>-<unix-ts>``, maybe ``dashboard:``/``dashboard_``
+# prefixed) names a session to the machine, not to a person, so a title never
+# names one as its argument.
+MINTED_SESSION_KEY_RE = re.compile(r"^(?:dashboard[:_])?chat-[0-9]+-[0-9]+\Z")
 # Key-name segments that mark a value as a credential; applied after the
 # allowlist too, so ``api_key`` / ``authToken`` never enter a title.
 SENSITIVE_KEY_SEGMENTS = frozenset(
@@ -609,7 +613,8 @@ def salient_mcp_arg(args: dict[str, Any] | None) -> str | None:
 
     Allowlisted keys only (``MCP_SALIENT_KEYS``), never a credential-marked key,
     never a fallback to whatever string comes first. ``None`` means the title is
-    the bare tool name.
+    the bare tool name, as it is when the first named argument is a minted
+    session key.
     """
     if args is None:
         return None
@@ -617,6 +622,8 @@ def salient_mcp_arg(args: dict[str, Any] | None) -> str | None:
         if k not in args or is_sensitive_arg_key(k):
             continue
         s = _str(args[k])
+        if s and MINTED_SESSION_KEY_RE.match(s.strip()):
+            return None
         if s:
             return one_line(s, MAX_MCP_ARG_CHARS)
     return None

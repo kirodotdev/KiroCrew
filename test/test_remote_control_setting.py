@@ -132,6 +132,9 @@ class _FakeProvider:
             "cannot_host_yet": getattr(self, "cannot_host_yet", False),
         }
 
+    def own_endpoint_id(self) -> str:
+        return getattr(self, "endpoint_id", "")
+
 
 class _FakeManager:
     def __init__(self, provider: _FakeProvider, *, start_works: bool = True) -> None:
@@ -659,6 +662,21 @@ class TestTheRoute:
         assert body["running"] is False
         # ...while the stop decision still sees a client to clean up.
         assert await guard.running() is True
+
+    @pytest.mark.parametrize(("state", "shown"), [("connected", True), ("unavailable", False)])
+    async def test_get_names_the_relay_endpoint_id_only_while_connected(
+        self, client, config_file, monkeypatch, state: str, shown: bool
+    ) -> None:
+        # A relay admin maps a Slack channel to this id; it was only on a hand curl.
+        config_file.write_text(json.dumps({"tunnel": {"relay_enabled": True}}), encoding="utf-8")
+        provider = _FakeProvider(state=state)
+        provider.endpoint_id = "3wceq35zisecvpblib4jncx2g4v4sqxz"
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["running"] is shown
+        assert body.get("endpoint_id") == ("3wceq35zisecvpblib4jncx2g4v4sqxz" if shown else None)
 
     async def test_a_relay_still_connecting_says_so_instead_of_asking_for_a_restart(
         self, client, config_file, monkeypatch

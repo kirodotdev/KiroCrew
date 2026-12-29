@@ -41,12 +41,13 @@ _DARWIN_PROC_VNODEPATHINFO_SIZE = 2 * _DARWIN_VNODE_INFO_PATH_SIZE
 
 # ``proc_pidinfo(PROC_PIDTBSDINFO)`` fills a ``proc_bsdinfo`` struct whose
 # parent pid and start-time pair live at fixed offsets. ``pbi_ppid`` is the
-# fifth uint32 (16), followed later by ``pbi_start_tvsec`` and
-# ``pbi_start_tvusec`` as two uint64s (120 / 128, struct size 136). The total
-# size doubles as the layout check.
+# fifth uint32 (16), ``pbi_pgid`` the uint32 after ``pbi_nfiles`` (100), followed
+# later by ``pbi_start_tvsec`` and ``pbi_start_tvusec`` as two uint64s
+# (120 / 128, struct size 136). The total size doubles as the layout check.
 _DARWIN_PROC_PIDTBSDINFO = 3
 _DARWIN_PROC_BSDINFO_SIZE = 136
 _DARWIN_PBI_PPID_OFFSET = 16
+_DARWIN_PBI_PGID_OFFSET = 100
 _DARWIN_PBI_START_TVSEC_OFFSET = 120
 _DARWIN_PBI_START_TVUSEC_OFFSET = 128
 
@@ -443,6 +444,48 @@ def darwin_resident_bytes_for_pid(pid: int) -> int | None:
         return None
 
 
+# ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)`` fills a ``proc_bsdshortinfo``: uint32
+# ``pbsi_pid`` (0), ``ppid``, ``pgid``, ``status``, ``char pbsi_comm[16]`` (16),
+# uint32 ``pbsi_flags`` (32), then ``pbsi_uid`` (36), ``gid``, ``ruid``, ``rgid``,
+# ``svuid``, ``svgid`` and ``rfu``, for a struct size of 64.
+_DARWIN_PROC_PIDT_SHORTBSDINFO = 13
+_DARWIN_PROC_BSDSHORTINFO_SIZE = 64
+_DARWIN_PBSI_UID_OFFSET = 36
+
+
+def darwin_uid_for_pid(pid: int) -> int | None:
+    """macOS effective uid of *pid*; None elsewhere or unreadable.
+
+    Reads ``pbsi_uid`` from ``proc_pidinfo(PROC_PIDT_SHORTBSDINFO)``, the figure
+    ``ps -o uid=`` prints, in-process: ``ps`` is setuid and cannot run when a
+    sandbox strips the elevation. A fill size other than the exact struct size, or
+    a ``pbsi_pid`` other than *pid*, is refused.
+    """
+    if not IS_MACOS:
+        return None
+    lib = _darwin_libproc_handle()
+    if lib is None:
+        return None
+    try:
+        buf = ctypes.create_string_buffer(_DARWIN_PROC_BSDSHORTINFO_SIZE)
+        filled = lib.proc_pidinfo(
+            pid,
+            _DARWIN_PROC_PIDT_SHORTBSDINFO,
+            0,
+            buf,
+            _DARWIN_PROC_BSDSHORTINFO_SIZE,
+        )
+        if filled != _DARWIN_PROC_BSDSHORTINFO_SIZE:
+            return None
+        # Both x86_64 and arm64 macOS are little-endian.
+        if int.from_bytes(buf.raw[0:4], "little") != pid:
+            return None
+        off = _DARWIN_PBSI_UID_OFFSET
+        return int.from_bytes(buf.raw[off : off + 4], "little")
+    except Exception:
+        return None
+
+
 # Further ``proc_bsdinfo`` fields the liveness backend reads: ``pbi_status`` is
 # the second uint32 (offset 4). ``SZOMB`` is the BSD process-state code for
 # a zombie; in practice the kernel refuses ``PROC_PIDTBSDINFO`` for a zombie
@@ -512,10 +555,13 @@ class DarwinProcessFacts(NamedTuple):
     ``start_secs`` is the absolute wall-clock start instant (``pbi_start_tvsec``
     + ``pbi_start_tvusec``), i.e. the same clock ``time.time()`` reads — the pair
     a caller compares to date a process against an event it stamped itself.
+    ``pgid`` is the process group (``pbi_pgid``), 0 where a caller built the
+    facts without one.
     """
 
     zombie: bool
     start_secs: float
+    pgid: int = 0
 
 
 _darwin_libproc_tree_bound = False
@@ -591,9 +637,12 @@ def darwin_process_facts(pid: int) -> DarwinProcessFacts | None:
         status = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_STATUS_OFFSET)[0]
         sec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVSEC_OFFSET)[0]
         usec = struct.unpack_from("<Q", buf.raw, _DARWIN_PBI_START_TVUSEC_OFFSET)[0]
+        pgid = struct.unpack_from("<I", buf.raw, _DARWIN_PBI_PGID_OFFSET)[0]
         if sec <= 0:
             return None
-        return DarwinProcessFacts(zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000)
+        return DarwinProcessFacts(
+            zombie=status == _DARWIN_SZOMB, start_secs=sec + usec / 1_000_000, pgid=pgid
+        )
     except Exception:
         return None
 

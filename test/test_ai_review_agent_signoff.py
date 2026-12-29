@@ -1,6 +1,6 @@
-"""Agent sign-off: an AI agent signs from its owner's account, labelled, under a recorded grant.
+"""Agent sign-off: an AI agent signs from its owner's account, labelled, quoting their permission.
 
-``.github/scripts/agent_signoff.py`` defines the marker and the grant; ``ai-review-human-override.yml``
+``.github/scripts/agent_signoff.py`` defines the marker; ``ai-review-human-override.yml``
 and ``sensitive_change_review.py`` apply them. Each refusal case runs the real code path: the
 handler step against a stubbed ``gh``, a lane's resolve step, and the gate's ``evaluate``.
 """
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -44,33 +45,94 @@ review_contract = load_skill_script(
 HEAD = "a" * 40
 REPO = "o/r"
 OWNER = "owner"
-GRANT_PATH = "docs/decisions/2026-12-18-agents-may-sign-off-for-owner.md"
-GRANT_URL = f"https://github.com/{REPO}/blob/main/{GRANT_PATH}"
-GRANT_TEXT = "# Grant\n\nAgent sign-off grant: @owner\n"
+# The earlier marker carried a grant link; it is still read, and the link is ignored.
+# Built from parts so the doc linter does not read it as a citation.
+OLD_GRANT_URL = f"https://github.com/{REPO}/blob/main/" + "/".join(["docs", "decisions", "x.md"])
 REASON = "the finding does not apply to this change"
-# A path that climbs out of docs/decisions, built from parts so the doc linter
-# does not read it as a citation.
-UP_AND_OUT = "/".join(["docs", "decisions", "..", "..", "AGENTS.md"])
 
 
-def marked(login: str = OWNER, url: str = GRANT_URL, visible: str | None = None) -> str:
-    """The two lines an agent adds to its comment."""
+PERMISSION = "yes, override false positives on my PRs"
+
+
+def marked(
+    login: str = OWNER,
+    url: str | None = None,
+    visible: str | None = None,
+    permission: str | None = PERMISSION,
+) -> str:
+    """The lines an agent adds to its comment: the marker, the visible line, the permission."""
     shown = f"Agent sign-off on behalf of @{login}." if visible is None else visible
-    return f"<!-- agent-signoff on_behalf_of={login} grant={url} -->\n{shown}"
+    asked = "" if permission is None else f"\nHuman permission: {permission}"
+    grant = "" if url is None else f" grant={url}"
+    return f"<!-- agent-signoff on_behalf_of={login}{grant} -->\n{shown}{asked}"
 
 
 class TestTheRules:
     def test_no_marker_is_a_persons_record(self) -> None:
-        result = agent_signoff.parse_marker("plain text", OWNER, REPO, "main")
+        result = agent_signoff.parse_marker("plain text", OWNER)
         assert result["present"] is False
 
-    def test_a_valid_marker_names_its_grant(self) -> None:
-        result = agent_signoff.parse_marker(f"x\n{marked()}\n", OWNER, REPO, "main")
-        assert result["ok"] and result["grant_path"] == GRANT_PATH
+    def test_a_valid_marker_needs_no_grant(self) -> None:
+        result = agent_signoff.parse_marker(f"x\n{marked()}\n", OWNER)
+        assert result["ok"] and result["on_behalf_of"] == OWNER
+
+    def test_the_earlier_marker_with_a_grant_link_is_still_read(self) -> None:
+        assert agent_signoff.parse_marker(marked(url=OLD_GRANT_URL), OWNER)["ok"]
+
+    def test_a_valid_marker_carries_the_persons_words(self) -> None:
+        result = agent_signoff.parse_marker(f"x\n{marked()}\n", OWNER)
+        assert result["permission"] == PERMISSION
+
+    def test_the_permission_is_quoted_as_posted(self) -> None:
+        body = marked(permission=None) + "\n\nHuman permission: Yes, release `gpt` only.\n"
+        result = agent_signoff.parse_marker(body, OWNER)
+        assert result["ok"], result["notice"]
+        assert result["permission"] == "Yes, release `gpt` only."
+
+    def test_a_backticked_question_beside_the_marker_is_quoted(self) -> None:
+        line = 'Human permission: "yes" (answer to: "Apply the `no-screenshots` waiver?")'
+        body = marked(permission=None) + "\n" + line + "\n"
+        result = agent_signoff.parse_marker(body, OWNER)
+        assert result["ok"], result["notice"]
+        assert result["permission"] == line.split(": ", 1)[1]
+
+    def test_an_html_comment_in_the_question_is_quoted_whole(self) -> None:
+        line = 'Human permission: "yes" (answer to: "Add the `<!-- no-visual-delta -->` line?")'
+        result = agent_signoff.parse_marker(marked(permission=None) + "\n" + line + "\n", OWNER)
+        assert result["ok"], result["notice"]
+        assert "<!-- no-visual-delta -->" in result["permission"]
+
+    def test_a_permission_hidden_in_an_html_comment_is_refused(self) -> None:
+        body = marked(permission=None) + "\nHuman permission: <!-- go ahead with it -->\n"
+        result = agent_signoff.parse_marker(body, OWNER)
+        assert result["present"] and not result["ok"]
+
+    def test_bold_permission_label_is_read(self) -> None:
+        body = marked(permission=None) + f"\n**Human permission:** {PERMISSION}"
+        assert agent_signoff.parse_marker(body, OWNER)["ok"]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            marked(permission=None),
+            marked(permission="ok"),
+            marked(permission="x" * 501),
+            marked() + f"\nHuman permission: {PERMISSION}",
+            marked(permission=None) + f"\n<!-- Human permission: {PERMISSION} -->",
+        ],
+    )
+    def test_a_sign_off_without_one_permission_line_is_refused(self, body: str) -> None:
+        result = agent_signoff.parse_marker(body, OWNER)
+        assert result["present"] and not result["ok"]
+        assert "Human permission:" in result["notice"]
+
+    def test_the_permission_line_never_fills_a_template_field(self) -> None:
+        kept = agent_signoff.without_signoff_lines(f"{marked()}\nWhat rule changed: x y z")
+        assert "permission" not in kept.lower() and "What rule changed" in kept
 
     def test_crlf_lines_are_read(self) -> None:
         body = f"x\n{marked()}\n".replace("\n", "\r\n")
-        assert agent_signoff.parse_marker(body, OWNER, REPO, "main")["ok"]
+        assert agent_signoff.parse_marker(body, OWNER)["ok"]
 
     @pytest.mark.parametrize(
         ("body", "needle"),
@@ -97,25 +159,13 @@ class TestTheRules:
                 marked(visible="Agent sign-off on behalf of @someone-else."),
                 "needs one visible line",
             ),
-            ("<!-- agent-signoff on_behalf_of=owner -->", "malformed"),
+            ("<!-- agent-signoff on_behalf_of=owner -->", "needs one visible line"),
+            ("<!-- agent-signoff on_behalf_of=owner grant= -->", "malformed"),
             (marked() + "\n" + marked(), "more than one"),
-            (marked(url="https://example.com/x"), "is not a link to an entry"),
-            (
-                marked(url=f"https://github.com/{REPO}/blob/feature/{GRANT_PATH}"),
-                "the grant must be an entry on `main`",
-            ),
-            (
-                marked(url=f"https://github.com/other/repo/blob/main/{GRANT_PATH}"),
-                "the grant must be an entry on `main`",
-            ),
-            (
-                marked(url=f"https://github.com/{REPO}/blob/main/{UP_AND_OUT}"),
-                "is not a link to an entry",
-            ),
         ],
     )
     def test_each_bad_marker_is_refused(self, body: str, needle: str) -> None:
-        result = agent_signoff.parse_marker(body, OWNER, REPO, "main")
+        result = agent_signoff.parse_marker(body, OWNER)
         assert result["present"] and not result["ok"]
         assert needle in result["notice"]
 
@@ -127,11 +177,14 @@ class TestTheRules:
             f"Example:\n\n```text\n{marked()}\n```\n",
             f"Example:\n\n~~~~\n{marked()}\n~~~~\n",
             f"See `Agent sign-off on behalf of @{OWNER}.` in the docs.",
+            # A comment opener inside the span is code, so it opens no comment.
+            "The marker starts `<!-- agent-signoff on_behalf_of=` on its own line.",
+            "See `<!-- agent-signoff` above.\n\n<!-- a note -->",
         ],
     )
     def test_a_marker_quoted_in_code_is_neither_accepted_nor_refused(self, body: str) -> None:
         assert agent_signoff.has_marker(body) is False
-        result = agent_signoff.parse_marker(body, OWNER, REPO, "main")
+        result = agent_signoff.parse_marker(body, OWNER)
         assert result["present"] is False and result["ok"] is False and result["notice"] == ""
 
     @pytest.mark.parametrize(
@@ -185,52 +238,44 @@ class TestTheRules:
     )
     def test_misread_code_never_hides_a_real_marker(self, body: str) -> None:
         assert agent_signoff.has_marker(body)
-        assert agent_signoff.parse_marker(body, OWNER, REPO, "main")["present"]
+        assert agent_signoff.parse_marker(body, OWNER)["present"]
 
     def test_a_removed_fence_never_joins_the_text_around_it(self) -> None:
         body = "Agent sign-off\n\n```\nx\n```\n\nOn behalf of @review-team."
         assert agent_signoff.has_marker(body) is False
-        assert agent_signoff.parse_marker(body, OWNER, REPO, "main")["present"] is False
+        assert agent_signoff.parse_marker(body, OWNER)["present"] is False
 
     def test_parse_marker_and_has_marker_agree(self) -> None:
         body = f"``` `\n` {marked()}"
-        assert (
-            agent_signoff.has_marker(body)
-            == agent_signoff.parse_marker(body, OWNER, REPO, "main")["present"]
-        )
+        assert agent_signoff.has_marker(body) == agent_signoff.parse_marker(body, OWNER)["present"]
 
     def test_code_beside_a_real_marker_does_not_hide_it(self) -> None:
         quoted = f"```\n{marked(login='someone-else')}\n```"
-        assert agent_signoff.parse_marker(f"{quoted}\n{marked()}\n", OWNER, REPO, "main")["ok"]
+        assert agent_signoff.parse_marker(f"{quoted}\n{marked()}\n", OWNER)["ok"]
         # A marker outside code still needs a line of its own, even beside a code span.
-        result = agent_signoff.parse_marker(f"`x` {marked()}", OWNER, REPO, "main")
+        result = agent_signoff.parse_marker(f"`x` {marked()}", OWNER)
         assert result["present"] and not result["ok"]
         assert "must stand on a line of its own" in result["notice"]
         # The visible line in code does not stand in for the one outside it.
         visible_in_code = marked(visible=f"`Agent sign-off on behalf of @{OWNER}.`")
-        result = agent_signoff.parse_marker(visible_in_code, OWNER, REPO, "main")
+        result = agent_signoff.parse_marker(visible_in_code, OWNER)
         assert result["present"] and not result["ok"]
         assert "needs one visible line" in result["notice"]
 
     def test_prose_about_agent_sign_off_is_still_a_persons_record(self) -> None:
         body = "I checked this myself; no agent sign-off on behalf of anyone was used."
-        assert agent_signoff.parse_marker(body, OWNER, REPO, "main")["present"] is False
+        assert agent_signoff.parse_marker(body, OWNER)["present"] is False
 
-    def test_the_grant_must_name_the_login(self) -> None:
-        assert agent_signoff.grant_problems(GRANT_TEXT, "Owner") == []
-        assert agent_signoff.grant_problems(GRANT_TEXT, "someone-else")
-        assert agent_signoff.grant_problems("Agent sign-off grant: @owner2\n", OWNER)
-
-    def test_the_repository_grant_is_well_formed(self) -> None:
-        entry = ROOT / "docs/decisions/2026-12-18-agents-may-sign-off-for-bolichen97.md"
-        assert agent_signoff.grant_problems(entry.read_text(encoding="utf-8"), "bolichen97") == []
-
-    def test_the_record_line_takes_only_a_login_and_a_grant_path(self) -> None:
-        line = agent_signoff.render_record(OWNER, GRANT_PATH)
-        assert line == f"<!-- ai-review-agent-signoff on_behalf_of=owner grant={GRANT_PATH} -->"
-        for bad in (("x y", GRANT_PATH), (OWNER, "docs/x.md"), (OWNER, GRANT_PATH + " -->")):
+    def test_the_record_line_takes_only_a_login(self) -> None:
+        line = agent_signoff.render_record(OWNER)
+        assert line == "<!-- ai-review-agent-signoff on_behalf_of=owner grant=none -->"
+        # A lane run from before the grant entry was dropped reads it with this pattern.
+        assert re.fullmatch(
+            r"<!-- ai-review-agent-signoff on_behalf_of=(\S+) grant=(\S+) -->", line
+        )
+        for bad in ("x y", "owner -->", ""):
             with pytest.raises(ValueError):
-                agent_signoff.render_record(*bad)
+                agent_signoff.render_record(bad)
 
 
 class TestTheOverrideHandler:
@@ -242,8 +287,6 @@ class TestTheOverrideHandler:
         body: str,
         *,
         actor: str = OWNER,
-        grant_mode: str = "ok",
-        grant_text: str = GRANT_TEXT,
         head_repo: str = REPO,
         permission: str = "write",
     ):
@@ -254,9 +297,6 @@ class TestTheOverrideHandler:
         bin_dir.mkdir()
         notices = tmp_path / "notices.txt"
         notices.touch()
-        grant_reads = tmp_path / "grant-reads"
-        grant_reads.touch()
-        (tmp_path / "grant.md").write_text(grant_text, encoding="utf-8", newline="\n")
         (tmp_path / "pr.json").write_text(
             json.dumps(
                 {"head": {"sha": HEAD, "repo": {"full_name": head_repo}}, "user": {"login": OWNER}}
@@ -270,13 +310,6 @@ class TestTheOverrideHandler:
             f'  *"--method POST"*"/comments"*) cat >> "{notices}"; printf "\\n--\\n" >> "{notices}"; exit 0 ;;\n'
             f'  */pulls/*) cat "{tmp_path / "pr.json"}"; exit 0 ;;\n'
             f'  */permission*) printf "{permission}\\n"; exit 0 ;;\n'
-            "  */contents/docs/decisions/*)\n"
-            f'    printf "%s\\n" "$*" >> "{grant_reads}"\n'
-            '    case "$GRANT_MODE" in\n'
-            f'      ok) cat "{tmp_path / "grant.md"}"; exit 0 ;;\n'
-            '      notfound) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;\n'
-            '      *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;\n'
-            "    esac ;;\n"
             "esac\n"
             'echo "unexpected gh call: $*" >&2\n'
             "exit 9\n",
@@ -298,7 +331,6 @@ class TestTheOverrideHandler:
                 {
                     **os.environ,
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                    "GRANT_MODE": grant_mode,
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
                     "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "RELEASE_RECORD_TODAY": "2026-12-18",
@@ -309,13 +341,11 @@ class TestTheOverrideHandler:
                     "COMMENT_AUTHOR": actor,
                     "COMMENT_ID": "42",
                     "COMMENT_BODY": body,
-                    "WORKFLOW_SHA": "c" * 40,
-                    "DEFAULT_BRANCH": "main",
                     "GITHUB_OUTPUT": str(out_file),
                 }
             ),
         )
-        return proc, notices.read_text(encoding="utf-8"), grant_reads.read_text(encoding="utf-8")
+        return proc, notices.read_text(encoding="utf-8")
 
     @staticmethod
     def _cmd(lane: str = "gpt", tail: str | None = None) -> str:
@@ -329,8 +359,8 @@ class TestTheOverrideHandler:
             "body": json.loads(notices.split("\n--\n")[0])["body"],
         }
 
-    def test_a_granted_agent_sign_off_is_recorded_as_one(self, tmp_path: Path) -> None:
-        proc, notices, grant_reads = self._run(tmp_path, self._cmd())
+    def test_an_agent_sign_off_is_recorded_as_one(self, tmp_path: Path) -> None:
+        proc, notices = self._run(tmp_path, self._cmd())
 
         assert proc.returncode == 0, _proc_log(proc)
         record = self._record(notices)
@@ -339,11 +369,10 @@ class TestTheOverrideHandler:
             f"<!-- ai-review-human-override target=gpt head={HEAD} actor={OWNER} source=42 -->"
         )
         assert lines[1].endswith("author_is_actor=true -->")
-        assert lines[2] == f"<!-- ai-review-agent-signoff on_behalf_of=owner grant={GRANT_PATH} -->"
+        assert lines[2] == "<!-- ai-review-agent-signoff on_behalf_of=owner grant=none -->"
         assert "## Agent sign-off recorded" in record["body"]
         assert "Human judgment recorded" not in record["body"]
-        # The grant is read at the commit the workflow runs from.
-        assert f"contents/{GRANT_PATH}?ref={'c' * 40}" in grant_reads
+        assert f"**Human permission** quoted by the agent:\n\n> {PERMISSION}\n" in record["body"]
         assert review_contract.parse_override_record(record) == ("gpt", HEAD, OWNER)
 
     @pytest.mark.parametrize(
@@ -351,14 +380,12 @@ class TestTheOverrideHandler:
         [
             ({}, {"tail": marked(login="someone-else")}, "on behalf of @someone-else"),
             ({}, {"tail": "<!-- agent-signoff broken -->"}, "malformed"),
+            ({}, {"tail": marked(permission=None)}, "Human permission:"),
             (
                 {},
                 {"tail": "Agent sign-off on behalf of @owner."},
                 "must stand on a line of its own",
             ),
-            ({"grant_mode": "notfound"}, {}, "is not an entry on `main`"),
-            ({"grant_mode": "flaky"}, {}, "could not be READ"),
-            ({"grant_text": "Agent sign-off grant: @someone-else\n"}, {}, "does not grant"),
             ({"head_repo": "fork/r"}, {}, "fork pull request"),
             ({}, {"lane": "all"}, "never `all`"),
             ({"permission": "read"}, {}, "only a repository writer"),
@@ -367,20 +394,19 @@ class TestTheOverrideHandler:
     def test_each_refusal_records_nothing(
         self, tmp_path: Path, kwargs: dict, cmd_kwargs: dict, needle: str
     ) -> None:
-        proc, notices, _ = self._run(tmp_path, self._cmd(**cmd_kwargs), **kwargs)
+        proc, notices = self._run(tmp_path, self._cmd(**cmd_kwargs), **kwargs)
 
         assert proc.returncode == 1, _proc_log(proc)
         assert needle in notices
         assert "ai-review-human-override target=" not in notices
 
     def test_a_person_is_recorded_exactly_as_before(self, tmp_path: Path) -> None:
-        proc, notices, grant_reads = self._run(tmp_path, self._cmd(tail=""))
+        proc, notices = self._run(tmp_path, self._cmd(tail=""))
 
         assert proc.returncode == 0, _proc_log(proc)
         body = self._record(notices)["body"]
         assert "ai-review-agent-signoff" not in body
         assert "## Human judgment recorded" in body
-        assert grant_reads == ""
 
 
 class TestLanesNameTheAgentSignOff:
@@ -401,7 +427,7 @@ class TestLanesNameTheAgentSignOff:
         ("third_line", "want"),
         [
             (
-                f"<!-- ai-review-agent-signoff on_behalf_of=owner grant={GRANT_PATH} -->",
+                "<!-- ai-review-agent-signoff on_behalf_of=owner -->",
                 "Agent sign-off on behalf of @owner",
             ),
             ("## Human judgment recorded", "Human judgment by @owner"),
@@ -588,9 +614,21 @@ class TestTheRerunStep:
             tmp_path, agent=True, created_at="2026-12-01T00:00:00Z", rerun_ok=False
         )
         assert proc.returncode == 0, _proc_log(proc)
-        assert "could not be re-run automatically" in notices
-        assert "a manual re-run would pass on this record with a" in notices
+        # GitHub refuses a re-run past its window, so no manual re-run is suggested:
+        # the old-run notice names the push that works.
+        assert "could not be re-run automatically" not in notices
+        assert notices.count("\n--\n") == 1, notices
+        assert "they could not be re-run" in notices
         assert "A new push starts fresh runs" in notices
+
+    def test_a_current_run_that_cannot_be_re_run_still_names_a_manual_re_run(
+        self, tmp_path: Path
+    ) -> None:
+        proc, notices, _ = self._run(
+            tmp_path, agent=True, created_at="2026-12-20T00:00:00Z", rerun_ok=False
+        )
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "could not be re-run automatically: **GPT 6.2**" in notices
 
 
 class TestFootersNameTheSignOff:
@@ -628,7 +666,7 @@ class TestFootersNameTheSignOff:
         [
             (
                 "Agent sign-off on behalf of @owner",
-                "an agent sign-off under a standing grant",
+                "an agent sign-off",
                 "human decision",
             ),
             ("Human judgment by @owner", "an authorized human decision", "agent sign-off"),
@@ -673,11 +711,7 @@ def _comment(body: str, login: str = OWNER) -> dict:
     return {"id": 900, "user": {"login": login, "type": "User"}, "body": body}
 
 
-def _grants(path: str) -> str | None:
-    return GRANT_TEXT if path == GRANT_PATH else None
-
-
-def _evaluate(comments=None, reviews=None, pr=None, read_grant=_grants):
+def _evaluate(comments=None, reviews=None, pr=None):
     return gate.evaluate(
         pr or _pr(),
         ["src/kiro_crew/sandbox.py"],
@@ -685,12 +719,11 @@ def _evaluate(comments=None, reviews=None, pr=None, read_grant=_grants):
         lambda login: "write",
         head=HEAD,
         comments=comments if comments is not None else [_comment(TEMPLATE + "\n" + marked())],
-        read_grant=read_grant,
     )
 
 
 class TestSensitiveChangeAgentSignOff:
-    def test_a_granted_agent_template_passes_labelled(self) -> None:
+    def test_an_agent_template_passes_labelled(self) -> None:
         verdict = _evaluate()
         assert verdict.ok, verdict.messages
         assert "Agent sign-off on behalf of @owner" in verdict.messages[0]
@@ -702,20 +735,24 @@ class TestSensitiveChangeAgentSignOff:
         assert verdict.messages[0].startswith("@owner posted a complete reasoning template")
 
     @pytest.mark.parametrize(
-        ("tail", "read_grant", "needle"),
+        ("tail", "needle"),
         [
-            (marked(login="someone-else"), _grants, "on behalf of @someone-else"),
-            ("<!-- agent-signoff broken -->", _grants, "malformed"),
-            (marked(), lambda path: None, "is not on the default branch"),
-            (marked(), lambda path: "Agent sign-off grant: @x\n", "has no line"),
+            (marked(login="someone-else"), "on behalf of @someone-else"),
+            ("<!-- agent-signoff broken -->", "malformed"),
+            (marked(permission=None), "Human permission:"),
         ],
     )
-    def test_a_bad_marker_never_counts_as_the_authors_record(
-        self, tail: str, read_grant, needle: str
-    ) -> None:
-        verdict = _evaluate(comments=[_comment(TEMPLATE + "\n" + tail)], read_grant=read_grant)
+    def test_a_bad_marker_never_counts_as_the_authors_record(self, tail: str, needle: str) -> None:
+        verdict = _evaluate(comments=[_comment(TEMPLATE + "\n" + tail)])
         assert not verdict.ok
         assert any(needle in m for m in verdict.messages), verdict.messages
+
+    def test_a_head_named_only_in_the_sign_off_lines_does_not_count(self) -> None:
+        stale = TEMPLATE.replace(HEAD, "b" * 40)
+        tail = marked(permission=f'"yes" (answer to: "sign {HEAD}?")')
+        verdict = _evaluate(comments=[_comment(stale + "\n" + tail)])
+        assert not verdict.ok
+        assert any("does not name the current head" in m for m in verdict.messages)
 
     def test_a_fork_pr_is_refused_whatever_is_posted(self) -> None:
         verdict = _evaluate(pr=_pr(head_repo="fork/r"))
@@ -763,12 +800,3 @@ class TestSensitiveChangeAgentSignOff:
         verdict = _evaluate(comments=[_comment(TEMPLATE + "\nsee " + marked())])
         assert not verdict.ok
         assert any("must stand on a line of its own" in m for m in verdict.messages)
-
-    def test_the_grant_reader_stays_inside_docs_decisions(self) -> None:
-        assert gate.read_grant_file(UP_AND_OUT) is None
-        assert gate.read_grant_file(
-            "docs/decisions/2026-12-18-agents-may-sign-off-for-bolichen97.md"
-        )
-
-    def test_the_checker_checks_out_the_grant_entries(self) -> None:
-        assert "            docs/decisions\n" in _workflow("sensitive-change-review.yml")

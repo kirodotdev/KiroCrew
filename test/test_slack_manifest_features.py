@@ -129,18 +129,23 @@ class TestRendering:
             assert marker not in text
         # Byte-pinned: the digest of the payload with no switch on. A change here
         # changes every default install's deep link. Last changed deliberately when
-        # the bot scopes gained users:read.email (Share Slack access adds by email).
+        # the default stopped asking for groups:history, message.groups, user
+        # scopes, file_change and member_joined_channel (nothing used them).
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        assert digest == "73022fcd365362285d5b60218f25c64a95c8e0cf308d2b4f5c5318e6eb400bce"
+        assert digest == "11d7285744194ad1ba47f23adca9ea1e91f787c7128919b74811672d82553eac"
 
     def test_an_off_gate_renders_only_while_its_switch_is_off(self) -> None:
-        # ``#@!slack_mcp`` marks a line the switch replaces: the legacy
-        # ``search:read`` is in every manifest without the switch and none with.
+        # ``#@!code_channels`` marks a line the switch replaces: the commented
+        # ``groups:history`` opt-in is in every manifest without code channels,
+        # and the real scope line in every manifest with them.
         raw = slack_manifest.raw_template()
-        assert "      - search:read  #@!slack_mcp\n" in raw
+        assert "      # - groups:history  #@!code_channels\n" in raw
         for combo in COMBOS:
             text = slack_manifest.render("x", features=combo)
-            assert ("      - search:read\n" in text) is (slack_manifest.SLACK_MCP not in combo)
+            off = slack_manifest.CODE_CHANNELS not in combo
+            bot = yaml.safe_load(text)["oauth_config"]["scopes"]["bot"]
+            assert ("      # - groups:history\n" in text) is off
+            assert ("groups:history" in bot) is not off
             assert "#@" not in text
 
     def test_unknown_feature_names_are_ignored(self) -> None:
@@ -156,6 +161,7 @@ class TestRendering:
             "channels:write.invites",
             "chat:write.customize",
             "code_channels:manage",
+            "groups:history",
             "groups:write.invites",
             "pins:write",
         )
@@ -167,6 +173,7 @@ class TestRendering:
             "group_archive",
             "group_rename",
             "group_unarchive",
+            "message.groups",
         )
         assert change.removed_scopes == () and not change.empty
         back = slack_manifest.diff_requirements(
@@ -325,6 +332,34 @@ class TestExistingAppKeepsItsCommand:
         # The create-app deep link stays one the exfil validator exempts.
         assert scan_exfiltration_urls(body["create_url"]) == []
 
+    def test_the_manifest_does_not_depend_on_what_the_install_holds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Settings, `kirocrew manifest` and the create link give one text: an
+        # app that holds groups:history keeps it only by the owner uncommenting
+        # both opt-in lines, which the lines themselves say.
+        import kiro_crew.dashboard.handlers.messaging as mod
+        from kiro_crew.slack import features
+
+        cfg = _cfg(agent_sessions=True)
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        bodies = []
+        for granted in ({"chat:write", "groups:history"}, {"chat:write"}, None):
+            monkeypatch.setattr(features, "granted_scopes", lambda g=granted: g)
+            bodies.append(
+                json.loads(
+                    asyncio.run(
+                        mod.api_slack_manifest(make_mocked_request("GET", "/api/slack/manifest"))
+                    ).text
+                )
+            )
+        assert all(b == bodies[0] for b in bodies)
+        parsed = yaml.safe_load(bodies[0]["manifest"])
+        assert "groups:history" not in parsed["oauth_config"]["scopes"]["bot"]
+        assert "message.groups" not in parsed["settings"]["event_subscriptions"]["bot_events"]
+        assert "groups%3Ahistory" not in bodies[0]["create_url"]
+        assert scan_exfiltration_urls(bodies[0]["create_url"]) == []
+
 
 class TestRegisteringASwitch:
     """A new switch needs only its registry entry, its template lines and its
@@ -394,25 +429,11 @@ _MCP_USER_SCOPES = (
 )
 _MCP = frozenset({slack_manifest.SLACK_MCP})
 _MCP_REDIRECT = "http://localhost:48106/callback"
-#: The user scopes every manifest carried before the Slack MCP switch, in the
-#: template's order. With the switch off the manifest still lists exactly these.
-_LEGACY_USER_SCOPES = (
-    "channels:history",
-    "channels:read",
-    "groups:history",
-    "groups:read",
-    "im:history",
-    "im:read",
-    "mpim:history",
-    "mpim:read",
-    "search:read",
-    "users:read",
-)
 
 
 class TestSlackMcpSwitch:
-    """Off: the manifest as it was before the switch existed, its user scopes
-    included. On: exactly the read-only MCP user scopes, plus the MCP settings."""
+    """Off: no user scope at all, since the gateway holds no user token. On:
+    exactly the read-only MCP user scopes, plus the MCP settings."""
 
     @pytest.mark.parametrize("combo", COMBOS)
     @pytest.mark.parametrize("strip", [False, True])
@@ -423,26 +444,23 @@ class TestSlackMcpSwitch:
             slack_manifest.render("someone", strip_comments=strip, features=combo)
         )
         oauth, settings = parsed["oauth_config"], parsed["settings"]
-        user = oauth["scopes"]["user"]
-        assert len(user) == len(set(user))  # the two lists never render together
         if slack_manifest.SLACK_MCP in combo:
+            user = oauth["scopes"]["user"]
+            assert len(user) == len(set(user))
             assert sorted(user) == sorted(_MCP_USER_SCOPES)
             assert oauth["pkce_enabled"] is True
             assert oauth["redirect_urls"] == [_MCP_REDIRECT]
             assert settings["is_mcp_enabled"] is True
         else:
-            assert user == list(_LEGACY_USER_SCOPES)
+            assert "user" not in oauth["scopes"]
             assert "pkce_enabled" not in oauth and "redirect_urls" not in oauth
             assert "is_mcp_enabled" not in settings
 
-    def test_on_replaces_the_older_user_scope_list(self) -> None:
-        # Nine scopes are in both lists; the switch drops the legacy
-        # ``search:read`` and adds the nine the Slack MCP server needs.
-        legacy, mcp = set(_LEGACY_USER_SCOPES), set(_MCP_USER_SCOPES)
-        assert legacy - mcp == {"search:read"}
-        assert len(mcp - legacy) == 9
+    def test_off_asks_for_no_user_scope(self) -> None:
+        # No code under src/ calls Slack with a user token.
+        assert slack_manifest.requirements(frozenset()).user_scopes == frozenset()
         on = slack_manifest.requirements(_MCP).user_scopes
-        assert "search:read" not in on and on == frozenset(mcp)
+        assert on == frozenset(_MCP_USER_SCOPES)
 
     def test_no_write_user_scope(self) -> None:
         user = slack_manifest.requirements(frozenset(slack_manifest.FEATURES)).user_scopes
@@ -459,12 +477,8 @@ class TestSlackMcpSwitch:
             assert change.added_scopes == change.removed_scopes == ()
             assert change.added_events == change.removed_events == ()
             assert change.added_features == change.removed_features == ()
-            assert change.added_user_scopes == tuple(
-                sorted(set(_MCP_USER_SCOPES) - set(_LEGACY_USER_SCOPES))
-            )
-            # The one legacy scope the on-state drops is reported as removed,
-            # so the update panel can show it leaving the manifest.
-            assert change.removed_user_scopes == ("search:read",)
+            assert change.added_user_scopes == tuple(sorted(_MCP_USER_SCOPES))
+            assert change.removed_user_scopes == ()
             assert change.added_settings == (
                 "oauth_config.pkce_enabled: true",
                 f"oauth_config.redirect_urls: {_MCP_REDIRECT}",
@@ -473,7 +487,7 @@ class TestSlackMcpSwitch:
             back = slack_manifest.diff_requirements(
                 slack_manifest.requirements(combo | _MCP), slack_manifest.requirements(combo)
             )
-            assert back.added_user_scopes == ("search:read",)
+            assert back.added_user_scopes == ()
             assert back.removed_user_scopes == change.added_user_scopes
             assert back.added_settings == () and not back.empty
 
@@ -577,10 +591,8 @@ class TestSlackMcpSwitch:
         assert "code_channels_capability" in view and "agent_sessions_capability" in view
         change = scs.feature_changes()["slack_mcp"]
         assert change["added_scopes"] == [] and change["added_events"] == []
-        assert change["added_user_scopes"] == sorted(
-            set(_MCP_USER_SCOPES) - set(_LEGACY_USER_SCOPES)
-        )
-        assert change["removed_user_scopes"] == ["search:read"]
+        assert change["added_user_scopes"] == sorted(_MCP_USER_SCOPES)
+        assert change["removed_user_scopes"] == []
         assert "removed_settings" not in change
         assert "settings.is_mcp_enabled: true" in change["added_settings"]
 

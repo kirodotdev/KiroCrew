@@ -4,6 +4,9 @@ import { copyToClipboard } from '../utils/clipboard'
 import ErrorNotice from './ErrorNotice'
 import ShownLink from './ShownLink'
 
+/** An editor link the desktop app asked the OS to open (`electron/external-scheme.js`). */
+const EDITOR_LINK_RE = /^(vscode|vscode-insiders|kiro):\/\//
+
 /** A modal dialog is open: Radix marks its content `role="dialog"` with `data-state="open"`. */
 function modalOpen(): boolean {
   return document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]') !== null
@@ -69,7 +72,7 @@ export default function ExternalOpenFailedNotice() {
           pending login), the company sign-in URL form, the share dialog's
           post text and edited card. */}
       <ErrorNotice
-        message={i18nT('components.externalOpenFailed.title')}
+        message={i18nT(EDITOR_LINK_RE.test(url) ? 'components.externalOpenFailed.editor_title' : 'components.externalOpenFailed.title')}
         onDismiss={() => setUrl(null)}
         footer={<div ref={addressRef}><ShownLink url={url} plain testId="external-open-failed-url" /></div>}
         actions={(

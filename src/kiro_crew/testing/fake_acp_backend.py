@@ -272,7 +272,8 @@ _SCRIPT_CHUNK_CHARS = 256 * 1024
 _SESSION_IDS = itertools.count(1)
 #: Opt-in session resume (module docstring), OFF unless this is non-empty. An
 #: env var the backend reads, plus a launcher module that sets it, because a
-#: ``pod_up`` throwaway instance takes only ``KIROCREW_KIRO_BIN`` as an override.
+#: ``pod_up`` throwaway instance takes only a fake engine root as an override
+#: (``fake_kas_engine.fake_kas_engine_root(dir, backend=<launcher>)``).
 RESUME_ENV = "KIROCREW_FAKE_ACP_RESUME"
 #: The turn being answered, ``{"sid", "prompt", "reply"}``; ``None`` between turns.
 _TURN: dict[str, Any] | None = None  # process-cache-ok: every session/prompt resets it first

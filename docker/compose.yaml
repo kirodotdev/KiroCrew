@@ -43,10 +43,9 @@ services:
       WECOM_SECRET: ${WECOM_SECRET:-}
       WEBEX_BOT_TOKEN: ${WEBEX_BOT_TOKEN:-}
       # Model credential, the alternative to the one-time `kirocrew kas login`
-      # above. The engine uses it only with agent.kas_api_key_sign_in set to
-      # true, which a first run with the key seeds (an existing config.json
-      # gets a startup note instead). Scrubbed into the data home's .env like
-      # the channel credentials.
+      # above. The engine uses it while agent.kas_api_key_sign_in is on, its
+      # default (a config.json that turns it off gets a startup note). Scrubbed
+      # into the data home's .env like the channel credentials.
       KIRO_API_KEY: ${KIRO_API_KEY:-}
       # Sandbox consent: if this runtime blocks user namespaces (no inner
       # sandbox), agent command execution stays disabled unless you
@@ -57,6 +56,11 @@ services:
       #   security_opt:
       #     - seccomp:./docker/seccomp/kirocrew-seccomp.json
       KIROCREW_ALLOW_UNSANDBOXED: ${KIROCREW_ALLOW_UNSANDBOXED:-}
+      # `restart:` above makes Docker this gateway's supervisor, so on releases
+      # after 0.17.0 the gateway takes the supervised loop-stall budget (90 s)
+      # instead of the desktop one (25 s). For 0.17.0 and older, see
+      # docs/guides/docker.md "Restarts and the loop-stall budget".
+      KIROCREW_SUPERVISED: "1"
     # The image's HEALTHCHECK covers liveness; this block is only needed if
     # you override the port.
     # healthcheck:

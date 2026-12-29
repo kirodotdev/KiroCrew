@@ -11,7 +11,7 @@ The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the operations
 the gateway serves today. An endpoint the
 [reference](https://github.com/kirodotdev/KiroCrew/tree/main/docs/reference/crew-api)
-marks **Planned** (schedules, webhooks, channels, boards) has no function here
+marks **Planned** (webhook subscriptions, channels, boards) has no function here
 yet.
 
 ## Install
@@ -222,6 +222,68 @@ try {
 }
 ```
 
+## Waiting questions
+
+A client with the machine owner's credential can show the questions that chats
+wait on, and answer them. Read the whole list, with `limit` 100 and no
+`chat` filter, every 20 to 30 seconds:
+
+```js
+import { answerOwnerQuestion, createCrew, CrewApiError, listOwnerQuestions, unwrap } from '@aws/kiro-crew';
+
+const { client } = createCrew({ baseUrl, token: ownerToken });
+
+async function waitingQuestions() {
+  let found = [];
+  let after;
+  for (;;) {
+    let page;
+    try {
+      page = unwrap(await listOwnerQuestions({ client, query: { after, limit: 100 } }));
+    } catch (err) {
+      if (!after || !(err instanceof CrewApiError) || err.code !== 'invalid_request') throw err;
+      // The question in `after` ended: start again.
+      found = [];
+      after = undefined;
+      continue;
+    }
+    found.push(...page.data);
+    if (!page.has_more) return found;
+    after = page.data.at(-1).id;
+  }
+}
+
+// Your UI calls this when the person chooses.
+async function answer(question, answers) {
+  unwrap(await answerOwnerQuestion({
+    client, path: { question_id: question.id }, body: { action: 'accept', answers },
+  }));
+}
+
+for (;;) {
+  // `show` is your UI; it returns at once, so the reads go on.
+  for (const question of await waitingQuestions()) show(question);
+  await new Promise((done) => setTimeout(done, 25_000));
+}
+```
+
+`answers` has one text per entry of `question.questions`, keyed by its `id`:
+`{ q1: 'Yes' }`. A `form` takes `content` instead, and a `link` takes neither.
+`409 question_already_resolved` means the question has already ended. If the
+question in `after` ends between two pages, the next page is
+`400 invalid_request`, and the loop reads again from the start.
+
+While the client keeps reading, a question card can open with no dashboard open;
+when it stops, one can still open for up to 60 seconds, and an open one waits
+until it is answered or expires. `question.requested` on the event stream says
+when to read sooner, but following the stream does not count as reading.
+
+Only a read that returns the whole list at once counts, which is why the loop
+asks for 100, the most one answer holds. While more than 100 questions wait, no
+read counts and soon no new question card opens without a dashboard: the
+agent's tool is told at once that nobody can answer. The questions already
+waiting stay, and the loop still reads them page by page.
+
 ## Errors
 
 Each generated function returns `{ data, error, response }` and never throws
@@ -244,7 +306,12 @@ codes are an open set: when you do not know a code, act on the status.
   errors.
 - `crew.openaiOptions()` gives the options for the stock `openai` client:
   `new OpenAI(await crew.openaiOptions())`.
-- `crew.streamEvents()` follows `GET /v1/crew/events`; `crew.resumeResponse()`
-  picks a turn's stream up again after a dropped connection.
+- `crew.streamEvents()` follows `GET /v1/crew/events`, for one conversation with
+  `{ conversation }` or, for the machine owner, one dashboard chat with `{ chat }`;
+  `crew.resumeResponse()` picks a turn's stream up again after a dropped connection.
+- With the machine owner's credential, `createChatMessage` sends a message to an
+  existing dashboard chat, `crew.streamChat()` follows its turn and
+  `cancelChatTurn` stops that turn by its `response_id`. The gateway can stop a
+  turn when `features.chat_cancel` is `true` in the answer of `getCapabilities`.
 - The source, the OpenAPI it is generated from and the issue tracker are in
   [kirodotdev/KiroCrew](https://github.com/kirodotdev/KiroCrew/tree/main/packages/crew-sdk).

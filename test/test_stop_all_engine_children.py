@@ -264,6 +264,7 @@ async def _turn_with_an_open_child(state: Any, handle: Any, agent: str) -> _Chat
         _engine_dispatch_tasks={},
         _native_tracker=slot._native_subagent_tracker,
         _native_card_output={},
+        _native_card_output_len={},
         _turn_native_activity=False,
     )
     await cr._on_subagent_list(turn, AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=_roster()))

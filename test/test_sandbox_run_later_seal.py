@@ -264,11 +264,11 @@ def test_a_spawn_that_keeps_the_session_services_gets_no_run_later_seal(
     run_later_home: Path,
 ) -> None:
     """Dev Fleet's pod verbs write their own user units under ``~/.config/systemd``."""
-    from kiro_crew import sandbox_argv
+    from kiro_crew import sandbox_session_services
 
     (run_later_home / ".config" / "systemd" / "user").mkdir(parents=True)
     request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
-    with sandbox_argv.session_services_kept(True):
+    with sandbox_session_services.session_services_kept(True):
         kept = plan_confinement(request, sandbox._live_plan_host(request))
     plain = plan_confinement(request, sandbox._live_plan_host(request))
     systemd = str(run_later_home / ".config" / "systemd")
@@ -357,9 +357,9 @@ def test_the_namespace_spawn_creates_them_before_it_plans(
     )
     real_plan_host = sandbox_argv._live_plan_host
 
-    def plan_host(request: SandboxRequest):
+    def plan_host(request: SandboxRequest, **kwargs: tuple[str, ...] | None):
         seen.append("plan")
-        return real_plan_host(request)
+        return real_plan_host(request, **kwargs)
 
     monkeypatch.setattr(sandbox_argv, "_live_plan_host", plan_host)
     try:

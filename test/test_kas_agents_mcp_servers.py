@@ -1852,3 +1852,23 @@ class TestUserServersStayInTheBlock:
         core_env = {pair["name"]: pair["value"] for pair in array[0]["env"]}
         assert core_env.get(STUB_SESSION_TOKEN_ENV) == "tok-x"
         assert list(agents[0]["mcpServers"]) == ["my-server"]
+
+
+def test_a_launch_key_without_a_session_key_never_bridges_a_connection(monkeypatch, tmp_path):
+    """The projection a settings-file shadow takes (``kas_settings_mcp_env``): Kiro
+    Crew's launcher, never a Connection bridge, whose per-call ``ask`` only the
+    agent's own projection adds."""
+    from kiro_crew.acp import kas_agents_mcp_servers, kas_env_launch
+    from kiro_crew.kas_env_shim import SHIM_MODULE
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    bridged: list[str] = []
+    monkeypatch.setattr(
+        kas_env_launch, "crew_entry", lambda projected, name, *a: bridged.append(name) or {}
+    )
+    server = {"command": "srv", "env": {"A": "${env:HOME}"}}
+    out = kas_agents_mcp_servers._project_mcp_servers(
+        {"mcpServers": {"s": server}}, "a", frozenset(), session_key="", launch_key="shared"
+    )
+    assert bridged == []
+    assert SHIM_MODULE in out["s"]["args"]

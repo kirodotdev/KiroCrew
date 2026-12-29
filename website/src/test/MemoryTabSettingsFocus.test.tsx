@@ -5,7 +5,7 @@
  * focus values keep their tabs.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
 const { api } = vi.hoisted(() => ({
@@ -15,6 +15,7 @@ const { api } = vi.hoisted(() => ({
     memoryProjects: vi.fn(),
     memoryHistory: vi.fn(),
     memorySettings: vi.fn(),
+    saveMemorySettings: vi.fn(),
     sessions: vi.fn(),
     memoryStores: vi.fn(),
     memoryRetired: vi.fn(),
@@ -40,7 +41,10 @@ beforeEach(() => {
   api.memoryPreferences.mockResolvedValue({ content: '' })
   api.memoryProjects.mockResolvedValue({ content: '' })
   api.memoryHistory.mockResolvedValue({ content: '' })
+  // Reset first: a test's one-shot re-read answer must not reach the next test.
+  api.memorySettings.mockReset()
   api.memorySettings.mockResolvedValue({ history_idle_hours: 3, history_max_days: 90, migrated: false, pinned_memory: 'off' })
+  api.saveMemorySettings.mockResolvedValue({ ok: true })
   api.sessions.mockResolvedValue({ sessions: [] })
   api.memoryStores.mockResolvedValue({ stores: [{ name: 'default', is_default: true, lineage: 'v1', exists: true }] })
   api.memoryRetired.mockResolvedValue({ retired: [] })
@@ -85,5 +89,22 @@ describe('?focus=settings', () => {
   ])('keeps ?focus=%s on its own tab', async (focus, tab) => {
     renderWithProviders(<MemoryTab refreshTrigger={0} focus={focus} />)
     await waitFor(() => expect(selectedTab()).toBe(tab))
+  })
+})
+
+describe('Pinned memory switch', () => {
+  it.each([
+    // A half-read config: the save lands, the runtime still reads off.
+    ['off', false],
+    ['enforce', true],
+  ])('shows the re-read mode %s after a save, not the value it asked for', async (reread, checked) => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} focus="settings" />)
+    const toggle = await screen.findByRole('switch', { name: 'Pinned memory' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    api.memorySettings.mockResolvedValueOnce({ history_idle_hours: 3, history_max_days: 90, migrated: false, pinned_memory: reread })
+    fireEvent.click(toggle)
+    await waitFor(() => expect(api.saveMemorySettings).toHaveBeenCalledWith({ pinned_memory: 'enforce' }))
+    await waitFor(() => expect(api.memorySettings).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Pinned memory' })).toHaveAttribute('aria-checked', String(checked)))
   })
 })

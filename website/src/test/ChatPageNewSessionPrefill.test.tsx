@@ -1310,7 +1310,7 @@ describe('Signed channel link', () => {
     // Normal URL selection finishing proves that the token guard was released.
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-old'))
     await waitFor(() => expect(store.getState().chat.slotLoading).toBe(false))
-    expect(chatSlotDetail).not.toHaveBeenCalledWith('chat-other', expect.anything())
+    expect(chatSlotDetail.mock.calls.map(call => call[0])).not.toContain('chat-other')
     expect(createChatSlot).not.toHaveBeenCalled()
     expect(slackLink).not.toHaveBeenCalled()
     expect(sendChat).not.toHaveBeenCalled()

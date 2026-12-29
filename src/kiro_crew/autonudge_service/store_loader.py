@@ -51,6 +51,7 @@ from kiro_crew.autonudge_service.subject import (
     _PR_FACTS_STILL_COMPUTING,
 )
 from kiro_crew.constants import MAX_BANNER_CHARS
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.monitoring.models import (
     MONITOR_STATE_VERSION,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
@@ -133,7 +134,7 @@ def scrubbed_judge_spec(spec: dict) -> dict:
     for key in ("wake_when", "quiet_when"):
         value = out.get(key)
         if isinstance(value, str) and value:
-            out[key] = scrub_loop_text(value)[:_JUDGE_MAX_CRITERION_CHARS]
+            out[key] = cut_head(scrub_loop_text(value), _JUDGE_MAX_CRITERION_CHARS)
     targets = out.get("targets")  # noqa: F811 -- a local, not the probes.targets module
     if isinstance(targets, (list, tuple)):
         out["targets"] = [
@@ -160,7 +161,7 @@ def _bounded_judge_cursors(raw: object) -> dict:
 
 
 def _bounded_judge_pr_seen(raw: object) -> dict:
-    """The stored pull-request baseline: a fixed-width digest, capped ids, settled values.
+    """The stored pull-request baseline: a digest, capped ids, their body digests, settled values.
 
     The store is agent-writable, so the loader bounds whatever the file holds; unknown
     keys are dropped, and ``settled`` keeps only the facts GitHub computes in the
@@ -182,6 +183,20 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
+    # One body digest per RETAINED id, so the map is bounded by the id cap. An empty
+    # digest is kept: it is a blank body, and text added to it later is an edit. A
+    # digest dropped here falls back to id-only freshness for that remark.
+    stored_bodies = raw.get("bodies")
+    retained = set(ids)
+    bodies = {
+        ident.strip()[:_JUDGE_MAX_TARGET_CHARS]: digest.strip()[:_JUDGE_PR_SEEN_DIGEST_CHARS]
+        for ident, digest in (stored_bodies.items() if isinstance(stored_bodies, dict) else ())
+        if isinstance(ident, str)
+        and ident.strip()[:_JUDGE_MAX_TARGET_CHARS] in retained
+        and isinstance(digest, str)
+    }
+    if bodies:
+        out["bodies"] = bodies
     stored_settled = raw.get("settled")
     settled = {
         name: value.strip()[:_JUDGE_MAX_TARGET_CHARS]

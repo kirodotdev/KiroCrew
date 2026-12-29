@@ -29,10 +29,12 @@ if TYPE_CHECKING:
         _GREP_MIN_QUERY_CHARS,
         _GREP_PPTX_SLIDE_RE,
         _GREP_PREVIEW_CHARS,
+        _GREP_REFUSALS_LOGGED,
         _GREP_RG_MAX_RECORD_BYTES,
         _GREP_RG_OVERSIZE,
         _GREP_RG_POLL_SECS,
         _GREP_RG_QUEUE_LINES,
+        _GREP_RG_READ_LAST_BYTES,
         _GREP_RG_TEARDOWN_SECS,
         _GREP_ROW_DEADLINE_STRIDE,
         _GREP_TIME_BUDGET_SECS,
@@ -41,6 +43,7 @@ if TYPE_CHECKING:
         _WALK_SKIP_DIRS,
         FileTooLargeError,
         PdfExtraction,
+        SandboxUnavailableError,
         ZipInventoryRejected,
         _DocSegments,
         _is_live_memory_store_file,
@@ -154,8 +157,13 @@ def _grep_sensitive_globs(root: str) -> list[str]:
         # project's `.ssh` several levels down. Forward slashes on every platform;
         # ripgrep does not read a Windows `relpath`'s backslashes as separators.
         # `--iglob` because ripgrep globs are case-sensitive and `.AWS` is the
-        # same directory on a case-insensitive volume.
-        args += ["--iglob", "!/" + PurePath(inside).as_posix()]
+        # same directory on a case-insensitive volume. Each glob character is a
+        # one-character class and a POSIX `\` is doubled, so it names this path alone.
+        literal = "".join(
+            f"[{c}]" if c in "[*?{}" else "\\\\" if c == "\\" else c
+            for c in PurePath(inside).as_posix()
+        )
+        args += ["--iglob", "!/" + literal]
     return args
 
 
@@ -345,7 +353,9 @@ def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
 
 
-def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] | None:
+def _grep_rg(
+    root: str, query: str, deadline: float, late: list[str] | None = None
+) -> tuple[list[dict], bool] | None:
     """Text pass through ``rg --json``, or None when ripgrep produced no verdict.
 
     None is the "fall back to python" signal: a missing binary, a failed spawn
@@ -359,6 +369,9 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
     ``_GREP_MAX_RESULTS``. Buffering the whole output would bound memory only by
     how many files match: neither ``--max-count`` nor ``--max-filesize`` bounds
     the COUNT of records.
+
+    A record over ``_GREP_RG_READ_LAST_BYTES`` goes unread into *late*, for the
+    caller to read after everything else; without *late* it is skipped.
     """
     executable = _grep_rg_executable()
     if executable is None:
@@ -408,10 +421,16 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         def _drain() -> None:
             try:
                 for line in stdout:
-                    if len(line) > _GREP_RG_MAX_RECORD_BYTES:
+                    if len(line) <= _GREP_RG_READ_LAST_BYTES:
+                        queued.put(line)
+                    elif (
+                        late is not None
+                        and len(line) <= _GREP_RG_MAX_RECORD_BYTES
+                        and sum(map(len, late), len(line)) <= 32 * _GREP_RG_MAX_RECORD_BYTES
+                    ):
+                        late.append(line)
+                    else:
                         queued.put(_GREP_RG_OVERSIZE)  # reported short, not dropped
-                        continue
-                    queued.put(line)
             except Exception:  # the pipe closing under a kill is expected
                 pass
             finally:
@@ -455,10 +474,15 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         return out, True
+    except SandboxUnavailableError as exc:
+        # The fail-closed refusal: a host with no backend takes the python engine rather
+        # than a 500 per keystroke. The host is the reason, so every search meets it, and
+        # each kind is logged once for the life of the process.
+        if exc.kind not in _GREP_REFUSALS_LOGGED:
+            _GREP_REFUSALS_LOGGED.add(exc.kind)
+            logger.warning("file_grep: the sandbox refused rg; searching in python: %s", exc)
+        return None
     except (OSError, ValueError, subprocess.SubprocessError, RuntimeError):
-        # RuntimeError is the fail-closed sandbox refusal: a host with no backend
-        # takes the python engine rather than a 500 per keystroke. Same catch as
-        # `_run_git_bounded`.
         logger.warning("file_grep: rg did not answer; falling back to python", exc_info=True)
         return None
     finally:
@@ -481,7 +505,34 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         return None
     if oversize:
         logger.warning("file_grep: skipped %s oversize rg record(s)", oversize)
-    return out, bool(oversize)
+    return out, bool(oversize or (late and code < 0))
+
+
+def _text_as_ripgrep_reads(raw: bytes) -> str | None:
+    """*raw* as ripgrep reads it with no ``--encoding``, or ``None`` when it is binary.
+
+    ripgrep detects a UTF-8 or UTF-16 byte-order mark, drops it and transcodes the
+    rest; every other file is read as UTF-8. Its NUL check runs on the transcoded
+    text, so UTF-16 text (a NUL beside every ASCII character in its bytes) is text.
+    A NUL anywhere in the file makes it binary here, as this engine judged on main.
+    """
+    # The marks ripgrep's default encoding detection reads, and the codec each names.
+    # A local, not module state: an owner of the files facade keeps none, and its
+    # functions run on the facade's globals, so the marks are written as bytes.
+    boms = (
+        (b"\xef\xbb\xbf", "utf-8"),
+        (b"\xff\xfe", "utf-16-le"),
+        (b"\xfe\xff", "utf-16-be"),
+    )
+    for bom, codec in boms:
+        if raw.startswith(bom):
+            text = raw[len(bom) :].decode(codec, errors="replace")
+            return None if "\x00" in text else text
+    # Screened on the bytes before any decode: a NUL byte is U+0000 in UTF-8, and a
+    # binary file is rejected without paying for a decode.
+    if b"\x00" in raw:
+        return None
+    return raw.decode("utf-8", errors="replace")
 
 
 def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bool]:
@@ -500,10 +551,14 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             if len(out) >= _GREP_MAX_RESULTS:
@@ -528,14 +583,13 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
                 raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1, canonical_gate=True)
             except (OSError, FileTooLargeError):
                 continue
-            # A NUL anywhere, not only in a header sniff: ripgrep considers the
-            # whole file binary at its first NUL, wherever that is.
-            if not raw or b"\x00" in raw:
-                continue  # refused, empty, or binary
-            if len(raw) > _GREP_MAX_FILE_BYTES:
-                continue  # over the ceiling: ripgrep's --max-filesize skips it too
+            if not raw or len(raw) > _GREP_MAX_FILE_BYTES:
+                continue  # refused, empty, or over ripgrep's --max-filesize
+            text = _text_as_ripgrep_reads(raw)
+            if text is None:
+                continue  # binary
             # By "\n" alone, as ripgrep counts: `splitlines` also breaks on \f, \v, a bare \r.
-            for number, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
+            for number, line in enumerate(text.split("\n"), 1):
                 if pattern.search(line):
                     out.append(_grep_hit(full, number, line, query=query))
                     break
@@ -660,10 +714,14 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
         dirs_visited += 1
         if dirs_visited > _GREP_MAX_DIRS_VISITED:
             return out, skipped, True
+        # `os.walk` does not enter a symlinked folder but does enter a Windows
+        # junction, which can lead out of the root the caller named.
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _WALK_SKIP_DIRS and not _grep_fenced(os.path.join(dirpath, d))
+            if d not in _WALK_SKIP_DIRS
+            and not _grep_fenced(os.path.join(dirpath, d))
+            and not platform_compat.is_link_or_junction(os.path.join(dirpath, d))
         ]
         for name in sorted(filenames):
             ext = os.path.splitext(name)[1].lower()
@@ -804,15 +862,26 @@ async def api_file_grep(request: web.Request) -> web.Response:
     def _search() -> tuple[list[dict], bool, str, int]:
         """The whole search on one transfer worker. Blocking by construction."""
         deadline = time.monotonic() + _GREP_TIME_BUDGET_SECS
-        attempt = _grep_rg(root, query, deadline)
+        late: list[str] = []
+        attempt = _grep_rg(root, query, deadline, late)
         if attempt is None:
-            engine = "python"
+            # Also after an rg error with long records alone: with no ordinary row this
+            # engine answers whole, and it lists long lines itself, so *late* would
+            # only repeat its rows.
+            engine, late = "python", []
             results, truncated = _grep_python(root, query, deadline)
         else:
             engine = "rg"
             results, truncated = attempt
         doc_hits, skipped, doc_truncated = _grep_docs(root, query, deadline, len(results))
-        return results + doc_hits, truncated or doc_truncated, engine, skipped
+        results, truncated = results + doc_hits, truncated or doc_truncated
+        for record_line in late:
+            if len(results) >= _GREP_MAX_RESULTS or time.monotonic() >= deadline:
+                return results, True, engine, skipped
+            hit = _grep_rg_hit_of(record_line, query)
+            if hit is not None:
+                results.append(hit)
+        return results, truncated, engine, skipped
 
     try:
         results, truncated, engine, skipped_docs = await _run_path_probe(

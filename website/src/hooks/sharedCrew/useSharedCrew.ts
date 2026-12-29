@@ -8,6 +8,8 @@ import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-quer
 import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
+import { readQueryAfterRenewal } from '../../api/readAfterRenewal'
+import { asFrontRead } from '../../api/readGate'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
@@ -16,11 +18,13 @@ import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPr
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
 
-/** The Crew's capabilities; all unavailable until the gateway says otherwise. */
+/** The Crew's capabilities; all unavailable until the gateway says otherwise. This read and
+ *  the mode go ahead of the other reads: a page that remembers no chat opens its first one,
+ *  and so its composer, only when both have answered (pages/chat/sharedCrewLanding). */
 export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   const query = useQuery({
     queryKey: sharedCrewKeys.capabilities,
-    queryFn: () => api.sharedCrewCapabilities(),
+    queryFn: () => asFrontRead(() => api.sharedCrewCapabilities()),
     staleTime: 60_000,
     retry: false,
     refetchOnMount: fetchOnMount,
@@ -48,7 +52,7 @@ export function useViewerIds(enabled = true): readonly string[] {
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: sharedCrewKeys.mode,
-    queryFn: () => api.sharedCrewMode(),
+    queryFn: () => asFrontRead(() => api.sharedCrewMode()),
     enabled,
     staleTime: 60_000,
     retry: false,
@@ -70,18 +74,74 @@ export function useSharedCrewPeople(enabled = true, { fetchOnMount = true }: { f
   return useQuery({ queryKey: sharedCrewKeys.people, queryFn: () => timedPoll(PEOPLE_POLL_ID, () => api.sharedCrewPeople()), enabled, retry: false, refetchOnMount: fetchOnMount, retryOnMount: fetchOnMount })
 }
 
+/** Who refused the read for sign-in, or null for any other failure: a proxy's
+ *  own sign-in page (`ApiError.edgeChallenge`), else the gateway, whose
+ *  session does not authenticate (`ApiError.authRequired`). Duck-typed, so a
+ *  suite that mocks `api/client` and rejects with a plain object is read the
+ *  same way. */
+const authRefusalOf = (error: unknown): 'sign-in' | 'proxy' | null => {
+  const e = error as { authRequired?: unknown; edgeChallenge?: unknown } | null
+  if (e?.authRequired !== true) return null
+  return e.edgeChallenge === true ? 'proxy' : 'sign-in'
+}
+
 /** Whether this tab is NOT the Crew owner, from `/api/auth/me`'s `owner_ok`, read
  *  whatever the Shared Crew preview is (a relay teammate is admitted with it off
  *  too). `notOwner` is `false` until the gateway says so, so the owner's view
  *  never waits on it; a failed read is returned as `error`, not discarded.
  *  `owner` is the fail-closed reading for a surface that writes owner-only
  *  state: true only once the gateway said this tab clears the owner gate.
+ *  `unsaid` is a read that finished on a gateway that does not say who owns it.
  *  `failed` is a read that failed with no answer yet: a refetch that fails after
  *  one answered keeps that answer (react-query holds `data`), so it is not.
+ *  `refusal` names who refused a `failed` read for sign-in: the gateway
+ *  (`sign-in`) or a proxy in front of it (`proxy`). A gateway refusal is read
+ *  once more only when a renewal rotated the session after the read went out
+ *  (`readQueryAfterRenewal`): never on a timer that can beat the renewal, and
+ *  not while the banner is up, when the client starts none. A renewal that
+ *  answers after the read stopped waiting reads it once more too.
+ *  `fetching` is a read in flight.
  *  `client` names the cache for a caller that may render outside the provider. */
-export function useViewerIsNotOwner(client?: QueryClient) {
-  const query = useQuery({ queryKey: [...sharedCrewKeys.viewer, 'owner-ok'], queryFn: () => api.viewerOwnerOk(), staleTime: 60_000, retry: false }, client)
-  return { notOwner: query.data === false, owner: query.data === true, failed: query.data === undefined && !!query.error, error: query.error, retry: query.refetch }
+export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
+  const query = useQuery({
+    queryKey: [...sharedCrewKeys.viewer, 'owner-ok'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerOwnerOk()),
+    // `false` reads only the cached answer and sends no request.
+    enabled,
+    staleTime: 60_000,
+    retry: false,
+  }, client)
+  const failed = query.data === undefined && !!query.error
+  return {
+    notOwner: query.data === false,
+    owner: query.data === true,
+    unsaid: query.data === null,
+    failed,
+    refusal: failed ? authRefusalOf(query.error) : null,
+    fetching: query.isFetching,
+    error: query.error,
+    retry: query.refetch,
+  }
+}
+
+/** Whether the gateway admits this tab's viewer as a Shared Crew teammate now
+ *  (`/api/auth/me`'s `teammate_admitted`). False until the gateway says so, and on a
+ *  failed read; `failed` is a read that failed with no answer yet. */
+export function useViewerIsAdmittedTeammate(client?: QueryClient, enabled = true) {
+  const query = useQuery({
+    queryKey: [...sharedCrewKeys.viewer, 'teammate-admitted'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerTeammateAdmitted()),
+    staleTime: 60_000,
+    retry: false,
+    // `false` reads only the cached answer and sends no request.
+    enabled,
+  }, client)
+  return {
+    admitted: query.data === true,
+    // Held through a re-read that is still running, so a notice does not flicker off.
+    failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
+    retry: query.refetch,
+  }
 }
 
 /** A teammate's own principal for the account surfaces, read only once

@@ -511,10 +511,10 @@ def _wait_for_raising(exc: BaseException):
 def _fake_proc(returncode: int | None = 0, stdout: bytes = b"", stderr: bytes = b"") -> "MagicMock":
     """Build a mock subprocess the production code can actually read.
 
-    ``_read_bounded_output`` drains ``proc.stdout``/``proc.stderr`` itself rather
-    than calling ``communicate()``, so the streams must be real readers; a bare
-    MagicMock attribute is not awaitable. ``communicate`` is still stubbed for
-    the cleanup paths that call it.
+    The provider writes each stream to a file, so a spawn through
+    :func:`_spawning` writes ``fake_output`` there; the streams stay real readers
+    for code that reads a pipe. ``communicate`` is still stubbed for the cleanup
+    paths that call it.
 
     ``pid`` is a number NO supported OS can allocate, which is load-bearing
     rather than cosmetic. The timeout and cancellation paths hand this mock to
@@ -536,11 +536,30 @@ def _fake_proc(returncode: int | None = 0, stdout: bytes = b"", stderr: bytes = 
     proc.returncode = returncode
     proc.stdout = _stream(stdout)
     proc.stderr = _stream(stderr)
+    proc.fake_output = {"stdout": stdout, "stderr": stderr}
     proc.communicate = AsyncMock(return_value=(stdout, stderr))
     proc.wait = AsyncMock(return_value=returncode)
     proc.kill = MagicMock()
     proc.pid = _UNALLOCATABLE_PID
     return proc
+
+
+def _spawning(proc: MagicMock) -> AsyncMock:
+    """A ``create_subprocess_exec`` stand-in that writes *proc*'s output where it goes.
+
+    The provider hands the command a file, not a pipe, for the stream it keeps, so
+    the fake writes ``proc.fake_output`` into whichever of ``stdout``/``stderr`` is
+    a file before returning *proc*.
+    """
+
+    async def _spawn(*_argv: str, **kwargs: object) -> MagicMock:
+        for name, data in proc.fake_output.items():
+            target = kwargs.get(name)
+            if hasattr(target, "fileno"):
+                os.write(target.fileno(), data)  # type: ignore[union-attr]
+        return proc
+
+    return AsyncMock(side_effect=_spawn)
 
 
 class TestNoMockNamesAPidARealProcessCanOwn:
@@ -756,7 +775,7 @@ class TestCommandProviderNoShellAndTimeout:
                 "kiro_crew.platform.update_provider.trusted_system_path",
                 return_value="/usr/bin:/bin",
             ),
-            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
+            patch("asyncio.create_subprocess_exec", _spawning(proc)),
         ):
             assert await p.apply() is False
 
@@ -1101,8 +1120,9 @@ class TestCommandProviderTrustedPath:
         proc.communicate = AsyncMock(return_value=(b"9.9.9", b""))
         proc.stdout = _stream(b"9.9.9")
         proc.stderr = _stream(b"")
+        proc.fake_output = {"stdout": b"9.9.9", "stderr": b""}
         proc.wait = AsyncMock(return_value=proc.returncode)
-        spawn = AsyncMock(return_value=proc)
+        spawn = _spawning(proc)
         p = CommandProvider(check_command="c", apply_command="a")
         with (
             patch(
@@ -1520,83 +1540,6 @@ class TestSpawnStartupErrorsAreVerdicts:
             assert await p.apply() is False
 
 
-class TestOutputIsBounded:
-    """`communicate()` buffers a child's whole output in the gateway's memory
-    with no bound, so a chatty package manager could exhaust it before the
-    timeout fires. We keep a version string and a capped error summary."""
-
-    @pytest.mark.asyncio
-    async def test_huge_stdout_is_capped(self) -> None:
-        from kiro_crew.platform.update_provider import (
-            _MAX_CAPTURED_OUTPUT,
-            _read_bounded_output,
-        )
-
-        proc = _fake_proc(stdout=b"x" * (_MAX_CAPTURED_OUTPUT * 4))
-        out, _err = await _read_bounded_output(proc, timeout=5, want_stdout=True)
-        assert len(out) == _MAX_CAPTURED_OUTPUT
-
-    @pytest.mark.asyncio
-    async def test_apply_discards_stdout_but_keeps_bounded_stderr(self) -> None:
-        from kiro_crew.platform.update_provider import (
-            _MAX_CAPTURED_OUTPUT,
-            _read_bounded_output,
-        )
-
-        proc = _fake_proc(stdout=b"chatter" * 5000, stderr=b"e" * (_MAX_CAPTURED_OUTPUT * 2))
-        out, err = await _read_bounded_output(proc, timeout=5, want_stdout=False)
-        assert out == b"", "installer chatter nobody reads must not be buffered"
-        assert len(err) == _MAX_CAPTURED_OUTPUT
-
-    @pytest.mark.asyncio
-    @_needs_posix_shell
-    async def test_a_real_flood_does_not_deadlock_or_grow(self) -> None:
-        """Executed for real: draining both pipes concurrently is what stops a
-        full pipe buffer from wedging the child."""
-        from kiro_crew.platform.update_provider import (
-            _MAX_CAPTURED_OUTPUT,
-            _read_bounded_output,
-            _shell_exec_args,
-        )
-
-        argv = _shell_exec_args("yes FLOOD | head -c 4194304")
-        assert argv is not None
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, _err = await _read_bounded_output(proc, timeout=60, want_stdout=True)
-        assert len(out) == _MAX_CAPTURED_OUTPUT
-        assert proc.returncode == 0
-
-    @pytest.mark.asyncio
-    async def test_a_child_that_closes_its_stdio_is_still_timed_out(self) -> None:
-        """Closing both pipes ends the drain at once; the bound must cover the exit.
-
-        Driven through a task the test bounds itself, so a regression fails by
-        name instead of hanging.
-        """
-        from kiro_crew.platform.update_provider import _read_bounded_output
-
-        proc = _fake_proc()  # EOF on both streams at once
-
-        async def _never_exits() -> int:
-            await asyncio.Event().wait()
-            return 0
-
-        proc.wait = _never_exits
-        task = asyncio.ensure_future(_read_bounded_output(proc, timeout=0.05, want_stdout=False))
-        try:
-            done, _ = await asyncio.wait({task}, timeout=5.0)
-            assert done, "the bound did not cover proc.wait(): the read never returned"
-            with pytest.raises(asyncio.TimeoutError):
-                task.result()
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-
 class TestOneApplyRunIsBounded:
     """governance.md promises operators one apply run may take 600 s, its exit included."""
 
@@ -1606,7 +1549,7 @@ class TestOneApplyRunIsBounded:
 
         bounds = []
 
-        async def _bounded(_proc, *, timeout, want_stdout):
+        async def _bounded(_proc, _out, _err, *, timeout):
             bounds.append(timeout)
             return b"", b""
 
@@ -1620,7 +1563,7 @@ class TestOneApplyRunIsBounded:
                 return_value="/usr/bin:/bin",
             ),
             patch("asyncio.create_subprocess_exec", AsyncMock(return_value=_fake_proc())),
-            patch.object(update_provider, "_read_bounded_output", _bounded),
+            patch.object(update_provider, "_wait_and_read", _bounded),
         ):
             assert await CommandProvider(apply_command="true").apply() is True
 
@@ -1878,7 +1821,7 @@ class TestRedactionHappensBeforeTruncation:
                 "kiro_crew.platform.update_provider.trusted_system_path",
                 return_value="/usr/bin:/bin",
             ),
-            patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)),
+            patch("asyncio.create_subprocess_exec", _spawning(proc)),
             caplog.at_level(logging.ERROR),
         ):
             assert await provider.apply() is False

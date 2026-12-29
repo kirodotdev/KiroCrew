@@ -42,6 +42,9 @@ _LINES: dict[str, tuple[bytes, tuple[dict, str]]] = {
     "json that is not an object": (b"[1, 2]\n", ({}, METADATA_LINE_READABLE)),
     "bytes that are not json": (b"{torn\n", ({}, METADATA_LINE_CORRUPT)),
     "bytes that are not utf-8": (b"\xff\xfe{}\n", ({}, METADATA_LINE_CORRUPT)),
+    # ``json.loads`` raises RecursionError and a plain ValueError for these.
+    "json nested too deep": (b"[" * 200_000 + b"]" * 200_000 + b"\n", ({}, METADATA_LINE_CORRUPT)),
+    "an integer past the digit limit": (b"[" + b"9" * 5_000 + b"]\n", ({}, METADATA_LINE_CORRUPT)),
 }
 
 

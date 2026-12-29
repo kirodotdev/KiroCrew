@@ -227,8 +227,13 @@ class TestGrantFromARealRecord:
 
     @pytest.mark.asyncio
     async def test_an_enabled_app_with_only_a_broad_entry_leaves_them_off(
-        self, home_state: Any, tmp_path: Path
+        self, home_state: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        import kiro_crew.apps.manifest as manifest_mod
+
+        # Install now refuses a one-segment entry (``manifest.api_entry_errors``); an
+        # app installed before that rule still holds one, so install as such an app did.
+        monkeypatch.setattr(manifest_mod, "api_entry_errors", lambda _name, _entries: [])
         root = _sibling_repos(tmp_path / "work")
         assert install_app(_declaring_app(tmp_path, "broad-app", ["/api"])).ok
         assert enable_app("broad-app").ok

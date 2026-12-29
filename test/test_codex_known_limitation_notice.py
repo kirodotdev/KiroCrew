@@ -9,11 +9,14 @@ and stays silent once the session writes ``external-sandbox``.
 from __future__ import annotations
 
 import json
+from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew import platform_compat
+from kiro_crew.acp.harness.codex import CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION
 from kiro_crew.agent_sdk import backends as sdk_backends
 from kiro_crew.agent_sdk import backends_routing
 from kiro_crew.agent_sdk.backends import (
@@ -22,6 +25,8 @@ from kiro_crew.agent_sdk.backends import (
     known_limitation_issue,
     permission_value_for,
 )
+from kiro_crew.config import sections_agent
+from kiro_crew.config.sections_agent import AgentConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.acp import AcpProvider
 
@@ -43,17 +48,55 @@ def _live_config_options() -> list[dict]:
     raise AssertionError("no configOptions in the codex live capture")
 
 
-def test_an_adapter_without_external_sandbox_gets_the_notice():
-    issue = known_limitation_issue(CODEX, _mode("read-only", "agent"))
-    assert "outside its own sandbox" in issue
-    assert "inside Kiro Crew's sandbox" in issue
-    assert "agentclientprotocol/codex-acp#732" in issue
-    assert "~/.codex/auth.json" in issue
-    assert "avoid Trust mode" in issue
+_FAILS = (
+    "Shell commands fail in this Codex chat until Codex asks to run them outside its own sandbox. "
+    "Avoid Trust mode in Codex chats: a command that runs can read every file Codex reads, "
+    "including ~/.codex/auth.json."
+)
+_TURN_ON = (
+    'turn on "Codex: use codex-acp\'s external-sandbox mode" with: '
+    "kirocrew config set agent.codex_external_sandbox true"
+)
+_UPDATE = "update the codex-acp that kirocrew doctor shows to 2.17.0 or later"
+_GUIDE = '"Codex replies in chat, but shell commands fail" in the troubleshooting guide'
+
+
+@pytest.mark.parametrize(
+    ("enabled", "version", "step"),
+    [
+        (False, "2.17.0", f"For new chats, {_TURN_ON}"),
+        (False, "3.0.0", f"For new chats, {_TURN_ON}"),
+        (False, "", f"For new chats, {_TURN_ON}"),
+        (False, "2.16.1", f"For new chats, {_UPDATE}, then {_TURN_ON}"),
+        (True, "2.16.1", f"For new chats, {_UPDATE}."),
+        (True, "2.17.0", f"See {_GUIDE}."),
+        (True, "", f"See {_GUIDE}."),
+    ],
+)
+def test_the_notice_names_only_what_is_missing(monkeypatch, enabled, version, step):
+    monkeypatch.setattr(backends_routing.sys, "platform", "darwin")
+    _set_enabled(monkeypatch, enabled)
+    assert known_limitation_issue(CODEX, _mode("read-only"), version) == f"{_FAILS} {step}"
+
+
+def test_windows_gets_no_step_that_does_nothing_there(monkeypatch):
+    monkeypatch.setattr(backends_routing.sys, "platform", "win32")
+    assert known_limitation_issue(CODEX, _mode("read-only"), "2.16.1") == _FAILS
+
+
+def test_the_notice_uses_the_settings_label_and_a_real_heading():
+    (entry,) = [e for e in KNOWN_LIMITATIONS if e.harness == CODEX]
+    key, label = entry.setting
+    (field,) = [f for f in fields(AgentConfig) if f"agent.{f.name}" == key]
+    assert field.metadata["label"] == label
+    guide = Path(sections_agent.__file__).parents[1] / "docs" / "troubleshooting.md"
+    text = guide.read_text(encoding="utf-8")
+    assert "### Codex replies in chat, but shell commands fail\n" in text
+    assert f"> {entry.message}\n" in text
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
-    # codex-acp 2.13.0, the Real Adapter lane's pin, as recorded.
+    # codex-acp 2.15.0, the Real Adapter lane's pin, as recorded.
     assert known_limitation_issue(CODEX, _live_config_options())
 
 
@@ -85,17 +128,20 @@ def test_the_notice_agrees_with_the_permission_write(monkeypatch, enabled):
         assert bool(known_limitation_issue(CODEX, options)) is keeps_read_only
 
 
-def test_the_codex_entry_names_no_release_until_one_exists():
+def test_the_codex_entry_names_the_release_the_harness_waits_for():
     (entry,) = [e for e in KNOWN_LIMITATIONS if e.harness == CODEX]
     assert entry.missing_config_value == ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[CODEX]
     assert entry.needs_adapter == sdk_backends.ACP_BACKEND_NODE_ADAPTER_PACKAGES[CODEX]
-    # agentclientprotocol/codex-acp#732 is unreleased; set fixed_in when it ships.
-    assert entry.fixed_in == ""
+    assert entry.fixed_in == ".".join(map(str, CODEX_ACP_EXTERNAL_SANDBOX_MIN_VERSION))
 
 
 def test_the_provider_reads_the_session_options():
-    inner = SimpleNamespace(backend=CODEX, acp_config_options=_mode("read-only"))
-    assert AcpProvider.known_limitation_notice.fget(SimpleNamespace(_client=inner))
+    inner = SimpleNamespace(
+        backend=CODEX, acp_config_options=_mode("read-only"), agent_version="2.16.1"
+    )
+    notice = AcpProvider.known_limitation_notice.fget(SimpleNamespace(_client=inner))
+    if not platform_compat.IS_WINDOWS:
+        assert _UPDATE in notice
 
 
 def test_a_new_chat_gets_one_notice_row(monkeypatch):
@@ -107,4 +153,4 @@ def test_a_new_chat_gets_one_notice_row(monkeypatch):
     )
     assert len(rows) == 1
     assert rows[0][2] == "notice"
-    assert "git included" in rows[0][3]
+    assert rows[0][3].startswith(_FAILS)

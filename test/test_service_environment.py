@@ -25,6 +25,10 @@ from kiro_crew.service import common
 from kiro_crew.service.common import kirocrew_bin, service_environment
 from kiro_crew.testing.links import make_dir_link
 
+#: An absolute launcher path in this host's own form: a bare "/usr/..." is not
+#: absolute on Windows, so the resolver would prefix the working drive.
+_NATIVE_LAUNCHER = os.path.abspath(os.path.join(os.sep, "usr", "local", "bin", "kirocrew"))
+
 
 @pytest.fixture
 def _interpreter_without_console_script(monkeypatch, tmp_path):
@@ -61,7 +65,7 @@ class TestKirocrewBinOverride:
         clone = self._console_script(tmp_path / "clone" / ".venv" / "bin")
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(common.sys, "executable", str(mine.parent / "python3"))
-        monkeypatch.setattr(common.shutil, "which", lambda _name: str(clone))
+        monkeypatch.setattr(common.shutil, "which", lambda _name, **_kw: str(clone))
 
         assert kirocrew_bin() == str(mine)
 
@@ -72,9 +76,9 @@ class TestKirocrewBinOverride:
         (worktree / ".git").write_text("gitdir: /repo/.git/worktrees/wt\n", encoding="utf-8")
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(common.sys, "executable", str(mine.parent / "python3"))
-        monkeypatch.setattr(common.shutil, "which", lambda _name: "/usr/local/bin/kirocrew")
+        monkeypatch.setattr(common.shutil, "which", lambda _name, **_kw: _NATIVE_LAUNCHER)
 
-        assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+        assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_service_bin_override_wins_over_the_running_install(self, monkeypatch, tmp_path):
         mine = self._console_script(tmp_path / "crew-venv" / "bin")
@@ -102,7 +106,7 @@ class TestKirocrewBinOverride:
         monkeypatch.setattr(wheel_engine, "stable_launch_path", rewrite)
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         monkeypatch.setattr(
-            common.shutil, "which", lambda _name: str(binary) if source == "which" else None
+            common.shutil, "which", lambda _name, **_kw: str(binary) if source == "which" else None
         )
         monkeypatch.setattr(common.sys, "argv", [str(binary)])
 
@@ -217,17 +221,17 @@ class TestKirocrewBinOverride:
         monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
         with patch(
             "kiro_crew.service.common.shutil.which",
-            return_value="/usr/local/bin/kirocrew",
+            return_value=_NATIVE_LAUNCHER,
         ):
-            assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+            assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_blank_override_is_ignored(self, monkeypatch):
         monkeypatch.setenv("KIROCREW_SERVICE_BIN", "   ")
         with patch(
             "kiro_crew.service.common.shutil.which",
-            return_value="/usr/local/bin/kirocrew",
+            return_value=_NATIVE_LAUNCHER,
         ):
-            assert kirocrew_bin() == "/usr/local/bin/kirocrew"
+            assert kirocrew_bin() == _NATIVE_LAUNCHER
 
     def test_relative_override_is_made_absolute(self, monkeypatch):
         # A relative override would produce an invalid ExecStart/ProgramArguments
@@ -671,7 +675,9 @@ class TestServicePathMiseShims:
 
         dirs = common.service_path("/home/tester").split(":")
 
-        assert dirs.index(entry) > dirs.index("/usr/bin")
+        # Not ahead of the system dirs; the relative one is not kept at all.
+        assert entry not in dirs[: dirs.index("/usr/bin")]
+        assert (entry in dirs) is entry.startswith("/")
 
     def test_mise_data_dir_is_honoured(self, monkeypatch):
         monkeypatch.setenv("MISE_DATA_DIR", "/data/mise")
@@ -772,7 +778,9 @@ def test_installer_path_is_split_on_the_host_separator(monkeypatch):
     """A Windows ``PATH`` splits on ``;``, so ``C:\\ghcup\\bin`` stays one entry.
 
     A ``:`` split cuts it into ``\\ghcup\\bin;C``, which ``realpath`` reads as
-    a UNC share.
+    a UNC share. Entries that do not start with ``/`` never reach the persisting
+    step (:func:`common.inheritable_path_entry`), so the drive-letter entries
+    here are spelled ``/c:/...``, which a ``:`` split would still cut.
     """
     seen: list[str] = []
 
@@ -783,8 +791,69 @@ def test_installer_path_is_split_on_the_host_separator(monkeypatch):
     monkeypatch.setattr(common, "_persistable_path_entry", record)
     monkeypatch.setattr(common.os, "pathsep", ";")
     monkeypatch.setattr(common.sys, "platform", "win32")
-    monkeypatch.setenv("PATH", r"C:\ghcup\bin;C:\Windows\system32")
+    monkeypatch.setenv("PATH", r"/c:/ghcup/bin;/c:/Windows/system32")
 
     common.service_path("/home/tester")
 
-    assert seen == [r"C:\ghcup\bin", r"C:\Windows\system32"]
+    assert seen == [r"/c:/ghcup/bin", r"/c:/Windows/system32"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the service PATH is colon-joined POSIX paths")
+class TestInheritedPathEntries:
+    """The unit ``PATH`` keeps only inherited entries any process can search.
+
+    A relative entry is searched against the working directory of whichever
+    process the service starts, so a checkout's ``node_modules/.bin`` could
+    shadow a configured tool; an entry with a control character cannot be
+    written into a unit at all. ``cutover_path`` drops both the same way.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _linux_without_mise_overrides(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(common.sys, "platform", "linux")
+        _floor_monkeypatch.delenv("MISE_DATA_DIR", raising=False)
+        _floor_monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+    def test_relative_entries_are_dropped_and_absolute_ones_keep_their_order(self, monkeypatch):
+        absolute = ["/opt/tools/bin", "/usr/bin", "/bin", "/opt/tools/bin", "/home/tester/bin"]
+        monkeypatch.setenv("PATH", ":".join(absolute))
+        expected = common.service_path("/home/tester")
+
+        mixed = ["node_modules/.bin", ".", "/opt/tools/bin", "bin", "/usr/bin", "", "~/bin"]
+        monkeypatch.setenv("PATH", ":".join(mixed + ["/bin", "/opt/tools/bin", "/home/tester/bin"]))
+
+        assert common.service_path("/home/tester") == expected
+        assert all(entry.startswith("/") for entry in expected.split(":"))
+
+    def test_an_entry_is_checked_before_it_is_rewritten(self, monkeypatch):
+        """A Toolbox version dir is persisted as ``~/.toolbox/bin``; a broken one
+        is dropped, not turned into that clean dir."""
+        monkeypatch.setenv("PATH", "/home/tester/.toolbox/tools/demo/1\t0/bin:/usr/bin")
+
+        dirs = common.service_path("/home/tester").split(":")
+
+        assert "/home/tester/.toolbox/bin" not in dirs
+        assert all("\t" not in entry for entry in dirs)
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_a_control_character_entry_is_dropped_from_the_rendered_unit(
+        self, monkeypatch, user_scope
+    ):
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        monkeypatch.setenv("PATH", "/opt/a\tb:/opt/tools/bin:/usr/bin:/bin")
+        gid_result = MagicMock(returncode=0, stdout="tester\n", stderr="")
+        with (
+            patch(
+                "kiro_crew.service.common.shutil.which",
+                return_value="/home/u/.toolbox/bin/kirocrew",
+            ),
+            patch("kiro_crew.service.linux.subprocess.run", return_value=gid_result),
+        ):
+            unit = svc_linux.render_unit(user_scope=user_scope)
+
+        (path_line,) = [ln for ln in unit.splitlines() if ln.startswith('Environment="PATH=')]
+        entries = path_line[len('Environment="PATH=') : -1].split(":")
+        assert "/opt/tools/bin" in entries
+        assert all(entry.startswith("/") and "\t" not in entry for entry in entries)

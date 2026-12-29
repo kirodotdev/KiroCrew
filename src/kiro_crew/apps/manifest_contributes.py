@@ -797,7 +797,10 @@ class LinkPreviewConfig:
                     f"{where}: textPatterns[{i}] pattern exceeds "
                     f"{MAX_LINK_PREVIEW_TEXT_PATTERN_LEN} characters"
                 )
-            if not _TEXT_PATTERN_FLAGS_RE.fullmatch(tp.get("flags", "")):
+            flags = tp.get("flags", "")
+            # Three distinct letters at most, so a longer value is refused before the
+            # pattern runs: its no-repeat lookahead is quadratic in the value's length.
+            if len(flags) > 3 or not _TEXT_PATTERN_FLAGS_RE.fullmatch(flags):
                 errors.append(f"{where}: textPatterns[{i}] flags must be a subset of 'giu'")
             if "id" in tp and not _PANEL_TAB_ID_RE.fullmatch(tp["id"]):
                 errors.append(f"{where}: textPatterns[{i}] id must be a storage-safe slug")

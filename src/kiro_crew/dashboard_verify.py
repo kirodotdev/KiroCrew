@@ -90,12 +90,13 @@ rather than on every save.
 
 A library the page loads
 ------------------------
-Because nothing is fetched, a page that draws with Chart.js or D3 runs here without the
-library, and its script stops at the library's name (``ReferenceError: Chart is not
-defined``) with the rest of that script unrun. That is the run's doing and not the
-page's, so it does not make the page ``failed``: when it is the only error the result is
-``skipped`` and says so, and when the page has other errors those are reported and the
-name is listed in a note (see :func:`_split_missing_library`).
+Because nothing is fetched, a page that loads Chart.js or D3 from a CDN runs here without
+the library. An uncaught error at the library's name (``ReferenceError: Chart is not
+defined``) stops that script with the rest unrun; a page can also catch and log the error
+and render a fallback. The Dashboard tab loads no script from any origin either (see
+:mod:`kiro_crew.dashboard_frame`), so either reported error is the page's own and the result
+is ``failed``, with a note that the library has to ship as inline script (see
+:func:`_missing_library`).
 
 Which browser
 -------------
@@ -113,19 +114,19 @@ With ``capture=True`` the run also takes a PNG of the first paint once the page 
 settled (:mod:`kiro_crew.dashboard_page_image`), in the same browser and under the same
 limit, and :attr:`Verification.image` holds it or the reason there is none. Only a run
 that loaded the page and was judged ``passed`` or ``failed`` carries a picture: a skipped,
-timed-out or crashed run drew nothing worth showing, and a page whose script stopped at a
-library the run could not fetch would be shown without that library. The picture is of
+timed-out or crashed run drew nothing worth showing. A page that loads a CDN library is
+pictured without it, which is how the tab shows it too. The picture is of
 whatever the run was handed: the record for a snapshot of the page in force. Right after
 the picture the run reads the whole page's rendered text with the frame's own marks
 (:func:`kiro_crew.dashboard_page_image.read_text`) into :attr:`Verification.text`, on
-every run that loaded the page and did not crash, the CDN-library skip included.
+every run that loaded the page and did not crash.
 
 Result
 ------
 :class:`Verification` has a status of ``passed``, ``failed``, ``timed_out`` or
 ``skipped``. A skip is not a failure and says why in ``reason``: no browser, an
-unsupported platform, a check already running, a machine short of memory, a browser that
-would not start, or a page whose script stopped at a library the run could not fetch.
+unsupported platform, a check already running, a machine short of memory, or a browser
+that would not start.
 Nothing in here raises: the caller is a save that must not fail because a check could not
 run.
 """
@@ -1304,36 +1305,33 @@ def _notes(collector: _Collector) -> tuple[str, ...]:
     note = f"This check runs offline, so these requests were refused: {listed}."
     if collector.library_refused:
         note += (
-            " One was a script from a CDN origin, so code that depends on it did not "
-            "run and was not checked."
+            " One was a script from a CDN origin. The Dashboard tab loads no script from any "
+            "origin either, so code that depends on it does not run there: ship the library "
+            "in view.html as inline script."
         )
     return (note,)
 
 
-def _split_missing_library(collector: _Collector) -> tuple[list[_Raw], list[str]]:
-    """The errors the page raised, and the names an unfetched library left undefined.
+def _missing_library(collector: _Collector) -> list[str]:
+    """The names an unfetched CDN library left undefined, each once, in order.
 
-    A page that draws with Chart.js or D3 loads it from a CDN origin the frame allows, and
-    this run fetches nothing. The script that uses the library stops at its name, and the
-    rest of that script does not run. That error is the run's doing, not the page's, so it
-    is taken out of the page's errors. The test is narrow on purpose: a script request to
-    one of those origins was refused, the error is an undefined name raised as the first
-    thing in an uncaught error or a ``console.error``, and a refused URL suggests that
-    name (:func:`_defined_by`). A typo beside a library is still reported, and so is any
-    other error the missing library causes. With errors omitted there are too many
-    distinct ones to attribute any of them.
+    A page that loads Chart.js or D3 from a CDN origin can report an undefined library
+    name, here and on the Dashboard tab alike, since neither loads a script from any
+    origin. The error stays the page's own; the names only let the note say why it was
+    raised, not whether the page caught it and continued. The test is narrow on purpose:
+    a script request to one of those origins was refused, the
+    error is an undefined name raised as the first thing in an uncaught error or a
+    ``console.error``, and a refused URL suggests that name (:func:`_defined_by`). With
+    errors omitted there are too many distinct ones to attribute any of them.
     """
     if not collector.library_urls or collector.omitted:
-        return list(collector.errors), []
-    kept: list[_Raw] = []
+        return []
     missing: list[str] = []
     for raw in collector.errors:
         found = _UNDEFINED_NAME.match(raw.message)
         if found and any(_defined_by(found.group(1), url) for url in collector.library_urls):
             missing.append(found.group(1))
-        else:
-            kept.append(raw)
-    return kept, list(dict.fromkeys(missing))
+    return list(dict.fromkeys(missing))
 
 
 def _undefined(names: list[str]) -> str:
@@ -1356,10 +1354,11 @@ _BUSY: Final[str] = (
 def _verdict(
     collector: _Collector, document: _Document, started: float, data: str = DATA_SYNTHETIC
 ) -> Verification:
-    raws, missing = _split_missing_library(collector)
+    missing = _missing_library(collector)
     text = None if collector.crashed else collector.text
     errors = [
-        PageError(raw.kind, raw.message, *document.locate(raw.line, raw.column)) for raw in raws
+        PageError(raw.kind, raw.message, *document.locate(raw.line, raw.column))
+        for raw in collector.errors
     ]
     notes = _notes(collector)
     if collector.crashed:
@@ -1386,24 +1385,9 @@ def _verdict(
             data=data,
         )
     if missing:
-        if not errors:
-            # Everything the page raised came from a library this run cannot fetch, so
-            # what follows that call in the same script was never run. That is not a pass,
-            # and the page is not at fault, so it is not a failure either.
-            return Verification(
-                STATUS_SKIPPED,
-                reason=(
-                    "a script the page loads from a CDN origin was not fetched by this "
-                    f"offline check, and the page's own script then stopped at {_undefined(missing)}"
-                ),
-                notes=notes,
-                elapsed_ms=_ms_since(started),
-                data=data,
-                text=text,
-            )
         notes += (
-            f"Not listed above: {_undefined(missing)}, most likely because a script the page "
-            "loads from a CDN origin was not fetched by this offline check.",
+            f"The page reported {_undefined(missing)}, most likely because that CDN "
+            "script did not load.",
         )
     status = STATUS_FAILED if errors else STATUS_PASSED
     if errors and data == DATA_SYNTHETIC:
@@ -1415,35 +1399,9 @@ def _verdict(
         omitted=collector.omitted,
         elapsed_ms=_ms_since(started),
         data=data,
-        image=_image_to_keep(collector, missing),
+        image=None if collector.crashed else collector.image,
         text=text,
     )
-
-
-def _image_to_keep(
-    collector: _Collector, missing: list[str]
-) -> dashboard_page_image.PageImage | None:
-    """The picture the run may hand back: none for a crashed page, and none for a page
-    that loads a library the run could not fetch, which says so instead.
-
-    Any refused library script counts, not only one whose name an error then named: a page
-    that guards its drawing with ``if (window.Chart)`` raises nothing and still draws
-    without it, which is not the page the tab shows."""
-    if collector.crashed or collector.image is None:
-        return None
-    if missing or collector.library_refused:
-        which = (
-            _undefined(missing)
-            if missing
-            else ", ".join(_short_url(url) for url in collector.library_urls[:3])
-        )
-        return dashboard_page_image.PageImage(
-            reason=(
-                "the page loads a library from a CDN origin that this offline run does not "
-                f"fetch ({which}), so a picture would leave that part out"
-            )
-        )
-    return collector.image
 
 
 def _limit_reason() -> str:

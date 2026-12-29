@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
+import { act } from 'react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
+import { __resetSecondClockForTests } from '../hooks/useSecondClock'
 import type { CronJob } from '../types'
 
 /**
@@ -11,7 +13,7 @@ import type { CronJob } from '../types'
  * the note the Next run cell renders from `failure_backoff_until`.
  */
 
-// The page compares `failure_backoff_until` with `Date.now()`, so the tests pin
+// The page compares `failure_backoff_until` with the shared clock, so the tests pin
 // `Date` to one instant and build every fixture from it. Only `Date` is faked:
 // the page's async loads still run on real timers.
 const NOW_MS = Date.UTC(2026, 0, 15, 12, 0, 0)
@@ -45,15 +47,26 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+/** Move the wall clock and have the shared clock read it, as its next tick
+ *  would: it re-reads at once when the tab becomes visible. */
+function advanceClock(toMs: number) {
+  act(() => {
+    vi.setSystemTime(toMs)
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
 describe('SchedulePage Next run column — failure backoff note', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(NOW_MS)
+    __resetSecondClockForTests()
   })
 
   afterEach(() => {
     vi.useRealTimers()
+    __resetSecondClockForTests()
   })
 
   it('shows the failure count when the backoff ends in the future', async () => {
@@ -100,6 +113,28 @@ describe('SchedulePage Next run column — failure backoff note', () => {
     await waitFor(() => expect(screen.getByText('Elapsed job')).toBeInTheDocument())
 
     expect(screen.queryByText(/^Delayed until /)).not.toBeInTheDocument()
+  })
+
+  it('clears the note and its hover text when the backoff ends on a page left open', async () => {
+    const until = nowSec() + 300
+    const { api } = await import('../api/client')
+    vi.mocked(api).crons.mockResolvedValue({
+      jobs: [mkJob({ name: 'Open page job', consecutive_failures: 6, failure_backoff_until: until, next_run_ts: until + 60 })],
+    })
+
+    renderWithProviders(<SchedulePage />)
+    const cell = (await screen.findByText(/^Delayed until /)).closest('td')
+    const reads = vi.mocked(api).crons.mock.calls.length
+
+    advanceClock((until - 1) * 1000)
+    expect(screen.getByText(/^Delayed until /)).toBeInTheDocument()
+
+    advanceClock(until * 1000)
+    expect(screen.queryByText(/^Delayed until /)).not.toBeInTheDocument()
+    expect(cell).toBeInTheDocument()
+    expect(cell?.getAttribute('title')).toBeTruthy()
+    expect(cell?.getAttribute('title')).not.toMatch(/Delayed until|ends the delay/)
+    expect(vi.mocked(api).crons.mock.calls.length).toBe(reads)
   })
 
   it('renders no note when the field is absent (older gateway)', async () => {

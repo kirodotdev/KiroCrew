@@ -56,7 +56,7 @@ Registry servers a user installs from Kiro IDE or the Kiro CLI land in
 `~/.kiro/settings/mcp.json` as bare pointers, `{"type": "registry"}` with no
 `command` or `url`. Kiro Crew carries each pointer into the `kirocrew` agent spec
 unchanged, so kiro-cli resolves it there exactly as it does for its own sessions,
-and the dashboard lists it as **Not verified** rather than starting it (Kiro Crew
+and the dashboard lists it as **Not checked** rather than starting it (Kiro Crew
 cannot read the catalog). A pointer goes through the same tool-ref and
 auto-approve rules as any other user server. Sessions on the Claude backend
 still withhold every marked entry, and so do KAS sessions unless the engine takes
@@ -100,8 +100,8 @@ are present. The identity comes from the
 builds sign an Identity Center user in without writing those rows, so before
 telling you to turn registry mode off, doctor asks `kiro-cli whoami` for the
 account type. If whoami cannot answer either, the section says the identity is
-unknown and asks you to check with `kiro-cli whoami`, rather than assuming a
-personal account.
+unknown and asks you to check the Kiro Crew sign-in with `kirocrew kas whoami`,
+rather than assuming a personal account.
 
 Doctor reads the identity on this machine; the KAS start check reads the
 host's own answer, and that answer wins. Where KAS chats start, a chat started
@@ -339,7 +339,7 @@ after it show:
 Set `version` to the Kiro Crew version your fleet runs.
 
 > **Without that index, `uvx` looks for `kirocrew` on public PyPI.**
-> `kiro-cli mcp list` shows each entry, and kiro-cli starts it as
+> The agent engine starts each entry as
 > `uvx kirocrew@<version> <subcommand>`. Kiro Crew is not on PyPI, and a
 > different project named `kirocrew` is, so `uvx` does not get Kiro Crew and the
 > session has none of the Kiro Crew tools those entries serve. Worse, a client
@@ -361,14 +361,14 @@ a `.dev` version:
 ```toml
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403, not 404, for a package it does not host. Without this
-# line uv stops at that answer instead of moving on to PyPI.
-ignore-error-codes = [403]
 ```
 
 Clients that cannot reach the CDN need your organisation's own index carrying
-the `kirocrew` wheel for your fleet's version: put its URL in `url`, and keep
-`ignore-error-codes` only if that index also answers 403 for a missing package.
+the `kirocrew` wheel for your fleet's version: put its URL in `url`. That index
+must answer 404 for a package it does not host and keep 403 for a client it
+refuses. Do not add `ignore-error-codes = [403]` to its entry: a client whose
+access lapses would then fetch the other project's `kirocrew` from PyPI instead
+of stopping.
 uv checks an index listed this way before public PyPI and moves on to PyPI for
 any package the index does not host, so `kirocrew`'s dependencies still
 resolve. Do not add `default = true` unless the index also proxies PyPI or hosts
@@ -528,12 +528,6 @@ every few seconds for up to four minutes.
 
 What this does not cover:
 
-- a kiro-cli whose engine is older than 0.66.117. kiro-cli 2.34 relays engine
-  0.66.62, which ignores the session-level marker, so it keeps the limitation
-  tracked as [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231).
-  kiro-cli 3.6.2 and 3.7.1 unpack engines 0.66.127-hotfix.1 and 0.66.145, which
-  read it: their sessions are marked, and the site finds the engine below
-  kiro-cli;
 - a second gateway on the same machine, or a port another program holds: only
   the gateway that holds the port marks its sessions, and the other one's start
   without Kiro Crew's servers, as before;
@@ -638,7 +632,13 @@ unknown governed key, and with `boot.fail_closed` set they do not start.
 
 `security_policy.json` is Kiro Crew's **enterprise ceiling**: the trust-root
 document that denies tools, commands, filesystem paths and MCP calls at Kiro
-Crew's own gate, and that the agent can neither read nor rewrite. It is a
+Crew's own gate, and that the agent can neither read nor rewrite. Its
+`filesystem.read` and `filesystem.write` rules bind the file read and edit
+tools, and a tool call with no kind that carries a path and no command; a
+shell command is a `commands` item: the `commands` rules judge it, and the
+`filesystem.*` rules are not asked about the paths it names
+([Scope boundaries](../system-specs/modules/governance.md#scope-boundaries-documented-not-gaps)).
+It is a
 different mechanism from the MCP registry above — it governs Kiro Crew rather
 than what `kiro-cli` will connect to — and it needs no enterprise Kiro account.
 
@@ -832,7 +832,9 @@ into a log nobody reads. `--force` skips the cached ETag / Last-Modified
 validators, because a `304` tells you nothing about whether the document you just
 published reads correctly.
 
-`kirocrew policy show` then prints the ceiling actually in effect, and
+`kirocrew policy show` then prints the ceiling as it reads it when you run it (a
+gateway already running keeps its own until it is restarted or refreshes, and
+some controls change only at a restart), and
 `kirocrew policy validate` load-checks the policy plus every profile. No `policy`
 subcommand is exposed as an MCP tool, deliberately: the governed subject does not
 get to enumerate its own ceiling.

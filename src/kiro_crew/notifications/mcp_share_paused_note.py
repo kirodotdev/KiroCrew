@@ -94,6 +94,7 @@ async def publish(state: Any) -> bool:
             url=REVIEW_URL,
             key=KEY,
             i18n={"id": "mcp_share_paused", "params": {"names": listed}},
+            waits_on_person=True,
         )
     )
     # Set before any await: the keyed write copies the note when it runs, so the

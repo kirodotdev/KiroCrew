@@ -526,6 +526,7 @@ export function TailnetMobileCard() {
           invalidate()
         }}
         aria-label={rowLabel}
+        data-setting-id="instances.phone-access"
         className="flex items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-muted hover:text-text"
       >
         <Smartphone className="lucide-inline shrink-0" />
@@ -547,7 +548,7 @@ export function TailnetMobileCard() {
     clearOverrides.isPending
 
   return (
-    <Card>
+    <Card data-setting-id="instances.phone-access">
       <CardTitle>
         <Smartphone className="lucide-inline" />
         {i18nT('components.tailnetMobile.card_title')}

@@ -3,6 +3,7 @@ import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import FilePathMenu from '../components/FilePathMenu'
+import { ChatRunsHereCtx } from '../components/markdown/contexts'
 import { i18nT } from '../i18n/t'
 import {
   consumeChatHandoff,
@@ -13,7 +14,7 @@ import {
 
 // ── Mocks ────────────────────────────────────────────────────────────────────
 
-const brandingEnv = vi.hoisted(() => ({ directLocal: true, desktopLauncher: true }))
+const brandingEnv = vi.hoisted(() => ({ directLocal: true, desktopLauncher: true, remoteEditor: 'kiro', remoteEditorHost: '' }))
 const platformEnv = vi.hoisted(() => ({ value: 'other' as 'other' | 'darwin' | 'windows' }))
 const editorEnv = vi.hoisted(() => ({
   enabled: false,
@@ -25,6 +26,8 @@ vi.mock('../hooks/useBranding', () => ({
     botName: 'Test', avatar: '',
     directLocal: brandingEnv.directLocal,
     desktopLauncher: brandingEnv.desktopLauncher,
+    remoteEditor: brandingEnv.remoteEditor,
+    remoteEditorHost: brandingEnv.remoteEditorHost,
   }),
 }))
 
@@ -37,6 +40,8 @@ vi.mock('../hooks/useGatewayPlatform', () => ({
 
 vi.mock('../lib/electron', () => ({
   canOpenFileInEditor: () => editorEnv.enabled,
+  // Whether this window's gateway runs on this computer, as the desktop shell confirms it.
+  canPickFolderNatively: () => Promise.resolve(editorEnv.enabled),
   openFileInEditor: editorEnv.open,
 }))
 
@@ -68,6 +73,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   brandingEnv.directLocal = true
   brandingEnv.desktopLauncher = true
+  brandingEnv.remoteEditor = 'kiro'
+  brandingEnv.remoteEditorHost = ''
   platformEnv.value = 'other'
   editorEnv.enabled = false
   editorEnv.open.mockResolvedValue({ ok: true })
@@ -406,6 +413,128 @@ describe('FilePathMenu', () => {
       expect(consumeChatHandoff()).toContain('editor refused')
       expect(editorEnv.open).toHaveBeenCalledTimes(1)
       await waitForMenuFocusRestore()
+    })
+
+    it('opens the path in Kiro IDE through its file link when the desktop shell runs here', async () => {
+      editorEnv.enabled = true
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      renderWithProviders(
+        <ChatRunsHereCtx.Provider value>
+<FilePathMenu filePath="/home/user/my project/service.py">
+          <span data-testid="trigger">service.py</span>
+        </FilePathMenu>
+</ChatRunsHereCtx.Provider>,
+      )
+
+      rightClick(screen.getByTestId('trigger'))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' }))
+
+      expect(open).toHaveBeenCalledWith('kiro://file/home/user/my%20project/service.py:1', '_blank', 'noopener,noreferrer')
+      expect(editorEnv.open).not.toHaveBeenCalled()
+      open.mockRestore()
+      await waitForMenuFocusRestore()
+    })
+
+    it('opens the file at the line a reference cites', async () => {
+      editorEnv.enabled = true
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      renderWithProviders(
+        <ChatRunsHereCtx.Provider value>
+          <FilePathMenu filePath="/home/user/service.py" line={447}>
+            <span data-testid="trigger">service.py:447</span>
+          </FilePathMenu>
+        </ChatRunsHereCtx.Provider>,
+      )
+      rightClick(screen.getByTestId('trigger'))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' }))
+      expect(open).toHaveBeenCalledWith('kiro://file/home/user/service.py:447', '_blank', 'noopener,noreferrer')
+      open.mockRestore()
+      await waitForMenuFocusRestore()
+    })
+
+    it('takes the local link, never the SSH link, when an SSH host is set', async () => {
+      brandingEnv.remoteEditorHost = 'dev-box'
+      editorEnv.enabled = true
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      renderWithProviders(
+        <ChatRunsHereCtx.Provider value>
+<FilePathMenu filePath="/home/user/a.py">
+          <span data-testid="trigger">a.py</span>
+        </FilePathMenu>
+</ChatRunsHereCtx.Provider>,
+      )
+      rightClick(screen.getByTestId('trigger'))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in Kiro IDE' }))
+      expect(open).toHaveBeenCalledWith('kiro://file/home/user/a.py:1', '_blank', 'noopener,noreferrer')
+      open.mockRestore()
+      await waitForMenuFocusRestore()
+    })
+
+    it('offers no editor row for a path in a chat that does not run on this computer, nor where no chat said', async () => {
+      editorEnv.enabled = true
+      renderWithProviders(
+        <ChatRunsHereCtx.Provider value={false}>
+          <FilePathMenu filePath="/home/user/a.py">
+            <span data-testid="trigger">a.py</span>
+          </FilePathMenu>
+        </ChatRunsHereCtx.Provider>,
+      )
+      rightClick(screen.getByTestId('trigger'))
+      await screen.findAllByRole('menuitem')
+      expect(screen.queryByRole('menuitem', { name: /^Open in (VS Code|Kiro IDE)$/ })).toBeNull()
+      await waitForMenuFocusRestore()
+    })
+
+    it('offers no editor row in the desktop agent window, whose open handler refuses an editor link', async () => {
+      editorEnv.enabled = true
+      window.history.pushState({}, '', '/desktop-agent')
+      try {
+        renderWithProviders(
+          <ChatRunsHereCtx.Provider value>
+<FilePathMenu filePath="/home/user/a.py">
+            <span data-testid="trigger">a.py</span>
+          </FilePathMenu>
+</ChatRunsHereCtx.Provider>,
+        )
+        rightClick(screen.getByTestId('trigger'))
+        await screen.findAllByRole('menuitem')
+        expect(screen.queryByRole('menuitem', { name: /^Open in (VS Code|Kiro IDE)$/ })).toBeNull()
+      } finally {
+        window.history.pushState({}, '', '/')
+      }
+      await waitForMenuFocusRestore()
+    })
+
+    it('names VS Code when Settings picks it, and offers no editor row outside the desktop shell, for a folder or a ~ path', async () => {
+      brandingEnv.remoteEditor = 'vscode'
+      editorEnv.enabled = true
+      const { unmount } = renderWithProviders(
+        <ChatRunsHereCtx.Provider value>
+<FilePathMenu filePath={TEST_PATH}>
+          <span data-testid="trigger">report.md</span>
+        </FilePathMenu>
+</ChatRunsHereCtx.Provider>,
+      )
+      rightClick(screen.getByTestId('trigger'))
+      expect(await screen.findByRole('menuitem', { name: 'Open in VS Code' })).toBeInTheDocument()
+      unmount()
+      await waitForMenuFocusRestore()
+
+      for (const [enabled, path, kind] of [[false, TEST_PATH, 'file'], [true, TEST_PATH, 'dir'], [true, '~/notes.md', 'file']] as const) {
+        editorEnv.enabled = enabled
+        const view = renderWithProviders(
+          <ChatRunsHereCtx.Provider value>
+<FilePathMenu filePath={path} kind={kind}>
+            <span data-testid="trigger">x</span>
+          </FilePathMenu>
+</ChatRunsHereCtx.Provider>,
+        )
+        rightClick(screen.getByTestId('trigger'))
+        await screen.findAllByRole('menuitem')
+        expect(screen.queryByRole('menuitem', { name: /^Open in (VS Code|Kiro IDE)$/ })).toBeNull()
+        view.unmount()
+        await waitForMenuFocusRestore()
+      }
     })
   })
 

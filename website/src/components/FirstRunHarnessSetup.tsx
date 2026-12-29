@@ -27,7 +27,7 @@ import {
   notReadyReason,
   sandboxOffFor,
 } from './KiroPrerequisiteGate'
-import { AgentNotReadyDetail, AgentStatusBadge, HarnessPickerList, harnessList } from './agentHarness'
+import { AgentNotReadyDetail, AgentStatusBadge, HarnessPickerList, harnessList, RecheckStillMissing } from './agentHarness'
 import { useConfigSchemaQuery } from './settingRef/useConfigSchema'
 import { Btn, IconButton, SendBtn } from './ui'
 import { LookingGhost } from '../assets/onboarding/LookingGhost'
@@ -415,7 +415,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   // A picked harness that is not usable yet re-reads in its own detail, after its
   // install steps, so the footer keeps its two actions.
   const checkAgain = (
-    <div className="mt-3">
+    <div className="mt-3 space-y-2">
       <Btn
         type="button"
         className="inline-flex items-center gap-1.5"
@@ -426,6 +426,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         <RefreshCw className={`lucide-inline ${recheckBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
         {i18nT('components.kiroPrerequisiteGate.check_again')}
       </Btn>
+      {recheckOther.isSuccess && recheckOther.variables === otherProbe?.id && otherProbe?.installed === 'missing' && <RecheckStillMissing name={nameOf(otherProbe.id)} />}
     </div>
   )
   const title = i18nT('components.firstRunHarnessSetup.bring_your_harness')
@@ -514,7 +515,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
             ),
             // Only a blocking state gets a detail; the harness's own sign-in
             // sentence waits for the ready screen, where it is the next step.
-            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} />{checkAgain}</> : undefined,
+            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</> : undefined,
           }
         }}
       />

@@ -6,20 +6,20 @@ type Overrides = Partial<Omit<ComputerUseSetupDoc, 'driver' | 'session' | 'capab
   capabilities?: Partial<ComputerUseSetupDoc['capabilities']>
 }
 
-/** A complete setup document for tests: Windows, upstream driver installed and
- *  healthy, in an interactive desktop session, unless the overrides say
- *  otherwise. (The upstream driver is not offered on macOS.) */
+/** A complete setup document for tests: Windows, the built-in driver, in an
+ *  interactive desktop session, unless the overrides say otherwise. Its steps are
+ *  empty, so the page shows the built-in driver's walk for the platform it names. */
 export function setupDoc(state: ComputerUseSetupState, overrides: Overrides = {}): ComputerUseSetupDoc {
   const { driver, session, capabilities, ...rest } = overrides
   return {
     state,
     platform: 'windows',
-    driver: { kind: 'upstream', version: '0.47.8', installed: true, healthy: true, ...driver },
+    driver: { kind: 'native', installed: true, ...driver },
     session: { kind: 'windows_interactive', detail: '', cause: '', ...session },
     capabilities: {
       observe_tree: true,
       screenshot: true,
-      background_input: true,
+      background_input: false,
       foreground_input: true,
       window_capture: true,
       ...capabilities,
@@ -27,7 +27,6 @@ export function setupDoc(state: ComputerUseSetupState, overrides: Overrides = {}
     limitations: [],
     steps: [],
     user_action: '',
-    progress: { last_step: '' },
     ...rest,
   }
 }
