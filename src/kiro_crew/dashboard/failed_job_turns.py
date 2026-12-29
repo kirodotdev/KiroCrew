@@ -42,6 +42,37 @@ def _waiting(state: Any) -> dict[str, Any]:
     return waiting
 
 
+def stamp(state: Any, slot: Any, turn: Any) -> None:
+    """Bind *turn* to the session generation it starts in.
+
+    A committed conversation discard advances that generation at the pop,
+    before provider shutdown, while a refused discard leaves it untouched.
+    Reading it back at registration and at dispatch therefore keeps a failed
+    wake's hidden turn out of the fresh conversation without losing the
+    recovery when a discard is refused.
+    """
+    turn._failed_job_session_generation = _generation(state, slot)
+
+
+def _generation(state: Any, slot: Any) -> Any:
+    sessions = getattr(state, "sessions", None)
+    generation = getattr(sessions, "session_generation", None)
+    if generation is None:
+        return None
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    try:
+        return generation(effective_session_key(slot))
+    except Exception:  # noqa: BLE001 -- an unreadable generation reads as moved
+        return object()
+
+
+def _discarded(state: Any, slot: Any, turn: Any) -> bool:
+    """Whether *turn*'s conversation was discarded after it started."""
+    bound = getattr(turn, "_failed_job_session_generation", None)
+    return bound is not None and _generation(state, slot) != bound
+
+
 def drop(state: Any, slot_key: str) -> None:
     """Start no hidden turn in *slot_key* for a turn that ended before now: a person pressed
     Stop in the idle chat, or gave it a fresh conversation."""
@@ -59,7 +90,7 @@ def note_turn_end(state: Any, slot: Any, turn: Any) -> None:
         if turn._prompt_depth != 0:
             return
         before = _waiting(state).pop(slot.key, None)
-        if _stopped(turn):
+        if _stopped(turn) or _discarded(state, slot, turn):
             return
         if turn._job_wake and turn.died_notice:
             dash_bt._notice(state, slot.key, _NOTICE)
@@ -108,7 +139,12 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         waiting = _waiting(state)
         if waiting.get(slot.key) is not turn:
             return  # a later turn's end took it over, or it was dropped
-        if state._slots.get(slot.key) is not slot or slot.is_closing or _stopped(turn):
+        if (
+            state._slots.get(slot.key) is not slot
+            or slot.is_closing
+            or _stopped(turn)
+            or _discarded(state, slot, turn)
+        ):
             del waiting[slot.key]
             return
         if turn_in_flight(slot) or holds_sendable_entry(slot._queue):
@@ -129,4 +165,4 @@ async def _go_on(state: Any, slot: Any, turn: Any) -> None:
         logger.warning("failed job turn: no turn in %s", slot.key, exc_info=True)
 
 
-__all__ = ["drop", "note_turn_end"]
+__all__ = ["drop", "note_turn_end", "stamp"]

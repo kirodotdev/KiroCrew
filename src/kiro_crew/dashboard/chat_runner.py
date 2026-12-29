@@ -1298,6 +1298,12 @@ async def _run_chat(
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
     turn._counts_to_cap = turn_credit_cap.started(turn, _capped_request, _queued_entries)
+    # Bind the turn to its session generation, so a failed job wake whose
+    # conversation is discarded mid-turn starts no hidden turn in the fresh
+    # one (``failed_job_turns`` reads the stamp back at the turn's end).
+    from kiro_crew.dashboard import failed_job_turns as _failed_job_turns
+
+    _failed_job_turns.stamp(state, slot, turn)
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
