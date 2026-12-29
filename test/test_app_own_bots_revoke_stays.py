@@ -124,7 +124,6 @@ def test_an_update_that_drops_and_adds_a_scope_gives_nothing_back(tmp_path) -> N
     # No grant, so nothing of the App's runs unasked.
     assert _grants() == []
     assert done.notice == "approval_not_in_effect"
-    assert done.approval_held == done.warnings[-1]
 
     assert manager.disable_app(APP).ok
     assert manager.enable_app(APP).ok

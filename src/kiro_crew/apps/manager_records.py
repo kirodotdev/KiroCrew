@@ -1892,10 +1892,6 @@ class AppResult:
     #: ignored. Not serialized here: the dashboard route that ran the operation adds
     #: each to its own ``warnings`` list, which the dashboard and the CLI show.
     warnings: tuple[str, ...] = ()
-    #: With ``notice="approval_not_in_effect"``: the one of ``warnings`` that says how to put
-    #: the saved approval in effect, so the page can show it apart from a step that failed.
-    #: The enable route serializes it, redacted like ``warnings``.
-    approval_held: str = ""
     #: The record this install, update or registration wrote is on disk, also when it failed later.
     record_written: bool = False
 
