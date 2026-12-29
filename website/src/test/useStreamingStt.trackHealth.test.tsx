@@ -178,6 +178,20 @@ describe('streaming capture track health', () => {
     expect(notified).not.toHaveBeenCalled()
   })
 
+  it('watches the new track after a device switch', async () => {
+    const { hook, onError, track: first } = await startCapture()
+
+    await act(async () => { await hook.result.current.switchDevice('dev-2') })
+    const next = tracks.at(-1)!
+    expect(next).not.toBe(first)
+    expect(first.listenersLeft()).toBe(0)
+
+    act(() => { next.dispatchEvent(new Event('ended')) })
+
+    expect(onError).toHaveBeenCalledWith(i18nT(ENDED))
+    expect(hook.result.current.recording).toBe(false)
+  })
+
   it('says nothing for a late event on the track of a stopped capture', async () => {
     const { hook, onError, track } = await startCapture()
 
