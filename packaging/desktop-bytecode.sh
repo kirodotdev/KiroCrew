@@ -1,6 +1,8 @@
 # shellcheck shell=bash
-# Bytecode steps for the backend trees packaging/build-desktop.sh builds.
-# Sourced by that script, which owns the globals these read: ROOT, OS and log.
+# What packaging/build-desktop.sh does to the files of an installed backend tree.
+# Sourced by that script, which owns the globals these read: ROOT, OS and log. The job that
+# installs the Windows app on a pull request (.github/workflows/build.yml) sources it too, so
+# that it installs a tree finished by the same steps.
 
 # Coverage gate: every .py under a tree must ship with a bytecode cache, so a
 # tree that shipped without caches cannot silently make every launch want to
@@ -131,6 +133,120 @@ build_boot_image() {
   local py="$1"
   shift
   log "Building the gateway's boot image…"
-  env PYTHONNOUSERSITE=1 PYTHONPATH= "$py" -s -P "$ROOT/packaging/build_boot_image.py" "$@" \
+  env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
+    "$py" -s -P "$ROOT/packaging/build_boot_image.py" "$@" \
     || { echo "ERROR: the boot image was not built" >&2; exit 1; }
+}
+
+# Windows: delete what installed packages bring along that nothing here can read. A compiler
+# would need the headers and import libraries of Python itself, which no bundle has, and no
+# type checker ships. cffi reads its own headers when it writes C code. Then pywin32's
+# sample programs.
+#   $1 = site-packages
+prune_unread_package_files() {
+  find "$1" \( -path "$1/kiro_crew" -o -path "$1/cffi" \) -prune -o -type f \
+    \( -name '*.h' -o -name '*.hpp' -o -name '*.c' -o -name '*.pyx' -o -name '*.pxd' \
+    -o -name '*.pxi' -o -name '*.pyi' -o -name '*.lib' -o -name '*.proto' \) -exec rm -f {} +
+  find "$1/win32" "$1/win32com" "$1/win32comext" "$1/pythonwin" "$1/isapi" \
+    -type d \( -iname demos -o -name samples \) -prune -exec rm -rf {} + 2>/dev/null || true
+}
+
+# Windows: most Python modules go into two archives, because every single file of the app
+# costs an install and an update time (kiro_crew.packed_modules).
+#   $1 = built backend tree
+pack_python_modules() {
+  log "Packing the Python modules ($(basename "$1"))…"
+  env PYTHONNOUSERSITE=1 PYTHONPATH= \
+    "$1/python.exe" -B -I "$ROOT/packaging/pack_python_modules.py" --root "$1" \
+    || { echo "ERROR: the Python modules were not packed" >&2; exit 1; }
+}
+
+# Windows: botocore's two thousand service descriptions go into one archive too. Before the
+# precompiling, because the module that reads them changes.
+#   $1 = built backend tree
+pack_botocore_data() {
+  log "Packing botocore's service descriptions ($(basename "$1"))…"
+  env PYTHONNOUSERSITE=1 PYTHONPATH= \
+    "$1/python.exe" -B -I "$ROOT/packaging/pack_botocore_data.py" --root "$1" \
+    || { echo "ERROR: botocore's service descriptions were not packed" >&2; exit 1; }
+}
+
+# Remove the precompressed .br/.gz twins of the dashboard's hashed assets from a staged
+# dist. They save transfer time over a tunnel, not on the localhost link the desktop app
+# uses, and the server falls back to the plain file when a twin is missing
+# (dist_file_response._open_variant). They are ~28 MiB per backend, the universal macOS zip
+# holds two backends under a size gate, and 1,670 files cost every Windows install time.
+#
+# Windows keeps the .br of the scripts and styles the document names, which the window asks
+# for first. The antivirus reads a script at its first open, and a compressed one it does
+# not: without these the first start after an install is 0.5 s slower.
+#   $1 = staged dashboard
+drop_precompressed_dist() {
+  local asset
+  local -a first=()
+  if [ "$OS" = "windows" ]; then
+    while IFS= read -r asset; do
+      first+=( ! -path "$1$asset.br" )
+    done < <(grep -oE '/assets/[^"]+' "$1/index.html" | sort -u)
+  fi
+  find "$1/assets" -type f \( -name '*.br' -o -name '*.gz' \) \
+    ${first[@]+"${first[@]}"} -delete
+}
+
+# Windows: every step between an installed tree and the one that ships.
+#   $1 = backend tree, with the package, its dependencies and the launchers in place
+finish_windows_backend() {
+  local out="$1"
+  log "Pruning bundle ($(basename "$out"))…"
+  ( cd "$out"
+    find . -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+    find Lib/site-packages -type d \( -name tests -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
+    rm -rf Lib/test Lib/idlelib Lib/tkinter Lib/turtledemo Lib/ensurepip Lib/lib2to3 \
+           include libs tcl \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64 \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64_dotprod \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64 \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_arm64 \
+           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_x86_64 \
+           2>/dev/null || true
+    rm -f DLLs/_tkinter.pyd DLLs/tcl*.dll DLLs/tk*.dll 2>/dev/null || true
+    prune_unread_package_files Lib/site-packages )
+
+  # The same notices as build_backend writes, after the prune for the same reason.
+  "$out/python.exe" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
+
+  pack_botocore_data "$out"
+
+  # Trace the real gateway import after the final prune and ship hash-based
+  # (UNCHECKED) pycs for exactly that closure. Windows can consume these beside
+  # the source without invalidating an Authenticode signature, avoiding the first
+  # launch's thousand-file cache write while keeping unrelated modules out of the
+  # bundle. Unchecked, not checked, and the difference is load-bearing: a
+  # checked-hash pyc makes the loader read and hash each .py in ADDITION to the
+  # .pyc, which measured 43.55 MB and 1639 extra cold file opens per boot -- a
+  # median 12.5 s on a cold file cache. Both hash modes ignore mtime, which is
+  # the property this needs; only the re-read is dropped. The POSIX trees
+  # are checked-hash: a codesigned macOS bundle and a Linux package, neither of
+  # which shows the symptom. The Feishu SDK is not in the bundle; its on-demand
+  # install compiles its own caches (sdk_extras.py). The MCP stub is a second
+  # root: the gateway closure never imports its modules, and on a per-machine
+  # install the user cannot write a cache, so each stub start would compile them.
+  log "Precompiling Windows gateway startup modules ($(basename "$out"))…"
+  env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
+    "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
+    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
+  pack_python_modules "$out"
+  # From one offline start of the packed tree: one that does not start fails here.
+  build_boot_image "$out/python.exe"
+
+  # An update moves every installed file into %TEMP% first, and a file whose
+  # moved path passes MAX_PATH abandons the update (the script states the
+  # arithmetic). A cache written just above may be that deep, so
+  # drop each over-budget cache (its module compiles from source instead) and
+  # fail the build on any other over-budget file. -B: measuring writes nothing.
+  log "Checking the Windows update path budget ($(basename "$out"))…"
+  "$out/python.exe" -B -I "$ROOT/packaging/check_windows_path_budget.py" \
+    --root "$out" --prefix 'resources\backend-dist\kirocrew-backend' --prune-caches \
+    || { echo "ERROR: the backend payload has a path over the Windows update budget" >&2; exit 1; }
 }

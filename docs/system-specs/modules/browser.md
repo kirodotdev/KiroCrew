@@ -96,6 +96,9 @@ gateway), the gateway reads the file records for every distribution named by the
 lock. The launch directory and the working directory are not searched.
 A missing harness-family distribution, a different harness-family version,
 an absent RECORD or any recorded `.pth` file selects the hash-pinned pip path.
+So does a runtime whose modules are packed (the Windows app,
+[slack-gateway](slack-gateway.md#packed-modules)): `importlib.metadata` leaves packed
+files out of a distribution's file list, and the copy would lack them.
 Other lock distributions absent from the runtime are skipped. The venv is made
 `--clear --without-pip` on every runtime install, and the gateway copies the
 recorded files into its site-packages with content-only copies, each read from a
@@ -272,8 +275,9 @@ null device, so pip loads no config file (the user's `~/.config/pip/pip.conf` or
 `PYTHONDONTWRITEBYTECODE=1`: `pip --python` restarts the gateway's pip under the
 venv's interpreter, which does not load the write ban the Mac app's interpreter
 ships, and a cache written beside that pip would break the app's code signature
-(see [desktop-app](../../build/desktop-app.md)). The one exception to the
-`PIP_*` scrub is the first pip install attempt when the user has pip index
+(see [desktop-app](../../build/desktop-app.md)). Nor does it know of the archives the
+Windows app keeps most Python modules in, so that build leaves pip as files. The one
+exception to the `PIP_*` scrub is the first pip install attempt when the user has pip index
 settings: its `PIP_CONFIG_FILE` stays the null device, and it carries whichever
 of the five index keys (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
 `PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`) are set, as

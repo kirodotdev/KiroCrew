@@ -1203,6 +1203,23 @@ def test_failed_runtime_reinstall_is_not_installed_or_current(
     assert install.harness_current(tmp_path) is False
 
 
+def test_runtime_with_packed_modules_uses_pip(
+    tmp_path: Path, monkeypatch, runtime_site: list[Path]
+) -> None:
+    # A Windows desktop build. Its RECORD names modules that lie in an archive, and
+    # importlib.metadata leaves those out without a word.
+    site = _runtime_ships(tmp_path / "runtime")
+    runtime_site.append(site)
+    (site / "browser_harness" / "daemon.py").unlink()
+    monkeypatch.setattr(install.packed_modules, "in_use", lambda: True)
+    _gateway_ships(monkeypatch, "pip")
+    calls: list[list[str]] = []
+    install.install_sync(
+        tmp_path, runner=_recording_runner(calls), components=(install.COMPONENT_HARNESS,)
+    )
+    assert any("pip" in argv and "--require-hashes" in argv for argv in calls)
+
+
 @pytest.mark.parametrize("name", ["browser-harness", "pillow"])
 @pytest.mark.parametrize("record_kind", ["pth", "missing"])
 def test_runtime_with_startup_hook_or_missing_record_uses_pip(
