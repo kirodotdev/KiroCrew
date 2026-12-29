@@ -1754,11 +1754,15 @@ The limits a registrant must design for:
   rides every path that moves those words to a later turn: the queue entry
   (`_directive_direct_owner`, never persisted, so a restored entry has none), a
   merged drain only when every entry has it, a requeued or taken-back steer
-  (`_steer_direct_owner`), a runtime retry as the slot holds it, and a queue edit
+  (`_steer_direct_owner`), a runtime retry of the owner's own words as the slot
+  holds it (never hook-made text such as a Stop hook's continuation), and a queue edit
   keeps it only when the owner types the edit here, never adding it; non-owner
   dashboard users, a relayed pane, the owner's post in a Bot's home channel, a
   slot an app owns (`slot._app`) and unattended turns receive none, and a later
-  such update can rebind only an exact grant the monitor already held. A registration may set `channel_owner_credentials=True` to take the
+  such update can rebind only an exact grant the monitor already held. An edit
+  that keeps the normalized kind and target (a cadence change) never touches the
+  grant store, and a kind that reads owner credentials without a recorded grant
+  (`channel_owner_credentials`) prepares none. A registration may set `channel_owner_credentials=True` to take the
   GitHub/GitLab rule instead (owner credentials on every creation surface); the
   controller reads it from the registered plugin on each probe. A registrant may
   set it only when the provider's reads use the owner's own local sign-in, never a

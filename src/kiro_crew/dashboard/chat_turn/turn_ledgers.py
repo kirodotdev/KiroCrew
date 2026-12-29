@@ -249,6 +249,15 @@ def _queue_recovery(
     if content == turn.message and not keep_merge_cards:
         content = turn._message_without_merge_cards
     _replays_this_turn = content in (turn.message, turn._message_without_merge_cards)
+    # The direct-owner mark rides only a retry of the owner's own words: this turn's
+    # message, or the row or pre-enrichment text it was handed. Text the runner or a
+    # hook wrote (a Stop hook's continuation, a retry prompt) is nobody's typing, so
+    # a monitor directive it leads to records no owner-credential grant.
+    _owner_words = (
+        _replays_this_turn
+        or content == getattr(turn, "_incoming_message", None)
+        or (isinstance(_current_message, dict) and content == _current_message.get("content"))
+    )
     # The sender line is the prompt's, not the person's words: it leaves the
     # requeued text and rides the entry, so the retry stamps it before the text
     # again instead of carrying it inside the text its scrub reads.
@@ -397,7 +406,11 @@ def _queue_recovery(
         directive_channel_origin=_directive_channel_origin,
         directive_owner_origin=_recovery_owner_origin,
         directive_teammate_origin=_recovery_teammate_origin,
-        directive_direct_owner=_recovery_direct_owner,
+        directive_direct_owner=(
+            _recovery_direct_owner
+            and _owner_words
+            and _recovery_meta.get(TEXT_INJECTED_META_KEY) is not True
+        ),
     )
     # A recovery a Regenerate turn queues before it has any reply (a replay of
     # its message or a continuation) is the same Regenerate's next attempt: it

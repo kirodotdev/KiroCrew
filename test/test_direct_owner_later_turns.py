@@ -499,3 +499,102 @@ def test_an_approval_reopen_never_carries_the_direct_mark() -> None:
     assert entry["_directive_owner_origin"] is True
     assert DIRECT_OWNER_KEY not in entry
     assert "_directive_direct_owner" not in marks.run_kwargs()
+
+
+# ── text nobody typed carries no mark ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direct", [True, False], ids=["owner_direct", "owner_relayed"])
+async def test_a_stop_hook_continuation_never_carries_the_direct_mark(tmp_path, direct) -> None:
+    """A Stop hook's reason is hook-made text: it keeps the owner mark (the turn is
+    still the owner's) but never the direct mark, so a monitor directive it leads to
+    records no owner-credential grant."""
+    from test_stop_hook_continuation import _harness
+
+    from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND
+
+    state, slot, run_chat = _harness(
+        tmp_path, '{"decision": "block", "reason": "Now watch my CR."}'
+    )
+    with patch.object(cr, "_start_next_queued_turn", AsyncMock(return_value=False)):
+        await run_chat(
+            state,
+            slot,
+            "do the thing",
+            _directive_user_origin=True,
+            _directive_owner_origin=True,
+            _directive_direct_owner=direct,
+        )
+
+    (entry,) = [e for e in slot._queue if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
+    assert entry["content"].endswith("Now watch my CR.")
+    assert entry.get(DIRECT_OWNER_KEY, False) is False
+
+
+# Every file that may write the direct mark onto a queue entry, a steer record or a
+# turn. Each one either sets it from the owner's own composer send or passes on a
+# mark an earlier owner send set. Hook continuations, crons, nudges, loop wakes,
+# session_send deliveries and subagent results queue through none of these with a
+# mark, so they default to no mark; a new writer has to be added here on purpose.
+_DIRECT_MARK_WRITERS = frozenset(
+    {
+        "dashboard/chat_api/chat_send.py",
+        "dashboard/chat_api/prompt_queue.py",
+        "dashboard/responsive_chat.py",
+        "dashboard/chat_delivery.py",
+        "dashboard/steer_retract.py",
+        "dashboard/chat_turn/steer_queue.py",
+        "dashboard/chat_turn/turn_ledgers.py",
+        "dashboard/chat_turn/queue_drain.py",
+        "dashboard/chat_turn/slash_commands.py",
+        "dashboard/chat_turn/turn_entry.py",
+        "dashboard/chat_turn/turn_locals.py",
+        "dashboard/chat_runner.py",
+        "dashboard/state_parts/slot_turns.py",
+        "dashboard/slot_queue_repository.py",
+    }
+)
+
+_DIRECT_MARK_WRITE = r"""(?x)
+    \bdirective_direct_owner\s*=(?!=)          # a kwarg or local that carries it on
+  | ["']_directive_direct_owner["']\s*\]\s*=(?!=)
+  | \bDIRECT_OWNER_KEY\s*\]\s*=(?!=)
+  | \b_directive_direct_owner\s*=(?!=)
+  | \b_turn_direct_owner_sent\s*=(?!=)(?!\s*False\b)
+"""
+
+
+def test_only_the_owner_send_paths_write_the_direct_mark() -> None:
+    import re
+    from pathlib import Path
+
+    import kiro_crew
+
+    root = Path(kiro_crew.__file__).parent
+    pattern = re.compile(_DIRECT_MARK_WRITE)
+    writers = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if pattern.search(path.read_text(encoding="utf-8"))
+    }
+    assert writers - _DIRECT_MARK_WRITERS == set(), "a new path writes the direct mark"
+    assert _DIRECT_MARK_WRITERS - writers == set(), "a listed writer no longer writes it"
+
+
+@pytest.mark.parametrize(
+    "queue",
+    [
+        pytest.param(lambda s: s.queue_append("[Cron notification]", kind="cron"), id="cron"),
+        pytest.param(
+            lambda s: s.queue_append("auto-nudge", directive_owner_origin=True), id="nudge"
+        ),
+        pytest.param(lambda s: s.queue_insert(0, "[Subagent completion event]"), id="subagent"),
+    ],
+)
+def test_an_automation_queue_entry_carries_no_direct_mark(queue) -> None:
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("auto")
+    queue(slot)
+    assert slot._queue[0].get(DIRECT_OWNER_KEY, False) is False

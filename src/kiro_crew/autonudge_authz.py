@@ -324,11 +324,21 @@ async def authorize_and_update_monitor(
         admission: Any,
     ) -> None:
         failed_update = deepcopy(updated_loop)
+        failed_monitor = getattr(failed_update, "monitor", None)
+        prior_monitor = getattr(prior_loop, "monitor", None)
+        if (
+            isinstance(failed_monitor, MonitorState)
+            and isinstance(prior_monitor, MonitorState)
+            and (failed_monitor.kind, failed_monitor.target)
+            == (prior_monitor.kind, prior_monitor.target)
+        ):
+            # The normalized target did not change (a cadence or budget edit), so
+            # the grant the watch holds, or does not hold, still names it: nothing
+            # to rebind or revoke, and the edit never depends on the grant store.
+            return
         try:
             had_exact_grant = False
             if grant_owner_provider_credentials:
-                failed_monitor = getattr(failed_update, "monitor", None)
-                prior_monitor = getattr(prior_loop, "monitor", None)
                 had_exact_grant = (
                     isinstance(failed_monitor, MonitorState)
                     and isinstance(prior_monitor, MonitorState)
@@ -1515,10 +1525,16 @@ async def authorize_and_add_nudge(
     # concurrent removal of the new loop now runs AFTER the entry exists, so its
     # revoke (``remove_sync``) finds and drops the entry. If the add itself
     # fails, the orphaned entry is forgotten best-effort below.
+    # A kind the controller already lets use the owner's credentials on every
+    # creation surface (GitHub, GitLab, a plugin that opts in) reads no recorded
+    # grant, so its watch never touches the grant store.
+    from kiro_crew.monitoring.controller import _channel_owner_credentials
+
     owner_credentials_grant = bool(
         monitor is not None
         and grant_owner_provider_credentials
         and creation_surface is MonitorCreationSurface.DASHBOARD
+        and not _channel_owner_credentials(monitor.kind)
     )
     if owner_credentials_grant and expected_existing_monitor_id is not None:
         assert monitor is not None

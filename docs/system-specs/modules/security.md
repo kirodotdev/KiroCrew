@@ -8773,14 +8773,14 @@ does not grant credentials: the owner-authenticated dashboard mutation boundary,
 either the REST owner gate or, on a user-origin session directive, the mark that the
 owner typed the turn into this dashboard's own composer (`_turn_direct_owner_sent`;
 a queued, requeued or retried send carries it as `_directive_direct_owner`, a merged
-batch only when every entry has it, and a restored entry never),
+batch only when every entry has it, and a restored entry or hook-made text never),
 reserves an exact loop id and prepares a pending grant in the sandbox-hidden
 encrypted-vault directory before persistence, then activates that grant only after
 the monitor commit. Non-owner dashboard users, a relayed pane, channel turns (the
 owner's home-channel post included), a slot an app owns, and unattended turns
 cannot record a grant. Updates rebind the grant to the exact provider kind and target
-only on such an owner turn and only when the monitor already held the exact prior
-grant; deletion or replacement revokes it. Revocation first persists the id in a
+only on such an owner turn, only when the normalized kind or target changes, and only
+when the monitor already held the exact prior grant; deletion or replacement revokes it. Revocation first persists the id in a
 separate protected tombstone record and only then removes the active grant. A failed
 grant cleanup therefore remains denied after restart; an unreadable or malformed
 tombstone record denies all grants. A failed tombstone write also places the id on an
