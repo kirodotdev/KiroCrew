@@ -856,9 +856,14 @@ _NETLINK_ADDRS_PUBLISHED: bool = not (
 )
 
 
-#: Off Linux the boot read makes no lookup and the worker resolves no bare or ``.local``
-#: name's addresses (``_own_fqdn_candidates``).
+#: Off Linux the boot read makes no lookup (``_own_fqdn_candidates``).
 _SKIP_MDNS_LOOKUPS = not sys.platform.startswith("linux")
+
+
+#: On macOS, where a bare or ``.local`` lookup goes out as mDNS, the worker resolves no
+#: such name's addresses; Windows resolves them, since a ``.local`` domain there is
+#: unicast DNS.
+_SKIP_MDNS_NAME_RESOLVES = sys.platform == "darwin"
 
 
 def _own_fqdn_candidates() -> "frozenset[str]":
@@ -964,23 +969,37 @@ def _netlink_publish_waited() -> bool:
         return _NETLINK_ADDRS_PUBLISHED
 
 
-def _own_fqdn_pending(host: str) -> bool:
-    """Off Linux, before the first own-name pass ends: the DNS verdict on dotted *host*.
+def _own_fqdn_pending(host: str, done: bool) -> bool:
+    """Off Linux, before the first own-name pass ends: whether dotted *host* may be self.
 
     Boot there makes no lookup (``warm_own_host_names``), so until the worker the
     first host check starts has learned this machine's canonical name, a git or
-    tar remote host the own set misses could still be that name.  Such a dotted
-    name that is not an address literal goes through the fail-closed verdict the
+    tar remote host the own set misses could still be that name.  *done* is
+    ``_OWN_HOST_RESOLVE_DONE`` read before that own-set miss, so a pass ending
+    between the two reads is never taken for one that has not.  Off the event
+    loop such a dotted name that is not an address literal first waits for the
+    running pass, from the per-check budget (``_host_verdict_wait_left``), and a
+    complete pass answers from the own set it published.  Otherwise (on the event
+    loop, or a pass that has not completed) it gets the fail-closed verdict the
     ssh floor uses (``_resolved_host_verdict``): refused on the event loop, waited
     for off it, and judged by where it resolves.
     """
-    if not _SKIP_MDNS_LOOKUPS or _OWN_HOST_RESOLVE_DONE or "." not in host:
+    if not _SKIP_MDNS_LOOKUPS or done or "." not in host:
         return False
     try:
         ipaddress.ip_address(host)
         return False
     except ValueError:
-        return _DNS_CANDIDATE_RE.fullmatch(host) is not None and _resolved_host_verdict(host)
+        if _DNS_CANDIDATE_RE.fullmatch(host) is None:
+            return False
+    if not _event_loop_running() and _OWN_HOST_RESOLVE_IN_FLIGHT:
+        remaining = _host_verdict_wait_left()
+        if remaining > 0:
+            with _OWN_HOST_SETTLED:
+                _OWN_HOST_SETTLED.wait_for(lambda: not _OWN_HOST_RESOLVE_IN_FLIGHT, remaining)
+    if _OWN_HOST_RESOLVE_DONE:
+        return host in _own_host_names()
+    return _resolved_host_verdict(host)
 
 
 def _unlisted_ip_is_self(
@@ -1085,7 +1104,9 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
             continue
         except (ValueError, OSError):
             pass
-        if name in guesses or (_SKIP_MDNS_LOOKUPS and ("." not in name or _is_mdns_name(name))):
+        if name in guesses or (
+            _SKIP_MDNS_NAME_RESOLVES and ("." not in name or _is_mdns_name(name))
+        ):
             continue  # another machine's addresses, or an mDNS lookup on macOS
         try:
             for info in socket.getaddrinfo(name, None):
@@ -1229,8 +1250,8 @@ def _host_is_self(
     source) is never refused as an unresolved first-contact hostname.
     ``match_globs=False`` reads a glob host as no self name at all, for an
     operand of a verb that was itself a bare glob (see ``_is_ssh_to_self``).
-    ``fqdn_pending=True`` (a git or tar remote host) sends a dotted miss to the
-    DNS verdict layer until the first own-name pass ends (``_own_fqdn_pending``).
+    ``fqdn_pending=True`` (a git or tar remote host) pending-refuses a dotted miss
+    until the first own-name pass ends (``_own_fqdn_pending``).
     """
     host = host.rstrip(".")
     if not host:
@@ -1294,6 +1315,10 @@ def _host_is_self(
             return True
     except OSError:
         pass
+    # Read the pass latch BEFORE the names, as the window flag above: the worker
+    # publishes the names and then sets the latch, so a True latch read first
+    # guarantees the names read next already hold the canonical name.
+    own_pass_done = _OWN_HOST_RESOLVE_DONE
     if host in _own_host_names():
         return True
     # A hostname that survives every textual layer may still be a DNS alias
@@ -1316,4 +1341,4 @@ def _host_is_self(
                 return hosts_verdict
             return _resolved_host_verdict(host, fail_closed=False)
         return _resolved_host_verdict(host)
-    return fqdn_pending and _own_fqdn_pending(host)
+    return fqdn_pending and _own_fqdn_pending(host, own_pass_done)

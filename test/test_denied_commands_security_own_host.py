@@ -84,6 +84,7 @@ class TestSandboxEscapeSshSelfOwnHost:
         # local FQDN candidates would read this machine's resolver config; the
         # off-Linux tests set both back themselves.
         monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", False)
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_NAME_RESOLVES", False)
         monkeypatch.setattr(_argv_floor_hosts, "_own_fqdn_candidates", frozenset)
 
     def test_floor_spawns_no_dns_resolver_thread(self):
@@ -600,6 +601,7 @@ class TestSandboxEscapeSshSelfOwnHost:
         """Boot the own-name read as off Linux; return the resolver calls it makes."""
         calls: "list[tuple[str, str]]" = []
         monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_LOOKUPS", True)
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_NAME_RESOLVES", True)
         monkeypatch.setattr(_argv_floor_hosts, "_own_fqdn_candidates", _REAL_OWN_FQDN_CANDIDATES)
         monkeypatch.setattr(_argv_floor_hosts, "_resolver_search_domains", lambda: {"corp.test"})
         monkeypatch.setattr(_argv_floor_hosts, "_windows_computer_names", set)
@@ -695,6 +697,67 @@ class TestSandboxEscapeSshSelfOwnHost:
             return _denied_by(cmd)
 
         assert asyncio.run(_on_loop()) == rule
+
+    def test_windows_worker_resolves_a_confirmed_dot_local_fqdn(self, monkeypatch):
+        # A .local domain on Windows is unicast DNS, not mDNS, so the canonical
+        # name getfqdn confirms is resolved into own addresses there.
+        self._boot_off_linux(monkeypatch, "pc")
+        monkeypatch.setattr(_argv_floor_hosts, "_SKIP_MDNS_NAME_RESOLVES", False)
+        monkeypatch.setattr(security.socket, "getfqdn", lambda name="": "pc.corp.local")
+        answers = {"pc": "10.9.9.9", "pc.corp.local": "203.0.113.8"}
+        monkeypatch.setattr(
+            security.socket,
+            "getaddrinfo",
+            lambda host, *_a, **_k: [(0, 0, 0, "", (answers[host], 0))],
+        )
+        monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", set)
+        monkeypatch.setattr(_argv_floor, "_note_netlink_result", lambda ok: None)
+        monkeypatch.setattr(_argv_floor, "_own_interface_addresses", set)
+        names, _complete = _argv_floor._resolve_own_host_names()
+        assert "203.0.113.8" in names
+
+    def test_off_loop_dotted_refspec_waits_for_the_running_own_name_pass(self, monkeypatch):
+        # Off the event loop the check waits for the pass the first host check
+        # started, and a completed pass answers from the own set, so a dotted
+        # refspec half that resolves nowhere is not refused.
+        self._boot_off_linux(monkeypatch, "myhost")
+        monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_DONE", False)
+        monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_IN_FLIGHT", True)
+        monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
+        monkeypatch.setattr(_argv_floor_hosts, "_resolved_host_verdict", lambda host, **_kw: True)
+
+        def _finish_pass():
+            with _argv_floor_hosts._OWN_HOST_SETTLED:
+                _argv_floor_hosts._OWN_HOST_RESOLVE_DONE = True
+                _argv_floor_hosts._OWN_HOST_RESOLVE_IN_FLIGHT = False
+                _argv_floor_hosts._OWN_HOST_SETTLED.notify_all()
+
+        timer = threading.Timer(0.05, _finish_pass)
+        timer.start()
+        try:
+            assert _denied_by("git push origin v1.2.3:v1.2.3") is None
+        finally:
+            timer.join()
+
+    def test_a_pass_ending_between_the_reads_is_read_as_ended(self, monkeypatch):
+        # The latch is read before the own set: a pass that publishes the
+        # canonical name and latches between the two reads must not leave the
+        # host judged by a stale "still running" read that skips the new name.
+        self._boot_off_linux(monkeypatch, "myhost")
+        monkeypatch.setattr(_argv_floor_hosts, "_OWN_HOST_RESOLVE_DONE", False)
+        monkeypatch.setattr(_argv_floor_hosts, "_resolved_host_verdict", lambda host, **_kw: False)
+        seed = frozenset({"myhost"})
+
+        def _own_names():
+            if not _argv_floor_hosts._OWN_HOST_RESOLVE_DONE:
+                _argv_floor_hosts._OWN_HOST_RESOLVE_DONE = True
+                return seed
+            return seed | {"myhost.corp.example"}
+
+        monkeypatch.setattr(_argv_floor_hosts, "_own_host_names", _own_names)
+        assert _argv_floor_hosts._host_is_self(
+            "myhost.corp.example", dns_fallback=False, match_globs=False, fqdn_pending=True
+        )
 
     def test_scutil_search_domains_drop_mdns_domains(self):
         text = "  search domain[0] : Corp.Test\n  search domain[1] : local\n  domain : local\n"
