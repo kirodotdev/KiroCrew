@@ -31,10 +31,13 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 from kiro_crew.agent_sdk.pending_wakes import PendingNotice, PendingWakes
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk import background_job_moves
 
 logger = logging.getLogger(__name__)
 
@@ -465,8 +468,11 @@ class BackgroundTaskStore:
         #: job that call moves to as it starts. Installed with the limits themselves
         #: (``dashboard.background_tasks``); with none, no job is stopped.
         self.stops_at_once: Callable[[str, str], bool] = never_stops
-        #: Call and job ids a person moved to the background (``background_job_moves``).
-        self.hand_moved: OrderedDict[str, None] = OrderedDict()
+        #: Call and job ids a person moved to the background, when each running call began,
+        #: and how many of those starts the bound dropped (``background_job_moves``).
+        self.hand_moved: OrderedDict[str, background_job_moves.Move] = OrderedDict()
+        self.calls_running: OrderedDict[str, float] = OrderedDict()
+        self.calls_dropped = 0
 
     # ── writes, from adapters ──
 
