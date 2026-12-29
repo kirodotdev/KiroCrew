@@ -62,7 +62,10 @@ describe('BotChannelsSection', () => {
       const dialog = await screen.findByTestId('bot-channel-dialog')
       expect(within(dialog).getByTestId('bot-channel-bot_id')).toBeTruthy()
       expect(within(dialog).getByTestId('bot-channel-secret')).toBeTruthy()
-      // One-to-one chats only: no conversation list, and none of Slack's Trust hints.
+      // Its own Trust hint, read with the field; Slack's names channels and bots.
+      expect(within(dialog).getByText('On Trust, anyone you list here can run tools without asking you.').id).toBe('bot-channel-senders-trust-hint')
+      expect(within(dialog).getByTestId('bot-channel-allow_senders').getAttribute('aria-describedby')).toBe('bot-channel-senders-hint bot-channel-senders-trust-hint')
+      // One-to-one chats only: no conversation list.
       expect(within(dialog).queryByTestId('bot-channel-allow_conversations')).toBeNull()
       expect(dialog.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') }))
       // The built-in Slack's owner id is no WeCom id: not offered here.

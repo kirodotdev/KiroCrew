@@ -48,7 +48,7 @@ import { ProfilePagePushContext, type ProfilePagePush } from './CrewProfilePanel
 import { isTrustRootTarget } from '../../guide/findTargetPolicy'
 import { ApiError } from '../../api/apiError'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
-import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, PREVIEW_WECOM_V2, setPreviewFlag } from '../../utils/previewFlags'
 import { i18next } from '../../i18n/all'
 
 let lastQc: QueryClient
@@ -351,6 +351,7 @@ describe('CrewProfileSettings permission', () => {
   })
 
   const SLACK_HINT = "On Trust, a live Slack message from anyone listed under Who it listens to for oncall, a Bot included, can run tools without asking you. With *, so can anyone in its channels. Other Slack messages do not."
+  const WECOM_HINT = 'On Trust, a live WeCom message from anyone listed under Who it listens to for oncall can run tools without asking you.'
   const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
 
   it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {
@@ -362,6 +363,22 @@ describe('CrewProfileSettings permission', () => {
     const p = open('approval_mode')
     await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
     expect(mockApi.botChannels).toHaveBeenCalledWith('oncall', 'oncall')
+  })
+
+  it.each([
+    ['alone', false, WECOM_HINT],
+    ['after the Slack note when the Bot has both', true, `${SLACK_HINT} ${WECOM_HINT}`],
+  ])('says the same of the listed WeCom senders, %s', async (_case, slackToo, note) => {
+    setPreviewFlag(PREVIEW_WECOM_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    const [slack] = connected.connections
+    const wecom = { ...slack, server: 'wecom-oncall', channel_type: 'wecom', allow_senders: ['zhangsan'] }
+    mockApi.botChannels.mockResolvedValue({ ...connected, connections: slackToo ? [slack, wecom] : [wecom] })
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(note))
+    if (!slackToo) expect(p).not.toHaveTextContent('Slack')
   })
 
   it.each([

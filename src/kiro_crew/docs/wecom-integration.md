@@ -188,17 +188,22 @@ How it behaves:
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
-- **Tools always ask.** A WeCom message never runs a tool without your approval on
-  the dashboard, whatever the Bot chat's approval setting. That includes the Bot's
-  reply: each one waits for your yes on the dashboard, and "Always allow this
-  tool" does not change that for a WeCom message.
+- **Tools follow the Bot chat's approval setting.** On **Trust**, a message from
+  anyone on the list runs ordinary tools without asking you, so list only people you
+  would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
+  what you already set to always allow. On Trust, a question only you may answer still
+  asks, and a command one of your deny rules blocks is refused. A message that was
+  waiting when the connection restarted asks too, and so does every WeCom message if
+  you started Kiro Crew with `--approval yolo`.
+- **Replies.** The Bot's text reply to the person who wrote needs no approval in any
+  mode. A file, or a message to someone else, follows the approval setting.
 - **Files.** A file someone on the list sends is kept in memory as the message
   arrives, so the Bot can open it later even though WeCom's link dies after about 5
   minutes. It is gone 24 hours later, after a restart, or when newer files need the
   room (about 200 MB in all); then ask the sender to send it again. A file that is too large (20 MB by default) or cannot
   be fetched does not stop the message: the Bot reads which file is missing and
   why. Each file the Bot sends arrives as its own message.
-- **Approvals** are answered in the dashboard; WeCom shows none.
+- **Approvals**, when one is needed, are answered in the dashboard; WeCom shows none.
 - **Taken over.** If another program connects to the same AI bot, WeCom moves the
   bot to it. Kiro Crew then stops this connection and does not fight back; the
   Bots page shows it. Stop the other program, then press the connection's restart

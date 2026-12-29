@@ -49,9 +49,11 @@ type ChannelForm = {
   /** A user id's shape, as the placeholder. */
   idExample?: string
   sendersHint?: (t: TFn) => string
-  /** Slack: its listed senders follow the Bot chat's Trust, other bots post there
-   *  (the bot turn limit), and the Bot lists its channels. Another chat app has none
-   *  of these, so the dialog shows none of their fields or hints. */
+  /** What the listed senders may do while the Bot is on Trust. */
+  trustHint: (t: TFn) => string
+  /** Slack: other bots post there (the bot turn limit), and the Bot lists its channels
+   *  and its owner. Another chat app has none of these, so the dialog shows none of
+   *  their fields or hints. */
   slackRules?: boolean
   /** What a refused id reads as, for senders, owner and conversations alike. */
   idError?: (t: TFn) => string
@@ -64,6 +66,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
   slack: {
     label: (t) => t('pages.membersPage.bot_channels_slack'),
     createAppUrl: slackChannelCreateAppUrl,
+    trustHint: (t) => t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') }),
     slackRules: true,
     // Where each token is found: the Slack setup wizard's own steps.
     tokens: [
@@ -80,6 +83,7 @@ export const CHANNEL_FORMS: Record<string, ChannelForm> = {
     // A shape, not a value: a name that looks real reads as one already saved.
     idExample: 'user_id',
     sendersHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_hint'),
+    trustHint: (t) => t('pages.membersPage.bot_channels_wecom_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') }),
     idError: (t) => t('pages.membersPage.bot_channels_wecom_err_ids'),
     sendersOptional: true,
   },
@@ -714,18 +718,15 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 value={senders}
                 spellCheck={false}
                 placeholder={form.idExample ?? ID_EXAMPLE}
-                aria-describedby={form.slackRules ? 'bot-channel-senders-hint bot-channel-senders-trust-hint bot-channel-senders-bot-limit-hint' : 'bot-channel-senders-hint'}
+                aria-describedby={`bot-channel-senders-hint bot-channel-senders-trust-hint${form.slackRules ? ' bot-channel-senders-bot-limit-hint' : ''}`}
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{form.sendersHint ? form.sendersHint(t) : t('pages.membersPage.bot_channels_senders_hint')}</span>
-              {/* Slack's rules only: another chat app's listed senders get no Trust (their
-                  tool calls always ask on the dashboard), and no other bot posts there. */}
+              <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{form.trustHint(t)}</span>
+              {/* Slack only: no other bot posts in another chat app's conversations. */}
               {form.slackRules && (
-                <>
-                  <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_trust_hint', { trust: t('components.approvalModePicker.trust_label') })}</span>
-                  <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
-                </>
+                <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>
               )}
             </label>
             {connection?.senders && <SavedSenders senders={connection.senders} />}
@@ -745,8 +746,8 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
               </span>
             </label>
             )}
-            {/* Slack's owner id only: another chat app's turn never follows the chat's
-                grants, and the owner's label rides only on one that does. */}
+            {/* Slack's owner id only: another chat app's entry holds none. It names the
+                owner to the model and never decides what a message may do. */}
             {/* A div, not a label: the Use button must not be the label's first
                 labelable element, or a click on the label text would press it. */}
             {form.slackRules && (
