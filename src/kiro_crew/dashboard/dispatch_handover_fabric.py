@@ -131,13 +131,16 @@ async def noted(
     state: Any,
     body: dict[str, Any],
     result: dict[str, Any],
-    attested: str,
     outside_text: bool | None,
     backend: str | None,
 ) -> dict[str, Any]:
     """*result*, with what :func:`watch` has its caller hear in ``dispatch_note``."""
+    from kiro_crew import conductor_patrol
     from kiro_crew.dashboard.handlers import session_control as route
 
+    attested = ""
+    if body.get("ledger_item_id") and body.get("dispatch_seed"):
+        attested = await conductor_patrol.attested_caller_slot(request, state)
     note = await watch(
         state,
         route._read_session_key(request),

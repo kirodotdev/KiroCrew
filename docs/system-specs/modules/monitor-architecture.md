@@ -191,9 +191,13 @@ and is kept: the conductor arms none and asks the user to resume or clear it in
 the goal popover, because any re-arm over a kept stop is refused. The MCP tool
 renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
-the same `ensure_patrol` on its caller, with the same fields on its reply. A
-caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead;
+the same `ensure_patrol` on its caller, with the same fields on its reply. So does
+opening a closed worker again (`session_revive`, and a `session_send` that revives
+its target), for a caller that holds a work ledger: closing a conductor closes its
+workers and removes its loop, and Undo brings neither back, so the conductor that
+reopens them is patrolled again. A caller with no ledger only opens a chat and gets
+no patrol field. On a create, a caller that holds no work ledger gets nothing armed
+(`no-ledger`): the watch would read nothing and fire on its timer, so the reply says what fits instead;
 over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
