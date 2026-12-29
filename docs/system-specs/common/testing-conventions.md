@@ -1717,6 +1717,27 @@ handle._mcp_report = McpSessionReport()
   factory's `settle_kas_model_select` stub: the real runtime alone is enough. On a
   branch where #38761's file still used `__new__`, the guard failed and named it.
 
+### A shared scan narrowed or widened while another change tests through it
+
+`limit_continue.usage_limit_row` walks a chat backwards to find the usage limit it
+ends on. [#61528](https://github.com/kirodotdev/KiroCrew/pull/61528) made it walk
+past every assistant row worded like a sub-agent card.
+[#60046](https://github.com/kirodotdev/KiroCrew/pull/60046), merged four seconds
+later, added a test in which a model's answer with that wording ends the wait. Each
+was green on its base. Merged, `test_a_reply_worded_like_a_completion_ends_the_hold[sub-agent]`
+failed with `assert 0 == 1` on Linux, Windows and macOS (fixed in
+[#61861](https://github.com/kirodotdev/KiroCrew/pull/61861)). On a pull request it
+looked like a macOS-only flake, because a PR may run that lane in a separate workflow.
+
+- **Tell it from a flake first.** The same assertion fails on every OS, again on the
+  shard retry, and only on heads tested with a `main` that holds both changes. Do not
+  rerun it; search the open issues for the test name, then fix `main`.
+- **Decide who wrote a row by its tag, not its wording.** A scan that skips gateway
+  rows requires the gateway's own `meta` key. A model can write any text.
+- **A change to a shared predicate or scan lists its callers and their tests**, and
+  rebases onto the latest `main` and lets CI run again right before it merges:
+  `main` has no merge queue ([Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)).
+
 ### A test double takes the signature of what it replaces
 
 A hand-written stand-in copies the parameter list the real function has when the test is
