@@ -659,7 +659,7 @@ async def test_an_app_whose_entries_boot_could_not_remove_is_not_healed(
     elif where:
         (agent if where == "_mcp_json_path" else shared).write_text(left, encoding="utf-8")
 
-    startup._mark_entries_left([{"name": NAME, "enabled": True}], {NAME: None}, set())
+    boot_latch.mark_entries_left([{"name": NAME, "enabled": True}], {NAME: None}, set())
 
     assert await _stage() == {NAME: "healed" if where is None else "skipped"}
 
@@ -744,6 +744,6 @@ async def test_the_entry_check_reads_a_commented_file_and_every_held_app(
     shared.write_text('{// mine\n"mcpServers": {"%s": {},},}' % name, encoding="utf-8")
     rows = [{"name": NAME, "enabled": True}] if listed else []
 
-    startup._mark_entries_left(rows, {NAME: None} if listed else {}, set())
+    boot_latch.mark_entries_left(rows, {NAME: None} if listed else {}, set())
 
     assert await _stage() == {NAME: "skipped" if entry else "healed"}

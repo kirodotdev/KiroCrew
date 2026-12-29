@@ -34,7 +34,6 @@ from kiro_crew.apps.backend_runtime.ports import (
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
 from kiro_crew.apps.backend_runtime.tracking import _spawn_stopping
-from kiro_crew.apps.bridges_mcp_config import loads_mcp_config
 from kiro_crew.apps.manager import get_app_manifest, list_apps
 from kiro_crew.apps.verdict import AppRefusal, app_refusal
 from kiro_crew.sel import sel
@@ -163,7 +162,7 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
         return refused
     else:
         try:
-            _mark_entries_left(apps, refused, keep_something)
+            boot_latch.mark_entries_left(apps, refused, keep_something)
         except Exception:  # noqa: BLE001 - settled() is not reached: nothing is healed
             logger.warning("Boot: could not check what is left of apps", exc_info=True)
     for name, refusal in refused.items():
@@ -174,34 +173,6 @@ def _settle_app_resources(apps: list[dict[str, Any]]) -> dict[str, AppRefusal]:
                 refusal.reason,
             )
     return refused
-
-
-def _mark_entries_left(
-    apps: list[dict[str, Any]], refused: dict[str, AppRefusal], failed: set[str]
-) -> None:
-    """Latch every app whose entries a session could still start (``boot_latch``), then
-    let the heal claim the others. Reached only once the agent config is written."""
-    from kiro_crew.apps.bridges import _mcp_json_path
-    from kiro_crew.apps.bridges_mcp import _LEGACY_SHARED_MCP_PATH
-
-    # Read back from both files: a removal that failed quietly shows only there.
-    servers: list[str] = []
-    unreadable = False
-    # The shared file is the person's own: comments and trailing commas are fine there.
-    for path, jsonc in ((_LEGACY_SHARED_MCP_PATH, True), (_mcp_json_path(), False)):
-        try:
-            config = loads_mcp_config(path.read_text(encoding="utf-8"), jsonc=jsonc)
-            servers.extend(config.get("mcpServers", {}))
-        except FileNotFoundError:
-            pass
-        except Exception:  # noqa: BLE001 - cannot tell is left
-            unreadable = True
-    running = {a.get("name", "") for a in apps if a.get("enabled")} - set(refused)
-    # A held app the listing left out (an unreadable record) is checked too.
-    for name in ({a.get("name", "") for a in apps} | set(boot_latch.held() or ())) - running:
-        if unreadable or name in failed or any(n.startswith(f"{name}:") for n in servers):
-            boot_latch.mark(name)
-    boot_latch.settled()
 
 
 def _take_down_apps_turned_off_since(

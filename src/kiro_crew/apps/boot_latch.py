@@ -18,8 +18,9 @@ is one process's memory.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 _mutex = threading.Lock()
 _ran: set[str] = set()
@@ -96,3 +97,32 @@ def reset() -> None:
         _held, _recorded, _settled = None, None, False
         _ran.clear()
         _claimed.clear()
+
+
+def mark_entries_left(
+    apps: list[dict[str, Any]], refused: Collection[str], failed: Collection[str]
+) -> None:
+    """Latch every app whose entries a session could still start, then let the heal claim
+    the others. Reached only once the agent config is written."""
+    from kiro_crew.apps.bridges import _mcp_json_path
+    from kiro_crew.apps.bridges_mcp import _LEGACY_SHARED_MCP_PATH
+    from kiro_crew.apps.bridges_mcp_config import loads_mcp_config
+
+    # Read back from both files: a removal that failed quietly shows only there.
+    servers: list[str] = []
+    unreadable = False
+    # The shared file is the person's own: comments and trailing commas are fine there.
+    for path, jsonc in ((_LEGACY_SHARED_MCP_PATH, True), (_mcp_json_path(), False)):
+        try:
+            config = loads_mcp_config(path.read_text(encoding="utf-8"), jsonc=jsonc)
+            servers.extend(config.get("mcpServers", {}))
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001 - cannot tell is left
+            unreadable = True
+    running = {a.get("name", "") for a in apps if a.get("enabled")} - set(refused)
+    # A held app the listing left out (an unreadable record) is checked too.
+    for name in ({a.get("name", "") for a in apps} | set(held() or ())) - running:
+        if unreadable or name in failed or any(n.startswith(f"{name}:") for n in servers):
+            mark(name)
+    settled()
