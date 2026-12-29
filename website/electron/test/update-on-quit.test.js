@@ -1022,6 +1022,18 @@ test("D-c: a stored ungoverned verdict does not bypass a policy provider install
   }
 });
 
+// The file the gateway creates when there is no policy (kiro_crew/home_policy_placeholder.py;
+// test_home_policy_placeholder.py holds the two to the same bytes).
+const POLICY_PLACEHOLDER = `{
+  "version": 1,
+  "description": "No security policy is set. Kiro Crew made this file; replace it to set one.",
+  "boot": {
+    "require_sandbox": false,
+    "fail_closed": false
+  }
+}
+`;
+
 test("the policy source reads a provider pin from the policy file, and a file it cannot read as unknown", () => {
   const files = new Map();
   const fs = {
@@ -1034,6 +1046,8 @@ test("the policy source reads a provider pin from the policy file, and a file it
   };
   const read = () => readPolicyGovernance({ home: "/h", fs, path: path.posix });
   assert.strictEqual(read(), "ungoverned", "no policy file");
+  files.set("/h/security_policy.json", POLICY_PLACEHOLDER);
+  assert.strictEqual(read(), "ungoverned", "the file created when there is no policy");
   files.set("/h/security_policy.json", JSON.stringify({ updates: { source: "https://x", min_version: "1.0.0" } }));
   assert.strictEqual(read(), "ungoverned", "source and floor pins leave the install's own updater in charge");
   files.set("/h/security_policy.json", JSON.stringify({ updates: { apply_command: "pkg up" } }));

@@ -5105,7 +5105,9 @@ with background jobs on read such a turn. Design record:
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
   for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  its command runs in the turn, so the answer carries its result), any other cron run or
+  sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
   agent; that crew reads liveness as the turn only). It
   also needs an engine that lists `_kiro/job/cancel`,
@@ -5283,7 +5285,11 @@ with background jobs on read such a turn. Design record:
   counted.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
-  (`dashboard/background_tasks._on_runtime_death`). KAS tells the model itself: the
+  (`dashboard/background_tasks._on_runtime_death`). A native Slack thread gets the same line
+  as a reply there, from the crash and from every stop path (`background_stop_notices.tell_slack_thread`). A stop
+  waits up to 2 seconds for these posts, after its records are saved (`threads_told`). A thread
+  the dashboard disconnected, or whose channel holds a wake reply, gets none, and an open tab
+  on a disconnected one shows the line. A killed gateway posts nothing. KAS tells the model itself: the
   chat's next `session/load` sends a `bufferOnly` `[JOB NOTIFICATION]` that the next turn
   reads. But nothing starts that turn, so an idle chat that waits for the job would wait
   forever. `dashboard/interrupted_job_turns.py` starts one hidden gateway turn there
@@ -5317,7 +5323,7 @@ with background jobs on read such a turn. Design record:
   idle, and this turn starts once that one has failed.
   Otherwise the chat must be idle at the crash or the stop and still idle when the turn starts,
   with no turn taken in between, and be one a planned restart resumes
-  (`restart_can_resume`). A native Slack thread gets no turn, nor a chat whose jobs
+  (`restart_can_resume`). A native Slack thread gets the line above and no turn, nor a chat whose jobs
   someone other than its owner may have started (`wake_withholds_grants`, read at the
   stop since the mark is in memory), nor, after a restart, a chat whose transcript shows
   another cut turn: the resume owns that one. The turn is a job's wake as one KAS starts

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
+import subprocess
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -14,11 +16,15 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew import github_runner
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.background_failure_log import log_background_failure
+from kiro_crew.config.paths import data_home, run_with_data_home
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+from kiro_crew.dashboard.owner_identity import is_owner_dashboard_request
 from kiro_crew.edition_locks import preview_on
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
 from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
@@ -429,6 +435,41 @@ def _first_session() -> bool:
     return preview_on("first_run_cards") and no_message_sent_yet()
 
 
+#: Most seconds the answer waits for the whole GitHub check. The start screen draws
+#: its cards after one second without an answer.
+_GITHUB_WAIT_SECS = 0.7
+
+
+# Not `git_gateway.login_status`: it asks which sign-in may be lent, so it takes only a
+# protected install and says no to a GitHub CLI from Homebrew. Nor Slack's
+# `_gh_signed_in`: it keeps its answer for minutes, so a new sign-in would not show.
+def _github_signed_in() -> bool:
+    """Whether the GitHub CLI that agents here run is signed in. Blocking.
+
+    False too when it can't be told in time, and under the strict sandbox, where an
+    agent can't use that sign-in.
+    """
+    # Deferred: the gateway imports this module at its start, and that must not load
+    # the remote-session code for a check that only the start screen makes.
+    from kiro_crew.remote_session.git_gateway import gateway_logins_lent
+
+    if not (preview_on("first_run_cards") and gateway_logins_lent()):
+        return False
+    try:
+        gh = github_runner.resolve_gh(cache=False)
+        # Asks as the active account alone: `gh auth status` fails too when another
+        # stored account's sign-in has expired.
+        done = github_runner.run_gh(
+            [gh, "api", "user", "--hostname", "github.com", "--silent"],
+            timeout=_GITHUB_WAIT_SECS,
+            audit_caller="core:suggestions",
+            audit_source="dashboard",
+        )
+    except (github_runner.SetupError, OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
 async def api_suggestions(request: web.Request) -> web.Response:
     """GET /api/suggestions — return pre-computed contextual suggestions.
 
@@ -444,8 +485,9 @@ async def api_suggestions(request: web.Request) -> web.Response:
     current = await asyncio.to_thread(_ui_language)
     language_changed = bool(cache.generated_at) and cache.language != current
     # A first or forced generation is waited for below, and the language can
-    # change during that wait: then it is read again for the answer. A cached set
-    # is answered with no wait, before the refresh it starts can replace it.
+    # change during that wait: then it is read again for the answer, as after the
+    # GitHub check. Without that check a cached set is answered with no wait, before
+    # the refresh it starts can replace it.
     waits = force or cache.generated_at == 0
 
     if await asyncio.to_thread(_first_session):
@@ -473,6 +515,24 @@ async def api_suggestions(request: web.Request) -> web.Response:
 
     if waits:
         current = await asyncio.to_thread(_ui_language)
+    signed_in = False
+    # Asked only while the code card can show: it fills up to three cards, and the page
+    # holds back a set for another language. A set of three from which the page leaves
+    # out a command keeps "Connect", which works too: that filter is the page's own.
+    can_show = len(cache.suggestions) < 3 or cache.language != current
+    # The host's sign-in is for who may read it elsewhere: the owner gate's callers,
+    # and never a pane relayed from another Crew.
+    if can_show and is_owner_dashboard_request(request) and not relayed_by_pane(request):
+        cache = copy.copy(cache)  # a refresh that ends during the check is for the next answer
+        try:
+            # The thread can outlive this request, so its data home is resolved here.
+            signed_in = await asyncio.wait_for(
+                asyncio.to_thread(run_with_data_home, data_home(), _github_signed_in),
+                timeout=_GITHUB_WAIT_SECS,
+            )
+        except asyncio.TimeoutError:
+            pass  # the thread ends on its own; the suggestions go out without it
+        current = await asyncio.to_thread(_ui_language)
     changed = bool(cache.generated_at) and cache.language != current
     return web.json_response(
         {
@@ -483,6 +543,7 @@ async def api_suggestions(request: web.Request) -> web.Response:
             # hold back a set written for another language than their page's.
             "language": cache.language if cache.generated_at else current,
             "language_changed": changed,
+            "github_signed_in": signed_in,
             "stale": (
                 changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
                 if cache.generated_at

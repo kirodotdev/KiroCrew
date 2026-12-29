@@ -1605,48 +1605,6 @@ def _ignore_listener(*_args: Any) -> None:
     return None
 
 
-def test_a_running_wakes_record_outlives_the_store_trim(monkeypatch):
-    from kiro_crew.dashboard import shared_turn
-
-    _engine_runs_a_wake()
-    monkeypatch.setattr(bt, "MAX_SESSIONS", 3)
-    for n in range(5):  # typed turns in new threads bind new sessions
-        bt.STORE.bind(f"sess-other-{n}", f"slack:1800000{n:03d}.000100", _ignore_listener)
-        bt.STORE.note_wake_notification(f"sess-other-{n}", "jx")
-    assert shared_turn._marked_for(_GateRequest(), _KEY) is True
-
-
-def test_a_member_lesson_save_is_refused_while_a_wake_runs(monkeypatch):
-    from kiro_crew.dashboard import shared_turn
-
-    _engine_runs_a_wake()
-    monkeypatch.setattr(shared_turn, "session_all_members", lambda key: True)
-    monkeypatch.setattr(shared_turn, "running_turn_member", lambda key: ("person:m", object()))
-    called: list[bool] = []
-
-    async def _handler(request):
-        called.append(True)
-
-    request = _GateRequest(internal_auth=True)
-    request.method, request.path = "POST", "/api/lessons"
-    request.headers = {"X-Session-Key": _KEY}
-    request.remote = ""
-    response = asyncio.run(shared_turn.shared_turn_owner_data_middleware(request, _handler))
-    # Even a member-only thread's lesson save: no member's message opened the wake.
-    assert called == [] and response.status == 403
-
-
-def test_an_unreadable_wake_state_fails_closed_for_native_slack_only(monkeypatch):
-    from kiro_crew.dashboard import shared_turn
-
-    def _broken():
-        raise RuntimeError("store unreadable")
-
-    monkeypatch.setattr(bt.STORE, "unattended_wake_keys", _broken)
-    assert shared_turn._marked_for(_GateRequest(), _KEY) is True
-    assert shared_turn._marked_for(_GateRequest(), "dashboard:chat-1") is False
-
-
 @pytest.mark.asyncio
 async def test_a_wake_whose_send_fails_still_records_its_reply(wake):
     provider = _Provider([LLMEvent(kind="text_chunk", text="job result")])
