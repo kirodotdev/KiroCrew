@@ -374,6 +374,9 @@ def _setup(
     whatsapp: bool = False,
 ) -> None:
     """Install agent config and optionally configure credentials."""
+    from kiro_crew.mcp_file_save import finish_interrupted
+
+    finish_interrupted()
     progress = SetupProgress()
     try:
         _setup_impl(
@@ -486,6 +489,7 @@ def _setup_impl(
     #     project. Both run only here, on the explicit setup/migration path.
     from kiro_crew.agent import ensure_kirocrew_on_path
     from kiro_crew.mcp_cleanup import clean_stale_managed_mcp
+    from kiro_crew.mcp_file_save import HalfSaved
 
     # `claim_existing`: this is the explicit setup path, so the user has named
     # THIS install as the one they want `kirocrew` to mean. Gateway startup
@@ -494,7 +498,11 @@ def _setup_impl(
     shim = ensure_kirocrew_on_path(claim_existing=True)
     if shim:
         print(f"  ✅ Linked kirocrew on PATH: {shim}")
-    removed_mcp = clean_stale_managed_mcp()
+    try:
+        removed_mcp = clean_stale_managed_mcp()
+    except (OSError, HalfSaved) as exc:
+        print(f"  ⚠️  Skipped the check for stale MCP entries: {exc}")
+        removed_mcp = []
     if removed_mcp:
         print(f"  ✅ Removed stale MCP entries: {', '.join(removed_mcp)}")
 

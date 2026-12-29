@@ -216,6 +216,7 @@ def _scrub_preregistered_oauth_copies(slug: str) -> dict[str, str]:
         projected_provider_for_server,
         strip_preregistered_oauth_client,
     )
+    from kiro_crew.mcp_file_save import read_mcp_text
 
     actions: dict[str, str] = {}
     targets: list[tuple[str, Path]] = [
@@ -229,7 +230,7 @@ def _scrub_preregistered_oauth_copies(slug: str) -> dict[str, str]:
         # still hold the retired secret. A scope that is absent is clean; one
         # that exists but cannot be read is a failure the caller surfaces.
         try:
-            data = loads_user_json(path.read_text(encoding="utf-8"), blank_ok=True)
+            data = loads_user_json(read_mcp_text(path), blank_ok=True)
         except FileNotFoundError:
             actions[label] = "noop"
             continue

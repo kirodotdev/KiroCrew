@@ -44,6 +44,7 @@ from kiro_crew import __version__, _facade_mirror, platform_compat
 from kiro_crew.agent_spec_format import iter_agent_spec_files, iter_agent_spec_files_strict
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.env import mcp_search_path, resolved_command_casing
+from kiro_crew.mcp_file_save import HalfSaved, read_mcp_text
 from kiro_crew.mcp_gateway.launch_approval import LaunchApprovals, filter_target_env
 from kiro_crew.mcp_gateway.mate_overlays import (
     MATE_IDENTITY_PREFIX,
@@ -918,7 +919,7 @@ def rewrite_agents(
     settings_read_transient = False
     if kiro_settings_json.is_file():
         try:
-            loaded = loads_user_json(kiro_settings_json.read_text(encoding="utf-8"))
+            loaded = loads_user_json(read_mcp_text(kiro_settings_json))
             _note_declared(
                 approvals, loaded.get("mcpServers", {}) if isinstance(loaded, dict) else None
             )
@@ -935,7 +936,7 @@ def rewrite_agents(
                 )
             # Valid JSON but not a dict: deterministic bad content, cacheable
             # (fixing it changes the stat signature); nothing to inject.
-        except OSError as exc:
+        except (OSError, HalfSaved) as exc:
             # Transient read failure: same reasoning as the per-agent site —
             # do not cache a pass that treated an existing settings file as
             # absent, and keep the previous per-agent overlays.
