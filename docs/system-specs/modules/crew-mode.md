@@ -4554,8 +4554,12 @@ never replaces another's real text with redaction placeholders. Deleting a Bot r
 the slug; the goal record stays, like the rules file. The other schedules that wake the
 Bot (`bot_pause.runs_as_bot_alone`, so a Crew API schedule that stores only its name too) are
 paused and kept (`member_schedules.pause_member_schedules`, by the same rule about the
-slug): every run would fail. A reminder, a script, a command and an app's schedule run no
-turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
+slug): every run would fail. One that selects no Bot and whose name is also an agent the
+person or its project has installed, readable now and no Bot's private copy, runs that agent and
+stays on (`member_schedules._runs_without_the_bot`), as a schedule made for a Bot of the older
+agent sync does; a Crew API schedule must also pass the judgement each of its runs starts
+with. The deleted Bot's own file, which stays in `mates/agents`, never counts. A reminder, a
+script, a command and an app's schedule run no turn of the Bot and stay on. One that cannot be paused does not keep the others on. Every removal of a Bot
 runs both through `crew_removal._remove_member_leftovers`: the route,
 `kirocrew agent delete`, the `POST /api/agents/sync` prune of a package Bot
 whose spec is gone, the startup prune of never-chatted generated mates, and an
