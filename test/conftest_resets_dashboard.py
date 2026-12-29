@@ -420,6 +420,16 @@ def _forget_followed_crew_boards():
 
 
 @per_test_guard
+def _forget_workers_a_person_ended():
+    """Drop the workers ``worker_ended`` notes as stopped or closed by a person.
+
+    Tests reuse worker keys, so one test's Stop would make a later test's item stale.
+    """
+    if mod := sys.modules.get("kiro_crew.worker_ended"):
+        mod._ended.clear()
+
+
+@per_test_guard
 def _forget_app_event_declarations():
     """Start and end each test with no app in ``ws_event_scope._declared_cache``.
 
