@@ -2112,6 +2112,14 @@ from a pre-await snapshot would drop a concurrently parked runtime from the
 only list that still references it. Parked runtimes stay PID-shielded, count
 against sweep completeness, and are torn down at `close_all`.
 
+The gate never waits for the background runtime's own start. That start holds
+`_bg_runtime_lock` for a second or more, and it runs when the first page of a gateway
+start opens, which is when a person's first message passes the gate. While the lock is
+held the check of that one runtime is left to `_check_bg_stamp_after_start`: a task that
+stands in the lock's queue before the gate returns and before anything else that is ready
+runs, so a background session asked for later still finds the runtime checked. One such task waits at a time and compares against
+the account the newest caller read.
+
 ## Key Behaviors
 
 - **Empty-response recovery ladder** (dashboard chat runner, depth-0 turns
@@ -2360,6 +2368,17 @@ against sweep completeness, and are torn down at `close_all`.
   terminator: Resume would send the turn back to the refused model, so the card
   offers the model picker instead. It settles only its own turn: a newer opener,
   a drained sub-agent completion (`role="subagent"`) included, is judged as before.
+  A sub-agent card written under the assistant role (a restart's orphan notice, a
+  report that could not be delivered; `system_notices.is_gateway_subagent_card` /
+  `isGatewaySubagentCard`) is no reply, so the same scan looks through it: the
+  rows above it say how the turn ended. Every scan that picks the recovery for the
+  newest turn reads it that way (the sign-in and other error cards, the repeated
+  session start count, the unsent-message resend, the usage-limit wait), so Resume
+  never replaces the action an error row asks for.
+  The usage-limit wait (`limit_continue.usage_limit_row`) looks through the card only
+  when the row carries the gateway's own tag (`meta.subagentCompletion`): a model's
+  reply worded like the card is an answer and ends the wait, so the page offers no
+  automatic continue past it (`isUntaggedSubagentCard`).
   `test_nothing_to_do_directive.py` pins the two constants against the
   selectors mirror. The Bot chat draws nothing for it: tool rows are
   machinery there
@@ -2813,7 +2832,7 @@ against sweep completeness, and are torn down at `close_all`.
   `configKey="session.compaction_method"`, saved through the panel's
   `optimisticConfigOpts` so the pick shows at once, option labels
   `pages.settings.chatPanel.compaction_method_*` in `en.manual.json`), through
-  the dashboard PATCH allowlist (`handlers/core_config_schema._EDITABLE_CONFIG`, an `enum`
+  the dashboard PATCH allowlist (`dashboard/core_config_schema._EDITABLE_CONFIG`, an `enum`
   over `COMPACTION_METHODS`, so a method added to the tuple is writable without
   a second list); the pins are
   `test_compaction_method_config.TestTheSettingIsWritableFromTheDashboard` and
@@ -4375,7 +4394,12 @@ so the dashboard's Resume press (`_MANUAL_RESUME_MSG`) and the automatic
 connection-lost and session-busy recoveries (`_CONN_RECOVER_MSG`,
 `_BUSY_RECOVER_MSG`) would ask the model to finish a
 request it cannot see. When either runs on a session that THIS turn resumed
-natively (`is_new` and the provider has history), `_run_chat` prepends
+natively (`is_new` and the provider has history), or on that session after an
+attempt that carried the restore did not land (the model refused it, so the engine
+dropped the prompt with the restore in it; `slot._owed_cut_turn` keeps the block until
+`cut_turn.settle_cut_turn` drops it: when a prompt lands, or when a newer request ran (a
+command such as `/compact` is none);
+a retry names its turn in `meta.cutTurn` and builds its block again), `_run_chat` prepends
 `context.build_interrupted_turn_preamble(slot.messages, current=...)` to the
 final prompt AFTER the egress scrub (its markers are registered in
 `_STRUCTURAL_MARKER_RES`, so a copy planted in transcript or tool text is
@@ -6326,7 +6350,10 @@ so absence clears it.
   the dequeue, because a close can begin during the drain's own reads. The turn a
   close cuts off therefore writes no row for the next message and starts no turn for
   it: the archive save carries the entry in `queued_prompts`, and a reopen shows it
-  waiting under the same rule as a gateway restart. That save keeps no cron result,
+  waiting under the same rule as a gateway restart. The queue's own save for a message
+  queued right before the close can commit while the archive runs, and the archive is
+  then refused; `slot_close_handoff.close_archive` runs it again, at most three times in
+  all, and only when that is why it was refused. That save keeps no cron result,
   webhook message or app message, and no typed or Bot's message past its size and count
   bounds. Each message still queued that the saved queue does not hold rings the bell
   once, with its whole text, cut into several notes when it is longer than one note
@@ -6347,6 +6374,10 @@ so absence clears it.
     order. A message that needs more than its share is cut at its end, and its first note
     starts by saying how many characters are missing. When more messages wait than there
     are notes, the note of the last message told says how many messages are missing.
+  - With the webhook inbox on, only one webhook message waits in the chat's queue. The
+    inbox puts each of the others in the bell itself, in order, once the close is over
+    (`slot_close_handoff.tell_closed_chat`), and then acks it. A note that cannot be
+    written keeps the message, and the inbox tries again. A deleted chat rings nothing.
   - The check for a permanent delete is the last wait before the notes are pushed, so a
     chat deleted by then rings nothing. A slot that went back into the table rings
     nothing either.
@@ -7285,7 +7316,8 @@ refused like any other request, and the gateway ends too.
 - **Focus.** A `slot_focused` frame asks for its tab the same way, whether or not the
   restore has started (`slot_retention.note_foreground`). `_handle_slot_focused` finds no
   slot then, so the socket runs it once more when the tab is built, if that tab is still
-  the one it shows (`owed_tabs.when_built`); its debounce and limits are unchanged. The
+  the one it shows (`owed_tabs.when_built`); its limits are unchanged, and a frame that
+  skips the wait of a built tab skips it here too, whichever of that tab's frames it was. The
   same moment starts the tab's skill read and the replay of its finished sub-agents, and a
   Bot thread's welcome (`warm_task_brief`) waits for its own.
 - **A worker somebody opens** follows its creator's approval mode, which the restore hands
@@ -7676,6 +7708,13 @@ session, a kernel thread's session 0 included, counts as ended), the parent edge
 `_pid_parent_and_token`, `_our_orphan_pids`), the child map, the reconciler's
 process table, the ages (`_pid_age_seconds`, `_linux_pid_age`) and the RSS reads
 the recycle ceilings judge by.
+
+On the real `/proc`, `_pid_age_seconds` dates a pid's `starttime` against
+`platform_compat.boottime_now()` (`CLOCK_BOOTTIME`), never `/proc/uptime`: a
+procfs mounted with `subset=pid` has no `uptime` file, and an age that cannot be
+read counts as too young, so the sweeps would reap nothing. Only a fixture
+`proc_root` is dated against its own `uptime`. When an age still cannot be read,
+one WARNING per process names it.
 
 The two PID tracking files hold ASCII only, so a byte in one that is not UTF-8
 is damage. Every read of them, `runtime_reconcile`'s row capture and retraction
@@ -8573,7 +8612,7 @@ bounded; escalation happens only when the rung below exhausted its attempts:
 
 | layer | unit | trigger | cleanup deadline | attempts before escalation | action |
 |---|---|---|---|---|---|
-| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), backend gone, spawn-queue timeout | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
+| `L1_tool_call` | slot | JSON-RPC error classed `recoverable_infra`: the MCP stub's `-32001 capacity` (with `retry_after_secs`), spawn-queue timeout. Not `backend gone`: the server died while it ran the call, which may have taken effect, so the model gets that error and nothing repeats the call | -- | 3 | re-issue the call: one continuation on the same session (`chat_runner`, below); task stays running |
 | `L2_backend` | backend key | `BackendGone`, initialize timeout, breaker OPEN | per-backend shutdown budget (`POOL_SHUTDOWN_SECS`) | 2 | `daemon/replacement.py::_respawn_backend_for_stub` under the spawn gate |
 | `L3_acp_runtime` | runtime | `AcpRuntimeDead`, stall past the idle window, `session/new` abandoned | `TOTAL_SHUTDOWN_BUDGET_SECS` + process-tree kill | 2 | rebuild the runtime, `session/load` if continuable; task `recovering` |
 | `L4_gatewayd` | daemon | liveness ping failed 3x (neither the fast nor the escalated probe answered) AND no backend progress | daemon drain | one respawn per 600s window (the second escalates) | `GatewayManager._run_watchdog` respawn; stubs reconnect within their 600s budget |
@@ -8861,7 +8900,8 @@ term is the only memory bound at the start gates, and a widened width is the one
 gateway that booted with the memory free already keeps for its whole life, never a
 wider one. The memory checks that stand apart from the gates are not touched: while
 host memory is critical `resource_status.admission_check` defers background work (an
-`every` or `at` cron firing, a task-runner step, a background helper turn), and
+`every` or `at` cron firing, except a reminder (`notify_only`), which starts no agent; a
+task-runner step; a background helper turn), and
 `resource_status.prewarm_allowance` lowers the number of sessions the dashboard
 pre-warms as memory tightens. A pre-warm is admitted only when the allowance the host
 would have once it is up (`prewarm_allowance(start_cost_gb=PREWARM_START_COST_GB)`,

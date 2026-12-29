@@ -115,7 +115,7 @@ async def _restart_or_stop(state: DashboardState) -> None:
 def _idle(state: DashboardState) -> bool:
     """No restart or update step owns the process and the census reads quiescent.
 
-    A claimed cron run counts as work (``updates_apply._restart_census``).
+    A claimed cron run and a background job count as work (``updates_apply._restart_census``).
     """
     from kiro_crew.dashboard.handlers import updates
 

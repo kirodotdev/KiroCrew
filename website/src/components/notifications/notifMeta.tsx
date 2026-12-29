@@ -178,6 +178,11 @@ const SYSTEM_NOTE_TITLE_KEY = {
   bots_loss_stopped: 'components.notifications.systemNote.bots_loss_stopped_title',
   stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_title',
   sandbox_off: 'components.notifications.systemNote.sandbox_off_title',
+  wake_waits: 'components.notifications.systemNote.wake_waits_title',
+  wake_waits_named: 'components.notifications.systemNote.wake_waits_named_title',
+  wake_waits_event: 'components.notifications.systemNote.wake_waits_title',
+  wake_waits_named_event: 'components.notifications.systemNote.wake_waits_named_title',
+  wake_chat_deleted: 'components.notifications.systemNote.wake_chat_deleted_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -252,6 +257,11 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   bots_loss_stopped: 'components.notifications.systemNote.loss_stopped_body',
   stores_loss_stopped: 'components.notifications.systemNote.stores_loss_stopped_body',
   sandbox_off: 'components.notifications.systemNote.sandbox_off_body',
+  wake_waits: 'components.notifications.systemNote.wake_waits_body',
+  wake_waits_named: 'components.notifications.systemNote.wake_waits_body',
+  wake_waits_event: 'components.notifications.systemNote.wake_waits_event_body',
+  wake_waits_named_event: 'components.notifications.systemNote.wake_waits_event_body',
+  wake_chat_deleted: 'components.notifications.systemNote.wake_chat_deleted_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway
@@ -271,6 +281,8 @@ export function noteText(n: Notification): { title: string; body: string } {
   const params = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === 'string' || typeof v === 'number'))
     : undefined
+  // An epoch in seconds: the reader's own time zone and language write it.
+  if (typeof params?.due === 'number') params.due = fmtDateTime(params.due * 1000)
   const title = i18nT(SYSTEM_NOTE_TITLE_KEY[copy], params)
   if (copy === 'heartbeat_result') return { title, body: n.body }
   // A refusal note that says what its rule guards against reads that line too.

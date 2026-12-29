@@ -83,7 +83,7 @@ function approvalTool(meta: Record<string, unknown>): string {
 /** The exact input the person approves: the shell command when there is one,
  *  else the tool's raw arguments. Never a summary. */
 function approvalCommand(meta: Record<string, unknown>): string {
-  const full = str(meta.full_command)
+  const full = str(meta.full_command) || str(meta.shown_command)
   if (full) return full
   const input = meta.tool_input
   if (typeof input === 'string') return input

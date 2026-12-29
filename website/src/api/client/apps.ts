@@ -139,7 +139,7 @@ export interface AppBrowserSites {
 export type AppBrowserSiteAction = 'add' | 'remove' | 'disable'
 
 /** The surfaces a contributed file-menu row can appear on. */
-export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row'
+export type FileMenuSurface = 'file-overflow' | 'tree-context' | 'folder-row' | 'file-change-row'
 
 /**
  * What core POSTs to a row's endpoint when it is activated.
