@@ -225,10 +225,9 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   a turn a Dashboard card's reply or an untrusted channel sender opened, or an app's turn
   or an app-bound slot past what the next sentence allows, or skipping hooks, the
   transport floor or the audit, is still a defect. An app's turn in the app's own chat
-  takes that chat's Trust and a gateway-wide YOLO for its ordinary calls, and so does a
-  webhook turn while the Shared Crew preview is on; there a denied command stays refused, and a
-  held Bot limit and a confirm-only ask wait for a person
-  ([2026-12-28](docs/decisions/2026-12-28-an-apps-turn-in-its-own-chat-and-a-webhook-turn-under-shared-crew-follow-trust-and-yolo.md)). One
+  takes that chat's Trust and a gateway-wide YOLO for its ordinary calls; there a denied
+  command stays refused, and a held Bot limit and a confirm-only ask wait for a person
+  ([2026-12-28](docs/decisions/2026-12-28-an-apps-turn-in-its-own-chat-follows-trust-and-yolo.md)). One
   exception: on a Bot connected to Slack through a channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
   chat's Trust, a live YOLO and the saved always-allow patterns

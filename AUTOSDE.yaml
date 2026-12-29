@@ -1391,11 +1391,10 @@ custom-rules:
         a turn a Dashboard card's reply, a Crew API grant's app or an
         untrusted channel sender opened (`_card_origin`), a sub-agent such a
         turn started, or an app's turn or an app-bound slot beyond this, by
-        docs/decisions/2026-12-28-an-apps-turn-in-its-own-chat-and-a-webhook-turn-under-shared-crew-follow-trust-and-yolo.md:
+        docs/decisions/2026-12-28-an-apps-turn-in-its-own-chat-follows-trust-and-yolo.md:
         an app's turn in the app's own chat takes that chat's Trust and a
-        gateway-wide YOLO for its ordinary calls (`grant_answers.turn_grant`),
-        and so does a webhook turn while the Shared Crew preview is on; no
-        denied command, held Bot limit or confirm-only ask is let through
+        gateway-wide YOLO for its ordinary calls (`grant_answers.turn_grant`);
+        no denied command, held Bot limit or confirm-only ask is let through
         there (`grant_answers.takes_answers`). One exception, by
         docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md:
         on a Bot connected to Slack through a channel server, a message the
