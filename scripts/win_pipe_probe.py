@@ -485,7 +485,8 @@ class _Echo(list):
 
 def make_password():
     alphabet = string.ascii_letters + string.digits
-    core = "".join(secrets.choice(alphabet) for _ in range(20))
+    # net user prompts (Y/N) for a password longer than 14 characters; keep it at 14.
+    core = "".join(secrets.choice(alphabet) for _ in range(10))
     return core + "aZ9!"
 
 
@@ -502,7 +503,8 @@ def orchestrate():
     shutil.copyfile(os.path.abspath(__file__), os.path.join(WORKDIR, "win_pipe_probe.py"))
     subprocess.run(["icacls", WORKDIR, "/grant", "*S-1-5-32-545:(OI)(CI)RX"], capture_output=True, check=False)
     password = make_password()
-    r = subprocess.run(["net", "user", OTHER_USER, password, "/add"], capture_output=True, check=False)
+    r = subprocess.run(["net", "user", OTHER_USER, password, "/add"], capture_output=True, check=False,
+                       stdin=subprocess.DEVNULL)
     print(f"setup create_local_user rc={r.returncode}", flush=True)
     gate = True
     try:
