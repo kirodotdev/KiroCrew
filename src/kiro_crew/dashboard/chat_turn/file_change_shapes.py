@@ -134,6 +134,18 @@ def _anchored(path: str, cwd: str) -> str | None:
     return path if len(path) <= _MAX_SNAPSHOT_PATH_CHARS else None
 
 
+def _named_write_paths(raw_params: dict, cwd: str) -> list[str]:
+    """The absolute paths a permission request to write files names, before it has a diff:
+    a whole-file write, or the files of a patch."""
+    # The harness's own shapes; then Kiro's, which name their text apart from the others.
+    path = _harness_write_path(raw_params)
+    if path is None and ("text" in raw_params or raw_params.get("command") == "create"):
+        path = raw_params.get("path")
+    named = [path] if isinstance(path, str) else _patch_param_paths(raw_params)
+    paths = (_anchored(os.path.expanduser(name), cwd) for name in named)
+    return [anchored for anchored in paths if anchored]
+
+
 def _in_session(path: Any, cwd: str) -> Any:
     """A kiro-cli call's relative *path* joined to the session's absolute *cwd*.
 

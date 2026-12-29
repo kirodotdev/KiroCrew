@@ -312,20 +312,13 @@ def files_it_creates(event: Any, client: Any) -> list[str]:
     raw = getattr(event, "raw_tool_params", None)
     if server or not isinstance(raw, dict):
         return []
-    # The harness's own shapes; then Kiro's, which name their text apart from the others.
-    path = chat_runner._harness_write_path(raw)
-    if path is None and ("text" in raw or raw.get("command") == "create"):
-        path = raw.get("path")
-    named = [path] if isinstance(path, str) else chat_runner._patch_param_paths(raw)
-    cwd = chat_runner._client_cwd(client)
     creates: list[str] = []
-    for name in named:
-        anchored = chat_runner._anchored(os.path.expanduser(name), cwd)
-        if not anchored or _is_there(anchored) is not False:
+    for path in chat_runner._named_write_paths(raw, chat_runner._client_cwd(client)):
+        if _is_there(path) is not False:
             continue
         if len(creates) == _CREATES_MAX:
             return [*creates, _MORE_FILES]
-        creates.append(anchored)
+        creates.append(path)
     return creates
 
 
