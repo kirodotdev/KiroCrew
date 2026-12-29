@@ -802,7 +802,8 @@ start URL; a value with an `@` stays an e-mail address) and
 `external_idp_region`, or its partition's default Region when `kiro_cps_hosts` does not
 list it, or `us-east-1` when the callback names no Region; a typed one wins,
 but when the callback names any Region in the other AWS partition the sign-in ends
-before discovery, so no code is exchanged and no token exists. An organization in both
+before discovery, so no code is exchanged and no token exists. A typed GovCloud Region
+also ends it there when the callback names no Region. An organization in both
 partitions needs the GovCloud Region and the work e-mail filled in):
 
 ```
