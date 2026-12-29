@@ -675,7 +675,9 @@ that holds the scope is not offered it as a leftover. What the install holds
 does not change the manifest (`GET /api/slack/manifest` and `kirocrew manifest`
 render the same text; the deep link is it without comments): an existing app that holds both keeps them
 only if the owner uncomments both lines before saving the manifest, which the
-commented lines say. The base events are
+commented lines say, as does a line under **Copy manifest YAML** in Settings →
+Messaging Channels → Slack while code channels are off. A commented entry is written
+`#- <name>`, so the manifest stays valid when only the `#` goes. The base events are
 `message.im`, `message.channels`, `app_mention` and `app_home_opened`;
 `file_change` and `member_joined_channel` are not subscribed (no handler acts
 on them).

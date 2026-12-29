@@ -18444,6 +18444,7 @@
         "where_to_find_the_app_token": "앱 토큰을 찾는 위치",
         "where_to_find_the_bot_token": "봇 토큰을 찾는 위치",
         "manifest_unavailable": "Slack 앱 매니페스트를 불러올 수 없습니다. 설정 가이드를 따라 앱을 직접 만드세요.",
+        "private_channel_mentions": "이 매니페스트를 사용하면 봇은 비공개 채널에서 자신을 멘션한 메시지만 읽습니다. 모든 메시지를 읽게 하려면 매니페스트를 복사해 {{scope}} 및 {{event}} 앞의 #을 삭제한 다음 그 사본으로 앱을 만들거나 업데이트하세요.",
         "copy_manifest_failed": "매니페스트를 클립보드에 복사하지 못했습니다.",
         "verified_and_saved": "Slack에서 확인하고 저장했습니다.",
         "connect_error_invalid_auth": "Slack이 저장된 토큰을 거부했습니다(invalid_auth). 아래에서 토큰을 교체한 다음 ‘다시 연결’을 클릭하세요.",
