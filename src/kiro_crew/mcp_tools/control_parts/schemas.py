@@ -288,7 +288,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "until_pid": {
                         "type": "integer",
-                        "minimum": 2,
+                        "minimum": 0,
                         "description": "A pid from your own shell, not a connected computer",
                     },
                 },

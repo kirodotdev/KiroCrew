@@ -115,6 +115,9 @@ class _ChatSlot:
         "_turn_lineage",
         "_turns_started",
         "_unstarted_generation",
+        "_stopped_generation",
+        "_stopped_turn_ended",
+        "_stopped_on",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -218,6 +221,7 @@ class _ChatSlot:
         "_coordinator_approvals",
         "_full_chat_waits",
         "_linked_session_busy",
+        "_linked_session_provider",
         "_has_reader_flag",
         "_compacting",
         "_preparing_count",
@@ -708,6 +712,9 @@ class _ChatSlot:
     _turn_lineage: tuple[int, int]
     _turns_started: int
     _unstarted_generation: int
+    _stopped_generation: int
+    _stopped_turn_ended: bool
+    _stopped_on: Callable[[], object | None] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -756,6 +763,7 @@ class _ChatSlot:
     _coordinator_approvals: Callable[[str], list[dict]] | None
     _full_chat_waits: Callable[[str], bool] | None
     _linked_session_busy: Callable[[str], bool] | None
+    _linked_session_provider: Callable[[str], object | None] | None
     _has_reader_flag: bool
     _compacting: bool
     _preparing_count: int
