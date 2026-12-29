@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
 _OFF = "Schedules for this chat are off on this Kiro Crew."
-_EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 _NOT_SAVED = (
     "This chat could not be saved, and a schedule finds only a saved chat. Nothing was set."
 )
@@ -244,7 +243,12 @@ async def api_automation(request: web.Request) -> web.Response:
         chat = await _conversation(state, slot, op)
     if wakes is None:
         # No chat inbox on this gateway (``default_store.inbox``): no schedule, no event.
-        text = _EVENTS_OFF if _is_event_call({**args, "op": op}) else _OFF
+        if _is_event_call({**args, "op": op}):
+            from kiro_crew.scheduling.default_store import events_not_running
+
+            text = await asyncio.to_thread(events_not_running)
+        else:
+            text = _OFF
     elif (
         slot is None
         or turn is None

@@ -28,6 +28,7 @@ from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
 SESSION = "dashboard:tab-1"
+EVENTS_OFF = "MCP event subscriptions are off on this Kiro Crew."
 
 
 class Wakes:
@@ -120,11 +121,11 @@ async def test_off_and_no_running_turn_are_said(setup: Any) -> None:
         ("list", {}, handler._OFF),
         ("schedule", {"text": "x", "in_seconds": 60}, handler._OFF),
         ("cancel", {"id": "abc"}, handler._OFF),
-        ("list", {"kind": "subscriptions"}, handler._EVENTS_OFF),
-        ("list", {"kind": "sources"}, handler._EVENTS_OFF),
-        ("list", {"kind": "event", "server": "s", "event": "e"}, handler._EVENTS_OFF),
-        ("subscribe", {"server": "s", "event": "e", "text": "t"}, handler._EVENTS_OFF),
-        ("cancel", {"id": "evs_1"}, handler._EVENTS_OFF),
+        ("list", {"kind": "subscriptions"}, EVENTS_OFF),
+        ("list", {"kind": "sources"}, EVENTS_OFF),
+        ("list", {"kind": "event", "server": "s", "event": "e"}, EVENTS_OFF),
+        ("subscribe", {"server": "s", "event": "e", "text": "t"}, EVENTS_OFF),
+        ("cancel", {"id": "evs_1"}, EVENTS_OFF),
     ],
 )
 async def test_with_no_chat_inbox_each_call_says_which_is_off(

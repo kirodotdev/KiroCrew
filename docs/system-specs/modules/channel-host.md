@@ -1608,7 +1608,9 @@ service sinks (`events_inbox`), the tool listing and, through what the start mad
 schedule route; none of them reads the setting itself. `KIROCREW_SCHEDULES=0` (or `false`,
 `no`, `off`) stops it for every entry: the tools are not listed and nothing starts, resource
 wakes take the direct path, and an MCP event call answers that MCP event subscriptions are
-off. A gateway started with `--no-crons` holds back only the local default (the tools answer
+off, or, with `mcp_gateway.event_subscriptions.enabled` saved on, that they are on but not
+running and what they need (`default_store.events_not_running`, one text for every reason
+no source runs). A gateway started with `--no-crons` holds back only the local default (the tools answer
 that schedules are off); an entry the setting names starts as before. The Event service
 sinks send through the inbox only for an entry the setting names; with the setting empty
 resource wakes go straight into the chat and MCP event subscriptions stay off. An LTS build
