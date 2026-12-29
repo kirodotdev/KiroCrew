@@ -122,9 +122,10 @@ def _render(resp: Any, query: str, source_id: str | None) -> str:
     # dashboard-readable, so redact it before any audit write (mirrors
     # knowledge_add_document's audit_title). The search itself keeps the
     # raw query.
+    from kiro_crew.platform import redact_log_via_context
     from kiro_crew.security import redact
 
-    audit_query = redact(query)
+    audit_query = redact_log_via_context(query)
     if not isinstance(resp, dict):
         resp = {"error": "the gateway sent no answer"}
     if resp.get("code") == "unknown_source":

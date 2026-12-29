@@ -210,7 +210,7 @@ class TestKnowledgeSearchResults:
                     "source": "s1",
                     "source_type": "quip",
                     "source_name": "OP Vision",
-                    "source_uri": "https://quip-amazon.com/AbCdEfGhIjKl",
+                    "source_uri": "https://example.com/doc",
                 }
             ],
         }
@@ -219,7 +219,7 @@ class TestKnowledgeSearchResults:
 
         result = _call_tool_inner("local_knowledge_search", {"query": "vision"})
 
-        assert "https://quip-amazon.com/AbCdEfGhIjKl" in result
+        assert "https://example.com/doc" in result
         assert "[REDACTED_URL]" not in result
 
 

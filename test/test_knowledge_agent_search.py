@@ -15,6 +15,7 @@ import hashlib
 import json
 import math
 import random
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -217,7 +218,7 @@ def test_only_the_embed_holds_an_embed_pool_slot(store, monkeypatch):
 
     monkeypatch.setattr(agent_search, "run_in_embed_pool", recording)
     _answer(store, emb, "quorum lease")
-    assert pooled == ["embed"]
+    assert pooled == ["embed_in_space"]
 
 
 def test_a_search_queued_past_the_wait_answers_without_the_vector_leg(store, monkeypatch):
@@ -265,3 +266,129 @@ def test_the_admission_wait_leaves_the_embed_room():
     from kiro_crew.mcp_tools import knowledge as knowledge_tools
 
     assert agent_search.EMBED_ADMISSION_SECS + 20 <= knowledge_tools._SEARCH_TIMEOUT_SECS
+
+
+class _Watched(_Embedder):
+    """An embedder that records what touched it, and from which thread."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.touched: list[tuple[str, str]] = []
+        self.loop_thread = threading.current_thread().name
+
+    def _note(self, what: str) -> None:
+        self.touched.append((what, threading.current_thread().name))
+
+    @property
+    def model(self) -> str:  # type: ignore[override]
+        self._note("signature")
+        return "fake-embed"
+
+    def prefetch(self) -> None:
+        self._note("prefetch")
+
+    def is_available(self) -> bool:
+        self._note("availability")
+        return super().is_available()
+
+    async def is_available_async(self) -> bool:
+        raise AssertionError("the availability check runs inside the admitted embed")
+
+    def availability_without_load(self) -> bool:
+        self._note("without_load")
+        return self.available
+
+
+def test_the_availability_check_shares_the_embeds_one_admission_wait(store, monkeypatch):
+    """A pool still busy at the deadline answers keyword and graph rows; nothing waits
+    for the model outside that one admission."""
+    emb = _Watched()
+    _fill(store, emb, 30)
+    emb.touched.clear()
+    admitted: list[object] = []
+
+    async def saturated(func, *args, **kwargs):
+        admitted.append(kwargs.get("_admission_timeout"))
+        raise executors.EmbedAdmissionTimeout()
+
+    monkeypatch.setattr(agent_search, "run_in_embed_pool", saturated)
+    answer = _answer(store, emb, "quorum lease")
+    assert admitted == [agent_search.EMBED_ADMISSION_SECS]
+    assert answer["available"] is False
+    assert answer["results"] == _main_rows(store, None, "quorum lease", 3)
+    assert [what for what, _ in emb.touched] == ["signature"]
+
+
+def test_no_model_work_on_the_loop_and_none_without_vectors_to_score(store):
+    """The signature is read on a thread; with no stored vector nothing asks the model,
+    and nothing prefetches it."""
+    emb = _Watched()
+    store.add_item("plain", "quorum without a vector", "chunk")
+    answer = _answer(store, emb, "quorum")
+    assert [r["title"] for r in answer["results"]] == ["plain"]
+    assert [what for what, _ in emb.touched] == ["signature", "without_load"]
+    assert all(thread != emb.loop_thread for _, thread in emb.touched)
+    assert emb.calls == []
+
+
+def test_an_embed_that_answers_nothing_is_reported_keyword_only(store):
+    emb = _Embedder()
+    _fill(store, emb, 30)
+    emb.embed = lambda text, **kw: None  # type: ignore[method-assign]
+    answer = _answer(store, emb, "quorum lease")
+    assert answer["available"] is False
+    assert answer["results"] == _main_rows(store, None, "quorum lease", 3)
+
+
+def test_a_model_switched_while_the_search_waited_scores_no_vectors(store):
+    """The query vector must come from the space the stored rows were read in."""
+    emb = _Embedder()
+    _fill(store, emb, 30)
+    real_embed = emb.embed
+
+    def embed_then_switch(text, **kw):
+        vec = real_embed(text, **kw)
+        type(emb).model = "another-model"  # the owner picked a same-width model
+        return vec
+
+    emb.embed = embed_then_switch  # type: ignore[method-assign]
+    try:
+        answer = _answer(store, emb, "quorum lease")
+    finally:
+        type(emb).model = "fake-embed"
+    assert answer["available"] is False
+    assert answer["results"] == _main_rows(store, None, "quorum lease", 3)
+
+
+def test_with_nothing_to_score_a_model_that_cannot_load_still_says_keyword_only(store):
+    emb = _Watched(available=False)
+    store.add_item("plain", "quorum without a vector", "chunk")
+    answer = _answer(store, emb, "quorum")
+    assert answer["available"] is False
+    assert emb.calls == []
+
+
+def test_availability_without_load_never_probes_the_model(monkeypatch):
+    """No cached verdict, the model out of memory and not loadable: False, and no
+    embed (the probe ``is_available`` would send) reaches the backend."""
+    from kiro_crew.knowledge import embedder as knowledge_embedder
+
+    class _Backend:
+        model_id = "fake"
+        dim = 16
+        embeds = 0
+
+        def is_ready(self):
+            return False
+
+        def can_load_on_demand(self):
+            return False
+
+        def embed(self, *_a, **_k):
+            _Backend.embeds += 1
+            return None
+
+    monkeypatch.setattr(knowledge_embedder._embeddings, "get_shared_embedder", _Backend)
+    emb = knowledge_embedder.InProcessEmbedder()
+    assert emb.availability_without_load() is False
+    assert _Backend.embeds == 0

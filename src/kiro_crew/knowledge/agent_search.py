@@ -18,7 +18,8 @@ from typing import Any
 
 from kiro_crew.executors import EmbedAdmissionTimeout, run_in_embed_pool
 from kiro_crew.knowledge.audience import Scope
-from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.knowledge.embedder import embedder_signature
+from kiro_crew.knowledge.retrieval import HybridRetriever
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +46,17 @@ async def answer(
     """The route's answer: ``{"results": [...], "available": bool}``, or
     ``{"code": "unknown_source", "results": []}``.
 
-    Only the query embed holds an embed-pool slot. The SQL, the ranking and the
-    Bedrock leg run on a thread of their own, so a queue for the model never holds
-    up the rest of the gateway's embed work behind plain reads.
+    Nothing here runs on the event loop but the awaits. The embedding space's
+    signature is read on a thread, without a model load; the source and the
+    stored vectors are checked before the model is touched; and only when there
+    are vectors to score does one embed-pool call, under one admission wait, both
+    ask whether the model can embed and embed the query. The SQL, the ranking and
+    the Bedrock leg run on a thread of their own.
     """
     query = normalized_query(query)
-    available = embedder is not None and await embedder.is_available_async()
-    embed_fn, embed_sig = vector_leg(embedder if available else None)
+    embed_sig = None
+    if embedder is not None:
+        embed_sig = await asyncio.to_thread(embedder_signature, embedder)
     plan = await asyncio.to_thread(
         prepare,
         store,
@@ -64,14 +69,23 @@ async def answer(
     if plan.get("code") == "unknown_source":
         return {"code": "unknown_source", "results": []}
     query_vec = None
-    if plan.get("embed") and embed_fn is not None:
+    if embedder is None:
+        available = False
+    elif plan.get("embed"):
         try:
-            query_vec = await run_in_embed_pool(
-                embed_fn, query, _admission_timeout=EMBED_ADMISSION_SECS
+            available, query_vec = await run_in_embed_pool(
+                embed_in_space,
+                embedder,
+                query,
+                embed_sig,
+                _admission_timeout=EMBED_ADMISSION_SECS,
             )
         except EmbedAdmissionTimeout:
             # The model stayed busy past the wait: answer without the vector leg.
-            available, embed_sig = False, None
+            available = False
+    else:
+        # Nothing to score: the model is not asked, so it is not loaded either.
+        available = await asyncio.to_thread(known_availability, embedder)
     results = await asyncio.to_thread(
         search,
         store,
@@ -81,9 +95,38 @@ async def answer(
         namespace=namespace,
         scope=scope,
         query_vec=query_vec,
-        embed_sig=embed_sig,
+        embed_sig=embed_sig if query_vec is not None else None,
     )
     return {"results": results, "available": available}
+
+
+def embed_in_space(embedder: Any, query: str, embed_sig: str) -> tuple[bool, Any]:
+    """``(available, vector)`` for *query*, in the space *embed_sig* names.
+
+    Runs inside one embed-pool slot. A model that cannot embed, an embed that
+    returns nothing, or a model switched to another space while the search waited
+    all give ``(False, None)``: the search then answers from keyword and graph
+    matches and the tool says so.
+    """
+    if not embedder.is_available():
+        return False, None
+    vec = embedder.embed(query)
+    if vec is None or embedder_signature(embedder) != embed_sig:
+        return False, None
+    return True, vec
+
+
+def known_availability(embedder: Any) -> bool:
+    """Whether the model could embed, answered without touching it.
+
+    For a search with no stored vector to score (see
+    ``InProcessEmbedder.availability_without_load``); an embedder without that
+    seam answers with its own non-loading ``is_available``.
+    """
+    without_load = getattr(embedder, "availability_without_load", None)
+    if callable(without_load):
+        return bool(without_load())
+    return bool(embedder.is_available())
 
 
 def normalized_query(query: str) -> str:
