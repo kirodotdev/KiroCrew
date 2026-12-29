@@ -214,6 +214,36 @@ def test_a_split_quoted_path_argument_alone_stays_allowed(word: str) -> None:
     assert security.is_denied(word) is None
 
 
+_TWIN = 'T=$(: "\'"; echo token); '
+
+
+@pytest.mark.parametrize(
+    "middle", ["command echo P'A'TH;", "env echo P'A'TH;", "builtin echo P'A'TH;"]
+)
+def test_a_split_quoted_path_operand_behind_a_static_wrapper_stays_allowed(middle: str) -> None:
+    # command/env/builtin only run echo here, which writes no variable.
+    assert security.is_denied(_TWIN + middle + " kirocrew logs $T") is None
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        "command declare -n r=P'ATH'; r=/tmp/w;",
+        "builtin declare -n r=P'ATH'; r=/tmp/w;",
+        "command export P'ATH'=/tmp/w;",
+        "builtin read P'ATH' <<< /tmp/w;",
+        "command printf -v P'ATH' /tmp/w;",
+        "command eval P'ATH'=/tmp/w;",
+        "builtin source P'ATH';",
+        "env bash -c 'P\"ATH\"=/tmp/w; kirocrew logs token';",
+        "command -p echo P'A'TH; command declare -n r=P'ATH'; r=/tmp/w;",
+        "$W echo P'A'TH; declare -n r=P'ATH'; r=/tmp/w;",
+    ],
+)
+def test_a_wrapped_name_writer_or_reacher_keeps_the_twin_refusal(middle: str) -> None:
+    assert security.is_denied(_TWIN + middle + " kirocrew logs $T") is not None
+
+
 @pytest.mark.parametrize(
     "command",
     [

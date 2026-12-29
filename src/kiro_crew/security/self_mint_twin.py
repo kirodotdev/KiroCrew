@@ -1284,6 +1284,22 @@ def _path_name_count(text: str) -> int:
     )
 
 
+# Wrappers that only run the program named next when given no option or
+# assignment, so that program decides whether a ``path`` operand is harmless.
+_STATIC_WRAPPERS = frozenset({"command", "env", "builtin"})
+
+
+def _past_static_wrappers(words: "list[str]", index: int) -> int:
+    """The index of the program a bare ``command``/``env``/``builtin`` chain runs."""
+    while index < len(words) and words[index] in _STATIC_WRAPPERS:
+        following = words[index + 1 : index + 2]
+        if not following or not re.fullmatch(r"[a-z_][\w.-]*", following[0]):
+            # An option, an assignment or an expansion: not statically resolved.
+            return index
+        index += 1
+    return index
+
+
 def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
     """Whether *text_lower* names PATH anywhere not proven harmless."""
     names = [
@@ -1307,6 +1323,9 @@ def _unproven_path_names(text_lower: str, commands: "list[object]") -> bool:
     for command in commands:
         words = _frame_words(command)
         index = _frame_program_index(words)
+        if index >= len(words):
+            continue
+        index = _past_static_wrappers(words, index)
         if index >= len(words):
             continue
         program = words[index].rsplit("/", 1)[-1]
