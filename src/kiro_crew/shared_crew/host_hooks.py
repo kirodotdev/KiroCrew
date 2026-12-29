@@ -210,7 +210,13 @@ async def _deliver(state: Any, item: _Note) -> bool:
             from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 
             meta[CARD_ORIGIN_META_KEY] = True
-        slot.append("user", item.prompt, _USER_CLS, meta=meta or None)
+        # The teammate's own client drew the row before the restart; an open chat
+        # here is sent the rebuilt one now, above the note that follows it.
+        from kiro_crew.dashboard.state import append_and_surface
+
+        append_and_surface(
+            state, slot, "user", item.prompt, _USER_CLS, meta=meta or None, broadcast_user=True
+        )
     elif item.text == NOTE_UNKNOWN and _restart_row_follows(slot, item.send_id):
         # The restore already told this send's turn that the restart cut it,
         # with the Resume the session offers; a second note would say it again.

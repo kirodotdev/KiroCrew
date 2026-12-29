@@ -817,10 +817,10 @@ class ChatSlotSDK:
             )
             if flush_restored_hold is not None:
                 flush_restored_hold(slot, logger=logger)
-            if meta:
-                slot.append("user", message, meta=meta)
-            else:
-                slot.append("user", message)
+            # No composer drew the app's row, so an open chat is sent it now.
+            _host("kiro_crew.dashboard.state", "append_and_surface")(
+                state, slot, "user", message, meta=meta or None, broadcast_user=True
+            )
         turn = run_chat(
             state,
             slot,

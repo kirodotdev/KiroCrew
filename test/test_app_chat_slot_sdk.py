@@ -42,6 +42,7 @@ class _Slot:
         self.task: asyncio.Task[Any] | None = None
         self.messages: list[dict[str, Any]] = []
         self.rows: list[tuple[str, str, dict[str, Any] | None]] = []
+        self.pushed: list[str] = []
         self.queued: list[tuple[str, dict[str, Any], bool]] = []
         self._queue: list[Any] = []
         self._pending_steers: list[Any] = []
@@ -53,8 +54,19 @@ class _Slot:
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    def append(self, role: str, content: str, *, meta: dict[str, Any] | None = None) -> None:
+    def append(
+        self,
+        role: str,
+        content: str,
+        cls: str = "",
+        *,
+        meta: dict[str, Any] | None = None,
+        broadcast_user: bool = False,
+    ) -> dict[str, Any]:
         self.rows.append((role, content, meta))
+        if broadcast_user:
+            self.pushed.append(content)
+        return {"role": role, "content": content, "meta": meta or {}}
 
     def queue_append(self, message: str, *, meta: dict[str, Any], directive_user_origin: bool):
         self.queued.append((message, meta, directive_user_origin))
@@ -523,6 +535,17 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert runner.spawned == [(state, slot)] and state.pushes == 1
 
 
+def test_the_apps_user_row_is_pushed_to_an_open_chat(runner):
+    """No composer drew the app's row, so an open chat is sent it, not only a reload."""
+    slot = _Slot()
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "build it")
+
+    _run(_go())
+    assert slot.pushed == ["build it"]
+
+
 def test_a_sent_turn_runs_under_the_unattended_turn_cap(runner):
     """The operator's background-turn cap admits it, as it does an app's /api/chat turn."""
     slot = _Slot()
@@ -613,9 +636,9 @@ def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatc
     slot = _Slot()
     real_append = slot.append
 
-    def _append(role, content, *, meta=None):
+    def _append(role, content, cls="", *, meta=None, broadcast_user=False):
         order.append(f"append:{role}")
-        real_append(role, content, meta=meta)
+        return real_append(role, content, cls, meta=meta, broadcast_user=broadcast_user)
 
     slot.append = _append  # type: ignore[method-assign]
     monkeypatch.setattr(
