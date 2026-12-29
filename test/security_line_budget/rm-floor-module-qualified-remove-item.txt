@@ -1,0 +1,6 @@
++13
+On Windows PowerShell runs `Microsoft.PowerShell.Management\Remove-Item` as the bare
+cmdlet, but the POSIX tokenizer drops the unquoted `\` and joins the module and cmdlet
+into one word that names no delete word, so a recursive home or drive-root delete in that
+spelling was not refused. `rm_floor._ps_unqualified` takes Remove-Item's module qualifier
+off the program word before the PowerShell reading.
