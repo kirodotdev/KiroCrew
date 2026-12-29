@@ -134,6 +134,7 @@ describe("createDeepLinkHandler", () => {
       ["kirocrew://apps/detail/keeb-crew", "apps"],
       ["kirocrew://remote-crew/add?host=devbox&user=pat&port=5480&name=Lab", "settings"],
       ["kirocrew://members?member=Code%20Reviewer", "members"],
+      ["kirocrew://connect/demo?n=NONCEVALUE123456", "connect"],
     ];
     for (const [url, kind] of links) {
       const logs = [];
@@ -148,9 +149,17 @@ describe("createDeepLinkHandler", () => {
     const logs = [];
     const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
     h.handleUrl("kirocrew://chat?sid=held");
-    assert.deepEqual(logs, ['deep link: dashboard not ready, holding route "/chat?sid=held"']);
+    assert.deepEqual(logs, ["deep link: dashboard not ready, holding route kind=chat"]);
     h.navigateReady();
     assert.deepEqual(logs.slice(1), ["deep link: applied route kind=chat"]);
+  });
+
+  it("a held link's log line carries no value the link carried", () => {
+    const logs = [];
+    const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
+    h.handleUrl("kirocrew://connect/demo?n=NONCEVALUE123456");
+    assert.deepEqual(logs, ["deep link: dashboard not ready, holding route kind=connect"]);
+    assert.ok(!logs.join("\n").includes("NONCEVALUE123456"));
   });
 
   it("a link no window took writes no applied line", () => {

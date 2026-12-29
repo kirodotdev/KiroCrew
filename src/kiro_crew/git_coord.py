@@ -35,6 +35,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def operator_spawn_tier() -> str | None:
+    """The ``mode`` a spawn over the run's folder asks for: the operator's tier above ``standard``.
+
+    The agent writes the run's folder: git config and hooks, and the files a test
+    command loads. So these spawns run at ``agent.sandbox`` with the governance floor,
+    never looser than ``standard``, as a channel server does: ``strict`` and ``cc`` hide
+    from them what they hide from the agent. ``standard`` is the chokepoint's own
+    default, so it reads ``None`` here and the spawn names no ``mode``, which keeps the
+    narrow ``(argv, *, env)`` prepare seam working. Reads the config: call it off the
+    event loop.
+    """
+    # Imported here: the channel host loads its HTTP client, which git needs nowhere else.
+    from kiro_crew.channel_host.mcp_stdio import _spawn_tier
+
+    tier = _spawn_tier()
+    return None if tier == "standard" else tier
+
+
 def _safe_task_name(task_id: str) -> str:
     """``task_id`` as one ref- and path-safe component; a rewritten id gets a hash so two never share one."""
     safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
@@ -250,8 +268,11 @@ def _is_sharing_violation(exc: Exception) -> bool:
     return any(sign in text for sign in _SHARING_VIOLATION_SIGNS)
 
 
-async def revert_step(run: Project, step: Task | None = None) -> None:
+async def revert_step(run: Project, step: Task | None = None) -> bool:
     """Revert the last commit (failed step). No-op if git-disabled or nothing to revert.
+
+    Returns whether the commit was undone. When it was not, what the step did is still
+    in the worktree.
 
     *step* names the failed step, whose own commit (``Task.commit_sha``) is the one to
     take back. Steps of one parallel group share the worktree, so a sibling may have
@@ -270,11 +291,10 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
     from "revert refused" instead of silently proceeding on an un-reverted tree.
     """
     if not run.commit_hashes or not _git_runs_in_own_worktree(run):
-        return
+        return False
     sha = step.commit_sha if step is not None else ""
     if not sha:
-        await _reset_last_commit(run)
-        return
+        return await _reset_last_commit(run)
     async with _commit_lock(run):
         if sha not in run.commit_hashes:
             logger.debug(
@@ -282,7 +302,7 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 sha,
                 run.work_dir,
             )
-            return
+            return False
         try:
             head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
         except Exception:
@@ -292,15 +312,16 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
         if head == sha:
-            await _reset_last_commit(run, sha)
-        else:
-            await _revert_commit(run, sha)
+            return await _reset_last_commit(run, sha)
+        return await _revert_commit(run, sha)
 
 
-async def _reset_last_commit(run: Project, sha: str = "") -> None:
-    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger."""
+async def _reset_last_commit(run: Project, sha: str = "") -> bool:
+    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger.
+
+    Returns whether the reset took effect."""
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
             await _git_effect(run.work_dir, "reset", "--hard", "HEAD~1", "--")
@@ -308,7 +329,7 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.commit_hashes.remove(sha)
             else:
                 run.commit_hashes.pop()
-            return
+            return True
         except Exception as exc:
             if _is_sharing_violation(exc) and attempt < _REVERT_MAX_ATTEMPTS - 1:
                 logger.debug(
@@ -329,15 +350,17 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
+    return False
 
 
-async def _revert_commit(run: Project, sha: str) -> None:
+async def _revert_commit(run: Project, sha: str) -> bool:
     """Undo step commit *sha*, which is below ``HEAD``, with ``git revert``.
 
     The caller holds the run's commit lock: the revert commits in the index the
     parallel group's steps share. A revert that fails is aborted and logged, and
-    the ledger is left unchanged, as a failed reset leaves it.
+    the ledger is left unchanged, as a failed reset leaves it. Returns whether the
+    commit was undone.
     """
     try:
         # A commit that raised after its ``git add -A`` leaves the index staged, and
@@ -352,7 +375,7 @@ async def _revert_commit(run: Project, sha: str) -> None:
             sha,
             exc_info=True,
         )
-        return
+        return False
     try:
         # Like any ``git revert``, this commit does not run the pre-commit hook.
         await _git_effect(run.work_dir, "revert", "--no-edit", sha)
@@ -367,8 +390,9 @@ async def _revert_commit(run: Project, sha: str) -> None:
             await _git_effect(run.work_dir, "revert", "--abort")
         except Exception:
             logger.debug("git revert --abort failed for %s", run.work_dir, exc_info=True)
-        return
+        return False
     run.commit_hashes.remove(sha)
+    return True
 
 
 async def _changed_names(run: Project, revision: str) -> set[str]:
@@ -1145,8 +1169,9 @@ async def _is_git_repo(path: str) -> bool:
     # execute code, so route through the sandbox chokepoint (OS isolation +
     # credential-scrubbed env).
     probe = ("rev-parse", "--is-inside-work-tree")
+    tier = await asyncio.to_thread(operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *probe], _prepare=sandboxed_spawn_argv
+        ["git", *probe], mode=tier, _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(
@@ -1193,8 +1218,9 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
     # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
     # run's worktree holding a deep tracked path could be neither added nor removed.
     long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
+    tier = await asyncio.to_thread(operator_spawn_tier)
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], mode=tier, _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(

@@ -57,6 +57,13 @@ describe('ResourcePostureChip', () => {
     )
   })
 
+  it('names no figure for a critical level that was not judged on one', () => {
+    chip({ pill: { level: 'critical', available_gb: null }, subagentCap: null })
+    expect(screen.getByRole('button', { name: 'Critical' })).toHaveAccessibleDescription(
+      'Memory is very low on this computer. Avoid heavy parallel work.',
+    )
+  })
+
   it('leaves the cap out when the gateway reports none', () => {
     chip({ subagentCap: null })
     expect(screen.getByRole('button', { name: 'Tight' })).toHaveAccessibleDescription(

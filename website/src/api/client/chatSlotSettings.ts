@@ -91,6 +91,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** `true` when that pair was checked for the level a slot with no pick
          *  inherits; absent for a pair checked for the slot's own pick. */
         effort_inherited?: boolean
+        /** The level Default runs when the harness chose it itself (Claude Code's own
+         *  settings); absent when it chose none, so the model decides. */
+        effort_harness_default?: string
         model_effort_pair_ids?: boolean
         /** Present when this session's harness lists other models than the configured backend. */
         models_backend?: string

@@ -13,7 +13,7 @@ import dataclasses
 import re
 from typing import Any
 
-from kiro_crew import member_goals as _goals
+from kiro_crew import member_goals_bounds as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.work_vocab import (

@@ -154,6 +154,19 @@ matrix.
 
 You can ask what the current watch is doing, or stop it, at any time.
 
+In a dashboard chat, on GitHub, the agent can also pass `deliver: "events"` to
+`monitor_watch`. Then no loop is armed: the chat is subscribed to the pull
+request on the gateway's own `kirocrew-watch` MCP server, and each change that
+server sees when it checks wakes the chat once, with the wake instructions as
+its text; several pushes between two checks arrive as one wake. It needs
+`mcp_gateway.event_subscriptions.enabled` and `mcp_gateway.enabled` on, an
+inbox named in `channel_servers.wakes` (the local default does not count),
+then a restart, and the GitHub CLI (`gh`) signed in (see
+[Configuration](configuration.md)); otherwise the call is refused. A chat bound
+to Slack, Discord or another channel is refused too: there, leave `deliver`
+out.
+The cycle budgets, `wake_on_terminal` and `also_wake_on` are refused with it.
+
 ## Where loops work
 
 Dashboard chat, Slack threads, Discord DMs, and Webex. A loop bound to one of

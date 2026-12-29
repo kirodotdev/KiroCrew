@@ -1,4 +1,4 @@
-import { StrictMode, useEffect } from 'react';
+import { StrictMode, Suspense, useEffect, useLayoutEffect } from 'react';
 import { act, render, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -268,7 +268,7 @@ describe('useResponseStream', () => {
   });
 
   it('gives up reading back a turn after two minutes of failed reads, and frees the hook', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     try {
       let reads = 0;
       const { wrapper } = gateway({
@@ -298,7 +298,7 @@ describe('useResponseStream', () => {
   });
 
   it('gives up stalled readback bodies at the two-minute deadline and frees the hook', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     const requests: Request[] = [];
     const { wrapper } = gateway({
       'POST /v1/responses': () => sse(opening),
@@ -341,7 +341,7 @@ describe('useResponseStream', () => {
     let sent: Promise<void> | undefined;
     act(() => { sent = result.current.send({ model: 'coder', input: 'hello' }); });
     await waitFor(() => expect(result.current.turn.responseId).toBe('resp_1'));
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
     let done = false;
     try {
       act(() => {
@@ -397,6 +397,90 @@ describe('useResponseStream', () => {
     await act(() => {
       void result.current.cancel();
     });
+  });
+
+  it.each(['idle', 'running'])('keeps a turn sent from a layout effect of the client change, with the old turn %s', async (old) => {
+    const first = gateway({ 'POST /v1/responses': (request) => openStream(request, opening) });
+    let sentTo: Request | undefined;
+    const second = gateway({ 'POST /v1/responses': (request) => { sentTo = request; return openStream(request, opening); } });
+    let wrapper = first.wrapper;
+    let switched = false;
+    const refused = vi.fn();
+    const { result, rerender, unmount } = renderHook(() => {
+      const stream = useResponseStream();
+      useLayoutEffect(() => {
+        if (switched) stream.send({ model: 'coder', input: 'new' }).catch(refused);
+      }, [stream.send]);
+      return stream;
+    }, { wrapper: ({ children }) => wrapper({ children }) });
+    try {
+      if (old === 'running') {
+        act(() => { void result.current.send({ model: 'coder', input: 'old' }); });
+        await waitFor(() => expect(result.current.turn.status).toBe('running'));
+      }
+      switched = true;
+      wrapper = second.wrapper;
+      rerender();
+      await waitFor(() => expect(result.current.turn.status).toBe('running'));
+      expect(refused).not.toHaveBeenCalled();
+      expect(sentTo!.signal.aborted).toBe(false);
+    } finally { unmount(); }
+  });
+
+  it('keeps a running turn while a Suspense fallback hides it', async () => {
+    let request: Request | undefined;
+    let feed!: ReadableStreamDefaultController<Uint8Array>;
+    const { wrapper } = gateway({
+      'POST /v1/responses': (r) => {
+        request = r;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            feed = controller;
+            for (const e of opening) emit(e);
+          },
+        }), { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    const emit = (e: object) => feed.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+    let current!: ReturnType<typeof useResponseStream>;
+    let suspended: Promise<void> | undefined;
+    const Chat = () => { current = useResponseStream(); return <p>{current.turn.status}</p>; };
+    const Sibling = () => { if (suspended) throw suspended; return null; };
+    const tree = () => <Suspense fallback={<i>loading</i>}><Chat /><Sibling /></Suspense>;
+    const { container, rerender, unmount } = render(tree(), { wrapper });
+    try {
+      act(() => { void current.send({ model: 'coder', input: 'hello' }); });
+      await waitFor(() => expect(current.turn.status).toBe('running'));
+      let show!: () => void;
+      suspended = new Promise((resolve) => { show = resolve; });
+      rerender(tree());
+      expect(container.querySelector('i')).not.toBeNull();
+      expect(request!.signal.aborted).toBe(false);
+      suspended = undefined;
+      await act(async () => show());
+      expect(container.querySelector('i')).toBeNull();
+      act(() => emit({ type: 'response.completed', sequence_number: 2, response: response('resp_1', 'completed') }));
+      await waitFor(() => expect(container.querySelector('p')!.textContent).toBe('completed'));
+    } finally { unmount(); }
+  });
+
+  it('a cancel kept from before a client change stops nothing once the same client is back', async () => {
+    const first = gateway({ 'POST /v1/responses': (request) => openStream(request, opening) });
+    const second = gateway({});
+    let wrapper = first.wrapper;
+    const { result, rerender, unmount } = renderHook(() => useResponseStream(), { wrapper: ({ children }) => wrapper({ children }) });
+    try {
+      const kept = result.current.cancel;
+      wrapper = second.wrapper;
+      rerender();
+      wrapper = first.wrapper;
+      rerender();
+      act(() => { void result.current.send({ model: 'coder', input: 'new' }); });
+      await waitFor(() => expect(result.current.turn.status).toBe('running'));
+      await act(() => kept());
+      expect(result.current.turn.status).toBe('running');
+      expect(first.seen.map((request) => request.url.pathname)).toEqual(['/v1/responses']);
+    } finally { unmount(); }
   });
 
   it('a send kept after unmount starts nothing', async () => {

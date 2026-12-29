@@ -1,6 +1,6 @@
-import { useState, useEffect, Fragment } from 'react'
+import { useState, useEffect, useRef, Fragment } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -16,7 +16,7 @@ interface HistoryEntry {
   run_id: string
   started_at: number
   duration_ms: number
-  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held'
+  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held' | 'skipped' | 'stopped'
   trigger: string
   summary?: string
   error?: string
@@ -24,7 +24,8 @@ interface HistoryEntry {
 
 const PAGE_SIZE = 20
 
-const fmtDuration = (ms: number) => {
+const fmtDuration = (ms: number | null) => {
+  if (ms === null) return '\u2014'
   if (ms < 1000) return fmtUnit(ms, 'millisecond', { maximumFractionDigits: 0 })
   // Round to the tenth shown before the minute test, so 59.96s reads `1m 0s`, not `60.0s`.
   const s = Math.round(ms / 100) / 10
@@ -34,7 +35,28 @@ const fmtDuration = (ms: number) => {
 
 const fmtTime = (ts: number) => fmtDateTimeNumeric(ts)
 
-export default function ExecutionsView({ selectedJobId }: { selectedJobId?: string }) {
+/**
+ * The runs of every job, or of `job` alone. The filter button names that job
+ * and stands above every state of the list: loading, failed, empty or filled.
+ */
+export default function ExecutionsView({ job, onClearJob }: { job?: { id: string; name: string }; onClearJob?: () => void }) {
+  // The button leaves the page when pressed, so keyboard focus goes to the view.
+  const viewRef = useRef<HTMLDivElement>(null)
+  return (
+    <div ref={viewRef} tabIndex={-1} className="outline-none">
+      {job && (
+        <Btn className="mb-3 max-w-full text-left" onClick={() => { viewRef.current?.focus(); onClearJob?.() }}>
+          <X size={12} aria-hidden="true" className="shrink-0" />
+          {/* Wraps, never truncates: an empty list names the job nowhere else, and touch has no hover. */}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{i18nT('pages.artifactsPage.scope_clear', { name: job.name })}</span>
+        </Btn>
+      )}
+      <ExecutionsList selectedJobId={job?.id} />
+    </div>
+  )
+}
+
+function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
   const pager = usePagerFocus()
@@ -107,7 +129,7 @@ export default function ExecutionsView({ selectedJobId }: { selectedJobId?: stri
               return (<Fragment key={e.run_id}>
                 <tr className={`hover:bg-bg-hover transition-colors cursor-pointer ${isDeleted ? 'opacity-50' : ''}`} onClick={() => toggleExpand(e)}>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
-                    {e.status === 'success' ? <Badge variant="ok">{i18nT('components.executionsView.ok')}</Badge> : isRunPartlyBlocked(e) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${e.error}`}>{i18nT('pages.schedulePage.partial')}</Badge> : e.status === 'failure' ? <Badge variant="err">{i18nT('components.executionsView.error')}</Badge> : e.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.executionsView.cancelled')}</Badge> : e.status === 'held' ? <Badge variant="muted" data-testid="execution-usage-limit-held">{i18nT('components.executionsView.held')}</Badge> : <Badge variant="warn">{i18nT('components.executionsView.timeout')}</Badge>}
+                    {e.status === 'success' ? <Badge variant="ok">{i18nT('components.executionsView.ok')}</Badge> : isRunPartlyBlocked(e) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${e.error}`}>{i18nT('pages.schedulePage.partial')}</Badge> : e.status === 'failure' ? <Badge variant="err">{i18nT('components.executionsView.error')}</Badge> : e.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.executionsView.cancelled')}</Badge> : e.status === 'held' ? <Badge variant="muted" data-testid="execution-usage-limit-held">{i18nT('components.executionsView.held')}</Badge> : e.status === 'skipped' ? <Badge variant="muted">{i18nT('components.executionsView.not_run')}</Badge> : e.status === 'stopped' ? <Badge variant="muted">{i18nT('components.executionsView.stopped')}</Badge> : <Badge variant="warn">{i18nT('components.executionsView.timeout')}</Badge>}
                   </td>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
                     {/* The row stays clickable for the mouse; this button is the
@@ -124,7 +146,7 @@ export default function ExecutionsView({ selectedJobId }: { selectedJobId?: stri
                     {isDeleted && <span className="ml-1.5 text-muted text-[11px]">{i18nT('components.executionsView.deleted')}</span>}
                   </td>
                   <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtTime(e.started_at)}</td>
-                  <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtDuration(e.duration_ms)}</td>
+                  <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtDuration(e.status === 'skipped' ? null : e.duration_ms)}</td>
                   <td className="px-2.5 py-2 border-b border-border text-sm"><span className="px-1.5 py-[1px] rounded text-[11px] bg-bg-elevated border border-border">{e.trigger}</span></td>
                   <td className="px-2.5 py-2 border-b border-border text-sm text-muted truncate max-w-[300px]">
                     <span className="flex items-center gap-1">

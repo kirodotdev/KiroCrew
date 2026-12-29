@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
     from kiro_crew.shared_crew.turn_sender import Senders
+    from kiro_crew.shell_parse_hint import ShellParseHint
     from kiro_crew.start_priority import StartPriority
 
 
@@ -140,12 +141,17 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # The ``(server, bot, conversation)`` the turn's channel message came from: a text
+    # reply into it goes without asking (``channel_host.reply_grant``). One or none.
+    _channel_replies: "set[tuple[str, str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
     # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
     _approval_opener: "str"
     _outside_text: "bool"
+    # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
+    _listed_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -239,6 +245,7 @@ class _ChatTurn:
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
     died_notice: "_TurnDiedNote | None"
+    _gave_up: "bool"
     _deferred_options_expiry: "bool"
     _deny_override: "DenyOverrideOffer | None"
     # The web term an organisation's ``ask`` rule names for this request, or ""
@@ -256,6 +263,9 @@ class _ChatTurn:
     _session_kinds: "tuple[str, ...]"
     # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
     _bot_limit_held: "bool"
+    # Which rule kept the chat's live Trust or YOLO off this request, for its card, or
+    # ""; set with ``_deny_override``.
+    _mode_set_aside: "str"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"
@@ -371,6 +381,11 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
+    _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
@@ -395,6 +410,8 @@ class _ChatTurn:
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
     _repeat_loop: "RepeatLoopTracker"
+    # The once-per-turn hint for a shell command KAS could not parse (shell_parse_hint).
+    _shell_parse_hint: "ShellParseHint"
     _replay_accepted_this_turn: "bool"
     _replay_admitted_incarnation: "object"
     _replay_pending: "bool"
@@ -441,6 +458,10 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
+    # (``leave_quiet_end``).
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -600,8 +621,10 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
+        _listed_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -661,9 +684,11 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._channel_replies = set(_channel_replies)
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
+        self._listed_sender = _listed_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -695,6 +720,9 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
         self._desktop_run_told = ()
         self._desktop_began = None
         self._router_marker = _router_marker
@@ -733,6 +761,19 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> None:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        With no output after the notice the quiet end stands: the model read the
+        notice and ended quietly again. A later quiet end counts anew.
+        """
+        if self._held_after_job_notice is None:
+            return
+        self._held_after_job_notice = None
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
 
     @property
     def has_assistant_text(self) -> bool:

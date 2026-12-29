@@ -105,11 +105,11 @@ const LIVE_SKILL = {
  * the notice must state the outcome ONCE instead of hedging and then answering
  * itself a line below. */
 const HEDGED =
-  'Candidate “auto/evil-helper” is no longer pending — it was approved or removed in another window or by your Kiro Crew agent, so there was nothing left to approve.'
+  'Candidate “auto/evil-helper” was approved or removed in another window or by your Kiro Crew agent.'
 const SETTLED_DISMISSED =
-  'Candidate “auto/evil-helper” is no longer pending — it was removed in another window or by your Kiro Crew agent and does not appear in the Skills list below, so there was nothing left to approve. A replacement candidate can be proposed again later.'
+  'Candidate “auto/evil-helper” was removed in another window or by your Kiro Crew agent. A new candidate can be proposed later.'
 const SETTLED_APPROVED =
-  'Candidate “auto/evil-helper” is no longer pending — it was already approved in another window or by your Kiro Crew agent and now appears in the Skills list below, so there was nothing left to approve.'
+  'Candidate “auto/evil-helper” was already approved in another window or by your Kiro Crew agent. It is in the Skills list below.'
 
 /** Ceiling for a wait that spans chained queries (Skills → pending list → detail). */
 const CHAINED_QUERY_TIMEOUT_MS = 5000
@@ -460,7 +460,7 @@ describe('pending-card script-validation verdict (issue #10861)', () => {
     // The dismiss mutation's refusal renders the changed-candidate notice.
     await waitFor(() =>
       expect(
-        screen.getByText('Dismiss of “auto/evil-helper” failed (it changed after you read it; it has been read again, so review it, then dismiss).'),
+        screen.getByText('Dismiss of “auto/evil-helper” failed (it changed after you read it. Review the new version, then dismiss again).'),
       ).toBeInTheDocument(),
       { timeout: CHAINED_QUERY_TIMEOUT_MS },
     )
@@ -565,8 +565,8 @@ describe('pending-card script-validation verdict (issue #10861)', () => {
       ).toBeInTheDocument(),
     )
     const alert = screen.getByRole('alert')
-    // The click still did nothing; that is kept in the settled sentence.
-    expect(alert.textContent).toContain('nothing left to approve')
+    // The settled sentence says what happened to the candidate elsewhere.
+    expect(alert.textContent).toContain('was removed in another window')
     // One statement per screen: no hedge above the answer, and no separate
     // resolution line repeating it below (the shot-05 "hedges then answers
     // itself" reading).

@@ -597,7 +597,7 @@ Two legs cover it, and neither costs a PR any minutes: both live in
 
 | Leg | Job | Script | What only a real install shows |
 | --- | --- | --- | --- |
-| Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>`, and the beacon stamp names THIS format |
+| Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>` and keep it when the rpm is updated or downgraded, and the beacon stamp names THIS format |
 | Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/ready`, and that a silent uninstall removes the registration, the install-info key and the tree |
 
 The Windows leg is gated on the build job's `artifact_uploaded` output rather
@@ -668,9 +668,12 @@ Its backend payload is a real python-build-standalone runtime carrying the wheel
 users install). The job repeats the same assembly
 `packaging/build-desktop.sh`'s `build_backend_windows` performs -- PBS runtime,
 `pip install`, the relocatable `bin/kirocrew.cmd` shim, a self-containment check
-under `PYTHONNOUSERSITE=1`, then `packaging/precompile_windows.py` for the
-measured gateway import closure -- minus the voice extras, which add a
-pywhispercpp and numpy download for a code path a gateway boot never reaches.
+under `PYTHONNOUSERSITE=1` -- and then calls the same function as the release does,
+`finish_windows_backend` (`packaging/desktop-bytecode.sh`): the prune, the bytecode of
+the measured gateway import closure, the two archives of Python modules, the boot image
+and the path budget. So the installed and started tree has the layout users get. It
+lacks the local recogniser and the memory index, which add a pywhispercpp and numpy
+download for a code path a gateway boot never reaches.
 
 `KIROCREW_KIRO_BIN` points at a `.cmd` shim running
 `kiro_crew.testing.fake_acp_backend` out of the INSTALLED payload through the
@@ -681,8 +684,8 @@ ceiling.
 Two ceilings are load-bearing. The install-duration ceiling measures a real
 install, at 200 s, about twice the slowest measured green install.
 `MinStartupPycs` is passed as 750 rather than the script's 1000 default, because
-the default describes the full release bundle and this job omits the voice
-extras: the core closure of `kiro_crew.cli_server` measures about 990 sources, so
+the default describes the full release bundle and this job omits the local
+recogniser: the core closure of `kiro_crew.cli_server` measures about 990 sources, so
 750 leaves headroom for the win32 closure differing while still catching what the
 assertion exists for, which is bytecode filtered out of the artifact or a
 launcher redirecting imports into an empty user cache. Both land near zero.
@@ -1184,7 +1187,7 @@ release and a release failure never hides a scenario result. `workflow_dispatch`
 on the workflow makes it runnable on a branch -- but the workflow also PUBLISHES,
 so a branch dispatch is not how a Windows change gets validated. The suite is not
 a default PR gate on any OS; a Windows PR opts into it with the `ci:pod-scenarios`
-label; completed hosted Windows runs are recorded
+label, and a PR touching the pod runtime or the suite runs it on Windows without one; completed hosted Windows runs are recorded
 under
 [What has actually run on hosted Windows](#what-has-actually-run-on-hosted-windows)
 below.
@@ -1273,7 +1276,7 @@ Two different things run on `windows-latest`, and they must not be conflated:
 | Lane | Workflow / job | What runs | Cadence |
 |---|---|---|---|
 | Boot canary | `ci.yml` -> `pod-boot-windows` (`Pod Boot Canary (Windows)`) | `test/test_pod_windows_boot.py`, 3 tests, anchored `3 passed` grep | every PR and every push to `main` |
-| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | only a `pull_request` carrying the `ci:pod-scenarios` label |
+| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | a `pull_request` carrying the `ci:pod-scenarios` label, or touching `src/kiro_crew/pod/**` or `test/e2e/scenarios/**` |
 | Full suite | `nightly.yml` -> `pod-scenarios` (`windows-latest` leg) | `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep | nightly |
 
 The default job is boot-only on purpose. It boots the pod against a ONE-FILE SPA
@@ -1293,8 +1296,14 @@ The job evaluates one expression once, into a job-level env var:
 
 ```yaml
 env:
-  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') }}
+  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') || needs.changes.outputs.pod_scenarios == 'true') }}
 ```
+
+The label is not the only way in. A pull request whose diff touches
+`src/kiro_crew/pod/**` or `test/e2e/scenarios/**` (the `pod_scenarios` filter
+of the `changes` job) runs the suite with no label, because the label was a
+rule people forgot: the 2026-12-19 and 2026-12-24 Nightly reds on Windows both
+came from unlabelled pod PRs.
 
 Every step the label pays for carries the identical `if: env.POD_SCENARIOS ==
 'true'`: `actions/setup-node` (the repo's pinned SHA, `.nvmrc` major, npm cache

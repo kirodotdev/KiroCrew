@@ -277,10 +277,17 @@ _CLEARED_IN_PLACE = {
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
+    # The calls Trust would approve with no card.
+    _DASH + "background_grant_end": ("TRUSTED_CALLS",),
+    # The chats an earlier test's crash left waiting for a reconnect.
+    _DASH + "kas_workflow_triggers": ("_RECONNECTS",),
     # Each test sees its own first scoped-hook miss logged, and its own first search the
     # sandbox refused ``rg`` for.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
     _DASH + "handlers.files": ("_GREP_REFUSALS_LOGGED",),
+    # The over-cap ``dashboard.session_favorites`` WARNING is said once per count, so one
+    # test's over-long list would otherwise silence it for a later test.
+    "kiro_crew.config.sections_dashboard_favorites": ("_OVERFLOW_WARNED",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -415,6 +422,16 @@ def _forget_followed_crew_boards():
 
 
 @per_test_guard
+def _forget_workers_a_person_ended():
+    """Drop the workers ``worker_ended`` notes as stopped or closed by a person.
+
+    Tests reuse worker keys, so one test's Stop would make a later test's item stale.
+    """
+    if mod := sys.modules.get("kiro_crew.worker_ended"):
+        mod._ended.clear()
+
+
+@per_test_guard
 def _forget_app_event_declarations():
     """Start and end each test with no app in ``ws_event_scope._declared_cache``.
 
@@ -471,6 +488,31 @@ def _forget_background_compaction():
 
 
 @per_test_guard
+def _forget_context_cap_idle_checks():
+    """Start and end each test with no context-cap idle check armed.
+
+    ``chat_turn/context_cap`` keeps one sleeping task per slot key, process-wide, and
+    tests reuse keys, so a check one test armed would act on a later test's chat. Each
+    is cancelled, then the table cleared. Read from ``sys.modules``, so it never loads
+    the module for a test.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_turn.context_cap")
+        checks = getattr(module, "_CONTEXT_CAP_IDLE_CHECKS", None)
+        if checks is not None:
+            for task in list(checks.values()):
+                task.cancel()
+            checks.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_page_summary_runs():
     """No summary run, queued tick or once-only book note one test left for the next.
 
@@ -481,6 +523,11 @@ def _forget_page_summary_runs():
     """
 
     def clear():
+        upgrade = sys.modules.get("kiro_crew.dashboard.page_upgrade")
+        if upgrade is not None:
+            # Its once-only unreadable-book note, and what it told with no book write.
+            upgrade._UNREADABLE_LOGGED.clear()
+            upgrade._TOLD.clear()
         module = sys.modules.get("kiro_crew.dashboard.page_summaries")
         if module is None:
             return

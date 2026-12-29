@@ -777,13 +777,14 @@ export default function SidePanel({
     const dirtyIds = new Set(dirty.map(t => t.id))
     const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
-    // A mounted file tab's open comment draft, or comments a full localStorage
-    // refused, exist only in its panel, which the batch unmounts without its
-    // own close guard. They are named here and, once confirmed, discarded
-    // through that panel so a draft's saved copy does not come back on reopen.
+    // A mounted file or artifact tab's comment draft, or comments a full
+    // localStorage refused, are lost or left behind when the batch unmounts its
+    // panel without that panel's own close guard. They are named here and,
+    // once confirmed, discarded through that panel so a draft's saved copy
+    // does not come back on reopen.
     const withComments = liveTargets.flatMap(tab => {
       const handle = panelHandles.current.get(tab.id)
-      return handle && 'hasUnsavedComments' in handle && handle.hasUnsavedComments() ? [{ tab, handle }] : []
+      return handle?.hasUnsavedComments() ? [{ tab, handle }] : []
     })
     const ask = batchCloseConfirm(
       dirty.map(tab => ({ name: tab.title, path: tab.path })),

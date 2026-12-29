@@ -609,6 +609,17 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         if not_author is not None:
             return not_author
 
+        # A background job of this conversation ends with it, on the swap path too. Only a
+        # turn starts one, and none runs here.
+        if state.sessions is not None:
+            from kiro_crew.dashboard.chat_handlers import _background_jobs_response
+
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
+
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
         # copy shares the hold and its note dicts, so a flush there would retire

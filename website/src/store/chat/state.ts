@@ -498,6 +498,8 @@ export interface ChatState {
    *  each time this changes, so a snapshot always belongs to one create. A
    *  background create never sets it. */
   foregroundCreateId: string | null
+  /** When that create started, and where the user stood then (a resume's `origin`). */
+  foregroundCreateOrigin?: NonNullable<ChatState['pendingResumes']>[string]['origin'] & { startedAt: number }
   /** The slot a foreground create ACTIVATED and that create's requestId,
    *  cleared when the next foreground create starts. ChatPage carries text
    *  typed during a create only on this activation, and only when the

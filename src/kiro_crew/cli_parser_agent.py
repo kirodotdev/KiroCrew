@@ -656,10 +656,20 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
+        choices=(
+            "success",
+            "failure",
+            "timeout",
+            "cancelled",
+            "held",
+            "skipped",
+            "stopped",
+            "error",
+        ),
         default=None,
         help="Keep only runs with this status; 'held' is a run that waits for your usage "
-        "limit, and 'error' keeps every run that did not succeed",
+        "limit, 'skipped' one that did not start, 'stopped' one the person stopped, and 'error' "
+        "keeps every run that went wrong",
     )
     cron_history.add_argument(
         "--run",
@@ -1325,7 +1335,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
     mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
     mem_shown.add_argument(
-        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+        "--limit", type=positive_int, default=20, help="Lessons each list shows (default 20)"
     )
     mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -1605,6 +1615,11 @@ The app.json keys (permissions, their consent, contributes.*):
             "App directory to update from; it becomes the app's recorded source "
             "(default: the recorded source, where it was installed or last updated from)"
         ),
+    )
+    app_update.add_argument(
+        "--approve-permissions",
+        action="store_true",
+        help="Allow what the new version adds without being asked (it is still listed)",
     )
     app_config = app_sub.add_parser(
         "config",

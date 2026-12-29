@@ -526,6 +526,32 @@ describe('useAppUpdates — Update All', () => {
     expect(result.current.trustHandoff).toEqual([{ message: notice, apps: [{ name: 'notes', label: 'Notes', rerunUpdate: true }] }])
   })
 
+  it('skips an app whose new version adds permissions, names it and links its update', async () => {
+    apiUpdateApp
+      .mockRejectedValueOnce(Object.assign(new Error('asks for more'), {
+        body: JSON.stringify({ code: 'app_update_adds_permissions', version: '2.0.0', added: { permissions: { cron: true } }, consent: 'abc' }),
+      }))
+      .mockResolvedValueOnce(undefined)
+    const { result, updateAppNav, setError } = setup()
+    await act(async () => { await result.current.updateAll() })
+    const notice = setError.mock.lastCall?.[0] as string
+    expect(notice).toBe('components.appstore.updateAsk.skipped_in_batch {"name":"Notes"}')
+    expect(updateAppNav).not.toHaveBeenCalled()
+    expect(result.current.trustHandoff).toEqual([{ message: notice, apps: [{ name: 'notes', label: 'Notes', rerunUpdate: true }] }])
+  })
+
+  it.each(['app_update_adds_permissions', 'app_execution_denied'])('hands a row whose new version adds permissions to the detail page (%s)', async code => {
+    apiUpdateApp.mockRejectedValueOnce(Object.assign(new Error('asks for more'), {
+      body: JSON.stringify({ code, version: '2.0.0', added: { permissions: { cron: true } }, consent: 'abc' }),
+    }))
+    const onTrustDenied = vi.fn()
+    const { result, updateAppNav, setError } = setup({ rowUpdatesInPlace: true, onTrustDenied })
+    await act(async () => { await result.current.runUpdate('notes') })
+    expect(updateAppNav).toHaveBeenCalledExactlyOnceWith('notes')
+    expect(onTrustDenied).not.toHaveBeenCalled()
+    expect(setError.mock.calls.filter(([message]) => message)).toEqual([])
+  })
+
   it('links a chat-control consent app from its own notice without rerunning its update', async () => {
     apiUpdateApp
       .mockRejectedValueOnce(Object.assign(new Error('trusted for its local source only'), {

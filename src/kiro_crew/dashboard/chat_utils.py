@@ -784,6 +784,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MODEL_UNENTITLED_KIND,
         RECOVERY_PROVENANCE_META_KEY,
         REQUEUED_STEER_ROW_MID_META,
+        RESOURCE_INSTRUCTION_META_KEY,
         RESOURCE_WAKE_KIND,
         SEED_DECLINED_NOTICE_KIND,
         SESSION_START_FAILED_KIND,
@@ -824,6 +825,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_inject_row,
         carries_attachments,
         has_recovery_provenance,
+        instruction_revision,
         is_synthetic_payload_item,
         is_synthetic_recovery_item,
         is_system_injection,
@@ -899,6 +901,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         usage_transcript_keys,
     )
     from kiro_crew.dashboard.chat_utils_turn_recovery import (  # noqa: F401
+        _AUTO_RESUME_MSG,
         _CONTINUATION_BY_CAUSE,
         _FALSE_CURRENT_TOOL_BLOCKER_NEAR_MISS_RE,
         _FALSE_CURRENT_TOOL_BLOCKER_RE,
@@ -906,6 +909,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MANUAL_RESUME_MSG,
         _READ_ONLY_PREPARATION_TOOLS,
         _REFUSAL_FALLBACK_RESUME_MSG,
+        _RESUME_BODY,
         _STOP_CANCELLED_REASON,
         _STOP_END_TURN,
         _STOP_REFUSAL,
@@ -989,11 +993,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.slot_queue_repository import (  # noqa: F401
         ATTACHMENT_META_KEYS,
+        CHANNEL_REPLIES_KEY,
         PUT_BACK_KEY,
         source_channels_of,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
         _TRANSIENT_ROLES,
+        AUTO_RESUME_RECOVERY_PREFIX,
         BUSY_RECOVERY_PREFIX,
         COMPACTION_RECOVERY_PREFIX,
         CONN_RECOVERY_PREFIX,

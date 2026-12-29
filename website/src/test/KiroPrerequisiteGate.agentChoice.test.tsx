@@ -606,6 +606,20 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()
   })
 
+  it('names the release an agent must be when its own cannot be read, and still offers it', async () => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'opencode', policy_id: 'opencode', required_version: '1.x' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    const detail = await screen.findByTestId('other-agent-detail', {}, GATE_READS_LAND)
+    expect(detail).toHaveTextContent("OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x.")
+    expect(detail).not.toHaveTextContent('ready to use')
+    expect(within(detail).getByRole('button', { name: /Use OpenCode/ })).toBeEnabled()
+  })
+
   it('names no single agent as the engine in the intro', async () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
     render()
@@ -836,7 +850,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     // repeated as a heading: a reader who does not know what a sandbox is here
     // otherwise has a disabled button, a command, and no idea why.
     expect(within(detail).getByText(
-      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, so OpenAI Codex stays unavailable until it can.',
+      'Kiro Crew runs OpenAI Codex inside a sandbox that keeps your credentials out of its reach. This host cannot provide that sandbox right now, and OpenAI Codex stays unavailable until it can.',
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
@@ -964,7 +978,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
     const detail = screen.getByTestId('other-agent-detail')
     expect(within(detail).getByText(
-      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, and goose does not run here. Choose an agent that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
     )).toBeInTheDocument()
     expect(detail).not.toHaveTextContent('right now')
     expect(detail).not.toHaveTextContent('kirocrew doctor')

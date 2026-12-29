@@ -100,6 +100,17 @@ _MANIFESTS = {
     _GRANTED: _manifest(_GRANTED, session_approval=True),
     _OTHER: _manifest(_OTHER),
 }
+#: Holds the documented ``=/api/artifacts`` entry (save an artifact, find it again).
+_ARCHIVER = "archiver-app"
+_MANIFESTS[_ARCHIVER] = AppManifest.from_dict(
+    {
+        "name": _ARCHIVER,
+        "version": "1.0.0",
+        "displayName": _ARCHIVER,
+        "description": "route trust gate fixture",
+        "permissions": {"api": ["=/api/artifacts"]},
+    }
+)
 
 
 @pytest.fixture
@@ -1199,3 +1210,103 @@ async def test_dashboard_user_still_summarizes_and_counts_every_transcript(state
         assert set((await resp.json())["summaries"]) == set(keys)
         resp = await client.get("/api/sessions/clearable/count", params=_q())
         assert (resp.status, await resp.json()) == (200, {"sessions": 3})
+
+
+# ── /api/artifacts: the list an app reads ──
+
+_OWNER_BODY = "line one\nline two\nPROJECT-CODENAME is INERT-42\nline four\nline five\n"
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """The owner's artifact and one the app saved, in a store of the test's own."""
+    from kiro_crew import artifacts as art_mod
+
+    store = art_mod.ArtifactStore(root=tmp_path / "artifacts")
+    monkeypatch.setattr(art_mod, "_default_store", store)
+    store.create(name="Owner plan", content=_OWNER_BODY, kind="markdown")
+    store.create(
+        name="Archive report",
+        content="app report text\n",
+        kind="markdown",
+        tags=["archive"],
+        created_by_app=_ARCHIVER,
+    )
+    return store
+
+
+@contextlib.asynccontextmanager
+async def _serve_artifact_list(state, **auth):
+    """A client for the real auth middleware in front of the real list handler."""
+    from kiro_crew.dashboard.handlers.artifacts import api_artifacts_list
+
+    app = web.Application(middlewares=[token_auth.token_auth_middleware(**auth)])
+    app["state"] = state
+    app.router.add_get("/api/artifacts", api_artifacts_list)
+    async with TestClient(TestServer(app)) as client:
+        yield client
+
+
+@pytest.mark.asyncio
+async def test_app_token_list_of_artifacts_carries_no_body_text(state, library):
+    """``=/api/artifacts`` admits the GET too: no ``snippet``, and no search of a body."""
+    async with _serve_artifact_list(state) as client:
+        plain = await client.get("/api/artifacts", params=_q(_ARCHIVER))
+        assert plain.status == 200
+        listed = await plain.json()
+        assert sorted(a["slug"] for a in listed["artifacts"]) == ["archive-report", "owner-plan"]
+        resp = await client.get("/api/artifacts", params={**_q(_ARCHIVER), "snippet": "1"})
+        assert (resp.status, await resp.json()) == (200, listed)
+        by_tag = await client.get("/api/artifacts", params={**_q(_ARCHIVER), "tag": "archive"})
+        assert [a["slug"] for a in (await by_tag.json())["artifacts"]] == ["archive-report"]
+        for q, found in (
+            ("inert-42", []),
+            ("plan", ["owner-plan"]),
+            ("archive", ["archive-report"]),
+        ):
+            params = {**_q(_ARCHIVER), "q": q, "content": "1", "snippet": "1"}
+            resp = await client.get("/api/artifacts", params=params)
+            rows = (await resp.json())["artifacts"]
+            assert (resp.status, [a["slug"] for a in rows]) == (200, found)
+            assert "INERT-42" not in await resp.text()
+
+
+@pytest.mark.asyncio
+async def test_internal_caller_from_an_app_slot_lists_artifacts_without_body_text(
+    state, library, monkeypatch
+):
+    """An agent in the app's slot calling with the internal secret is that app here."""
+    monkeypatch.setattr(
+        "kiro_crew.member_memory_auth.session_key_is_attested", lambda *_a, **_k: True
+    )
+    _app_slot(state, "dashboard:archiver-slot", _ARCHIVER)
+    _user_slot(state)
+    snippets = {}
+    async with _serve_artifact_list(
+        state, internal_paths=frozenset({"/api/artifacts"}), internal_secret="route-gate-secret"
+    ) as client:
+        for caller in ("dashboard:archiver-slot", "dashboard:user-tab"):
+            headers = {"X-Internal-Secret": "route-gate-secret", "X-Session-Key": caller}
+            resp = await client.get("/api/artifacts", params={"snippet": "1"}, headers=headers)
+            assert resp.status == 200
+            rows = (await resp.json())["artifacts"]
+            snippets[caller] = {a["slug"]: a.get("snippet") for a in rows}
+    assert snippets == {
+        "dashboard:archiver-slot": {"archive-report": None, "owner-plan": None},
+        "dashboard:user-tab": {
+            "archive-report": "app report text",
+            "owner-plan": "line one line two PROJECT-CODENAME is INERT-42 line four line five",
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_dashboard_user_still_searches_artifact_bodies(state, library):
+    async with _serve_artifact_list(state) as client:
+        resp = await client.get("/api/artifacts", params={**_q(), "snippet": "1"})
+        snippets = {a["slug"]: a["snippet"] for a in (await resp.json())["artifacts"]}
+        assert snippets["archive-report"] == "app report text"
+        assert snippets["owner-plan"].startswith("line one line two PROJECT-CODENAME")
+        params = {**_q(), "q": "inert-42", "content": "1", "snippet": "1"}
+        (row,) = (await (await client.get("/api/artifacts", params=params)).json())["artifacts"]
+        assert (row["slug"], row["snippet"]) == ("owner-plan", _OWNER_BODY.rstrip("\n"))

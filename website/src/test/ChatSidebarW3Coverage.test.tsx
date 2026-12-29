@@ -597,7 +597,7 @@ describe('ChatSidebar — sort and filter menu', () => {
     expect(notice.textContent).toContain('failed to write config file')
     // Names the refused sort, the order the list is drawn on now, and the next step.
     expect(notice.textContent).toContain(
-      '“A → Z” wasn’t saved, so the list is back on “Newest”. Pick it again to retry.',
+      '“A → Z” was not saved, and the list is back on “Newest”. Pick it again to retry.',
     )
     expect(screen.queryByTestId('folder-action-error')).toBeNull()
   })

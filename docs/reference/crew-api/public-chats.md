@@ -346,7 +346,7 @@ Close one of the user's chats.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found and the lookup failed to read, or had not yet read, a saved chat that may have it, and nothing changed. The request has no body.
 
 Path parameters:
 
@@ -403,7 +403,7 @@ Open one of the user's closed chats again.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found and the lookup failed to read, or had not yet read, a saved chat that may have it. A closed chat stays closed. The request has no body.
 
 Path parameters:
 
@@ -511,6 +511,72 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
 | 415 | `unsupported_media_type`, `unsupported_content_encoding` | 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was sent. |
 | 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
+| 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
+| 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |
+
+## POST /v1/crew/chats/{chat_id}/cancel
+
+Stop the running turn of one of the user's chats.
+
+| About | This endpoint |
+|---|---|
+| Status | Available now: owner only |
+| Tier | Public |
+| Stability | preview |
+| Callers the API defines | The owner, with the owner's own sign-in. |
+
+Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: Stops the running turn of one of the user's dashboard chats, as Stop in the dashboard does. For the machine owner only; no scope reaches it yet. (1) response_id names the one turn it may stop. When that turn is not the one that runs, because it ended, another one runs or none does, the answer is 410 response_ended, as on the chat's stream, and nothing is stopped. A message that still waits in the chat has no response_id, so this route cannot stop it. A chat the list does not show the machine owner is 404 not_found. (2) An approval or a question the turn waits on is closed: the approval is refused. Queued messages stay queued, so the next one then starts. The turn's sub-agents keep running, and their reports wait for the chat's next turn. A Bot's own chat starts no turn by itself until its next message. (3) The answer comes once the agent confirms the stop. An agent that does not confirm within the engine's stop limit (`agent.soft_stop_budget_secs`, 10 seconds unless set) has its session restarted, as in the dashboard, and the sub-agents that share its process end with it. A scheduled job's run in its tab is cancelled as Cancel on the Schedule page does, without that wait. When a stop is already on its way the answer comes at once. (4) How the turn ended is on GET /v1/crew/chats/{chat_id}/stream: response.incomplete with status cancelled, or response.completed when it ended by itself while the stop was on its way. (5) Repeating the call is safe: it never becomes the dashboard's second press, which restarts the session and empties the queue. Stop pressed in the dashboard while this stop is on its way is that second press. The route does not read Idempotency-Key. (6) While the chat compacts its context the answer is 409 chat_busy and the turn runs on. (7) A turn whose stream ended because it passed 8 MiB of text is 410 response_ended here although it runs; stop it in the dashboard. (8) A body whose Content-Type is not JSON is 415 unsupported_media_type.
+
+Path parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `chat_id` | string | yes | A chat id GET /v1/crew/chats lists to the machine owner. |
+
+Request headers:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
+| `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
+
+Request body fields (`application/json`), [ChatCancelRequest](schemas.md#chatcancelrequest):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `response_id` | string | yes | The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream. |
+
+Response `200`: The turn took the stop.
+
+Response headers:
+
+| Name | Type | Description |
+|---|---|---|
+| `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
+| `Crew-API-Version` | string | The server's minor version, for example 1.3. |
+
+Response body fields (`application/json`), [ChatCancel](schemas.md#chatcancel):
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.cancel` | yes |  |
+| `chat` | string | yes | The chat whose turn was stopped. |
+| `response_id` | string | yes | The turn that was stopped. |
+| `status` | string | yes | An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended. |
+
+Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.
+
+| Status | Codes | Notes |
+|---|---|---|
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers. |
+| 403 | `owner_only`, `lts_gate_closed`, `origin_not_allowed` | 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. Nothing was stopped. |
+| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
+| 409 |  | chat_busy: the chat compacts its context, or its turn cannot take a stop yet; the turn still runs, so ask again after Retry-After. An approval or a question it waited on can be closed by then. cron_pause_not_saved: the scheduled run was stopped, but its one-time job could not be saved as paused, so it can run again. Any other code is the dashboard's own refusal of the stop. |
+| 410 |  | response_ended: response_id is not the turn that runs now. It ended, another one runs, or none does. Nothing was stopped. |
+| 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 415 | `unsupported_media_type`, `unsupported_content_encoding` | 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. Nothing was stopped. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable`, `prune_in_progress` | 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers. |

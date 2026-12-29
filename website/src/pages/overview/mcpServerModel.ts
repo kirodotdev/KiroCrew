@@ -10,6 +10,10 @@ import { fmtNumber, joinSentences } from '../../i18n/format'
 import type { McpScopePresence, McpServer, McpTempRefusal } from '../../types'
 import { timeAgo } from '../../utils/timeAgo'
 
+/** The page's line on what adding, changing or removing a server does to open chats.
+ *  It also describes the Add and Apply buttons. */
+export const MCP_CHANGE_NOTE_ID = 'mcp-change-restarts-chats'
+
 /** The codes a refused add gives when it is about the name. The oldest answer has none. */
 const NAME_TAKEN: ReadonlySet<string> = new Set(['', 'mcp_server_name_in_use', 'mcp_server_name_ambiguous'])
 

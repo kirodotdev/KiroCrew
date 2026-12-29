@@ -464,6 +464,9 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     // bundle as the placement it promises, so an older shell omits it by not
     // having this line.
     pinsPanelOrigin: true,
+    // A run nobody at the panel started: this shell shows a hidden panel with the report of it
+    // (`show`) and says whether it is there. An older one would drop `show` and still answer yes.
+    bringsUpRuns: true,
     getConfig: () => ipcRenderer.invoke("desktop-agent:get-config"),
     setConfig: (cfg) => {
       const request = {};
@@ -477,12 +480,16 @@ if (!REMOTE_GATEWAY && process.platform === "darwin") {
     openAskApp: () => ipcRenderer.invoke("desktop-agent:open-ask-app"),
     onShortcut: (cb) => onShortcut(cb),
     onSummon: (cb) => onSummon(cb),
+    // The shortcut was pressed while the panel's report said `askFirst`.
+    onOpenField: (cb) => subscribe("desktop-agent:open-field", cb),
     // What the panel is doing and the menu bar item's face when it names one;
     // the main process answers true once it has applied it. The panel asks
     // for a run only after that answer.
     reportState: (s) => {
       const state = { live: s?.live === true, listening: s?.listening === true };
       if (typeof s?.tray === "string") state.tray = s.tray;
+      if (s?.askFirst === true) state.askFirst = true;
+      if (s?.show === true) state.show = true;
       return ipcRenderer.invoke("desktop-agent:state", state);
     },
     hidePanel: () => ipcRenderer.send("desktop-agent:hide"),
@@ -621,7 +628,9 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("fileOpenAPI", {
 // `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark,
 // whether its page drew its own header, or its close, as
 // `{ type, endpointId, index, dark, header }` and nothing more, and returns its
-// unsubscribe. `header` is true only for a `header` event that said so. An
+// unsubscribe. `header` is true only for a `header` event that said so.
+// `inbox` reads and answers what waits on the person on an open pane's Crew, and
+// `setPaneDnd` tells its page this dashboard's Do Not Disturb. An
 // `openPane` from another dashboard window is handed to the main window's
 // dashboard, which hears it through `onOpenRequest(cb)` (the endpoint ID only)
 // while it is subscribed; one subscriber at a time, the newest.
@@ -636,6 +645,10 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
   setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),
   setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),
   closePane: (endpointId) => ipcRenderer.invoke("relay-crew:pane-close", String(endpointId || "")),
+  // What waits on the person on an open pane's Crew, for the bell: one request from a
+  // closed list main checks. Resolves { status, body }, never a token or an address.
+  inbox: (endpointId, method, path, body) => ipcRenderer.invoke("relay-crew:inbox", String(endpointId || ""), String(method || ""), String(path || ""), body),
+  setPaneDnd: (endpointId, until, manual) => ipcRenderer.invoke("relay-crew:pane-dnd", String(endpointId || ""), until, manual === true),
   // This shell sends a pane's `loaded` event, so the dashboard may wait for it.
   paneLoadEvents: true,
   onPaneEvent: (cb) => {

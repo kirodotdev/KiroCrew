@@ -22,8 +22,8 @@ request that has ended. Reads always answer.
   verb is refused with :data:`REFUSAL_STOPPED` until the next ask.
 
 A run lasts as long as its work. When its chat turn ends while sub-agents it started,
-or the turn that reports their results, still have work (:meth:`Hold.turn_left_helpers`)
-it keeps its state, and an ask on the same chat joins it. When nothing is left
+or the turn that reports their results, still have work, or while an approval card the turn
+went on without is open (:meth:`Hold.turn_left_helpers`), it keeps its state, and an ask on the same chat joins it. When nothing is left
 (:meth:`Hold.turn_ended`) a running run goes back to ``idle`` with reason ``done``; a
 paused or stopped one keeps its state. When nobody could tell, a running or paused one goes
 to ``idle`` with reason ``activity_unreadable``. A Stop is over once all it had to end has
@@ -33,7 +33,8 @@ counts (``RunState.stops``), so an ask that started before a stop landed does no
 the run going over it (``start_run(seen=...)``).
 
 **The takeover poll.** While the latch is ``running``, a daemon thread reads
-``CGEventSourceSecondsSinceLastEventType`` on the HID system state every
+``CGEventSourceSecondsSinceLastEventType`` on the HID system state and the combined
+session state (a person who controls the Mac over Screen Sharing shows only there) every
 :data:`POLL_INTERVAL_SECS`, once per type in :data:`TAKEOVER_EVENT_TYPES` (key down,
 the three mouse-button downs, scroll wheel). It never reads the any-event type, and
 mouse moves never pause. Every app the run has driven is watched, not only the latest
@@ -69,6 +70,12 @@ pointer is refused while any of the person's input, mouse moves included
 (:data:`POINTER_RULE_EVENT_TYPES`), is under :data:`POINTER_IDLE_SECS` old, and while
 another pointer-moving call, of any session, is still in flight
 (:data:`REFUSAL_POINTER_BUSY`). A failed read refuses.
+
+**The click behind.** A single or double left click with the real pointer on an app that
+is not in front is refused (:data:`REFUSAL_CLICK_BEHIND`) until the request has tried
+``sky_click`` on that window (:attr:`RunState.sky_clicked`): it would take the person's
+mouse and bring the app over what they are doing, and ``sky_click`` does neither. Every
+ask starts with none tried.
 
 **The gateway's own input.** A ``global`` click or drag posts real events to the HID
 event tap, so its own button downs and drags show in the same idle times (measured: a
@@ -148,6 +155,16 @@ REFUSAL_POINTER_BUSY = (
     "Another call is moving the pointer, so this pointer-moving call was not sent. "
     "Use the accessibility or app_post method, or try again in a moment."
 )
+REFUSAL_CLICK_BEHIND = (
+    "This app is not in front, so the real mouse was not used: it would bring the app over "
+    'what the person is doing. Click the same point with click_method "sky_click", which '
+    "reaches a window behind others, or use the keyboard: arrow keys, `home` and `end` with "
+    "computer_press_key."
+)
+#: The same when the app did not say.
+REFUSAL_CLICK_UNSURE = REFUSAL_CLICK_BEHIND.replace(
+    "This app is not in front, so", "Could not tell whether this app is in front, so"
+).replace("it would bring", "it could bring")
 
 # ``CGEventType`` values (CoreGraphics ``CGEventTypes.h``).
 CG_EVENT_LEFT_MOUSE_DOWN = 1
@@ -229,8 +246,9 @@ class RunState:
     #: Whether the run's work is still open: set by an ask, cleared when its turn ended and
     #: nothing it started still works.
     turn_open: bool = False
-    #: Sub-agents of the run, or their report, still work past a turn of its chat. On a run
-    #: the person stopped: that Stop is still ending them, so no ask is taken.
+    #: Sub-agents of the run, or their report, still work past a turn of its chat, or an
+    #: approval card of it is still open. On a run the person stopped: that Stop is still
+    #: ending them, so no ask is taken.
     helpers: bool = False
     #: The run ends with its chat's turn, whatever still works.
     ends_with_turn: bool = False
@@ -249,6 +267,8 @@ class RunState:
     stops: int = 0
     #: The same for every pause, the person's or a takeover.
     pauses: int = 0
+    #: The windows (``AppRef.window_key``) this ask has tried a ``sky_click`` on.
+    sky_clicked: frozenset[str] = frozenset()
 
     def as_payload(self) -> dict[str, str | bool | int]:
         """The ``run`` object of the routes' ``State``; ``helpers`` is there while it is so."""
@@ -404,6 +424,10 @@ class Hold:
         except Exception:
             logger.debug("desktop agent pointer rule read failed", exc_info=True)
             return REFUSAL_PERSON_ACTIVE
+
+    def sky_click_tried(self, window: str) -> bool:
+        """Whether this ask has tried ``sky_click`` on *window*."""
+        return window in self._state.sky_clicked
 
     # ── transitions ──
 
@@ -596,6 +620,13 @@ class Hold:
             self._state = replace(before, target_app=target[0], target_pid=target[1], driven=driven)
             after = self._state
         return self._changed(before, after)
+
+    def note_sky_click(self, window: str, generation: int) -> None:
+        """A ``sky_click`` on *window*, let through in *generation*, was sent or cannot be."""
+        with self._lock:
+            run = self._state
+            if run.generation == generation:
+                self._state = replace(run, sky_clicked=run.sky_clicked | {window})
 
     def note_panel_input(self) -> None:
         """A click or key down on Kiro Crew's own panel: keep when its mark arrived.
@@ -933,6 +964,8 @@ __all__ = [
     "REASON_PERSON",
     "REASON_TAKEOVER",
     "REASON_UNREADABLE",
+    "REFUSAL_CLICK_BEHIND",
+    "REFUSAL_CLICK_UNSURE",
     "REFUSAL_CODE_NOT_RUNNING",
     "REFUSAL_NOT_RUNNING",
     "REFUSAL_PAUSED",

@@ -137,6 +137,19 @@
         "options": [
           "A"
         ],
+        "interrupted": true,
+        "interrupted_below_wakes": true
+      },
+      "expect": [
+        "A"
+      ]
+    },
+    {
+      "row": {
+        "has_options": true,
+        "options": [
+          "A"
+        ],
         "queue_depth": 1
       },
       "expect": []

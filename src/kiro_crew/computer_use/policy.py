@@ -184,7 +184,7 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     symmetric. Refusing an unrelated window is visible and recoverable (the
     refusal names the target); failing to refuse our own dashboard silently hands the
     agent its own security settings. A title is also the only signal available — the
-    driver has no page URL, and ``AXURL`` is not read anywhere in this package.
+    driver has no page URL: ``AXURL`` is read only for what a desktop agent's request names.
 
     *bot_name* is the operator's ``dashboard.bot_name`` (:func:`_shows_bot_name`).
 

@@ -86,6 +86,18 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it.each([
+    ['wake_shared_crew', 'while the Shared Crew preview is on, and someone else may have written in this chat'],
+    ['wake_outside_turn', 'the job may have come from outside your own messages'],
+    ['a_rule_this_build_does_not_know', ''],
+  ])('says why the chat mode did not answer a job wake: %s', (reason, text) => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { mode_set_aside: reason })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    if (text) expect(screen.getByTestId('mode-set-aside')).toHaveTextContent(text)
+    else expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+  })
+
   it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -402,10 +414,16 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
   })
 
-  it('opens with a status pill where the lock was', () => {
+  it('opens with a status pill where the lock was', async () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still. A motion element carries an inline style, but only from
+    // its first frame on.
+    const dot = pill.querySelector('.bg-current')!
+    await act(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame) })
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {
@@ -1057,7 +1075,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a3'), 'reject')
     expect(api.decideApproval).toHaveBeenCalledTimes(1)
     // The accepted rejection ends that sub-agent's card.
-    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('error'))
+    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('stopped'))
   })
 
   /**
@@ -1072,14 +1090,13 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a1.status).toBe('error')
+      expect(store.getState().chat.subagents.a1.status).toBe('stopped')
     })
-    // The optimistic terminate fills the same verbatim error slot the WS retire
-    // path does, so it must carry the catalog sentence, not the raw token.
-    const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
-    expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
-    expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
+    // The person's own no: a stop that says who made it, never an error.
+    expect(store.getState().chat.subagents.a1.startRejected).toBe(true)
+    expect(store.getState().chat.subagents.a1.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected. The request was denied.')
     // No longer pending -> the banner unmounts.
     await waitFor(() => {
       expect(screen.queryByText(/awaiting your approval to run/)).not.toBeInTheDocument()
@@ -1139,7 +1156,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: 'Reject sub-agent: task 2' }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a2.status).toBe('error')
+      expect(store.getState().chat.subagents.a2.status).toBe('stopped')
     })
     expect(store.getState().chat.subagents.a1.status).toBe('pending')
     expect(store.getState().chat.subagents.a3.status).toBe('pending')
@@ -1176,7 +1193,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a1'), 'reject')
     // The accepted rejection ends the card.
-    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('error'))
+    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('stopped'))
   })
 
   it('a press on a spawn that names no request sends nothing and withdraws it as gone', async () => {

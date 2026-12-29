@@ -155,7 +155,7 @@ describe('chat sidebar, Start now on a queued row', () => {
     const statusLine = button.closest('.truncate')
     expect(statusLine).toBeTruthy()
     expect(statusLine?.contains(feedback)).toBe(false)
-    expect(feedback).toHaveTextContent('Both early starts are in use')
+    expect(feedback).toHaveTextContent('Two turns already started early')
   })
 
   const refuse = async () => {

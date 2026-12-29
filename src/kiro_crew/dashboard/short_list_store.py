@@ -11,7 +11,7 @@ owner's switch says, and each row carries the identity its transcript had
 describes. The file can also carry the identity of the transcripts' directory
 (:func:`directory_identity`), which answers for every row at once: a chat is closed,
 deleted or taken off the record by replacing or removing its transcript, and either one
-moves the directory's own times. The file is a copy that can always be made again: a
+moves the directory's own times. A turn moves those of ``.turn-state/`` in it. The file is a copy that can always be made again: a
 reader drops it whole on a wrong version, other redaction rules, more than
 :data:`MAX_BYTES`, or bad JSON.
 
@@ -26,14 +26,21 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.history_files import CacheIdentity, _cache_identity
+from kiro_crew.history_turn_state import TURN_STATE_DIR
 
 logger = logging.getLogger(__name__)
+
+#: The transcripts' directory, then the one of their turn state once there is one: four
+#: numbers each, in the order of :data:`CacheIdentity`.
+DirectoryIdentity = tuple[int, ...]
 
 VERSION: Final = 1
 FILE_NAME: Final = "open_rows.json"
@@ -194,7 +201,7 @@ class Saved(NamedTuple):
     collected, the identity of the transcripts' directory."""
 
     rows: dict[str, SavedRow]
-    directory: CacheIdentity | None = None
+    directory: DirectoryIdentity | None = None
 
 
 #: How long the directory must have been still before its times say so. A change inside
@@ -239,16 +246,31 @@ def path_in(sessions_dir: Path) -> Path:
     return sessions_dir / ".index" / FILE_NAME
 
 
-def directory_identity(sessions_dir: Path) -> CacheIdentity | None:
+def directory_identity(sessions_dir: Path) -> DirectoryIdentity | None:
     """*sessions_dir* as an identity that moves when a file in it is made, replaced or
-    removed, but not when one is appended to. BLOCKING, one stat."""
+    removed and when a chat has a turn, but not when a row is only appended. A turn leaves
+    the transcripts' directory as it is and moves the one of its small files
+    (``history_turn_state``), so that one's identity follows. ``None`` when that one is a
+    link or no directory: no turn is stored there, so none would show. BLOCKING, two looks."""
+    turns = sessions_dir / TURN_STATE_DIR
     try:
-        return _cache_identity(os.stat(sessions_dir))
+        transcripts = _cache_identity(os.stat(sessions_dir))
     except OSError:
         return None
+    try:
+        found = os.lstat(turns)
+    except FileNotFoundError:
+        return transcripts
+    except OSError:
+        return None
+    if not stat.S_ISDIR(found.st_mode) or platform_compat.is_link_or_junction(turns):
+        return None
+    return transcripts + _cache_identity(found)
 
 
-def settled(before: CacheIdentity | None, after: CacheIdentity | None) -> CacheIdentity | None:
+def settled(
+    before: DirectoryIdentity | None, after: DirectoryIdentity | None
+) -> DirectoryIdentity | None:
     """*after* when the directory stood still from *before* on and its last change is old
     enough for the next one to show, else ``None``."""
     if after is None or before != after:
@@ -256,11 +278,13 @@ def settled(before: CacheIdentity | None, after: CacheIdentity | None) -> CacheI
     return after if settles_in_ns(after) <= 0 else None
 
 
-def settles_in_ns(directory: CacheIdentity) -> int:
+def settles_in_ns(directory: DirectoryIdentity) -> int:
     """How long until the last change of *directory* is old enough for the next one to show."""
-    changed_at = directory[0]
-    still_for = SETTLED_NS if changed_at % 1_000_000_000 else SETTLED_COARSE_NS
-    return changed_at + still_for - time.time_ns()
+    old_enough_at = max(
+        changed_at + (SETTLED_NS if changed_at % 1_000_000_000 else SETTLED_COARSE_NS)
+        for changed_at in directory[::4]
+    )
+    return old_enough_at - time.time_ns()
 
 
 def read(path: Path, rules: str) -> Saved:
@@ -273,7 +297,7 @@ def read(path: Path, rules: str) -> Saved:
     for key, entry in _entries(saved):
         stamp = _stamp_of(entry.get("s"))
         rows[key] = SavedRow(stamp, {} if stamp is None else pick(entry["r"]))
-    return Saved(rows, _stamp_of(saved.get("dir")))
+    return Saved(rows, _directory_of(saved.get("dir")))
 
 
 def pinned_or_filed(path: Path) -> frozenset[str]:
@@ -316,6 +340,13 @@ def _stamp_of(value: object) -> CacheIdentity | None:
         return None
     mtime_ns, ctime_ns, size, ino = value
     return mtime_ns, ctime_ns, size, ino
+
+
+def _directory_of(value: object) -> DirectoryIdentity | None:
+    if not isinstance(value, list) or len(value) != 8:
+        return _stamp_of(value)
+    transcripts, turns = _stamp_of(value[:4]), _stamp_of(value[4:])
+    return None if transcripts is None or turns is None else transcripts + turns
 
 
 def make_room(path: Path) -> None:

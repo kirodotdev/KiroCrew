@@ -84,7 +84,7 @@ PART_CHARS: Final = 200
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
 #: Elements whose missing value is an empty text and not a value they do not have.
-_TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
+TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
 #: How long the window stays borrowed after a key.
 KEY_WAIT_SECS: Final = 0.5
 _POLL_SECS: Final = 0.05
@@ -111,8 +111,9 @@ _ERR_ONE_PIECE: Final = (
 ERR_KEYS_ELSEWHERE: Final = (
     "nothing was sent: it is not confirmed that the keys of '{app}' go to the window this call "
     "names. Another window or a dialog can have them, or its title can be one that computer use "
-    "may not drive. Name an element_index of the window you mean, from a new "
-    "computer_get_state. If that is refused too, ask the user to click in that window first"
+    "may not drive. To put text in a field of that window, use computer_set_value, which needs "
+    "no keys. For other keys, name an element_index of it from a new computer_get_state. If that "
+    "is refused too, ask the user to click in that window first"
 )
 _KEYS_NOT_CONFIRMED: Final = (
     "it is not confirmed that the keys still go to the window this call names"
@@ -482,7 +483,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in _TEXT_ROLES:
+            if role in TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
@@ -499,7 +500,7 @@ def _read_window(app: AppRef, budget: "SnapshotRequest | None", typed: str) -> "
     req = replace(budget or SnapshotRequest(), want_image=False)
     with macos_ffi.ax_read_scope() as scope, macos_ffi.ax_application(app.pid) as app_elem:
         window, _err = snapshot_macos._frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
         )
         if window is None:
             return None if scope.timed_out else _GONE

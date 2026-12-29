@@ -189,7 +189,9 @@ the start-up sync, the Heartbeat and a Bot's removal stop on a busy or unreadabl
 before they count a job or touch a file, rather than deciding from a cache another
 process (the CLI) has changed since (`page_refresh.strict_jobs`); a store file that is gone
 while the service still holds jobs stops them too, since the next save would write those
-jobs back. The Refresh bar's press is such a step: its one deciding read is
+jobs back. The strict read decides that under the store lock (`_synced_snapshot` raises
+`CronStoreUnreadable`), so a save that lands after the read, such as a Schedule create
+on a store with no file yet, is not taken for a moved-away store. The Refresh bar's press is such a step: its one deciding read is
 `strict_jobs`, inside `run_page_refresh`, which keeps the enabled jobs. The store
 decides its answer first, then what the scripts did; a press is spent (the next one
 inside 30 s answers 429 `refresh_too_soon`) only when a script started:
@@ -523,6 +525,26 @@ never builds or waits for the `custom` fold, as the refresh bar does not:
 `latest_records` reads only what is already folded (`cold=False`) and answers `{}`
 otherwise, and the next record or Heartbeat ticks again once the page's own read built it. A tick that arrives during a Bot's
 run makes that run read the fold once more when it ends.
+
+## A stale page gets one upgrade hint
+
+On a Heartbeat, `page_upgrade.note_for` names each agentic field of the page in force
+that goes stale (`stale_after_seconds` above 0) and whose name says a fold or a refresh
+script could feed it (`stale_prone_fields`, a word table that only suggests). The hint
+rides the Heartbeat's own turn, with no wake or model call of its own, while the Crew
+Dashboard is on and the operator has not switched `kirocrew-panel` off for that Bot,
+whole or one tool, as the panel mount does (`member_has_page_tools`), and while no
+Slack thread or DM mirrors the Heartbeat's reply (`mate_thread_wakes._mirrored`): the
+question is the owner's, in the Bot chat. It asks the Bot to leave the page as it is and ask its owner
+once in its chat, with an `[OPTIONS: ...]` line, whether to make one new page version;
+only their yes leads to a save and apply, which one `dashboard_rollback` undoes. So it has
+no switch. A default page never adopted (version 0) and a page that changed during the
+read carry none. A wake that started notes the version (the turn block's page,
+`dashboard_agentic.page_in_force`) in `BOOK_NAME` in `crew-panels`, or in memory when
+the book cannot be written, named with a leading
+`_` so no panel record can share it; the book is read strictly (unreadable: no hint, said
+once) and written under `book_lock`, as the Bot's delete (`forget`) is. Off in an LTS
+build. Bolin's ruling: `docs/decisions/2026-12-24-a-stale-bot-page-gets-one-heartbeat-hint.md`.
 
 ## Four states, derived
 

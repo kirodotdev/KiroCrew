@@ -77,7 +77,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 9 | `[USER PROFILE]` | onboarding answers in config | non-empty, `lessons` group. `session_start.orientation_parts` is the one gate of rows 9 to 11 for the session start and the first turn after a compaction |
 | 10 | `[WORKSPACE IDENTITY]` | `workspace_dir_for` | `kirocrew` agent only |
 | 11 | `[DOCUMENTATION]` | `_build_docs_section`, the packaged docs dir | `kirocrew` agent, `project` group |
-| 12 | `[Steering resources]` | `_load_steering_resources` → `file://*.md` in `~/.kiro/agents/kirocrew.json`, each anchored as kiro-cli anchors it (relative at the session's project, else `$HOME`; `~/` at `$HOME`; absolute at its own prefix), plus kiro-cli's inherited defaults (global steering; the project's steering and `AGENTS.md` when one is bound, except on Codex, OpenCode and Pi, which read `AGENTS.md` from their working directory, and on Claude Code when its session loads the project's memory files and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to or directly imports `AGENTS.md`, `agent_spec.harness_reads_agents_md`), less each file that is also directly in `~/.claude/rules` and that a Claude Code session loads whole from there (`agent_spec.claude_loaded_user_files`), front matter stripped; a `manual`/`auto`/`fileMatch` document withheld (`folder_steering.every_session_body`); gated by `context_assembly/inclusion.py` → `steering_resources_part` | **Claude Code, Codex, OpenCode and Pi backends** (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`), `kirocrew` agent, `project` group, not a member chat; re-sent after a compaction (§2, item 8) |
+| 12 | `[Steering resources]` | `_load_steering_resources` → `file://*.md` in `~/.kiro/agents/kirocrew.json`, each anchored as kiro-cli anchors it (relative at the session's project, else `$HOME`; `~/` at `$HOME`; absolute at its own prefix), plus kiro-cli's inherited defaults (global steering; the project's steering and `AGENTS.md` when one is bound, except on Codex, OpenCode and Pi, which read `AGENTS.md` from their working directory, and on Claude Code when its session loads the project's memory files and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to or directly imports `AGENTS.md`, `agent_spec.harness_reads_agents_md`), less each file that is also directly in `~/.claude/rules` and that a Claude Code session loads whole from there (`agent_spec.claude_loaded_user_files`), front matter stripped; a `manual`/`auto`/`fileMatch` document withheld (`folder_steering.every_session_body`); gated by `context_assembly/inclusion.py` → `steering_resources_part` | **`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends**, `kirocrew` agent, `project` group, not a member chat; re-sent after a compaction (§2, item 8) |
 | 13 | `[THREAD CONVERSATION HISTORY]` | `build_session_replay` (lossless, newest first, only rows after the newest typed `/clear` row, `clear_command.is_clear_command_row`), else `_recall_rows` truncation | new, non-resumed session |
 | 14 | `[PREVIOUS TURN WAS CANCELLED …]` | `_build_stop_event_notes` | recent user stop |
 | 15 | `[Memory …]` + `[Memory activity index]` + `[Memory activity]` + `[Memory tools]` | `memory.py` → `get_context`, `activity_index`, `get_activity_context` | not temporary, `memory` group; the activity block also needs `memory.inject_activity`, and `[Memory tools]` an agent that mounts tools (`agent_files.TOOL_LESS_AGENT_NAMES` do not) |
@@ -126,7 +126,7 @@ no path (`_project_steering_delivered`). A file that session loads reads
 Before the first turn, such a file that Crew leaves out reads `harness` too, from the
 rules a session starting now would load.
 Where Crew writes the text it reads the writer itself, not a copy of its rules: on
-Claude Code, Codex, OpenCode and Pi (the `kirocrew` template the turn resolves) the rows come from
+the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (the `kirocrew` template the turn resolves) the rows come from
 `context_assembly.agent_spec.steering_resource_documents`, the one list
 `_load_steering_resources` joins, so a document the load keeps is `yes`, one it
 withholds is `no`, and one it reads from outside the two trees (`AGENTS.md`, on
@@ -392,7 +392,7 @@ it adds:
 | Channel history | `channel_history.context_for` | group-channel turns, except a thread turn that carries `[SLACK THREAD REPLIES]` |
 | `[SLACK THREAD CONTEXT]` | thread parent / metadata | Slack threads. At the wire the form that only names the thread (`turn.thread_ids_block`) is sent as the reply-format rules are (below), in `THREAD_SLOT`: another thread changes its text, so it goes out. The form with the thread's first message, and the one that says it was withheld, go out with every message that carries them |
 | `[SLACK THREAD REPLIES]` | `slack/thread_replies.py`, fenced as untrusted | a Slack thread turn with replies it has not seen |
-| `[PROJECT]` | the slot's project dir (`turn.project_line`) | every turn, `project` group. At the wire the line is sent as the reply-format rules are (below), in `PROJECT_SLOT`: another project changes its text, so it goes out |
+| `[PROJECT]` | the slot's project dir (`turn.project_line`) | every turn, `project` group. At the wire the line is sent as the reply-format rules are (below), in `PROJECT_SLOT`: another project changes its text, so it goes out. For a chat whose project is a fork's own copy, the line also names the folders its copied messages point at (`fork_copy.sources_of`, read from the copy's name), so that note goes out with it |
 | `[BOARD]` | slot board tags, sanitized ids | slot carries tags |
 | `[DASHBOARD]` | `dashboard_agentic.root_session_dashboard_block` → `session_turn_block`, the Bot block keyed by the session's own store key: the page line (and, on a board page, the board lines), no field-write lines (no `kirocrew-panel`) | a dashboard chat that is a ROOT session (`is_root_session`) running the conductor template (conductor mode; not a Bot, `agent_kind != "member"`), not a Bot DM, and whose page has been ADOPTED (a Bot's block rides in its member section instead) |
 | `[RESOURCES]` | `resource_status.probe` | host memory tight/critical (on macOS a kernel memory-pressure level of WARN or worse instead, while it can be read), or the agent slice within `_SLICE_TASKS_TIGHT_RATIO` of its cgroup `pids.max` |
@@ -925,7 +925,8 @@ like the operator's toggles (no `[CONTEXT SCOPE]`, which names a parent's
 choice), and a key that is present but not exactly `true`, or a spec lookup that
 is refused, withholds. The same function drops the two groups in a conversation that
 others read, a group's or a channel guest's (`is_shared_session_key`), on every turn
-whoever starts it. So a group on a Bot gets the Bot's identity and rules, never its
+whoever starts it, and there the memory tools leave the same material out
+([messaging](../system-specs/modules/messaging.md), "Its memory tools"). So a group on a Bot gets the Bot's identity and rules, never its
 saved preferences and projects.
 
 A session opened with `session_create` can leave out the same two groups, one at

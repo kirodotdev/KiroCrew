@@ -409,6 +409,24 @@ HOOK_EVENT_STOP = "Stop"
 
 HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
 
+#: Notify-only approval events. ``ApprovalRequested`` fires once when the
+#: approval card for a dashboard chat turn's own tool call starts waiting;
+#: ``ApprovalDecided`` fires once when that card is answered or ends, always after
+#: that prompt's ``ApprovalRequested`` run has finished. Neither can allow, deny or
+#: delay anything: exit code and stdout are ignored and both run off the prompt's
+#: path. Hooks-page only -- an agent spec or a ``~/.kiro/hooks`` file cannot name
+#: them, so the decision that a spec hook may not use the engine's permission
+#: trigger stands.
+HOOK_EVENT_APPROVAL_REQUESTED = "ApprovalRequested"
+HOOK_EVENT_APPROVAL_DECIDED = "ApprovalDecided"
+
+#: The two events whose matcher is a TOOL matcher (on the tool's own name), like
+#: ``PreToolUse`` and ``PostToolUse``.
+HOOK_EVENTS_APPROVAL = (HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED)
+
+#: ``ApprovalDecided``'s ``decision`` values.
+APPROVAL_DECISIONS = ("approved", "rejected", "expired")
+
 #: The events the gateway itself fires. ``ScriptHookStore.fire`` has a call site
 #: for each one, and ``steering-and-hooks.md`` documents their exit-code
 #: contract. Membership here is what makes an event a *lifecycle* event.
@@ -419,6 +437,8 @@ HOOK_EVENTS = (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_SESSION_LANE_CHANGED,
+    HOOK_EVENT_APPROVAL_REQUESTED,
+    HOOK_EVENT_APPROVAL_DECIDED,
 )
 
 # Triggers a Kiro Agent session owns that the gateway has no lifecycle call site
@@ -519,6 +539,11 @@ HOOK_MATCHER_MODES = ("glob", "regex", "contains")
 #: Set by :func:`uncounted_gate`; read by ``ToolHookResult._count`` and
 #: ``_audit_governance``.
 _GATE_UNCOUNTED: ContextVar[bool] = ContextVar("kirocrew_gate_uncounted", default=False)
+#: The refusal of a call whose governance check raised on an unattended turn
+#: (``hook_runtime.governance_gate``): no verdict, as against a policy's denial.
+GOVERNANCE_UNEVALUATED = (
+    "Blocked by governance policy: it could not be evaluated for an unattended turn"
+)
 
 
 @contextmanager

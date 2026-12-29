@@ -72,7 +72,7 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
 
 def test_the_settings_switch_can_save_the_auto_background_key():
     """The Settings row PATCHes this key; with no rule the route answers 400."""
-    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
 
@@ -187,18 +187,32 @@ def test_wake_reason_reads_only_agent_initiated_chunks():
     assert jobs.wake_reason(chunk()) is None
 
 
+_HEX = "0123456789abcdef" * 2
+
+
+@pytest.mark.parametrize(
+    ("key", "backend", "decision"),
+    [
+        # A pooled KAS session stated jobs off for no session key; a plain chat
+        # cold-starts so its own start states them on.
+        ("chat-1", "kas", "bypass_kas_jobs"),
+        # An API turn gets no jobs, but its result tool is on its own session's list only.
+        (f"resp-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-g-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-r-{_HEX}", "kas", "bypass_one_turn"),
+        (f"oai-chatcmpl-{_HEX}", "kas", "bypass_one_turn"),
+        (f"resp-{_HEX}", "claude", "bypass_one_turn"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
-    # A pooled KAS session stated jobs off for no session key; a plain chat
-    # cold-starts so its own start states them on.
+async def test_a_chat_the_warm_pool_cannot_serve_skips_it(monkeypatch, key, backend, decision):
     from test_aws_project_profiles import _cfg, _recording_factory
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session import SessionManager
 
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     cfg = _cfg({}, pool_size=2)
-    cfg.agent.acp_backend = ACP_BACKEND_KAS
+    cfg.agent.acp_backend = backend
     manager = SessionManager(cfg, provider_factory=_recording_factory([]))
     claim = AsyncMock(return_value=None)
     manager._drain_and_claim = claim
@@ -206,10 +220,10 @@ async def test_a_kas_chat_that_gets_jobs_skips_the_warm_pool(monkeypatch):
     decisions: list[str] = []
     manager._record_pool_decision = lambda decision, _key: decisions.append(decision)
     try:
-        await manager.get_or_create("dashboard:chat-1")
+        await manager.get_or_create(f"dashboard:{key}")
     finally:
         await manager.close_all()
-    assert decisions == ["bypass_kas_jobs"]
+    assert decisions == [decision]
     assert claim.await_count == 0
 
 
@@ -1389,12 +1403,15 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
     monkeypatch.setattr(
         dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
     )
+    # Each job's call is named, as KAS names it at once: a job whose call is not
+    # named yet matches no group (``relief.job_start``).
     _fresh_store.upsert(
         "sid-1",
         bt.BACKEND_KAS,
         "small",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:00:00.000Z",
+        tool_call_id="call-small",
     )
     _fresh_store.upsert(
         "sid-1",
@@ -1402,6 +1419,7 @@ def test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one(monkeyp
         "heavy",
         status=bt.STATUS_RUNNING,
         started_at="2026-12-16T10:05:00.000Z",
+        tool_call_id="call-heavy",
     )
     _fresh_store.bind("sid-1", "dashboard:chat-1", lambda _sid, _task: None)
     base = relief._epoch("2026-12-16T10:00:00.000Z")

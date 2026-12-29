@@ -424,7 +424,7 @@ _SIGNATURES: dict[str, str] = {
     "_read_open_slots_keys": "() -> 'list[object]'",
     "_rebase_rehydrated_refresh_mark": "(slot: '_ChatSlot') -> 'None'",
     "_recent_session_slot_name": "(key: 'str') -> 'str | None'",
-    "_reconcile_local_turn_marker": "(slot: '_ChatSlot', generation: 'int', prompt: 'Mapping[str, object] | None' = None, *, persisted: 'Iterable[Mapping[str, object]] | None' = None) -> 'bool'",
+    "_reconcile_local_turn_marker": "(slot: '_ChatSlot', generation: 'int', prompt: 'Mapping[str, object] | None' = None, *, persisted: 'Iterable[Mapping[str, object]] | None' = None, anchor: 'object' = None) -> 'bool'",
     "_reconcile_mcp_app_claims": "(slot: '_ChatSlot', claims: 'list[set[str]]') -> 'None'",
     "_record_pending_memory_mode": "(slot: '_ChatSlot', memory_mode: 'str') -> 'None'",
     "_recover_mcp_app_claims": "(slot: '_ChatSlot') -> 'None'",

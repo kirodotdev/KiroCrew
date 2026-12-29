@@ -13,15 +13,23 @@
  */
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 import type { Notification } from '../types'
-import { dndActive, type NotificationDnd } from './useNotificationDnd'
+import { dndActive, parseNotificationDnd, type NotificationDnd } from './useNotificationDnd'
+
+// A relay Crew's page, in its pane or popped out, is its own window's top page, so no host model reaches it: the
+// desktop app writes the value here (`HOST_DND_GLOBAL`, electron/relay-crew-window.js).
+// It can only quiet this page's own routine sounds, so any page may hold it.
+const readShellDnd = (): NotificationDnd | undefined => {
+  const told = (window as { __kiroCrewHostDnd?: unknown }).__kiroCrewHostDnd
+  return told && typeof told === 'object' ? parseNotificationDnd(told) : undefined
+}
 
 // EmbeddedHostBridge injects the read, as for `chatCompleteNotify`, so the
 // value lives only in Redux. A standalone dashboard has no host and reads off.
-let readHostDnd: () => NotificationDnd | undefined = () => undefined
+let readHostDnd: () => NotificationDnd | undefined = readShellDnd
 
-/** Install the reader for the hub's state; `null` restores the default (off). */
+/** Install the reader for the hub's state; `null` restores the default. */
 export function setHostDndReader(reader: (() => NotificationDnd | undefined) | null): void {
-  readHostDnd = reader ?? (() => undefined)
+  readHostDnd = reader ?? readShellDnd
 }
 registerModuleStateReset(() => setHostDndReader(null))
 

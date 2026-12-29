@@ -30,7 +30,10 @@ __all__ = [
     "OWNER_RULES",
     "OwnerRule",
     "Reason",
+    "ROUTINES_START",
+    "STEER_KEEPS_CHAT_MODE",
     "WRITES",
+    "is_owner_only",
     "owner_only_actions",
     "owner_rule_for",
     "owner_rule_for_config_key",
@@ -105,6 +108,12 @@ class OwnerRule:
         return applies and any(pattern.match(path) for pattern in self._patterns)
 
 
+#: A steered sub-agent run keeps following its chat's mode (:func:`is_owner_only`).
+STEER_KEEPS_CHAT_MODE: Final = "subagent.steer_keeps_chat_mode"
+#: Start, resume or trust a routine. Its paths are every job's, so only the job's handler,
+#: which has read the job, can say whether the row holds.
+ROUTINES_START: Final = "routines.start"
+
 _CHANNELS = (
     "slack",
     "telegram",
@@ -174,6 +183,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=frozenset({"PUT", "DELETE"}),
     ),
     OwnerRule("webhooks.switch", Reason.SECURITY, ("/api/webhooks/switch",)),
+    # A connection's token starts turns with no sign-in; the calls that change one answer it.
+    OwnerRule("webhooks.connections", Reason.SECURITY, ("/api/webhooks/tokens/**",)),
     OwnerRule(
         "config.access",
         Reason.SECURITY,
@@ -186,6 +197,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ),
     ),
     # -- what an agent may do here -----------------------------------------------
+    # A tool grant (``/api/security/tool-grants``, a card's "Always allow this tool") is
+    # open: a teammate writes it for the whole machine, as the owner does (a maintainer's
+    # ruling).
     OwnerRule(
         "security_policy.write",
         Reason.SECURITY,
@@ -195,7 +209,6 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "/api/security/soft-confirm-all",
             "/api/security/mcp-body-fields",
             "/api/security/safety-switches",
-            "/api/security/tool-grants/**",
             "/api/security/trusted-apps/**",
             "/api/security/trusted-registries/**",
             "/api/redaction/allowed-hosts",
@@ -293,6 +306,15 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/crons/{job_id}/deny-rules",),
         held_in="kiro_crew.dashboard.handlers.job_deny_rules",
     ),
+    # A routine works in the owner's own apps, and on Trust with nobody asked. Any other job is
+    # a teammate's to change and start, so the handler asks once it has read the job.
+    OwnerRule(
+        ROUTINES_START,
+        Reason.SECURITY,
+        ("/api/crons/{job_id}", "/api/crons/{job_id}/run", "/api/crons/{job_id}/enable"),
+        methods=frozenset({"PATCH", "POST"}),
+        held_in="kiro_crew.dashboard.handlers.cron_shared",
+    ),
     OwnerRule(
         "soft_confirm.allow",
         Reason.SECURITY,
@@ -346,6 +368,14 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
         held_in="kiro_crew.dashboard.crew_api_questions",
     ),
+    # The settings say which code and account the host runs with.
+    OwnerRule(
+        "gateway_settings.access",
+        Reason.SECURITY,
+        ("/v1/crew/owner/settings",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_owner_settings",
+    ),
     # -- the owner's machine and accounts ----------------------------------------
     OwnerRule(
         "terminal.use", Reason.SECURITY, ("/api/terminal/**", "/api/ws/terminal/**"), methods=ANY
@@ -387,6 +417,18 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/api/pods/sign-in/**",),
         held_in="kiro_crew.dashboard.handlers.pod_sign_in",
+    ),
+    # Steering a sub-agent is open; what stays the owner's is that the steered run keeps
+    # following its chat's mode (Trust, Approve for me). A dashboard steer names no session
+    # the run belongs to, so a teammate's steer cannot be told to be about their own work:
+    # it ends that following (``deny_override.asked_work_follows`` asks this row). The
+    # retry and Kiro Workflows routes that direct a run read the same answer.
+    OwnerRule(
+        STEER_KEEPS_CHAT_MODE,
+        Reason.SECURITY,
+        ("/api/spawn/{agent_id}/steer",),
+        methods=_POST,
+        held_in="kiro_crew.dashboard.deny_override",
     ),
     # -- gone for good -----------------------------------------------------------
     OwnerRule(
@@ -492,6 +534,11 @@ def owner_rule_for_config_key(key: str) -> OwnerRule | None:
 
 
 _BY_ACTION: Final = {rule.action: rule for rule in OWNER_RULES}
+
+
+def is_owner_only(action: str) -> bool:
+    """Whether a row keeps *action* the owner's, for a handler that holds its own row."""
+    return action in _BY_ACTION
 
 
 def owner_only_actions() -> list[str]:

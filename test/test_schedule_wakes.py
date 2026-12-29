@@ -16,10 +16,11 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard.handlers import automation as handler
 from kiro_crew.portable_events.store import SqliteStore
-from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 from kiro_crew.testing.clock import ManualClock
@@ -64,12 +65,13 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
 
 
 def _orch() -> Any:
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    bell = SimpleNamespace(push=lambda note: None)
+    state = SimpleNamespace(get_slot=lambda _key: None, notification_bus=bell)
     return SimpleNamespace(dashboard_state=state)
 
 
 async def _wakes() -> ChatWakes:
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     return wakes
 
@@ -130,6 +132,123 @@ def test_a_schedule_signature_covers_its_text_and_time(key: None) -> None:
     assert not wake_rights.grant_follows(no, CHAT.inbox, "wake a", ["check", rule])
 
 
+def test_a_listed_senders_grant_is_a_yes_of_its_own(key: None) -> None:
+    """The answer of a listed channel sender's turn reads back as that, never as the chat's
+    mode, and no edit of the stored header makes it one."""
+    listed = wake_rights.sign_grant(CHAT.inbox, "wake a", ["check"], follows=wake_rights.LISTED)
+    read = wake_rights.grant_follows
+    assert read(listed, CHAT.inbox, "wake a", ["check"]) == wake_rights.LISTED
+    assert read(listed, CHAT.inbox, "wake a", ["other"]) is False
+    assert read(listed.replace(":2:", ":1:"), CHAT.inbox, "wake a", ["check"]) is False
+    no = wake_rights.sign_grant(CHAT.inbox, "wake a", ["check"], follows=False)
+    assert read(no.replace(":0:", ":2:"), CHAT.inbox, "wake a", ["check"]) is False
+
+
+def test_a_listed_senders_wake_never_runs_in_the_chats_mode(key: None) -> None:
+    event = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+    )
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is True
+    # What a build that does not know the grade reads: signed here, and a no.
+    assert wake_rights.event_follows(CHAT.inbox, event) is False
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, event) is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda e: e["data"].update(text="other"),
+        lambda e: e["data"].update(payload="added later"),
+        lambda e: e["data"].update(own=False),
+        lambda e: e["data"].update(listed=True),
+        lambda e: e["data"].update(listed=""),
+        lambda e: e["data"].update(listed=e["data"]["mac"]),
+        lambda e: e["data"].pop("listed"),
+        lambda e: e.update(id="sch_j_120"),
+    ],
+)
+def test_a_changed_listed_wake_gives_no_right(key: None, change: Any) -> None:
+    event = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+    )
+    change(event)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, event) is False
+
+
+@pytest.mark.parametrize("follows", [True, False])
+def test_a_wake_no_listed_sender_set_never_reads_as_one(key: None, follows: bool) -> None:
+    event = wake_rights.wake_event(CHAT.inbox, "sch_j_60", 60.0, "check", follows=follows)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+    # Another event's signature does not carry over.
+    other = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_120", 60.0, "check", follows=wake_rights.LISTED
+    )
+    event["data"]["listed"] = other["data"]["listed"]
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
+def test_a_listed_right_needs_the_setters_own_text(key: None) -> None:
+    """A server's text gives no right, whoever subscribed."""
+    event = wake_rights.signed_event(
+        CHAT.inbox, "evt_s_1", 60.0, "server text", follows=wake_rights.LISTED, kind=MATCH
+    )
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
+@pytest.mark.asyncio
+async def test_a_listed_senders_schedule_reaches_the_chat_as_listed(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """From the stored job to the turn: not the chat's own, and not untrusted."""
+    wakes = await _wakes()
+    try:
+        await wakes.send(
+            CHAT,
+            wake_rights.wake_event(
+                CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+            ),
+        )
+        await async_wait_until(lambda: len(chat.taken) == 1)
+        taken = chat.taken[0]
+        assert (taken["crew"], taken["listed"], taken["signed"]) == (False, True, True)
+        assert "untrusted" not in taken["own_text"]
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("follows", [True, wake_rights.LISTED])
+@pytest.mark.parametrize("still", [True, False])
+async def test_a_turn_that_loses_its_right_while_the_schedule_is_made_passes_on_none(
+    key: None, home: Path, chat: Chat, follows: wake_rights.Follows, still: bool
+) -> None:
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(
+            CHAT, "check", {"at_ts": 4e9}, follows=follows, lends=lambda: still
+        )
+        assert wakes.cron is not None
+        (job,) = [job for job in wakes.cron.list_jobs() if job.id == made["id"]]
+        said = [job.message, chat_wakes.time_rule(job)]
+        kept = wake_rights.grant_follows(job.header, CHAT.inbox, job.name, said)
+        assert kept == (follows if still else False)
+    finally:
+        await wakes.stop()
+
+
+def test_under_the_launch_grant_no_wake_is_a_listed_one(
+    key: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one answer both the line the model reads and the turn's rights come from."""
+    from kiro_crew.safety_override_grant import SafetyOverride
+
+    event = wake_rights.wake_event(CHAT.inbox, "s", 60.0, "check", follows=wake_rights.LISTED)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is True
+    monkeypatch.setattr(SafetyOverride, "is_cli_launch", property(lambda self: True))
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
 def test_a_match_event_is_signed_and_its_type_is_covered(key: None) -> None:
     event = wake_rights.signed_event(
         CHAT.inbox, "evt_s_1", 60.0, "pr changed", follows=True, kind=MATCH
@@ -186,7 +305,7 @@ def test_the_time_rule_is_read_or_refused(body: dict[str, Any], want: str) -> No
 
 @pytest.mark.asyncio
 async def test_to_names_only_this_chat() -> None:
-    said = await handler._answer(None, CHAT, True, "schedule", {"to": "tab-2", "text": "x"})  # type: ignore[arg-type]
+    said = await handler._answer(None, CHAT, True, "schedule", {"to": "tab-2", "text": "x"}, lends=lambda: True)  # type: ignore[arg-type]
     assert "only be self" in said
 
 
@@ -272,11 +391,164 @@ async def test_a_busy_chat_past_the_deadline_skips_the_run_and_keeps_the_event(
         assert job.run_skipped is True
         # The turn ends: the waiting event still comes, once.
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         # The next fire of that job waits for no second event.
         await asyncio.wait_for(wakes._fire(job), default_timeout())
         assert len(chat.taken) == 1
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone, kept", [(True, False), (False, True)])
+async def test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it(
+    key: None,
+    home: Path,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+    gone: bool,
+    kept: bool,
+) -> None:
+    from kiro_crew.cron_service import removed_runs
+
+    monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
+    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: gone)
+    ended_before_waiter: list[bool] = []
+    wakes: ChatWakes
+
+    async def end_removed(_cron: Any, _job_ids: Any) -> None:
+        ended_before_waiter.append(
+            bool(wakes._waiters) and all(not waiter.done() for waiter in wakes._waiters.values())
+        )
+
+    monkeypatch.setattr(removed_runs, "end_removed_runs", end_removed)
+    chat.answer = NotNow(inbox_worker.NOT_OPEN)
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
+        job = wakes.cron.get_job(made["id"])
+        job.timeout_secs = 1
+        await wakes._fire(job)
+        # A deleted chat's event is dropped and its job removed; a closed chat's event
+        # waits (the chat is told once) and its job stays.
+        await async_wait_until(
+            lambda: (
+                CHAT.inbox in (wakes.reader._notes._told or {})
+                if kept
+                else wakes.cron.get_job(made["id"]) is None
+            )
+        )
+        assert [row["id"] for row in await wakes.list(CHAT)] == ([made["id"]] if kept else [])
+        assert ended_before_waiter == ([] if kept else [True])
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_restored_chat_keeps_its_repeating_schedule(
+    key: None,
+    home: Path,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checks: list[tuple[Any, Conversation, float]] = []
+
+    def is_gone(state: Any, conversation: Conversation, late: float) -> bool:
+        checks.append((state, conversation, late))
+        return len(checks) == 1
+
+    monkeypatch.setattr(chat_wakes, "_is_gone", is_gone)
+    chat.answer = NotNow(inbox_worker.NOT_OPEN)
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
+        event = wake_rights.wake_event(
+            CHAT.inbox, "sch_restore_race_1", time.time() - 1, "check", follows=True
+        )
+        message = Message("delivery", "sender", event)
+        assert await wakes.reader._receive(CHAT, message, audited={}) is None
+        assert wakes.cron.get_job(made["id"]) is not None
+        assert len(checks) == 2
+        assert checks[0][0:2] == checks[1][0:2]
+        assert checks[0][2] == checks[1][2]
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_trashed_chat_keeps_its_repeating_schedule(
+    key: None, home: Path, chat: Chat
+) -> None:
+    from kiro_crew import session_storage
+
+    staged = (
+        session_storage.trash_root()
+        / "batch"
+        / session_storage.STAGE_CREW_LEAF
+        / f"{CHAT.history}.jsonl"
+    )
+    staged.parent.mkdir(parents=True)
+    staged.write_text("restorable")
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
+        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        assert wakes.cron.get_job(made["id"]) is not None
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_stray_file_in_trash_does_not_keep_a_gone_chats_schedule(
+    key: None,
+    home: Path,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import session_storage
+
+    trash = session_storage.trash_root()
+    trash.mkdir(parents=True)
+    (trash / ".DS_Store").write_text("not a batch")
+    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
+    wakes = await _wakes()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"every_secs": 3600}, follows=True)
+        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        assert wakes.cron.get_job(made["id"]) is None
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_gone_chat_keeps_one_shots_and_ends_removed_repeats(
+    key: None,
+    home: Path,
+    chat: Chat,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.cron_service import removed_runs
+
+    wakes = await _wakes()
+    ended: list[str] = []
+
+    async def end_removed(cron: Any, job_ids: Any) -> None:
+        assert cron is wakes.cron
+        assert wakes.cron.get_job(repeating["id"]) is None
+        ended.extend(job_ids)
+
+    monkeypatch.setattr(removed_runs, "end_removed_runs", end_removed)
+    monkeypatch.setattr(chat_wakes, "_is_gone", lambda *_a: True)
+    try:
+        repeating = await wakes.schedule(CHAT, "repeat", {"every_secs": 3600}, follows=True)
+        one_shot = await wakes.schedule(CHAT, "once", {"at_ts": time.time() + 600}, follows=True)
+        assert await wakes.cron.enable_job_async(one_shot["id"], False)
+        await wakes._forget(CHAT, _orch().dashboard_state, 0)
+        kept = wakes.cron.get_job(one_shot["id"])
+        assert kept is not None and kept.enabled is False
+        assert [job.id for job in wakes._jobs_of(CHAT)] == [one_shot["id"]]
+        assert ended == [repeating["id"]]
     finally:
         await wakes.stop()
 
@@ -463,13 +735,13 @@ class _Refusing:
 
 @pytest.mark.asyncio
 async def test_a_send_the_store_never_took_fails(key: None, home: Path, chat: Chat) -> None:
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     refusing = _Refusing()
     wakes._open = lambda: refusing  # type: ignore[method-assign]
     event = wake_rights.wake_event(CHAT.inbox, "sch_j_60", 60.0, "check", follows=True)
     with pytest.raises(chat_wakes.Fault):
         await wakes.send(CHAT, event)
-    assert refusing.sends == 2 and CHAT in wakes._tasks
+    assert refusing.sends == 2 and CHAT in wakes.reader._tasks
     await wakes.stop()
 
 
@@ -492,7 +764,7 @@ async def test_a_repeat_wakes_again_after_a_timed_out_fire(
         await wakes._fire(job)
         assert job.run_skipped is True and chat.taken == []
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         clock.advance(60)  # the next cron minute
         job.timeout_secs, job.run_skipped = limit, False
@@ -513,7 +785,7 @@ async def test_a_failed_send_keeps_a_one_shot_due(key: None, home: Path, chat: C
         wakes._open = lambda: refusing  # type: ignore[method-assign]
         await wakes._fire(job)
         assert job.run_never_started is True and job.last_status == "error"
-        assert CHAT in wakes._tasks  # a reader still looks: the store may have taken it
+        assert CHAT in wakes.reader._tasks  # a reader still looks: the store may have taken it
     finally:
         await wakes.stop()
 
@@ -592,12 +864,14 @@ async def test_the_route_acts_on_the_copy_it_checked(key: None) -> None:
         def __init__(self) -> None:
             self.made: list[str] = []
 
-        async def schedule(self, chat: Any, text: str, when: Any, *, follows: bool) -> dict:
+        async def schedule(
+            self, chat: Any, text: str, when: Any, *, follows: bool, lends: Any
+        ) -> dict:
             self.made.append(text)
             return {"id": "j", "next": time.time() + 60}
 
     wakes = Wakes()
-    said = await handler._answer(wakes, CHAT, True, "schedule", {"text": "checked", "in_seconds": 60})  # type: ignore[arg-type]
+    said = await handler._answer(wakes, CHAT, True, "schedule", {"text": "checked", "in_seconds": 60}, lends=lambda: True)  # type: ignore[arg-type]
     assert said.startswith("Set.") and wakes.made == ["checked"]
 
 
@@ -657,8 +931,8 @@ async def test_a_broken_setting_only_switches_schedules_off(
     entry: Any, home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     orch = _orch()
-    with caplog.at_level("WARNING", logger="kiro_crew.scheduling.chat_wakes"):
-        await chat_wakes.start_chat_wakes(orch, entry)
+    with caplog.at_level("WARNING", logger="kiro_crew.channel_host.wake_receiver"):
+        await wake_receiver.start_chat_wakes(orch, entry)
     assert not hasattr(orch, "_wakes")
     assert "schedules are off" in caplog.text
     assert "inbox.example" not in caplog.text and "[::1" not in caplog.text
@@ -699,7 +973,7 @@ async def test_a_late_turn_retires_its_pending_occurrence_and_waiter(
         await wakes._fire(job)
         assert job.id in wakes._pending and wakes._waiters
         chat.answer = None
-        wakes._watch(CHAT, wakes._boxes[CHAT])
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
         await async_wait_until(lambda: len(chat.taken) == 1)
         assert job.id not in wakes._pending and not wakes._waiters
     finally:
@@ -727,7 +1001,7 @@ def test_a_remote_inbox_is_opened_anew_each_time(monkeypatch: pytest.MonkeyPatch
         return opened[-1]
 
     monkeypatch.setattr(inbox_worker, "_open", open_port)
-    remote = ChatWakes(_orch(), {"url": "https://inbox.example", "token": "secret://t"})
+    remote = build(_orch(), {"url": "https://inbox.example", "token": "secret://t"})
     assert remote._open() is not remote._open()
-    local = ChatWakes(_orch(), ENTRY)
+    local = build(_orch(), ENTRY)
     assert local._open() is local._open()

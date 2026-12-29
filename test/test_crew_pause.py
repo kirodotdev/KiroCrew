@@ -218,7 +218,8 @@ def _fake_slot(key: str, *, queued: int = 0) -> Any:
         running=False,
         linked_turn_running=False,
         queue_depth=queued,
-        _queue=[{"id": "q"}] * queued,
+        # What the person typed while it was held.
+        _queue=[{"id": "q", "_directive_user_origin": True}] * queued,
         _lock=asyncio.Lock(),
         _turn_admission_reserved=False,
         is_closing=False,
@@ -242,6 +243,7 @@ def _state(rows: list[dict[str, Any]], slots: dict[str, Any] | None = None) -> A
         serialize_slots_yielding=_yielding(serialize_slots),
         get_slot=slots.get,
         push_slots_update=lambda: None,
+        _background_tasks=set(),
     )
 
 

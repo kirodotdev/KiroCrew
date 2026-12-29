@@ -438,7 +438,13 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
   256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
   not answer. A reaction that is already so (a retried call, a Bot reacting twice)
-  writes no event (`Store.react`), so no second turn starts. A message id or
+  writes no event (`Store.react`), so no second turn starts. A Bot posts at most
+  20 messages an hour (`common.BOT_POST_LIMIT`), counted from the store in the post's
+  own transaction, so a server restart does not reset it; the next `send_message` is
+  refused with the seconds to wait and writes nothing. A person's post is not counted.
+  A Bot's first post after a person posted in that channel answers them: it always
+  goes through and is not counted (`send_message` is the only way a Bot answers),
+  so one question woken in two Bots gets both answers, however long ago it was asked. A message id or
   cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
   is the Crew API's: the host mints one per server and holds it
   (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
@@ -802,6 +808,8 @@ end (`platform_compat.loopback_peer_is_this_users`), never from whatever listens
 the port by then; a server of another user, or one whose owner cannot be read, fails
 that request as unreachable, and the key is not sent.
 
+The `channel-host` folder is read-only, not hidden, in every sandboxed chat (`sandbox_leaves.py`, the `channel-host` leaf: a facade runs inside the sandbox and reads its own key file), and every Bot's key file in it belongs to the same OS user. So a sandboxed chat of one Bot can read another Bot's `keys/<server>/<bot>.json` and use that Bot's key; one key per file does not keep it from another Bot's chat. A per-spawn bind that shows a chat only its own Bot's key file is the planned fix.
+
 The server filters `tools/list` per bearer key, so a bot lists only model tools
 (send, reply in a thread, edit, react, read history, and the like), and its
 `instructions` say what its chat app has and has not. A server that moves files
@@ -990,7 +998,19 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the turn it was pressed for: a press answered while a message was held is recorded
   in `<data home>/channel-host/cursors/<server>.stops.json` (the newest 200 per bot),
   so a shim that replaces this one does not answer it again, and when the main stream
-  meets it again the cursor is saved past it. Only Kiro Crew's own servers are supported, and every one of
+  meets it again the cursor is saved past it. A press in the thread of a message that
+  still waits means that message, not another message's turn (`EventsShim._withdraw`):
+  the thread's waiting messages ahead of the press start no turn, their ids are recorded
+  in the same file in one write with the press, and the running turn goes on, also when
+  the press is made twice, or has ended by then. `boot.may_stop` answers first, by the checks a Stop of the
+  running turn passes. The running turn counts as the thread's whose message started a
+  turn last, not by its task: a turn that retries itself and the turn that reports
+  finished sub-agents are new tasks that go on with that thread's work. When that is the
+  press's own thread, or no thread is known (a reaction or a button press started the last
+  turn, or the shim has started none yet), the press stops the turn, and what waits runs
+  next. A turn from the dashboard is read the same way, so a press in the thread heard last
+  stops it. The waiting messages are looked for on one page of the queue; a press for one
+  past it stops the running turn. Only Kiro Crew's own servers are supported, and every one of
   them speaks the extension (Bot messaging, the Python Slack server and its Rust
   build), so the host has no tool path and no fallback, and never probes. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
@@ -1155,6 +1175,47 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   is not connected (on an entry with no owner id of its own) heads the line
   `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
+- **A reply goes free.** The recorded decision
+  ([2026-12-26](../../decisions/2026-12-26-a-text-reply-where-a-message-came-from-needs-no-approval.md)):
+  when someone the Bot listens to messages it, a text reply into that same
+  conversation runs with no approval card, in a trusted or an untrusted turn alike
+  (`reply_grant`). The host sets the mark, never the text or the model:
+  `boot.deliver` passes `deliver_to_session(replies_to={(server, bot, conversation)})`
+  for a plain message the running server of an entry that talks to the chat app
+  itself received, on a page that running server vouched for (`page_vouched`, which
+  the shim sets on every event of a vouched page, a read-back one included), from a
+  sender the Bot's list admits (`boot.admits`: by name, or `*` in a conversation it
+  lists, never a one-to-one direct message; `boot.heard`, `deliver.heard_message`:
+  live, or read back after a restart). A reaction, a button
+  press or any other event carries none. A turn holds one destination at most: a
+  queue drain ends a merge run where the next entry's mark differs, one with none
+  included (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart
+  or an edit drops it), and a verbatim recovery replay keeps it. The host never
+  steers a channel message into a running turn; a dashboard steer adds nothing and
+  clears nothing; a wake, a cron, a sub-agent's call and a turn no channel message
+  started have none, so they ask as before. `tool_approval` asks `reply_grant.allows`
+  after the deny tiers, governance and the hook gate passed the call, against the
+  facade the ASKING client mounted under the alias the call names
+  (`reply_grant.mounted_facades`, read off the loop: the final `mcpServers` array a
+  session's handle recorded once it was sent (`record_mcp_launches`, where KAS hoists
+  the servers), the KAS entry the session runs now, and the array a session-array
+  client was sent; an entry KAS starts through Crew's launcher counts only when it is
+  exactly the launcher entry Crew wrote and is read from its launch snapshot
+  (`kas_env_launch.launched_from`); `bot_grant.facade_of` reads `(server, bot)` from
+  the entry's own arguments and only for this gateway's data home), so a server of the chat's own under that alias never
+  inherits it; pi's handoff gives none, so its replies ask. It then asks the
+  operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
+  governance failing closed: a refusal there is the call's and takes the refusal
+  path, and a check that could not be evaluated only keeps the grant away. Not for a
+  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
+  `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
+  MCP identity and trusted, unredacted arguments (read through the harness
+  envelopes, `agent_sdk.mcp_call_arguments`) whose `conversation` is the mark's; a
+  file, an edit, a reaction, a read, another server's tool and a reply anywhere else
+  keep today's rule. The facade (`facade_bridge.ChannelBridge`) and the server
+  (`kirocrew_channel_kit.guard.Guard`) scrub the reply's text on the way out, as
+  they do every call's.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
   (`[Channel message, owner] ...` for the owner's message, `[Channel message,
@@ -1231,7 +1292,12 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the card mark (`cardOrigin`), so its drain runs it the same way (one marked
   entry marks the whole drained batch), and that counts as taken. It is never
   steered into a running turn (an unused steer is requeued without the mark); a
-  busy or paused session leaves the cursor and the shim retries. Neither a live
+  busy or paused session leaves the cursor and the shim retries. So does a gateway
+  that stops or restarts, from the start of an in-app restart on
+  (`_gateway_restart_in_progress`, then `SessionManager._closing`), and one that has started and may still resume the turn the
+  restart cut in that chat (`deliver._restart_holds`, `restart_resume.resume_comes_first`):
+  the stop frees the chat, and a message that started then would be its newest turn, so
+  the cut request would never go on. The resumed turn runs first, then the message. Neither a live
   YOLO grant nor the session's Trust holds a message back (one case apart,
   below): the mark on the turn decides what it may take. A message is held, not delivered, while the `channels`
   policy denies the entry's `channel_type` (asked per message, so a deny needs no
@@ -1561,7 +1627,9 @@ service sinks (`events_inbox`), the tool listing and, through what the start mad
 schedule route; none of them reads the setting itself. `KIROCREW_SCHEDULES=0` (or `false`,
 `no`, `off`) stops it for every entry: the tools are not listed and nothing starts, resource
 wakes take the direct path, and an MCP event call answers that MCP event subscriptions are
-off. A gateway started with `--no-crons` holds back only the local default (the tools answer
+off, or, with `mcp_gateway.event_subscriptions.enabled` saved on, that they are on but not
+running and what they need (`default_store.events_not_running`, one text for every reason
+no source runs). A gateway started with `--no-crons` holds back only the local default (the tools answer
 that schedules are off); an entry the setting names starts as before. The Event service
 sinks send through the inbox only for an entry the setting names; with the setting empty
 resource wakes go straight into the chat and MCP event subscriptions stay off. An LTS build
@@ -1573,7 +1641,8 @@ from the draft #59436 (`wake_me`), whose conversation, rights, reader and closed
 it keeps; the time lives in cron instead of the inbox store.
 
 - **Tools.** `schedule` (`text`, and one of `at` or `in_seconds` for once, or `cron` with
-  `timezone` for a time of day that repeats; `to` may only be `self`), `list` and `cancel` (by
+  `timezone` for a time of day that repeats, or `idle_seconds` to repeat after quiet time; `to`
+  may only be `self`), `list` and `cancel` (by
   id), on `kirocrew-core` in the `automation` domain (`mcp_tools/automation.py`). The tool sends
   one copy of its arguments; the route checks the running turn's open call against that copy,
   all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
@@ -1582,6 +1651,16 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  The answer of `schedule` names `cancel` and the id, because a model that loads tools by name
+  has not seen `cancel` yet. For a `cron` rule it also says that the rule has no end date (one
+  that names months comes back in later years) and that an end the user gave is a second,
+  one-time schedule whose text says to cancel the first (`automation._after_set`).
+  While the `schedule` tool is listed, `cron_add`'s description sends "wake yourself",
+  "remind me here" and "check this again here", once or repeating and in any language, in a
+  dashboard chat to it (`mcp_cron_tool_list._wake_this_chat_hint`),
+  because `schedule` starts the session's next turn in that chat, while an agent job's
+  results go to the bell or its own tab. The gateway's own
+  name check of the cron tools (`_list_tool_names`) skips the config read this needs.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1598,6 +1677,73 @@ it keeps; the time lives in cron instead of the inbox store.
   reader still looks, as the store may have taken it. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or
   unreachable store refuses it at once.
+- **Quiet time.** `schedule(idle_seconds=N)` (15 to 86,400, today's `idle_secs` clamp) repeats
+  once the chat has been quiet N seconds, with the timing rules of a `monitor_start` loop
+  (`scheduling/idle.py`; behaviour rows NU-A1, A2, A7, A8, A9, A17, A19, A31, A33). It is an
+  `every` job of the second engine, the only form that makes one. Its event waits in the inbox
+  until its deadline: N after the end of the last turn it started (kept with
+  its wake count in a file beside the schedules' store, written only after a first wake), or the
+  engine's fire before the first. Any turn of the chat, a person's above all, holds it; a
+  deadline still ahead when that turn ends comes at its time, one that passed during it comes
+  10 s after that turn ends, and no wait is longer than N from now. The reader sets it aside
+  with the rows a look leaves, so other events still start, and looks again when the hold ends
+  or a new event comes (at most every 30 s). Of one job's events only the newest runs, and the
+  engine fires an overdue job once: one wake at most for the time a gateway was off. A send the
+  store refuses is tried again after 15 s doubling to 300 s (never past N) within the run's
+  time limit. Its own turn ends before the full N starts again, so a chat cannot loop faster
+  than once per N; only a wake whose turn ran counts, and the job ends, with one bell note,
+  after 24 wakes or 4 hours (today's `max_cycles` and `max_runtime_secs` defaults; the hours
+  count once it woke the chat, so a quiet time over 4 hours still wakes once); at the limit
+  the job ends at once. Its event id begins `schq_` (any other schedule's `sch_`), under the
+  signature. The reader drops a signed `schq_` wake whose job is gone, by the limit or by
+  `cancel`, also one already waiting, as a stopped nudge loop's is; it asks again in the last
+  check before the turn starts, and holds the wake while the job store is not loaded or could
+  not be read. So `cancel` differs by kind: a quiet-time schedule's waiting wake is dropped,
+  a one-time or cron schedule's last event still comes once. Only a wake this gateway
+  signed for a job of this chat moves its count and deadline; an outside event's id never
+  does. A cancel during the wake's own turn, or a gateway stop before that turn ends, counts
+  no wake and keeps no row, and a cancel during a send's backoff sends nothing more. `list`
+  names it `after N quiet`, with its deadline as next. The tool's answer says that it repeats,
+  when it ends and that a message does not restart the count, and names `in_seconds` for one
+  wake-up; for an interval of half the time limit or more it says that the chat wakes once. The `monitor_start` loop and its engine
+  are unchanged.
+- **Loop jobs.** A plain nudge loop can run as a quiet-time job (`scheduling/loops.py`, #61397,
+  part of #59689); nothing makes one yet. Its target is `wakes-loop:` plus the chat's names, so
+  `list`, a chat's 20 and `cancel` do not see it, and a build that knows quiet-time schedules but
+  not loops reads it as naming no chat: its fire errors (the job never auto-pauses) and no limit
+  retires it. Its text is redacted as a schedule's is, and a text whose signed wake would pass
+  the inbox's event limit is refused. Its fields sit in a `loops.json` of the schedules' store, beside
+  `idle.json` (which keeps its end and count), a file an older build never opens: cycle cap,
+  runtime budget (checked as `monitor_start` checks it), stop file, banner, reason, approval
+  hold, failure counts, `self_armed`, origin. That file and `idle.json` have one writer, a task
+  a cancelled caller cannot end early; each change of a loop is decided under it on the rows
+  as they are, and seen only once on disk. A file that could not be read or parsed is never
+  written over. A field that cannot be read takes `monitor_start`'s default (24
+  cycles, `monitoring.max_runtime_secs`), so a restart never stops it. It ends, disabled and
+  kept with the old engine's reason, at its cap (120 s after the turn that spent it), its
+  runtime (on the awake clock from the arm, `model.runtime_elapsed`, approval holds handed
+  back), its stop file, 5 cycles with no session, 5 failed turns or a structural error of its
+  last turn; its first reason is kept, and the stop that turns the job off writes the old
+  engine's stop line, record and counter once (a stop whose disable did not land leaves that
+  to the next one). A person's resume resets each spent bound on its own; a loop with no
+  stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
+  by a resume cut off before the job was on. An arm and a release run to their end when
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, keeps the quiet time when only the text changes, and signs a new text again with the right the old grant gives; only a running loop takes an approval hold. A
+  loop takes the arming turn's right only when that turn follows the chat's mode, never the
+  listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
+  signed. Its fire skips the policy
+  check a schedule's runs; `KIROCREW_AUTONUDGE=0`, an approval hold and a missing signing key
+  skip the run, the first fire in a process waits for the boot pacer, critical memory holds
+  it, and 3 sessionless cycles defer it once per streak. The ends are read again when its wake
+  reaches the chat: an ended loop's waiting wake is dropped, a held one keeps waiting, and the
+  person's answer wakes a loop whose wake came due during the hold. Run now
+  (`Loops.run_now`) skips the quiet release, the memory hold (also one it waits in) and an
+  approval hold, kept in memory only. Its turn opens with `[auto-nudge cycle N]` and the
+  message as the old fire composes it, as a `nudge` row with `meta.nudge`, the loop's
+  self-wake mark and the message as its skill trigger text (`deliver._start_loop_turn`); an
+  untrusted grant runs it as a Dashboard card's turn, and a crew or member chat takes it only
+  when its own turn armed the loop. A gone chat's loop jobs go with its repeating schedules,
+  stopped ones too when its inboxes are reclaimed. Tests: `test/test_quiet_loops.py`.
 - **Remote turns.** A remote credential's turn cannot call `schedule`, as it cannot call
   `cron_add`: both leave work behind (`remote_turn.LEAVES_WORK`); `list` and `cancel` start
   nothing.
@@ -1625,31 +1771,67 @@ it keeps; the time lives in cron instead of the inbox store.
   delivery id, as above.
 - **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
   began) has an inbox, read by one task while something in it waits; after a start `backlog`
-  says which. It comes after the running turn, never steered, and only to its conversation.
+  says which. The reading is the Receiver's (`channel_host/wake_receiver.py`, `WakeReceiver`,
+  with the claim rules of `channel_host/wake_batch.py`). `scheduling/` keeps the jobs, their
+  times and the sends, and knows the Receiver only as `ChatWakes.reader` (a `Reader`
+  protocol), so it never imports it; `test/test_service_boundaries.py` holds what
+  `scheduling/` and `events/` still import from the gateway's side to a list that only
+  shrinks. What a reader settles (a fire's wait, a quiet-time turn end) and the gone checks
+  stay on `ChatWakes` for now. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows
+  the reminder's text (never a third party's) and gives the time in the reader's own zone. It
+  comes once per wake-up: `told.json`, beside the schedules' store, keeps the one each chat was
+  told about while anything waits for that chat, so a restart repeats none. It is written after
+  the note is stored; a write that fails is tried again at the next look. The note is marked
+  `restricted`, so an export leaves it out, unless the saved transcript shows an ordinary chat
+  (an Incognito or Temporary one, or a deleted one that nothing tells of). When the transcript is deleted for good the note
+  says so and opens no chat; one in Trash can be restored, so its note is a closed chat's.
+  An older build may have saved the chat with `dashboard_` once or twice more in the file name.
+  While such a file holds this conversation, or cannot be read, the chat is not gone.
+  Its wake-up comes once the tab is opened from that file.
+  When the chat is gone, its repeating schedules are removed too, but one-shots are kept; if
+  Session Storage has the transcript in Trash, only the event is dropped.
+  A deleted Bot's own chat keeps its transcript, but takes no turn and cannot be opened. So its
+  wake-up is not delivered, also in an open tab: once the crew config reads whole without the
+  Bot (`WakeReceiver.bot_is_deleted`), the note gives the reminder and says that the Bot is
+  deleted, and the event is dropped as soon as the note is stored. The repeating schedules go
+  as for a chat that is gone; each one-shot gets its own note at its time.
   The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
   repeats its words loses the bracket before them (`deliver._unheadered`).
+  Its row is a `user` row, as a peer's is, marked `meta.wake` (`wake_receiver.row_meta`), so the
+  dashboard draws it as a folded note and not as the person's bubble
+  ([injected-messages](../common/injected-messages.md#chat-wake-up)).
 
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
-(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether
-that turn itself followed the chat's mode (`setter_follows`, and the running turn has the
-call open, `agent_sdk/open_calls.py`, as #59436 does). At each fire `grant_follows` reads it
-back from the job, and the event is signed with no more than that (`signed_event`).
+(`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and what
+that turn may pass on (`setter_follows`, and the running turn has the
+call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
+`LISTED` when it was a listed sender's own turn (Whose message, above;
+`deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
+is signed, for a schedule and for a resource subscription: text of someone else that entered
+the turn meanwhile leaves the row with no right (`wake_rights.NO_GRANT`). At each fire `grant_follows` reads it
+back from the job, and the event is signed with no more than that (`signed_event`). An older
+build reads `LISTED` as a no, in the job and in the event.
 
 | When the event comes | Its turn |
 |---|---|
 | signed for this conversation, the answer yes, and its whole text the setter's own (`own`, no `payload`): a schedule's text, or a resource wake's URI and instruction fixed at subscribe time | as any other background turn of the chat, by `deny_override.turn_opens_in_chat_mode`, in the mode the chat has then (`runs_in_chat_mode`) |
+| the same, with the answer `LISTED` | as a listed sender's live message ([decision](../../decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md)): ordinary calls take the chat's Trust, a live YOLO and the saved patterns as they are then, and no override card, confirm-only ask or Approve for me is answered (`runs_as_listed`); untrusted under the `--approval yolo` launch grant. It may pass the same right to a wake-up it sets |
 | signed, but the answer no, or text a server or sender wrote (`own` not set, or a `payload`) | untrusted |
 | not signed, changed, or from another conversation | untrusted, and only when the policy permits `@crew-inbox` |
+
+The right is lost, so the wake-up asks, when other text was steered into the setter's turn, and
+when the setter's turn was a retry or came from the chat's queue: neither entry carries the mark.
 
 **Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
 (its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is
 the setter's own (`own`, no `payload`) runs in the chat's mode (`wake_rights.runs_in_chat_mode`);
-any other runs untrusted. In this change only schedules send.
+one signed `LISTED` runs as above, and any other runs untrusted.
 
 **One turn for what waited.** A chat's reader hands rows over through
-`scheduling/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
+`channel_host/wake_batch.py`, not one by one. While the chat runs a turn, nothing is handed
 over, and the first row says why it waits. When the chat can start one, the reader sets aside
 what waits (up to 64 rows, `park` with the reason `held: read with the rows behind it`),
 decides, and puts each row back in its old place before it takes and acknowledges it. A
@@ -1665,18 +1847,50 @@ that was busy through many changes of one resource gets one wake, the newest.
 | stale | a resource wake (signed type `kiro.event.match`, subscription from its signed id `evt_rsub_..._<n>`) whose subscription the session does not hold, or holds paused, is acknowledged with no turn; asked on the tab that takes it, and again right before the turn starts (`dashboard/resource_wake_held.py`, which the chat's queue asks too). Until the subscription service has loaded a readable store, the wake waits |
 | `coalesce` | of the waiting events with one key and one trust class whose text is the setter's own (`own`), only the newest is kept; one with a server's words is never replaced |
 | batch | one turn takes the rest, oldest first: at most 20 events and 32 KiB (UTF-8) of the text the model reads |
-| trust | a turn holds one trust class (`runs_in_chat_mode`, above); trusted turns go first |
+| trust | a turn holds one trust class (the chat's own, a listed sender's, untrusted; above); untrusted turns go last |
 | jobs | a schedule's event (`kiro.schedule.due`, or a `job:` subject) is always its own turn, and no later event joins a turn before it |
 | refusals | a refusal that holds one kind of row (the outside-inbox policy, Trust or YOLO) lets a turn of another kind start |
 
 A turn of several events carries all their ids on its user row, as a list, so
 its rows, handed over again after a crash, start no second turn.
 
+**A Bot's address.** A Bot has one address, `bot:<slug>`, named after its lasting id
+(`members.member_slug`) and nothing else, so it outlives a new chat, a restart and a rename
+(`channel_host/bot_inbox.py`). Only an MCP event subscription can send to it:
+`subscribe(…, to="bot")`, with `list(kind=subscriptions, to="bot")` and `cancel` beside it.
+The gateway takes the address from the calling tab it proved, never from an argument, and only
+when that tab is the Bot's own thread (a `member` slot whose live DM binding names its agent);
+any other chat, a worker of the Bot included, is refused `not_your_address`. The Event service
+stores and sends to the address as to a chat's, and never reads it. The chat wakes' one
+store, find, watch and idle path reads Bot inboxes too: the Bot handler (`BotInbox`)
+registers the `bot:` prefix (`WakeReceiver.add_reader`) and supplies only what differs. Chats and
+each reader kind are held to `CHATS_MAX` readers apart, so Bot readers never starve chat
+readers or the other way round; both share the one inbox store and its account-wide inbox
+limit, where a Bot holds one inbox and a gone Bot's is removed. With MCP event subscriptions
+off no kind registers, so a `bot:` inbox on disk is never read, as a chat or at all, and
+`reclaim` leaves it alone. The handler decides what a Bot's event means, in one place
+(`_decide`). For now it wakes the Bot's own thread: once a row signed for that address
+waits (a row that is not is dropped first, before anything opens), it opens the thread when it
+is closed, as a check-in does, waits while a crew pause holds it, and then hands over through the chat
+reader's rules above (`wake_batch.Batcher`): after the running turn, one turn for what waited,
+a repeat starting none. Every MCP event's wake is untrusted, as in a chat. A row this gateway
+did not sign for that address is dropped with no turn. A Bot gone for good (every config layer
+reads whole and no crewmate has its id: the roster decides, never a DM binding alone) has what
+waits dropped, parked rows included, and its inbox removed; while a lease still holds a row the
+inbox stays and is tried again. Its rows end through the source's `gone` check. A Bot's
+subscribe that names a server its own chat does not have is refused naming it: its kit's and its
+workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
+has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
+while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
+by the session that made them; after a memory-store generation change the older rows still
+wake the Bot.
+
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, and on a real gateway with a
+Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
+`test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ## Tool approvals
@@ -1728,7 +1942,11 @@ and the turn go on.
   `channels` member; for Kiro bot messaging, only that the bot has a session). The calls for one bot are sent one at a time, so a removed bot's
   no is the last one sent: the removal waits for a yes in flight, at most `REVOKE_WAIT_SECS`
   (90 s) with its own call, and past that the restart alone takes the keys away. A yes
-  the host gave up on may still land after the no; the same restart ends it. The
+  the host gave up on may still land after the no; the same restart ends it. Until
+  either the no lands or that tree stop is confirmed, the removal stays pending
+  (`ServerProcess._pending_retirements`) and a later call retries it; if both are
+  unconfirmed, `remove_bot` raises to its caller instead of returning as though the
+  Bot's key had been retired. The
   server also passes every string argument through the same
   `redact_exfiltration_urls_then_credentials` scrub. The Python Slack server imports
   that scrub from the package it ships in, the Rust build asks it of its posture
@@ -1971,14 +2189,22 @@ key file. The policy's yes belongs to the spec it was asked for: a server replac
 while the policy was asked, or while a start read its settings, is asked again
 before anything is spawned, so a channel type the policy denies starts no child. A
 replaced server's child is stopped the bounded way (`_reap`: SIGTERM,
-`STOP_GRACE_SECS`, then SIGKILL), so one that will not stop cannot hold the restart. A denied server is not waited for. A restart keeps the order the host
+`STOP_GRACE_SECS`, then SIGKILL), so one that will not stop cannot hold the restart. On
+Windows the channel server starts suspended in a tree Job (the Job assignment and
+resume run on the subprocess executor, inside the start's reap guard), and a
+launcher that has exited is judged by ending that retained Job rather than by its
+exit code. Every restart path records the tree-stop task (`_restart_reap`) and
+`run` awaits it before spawning the replacement; an unconfirmed stop records
+`last_error` and waits one `RESPAWN_CAP_SECS` backoff before trying again, never
+keeping the channel down until the host restarts. A denied server is not waited for. A restart keeps the order the host
 runs its servers in, so a Bot's first grant of a kind keeps its tool alias. While
 Slack runs over the relay (`slack.transport: relay`) nothing is applied live and
 `live` is false: the relay reads its channel claims once, so a save waits for a
 gateway restart, as before. A Bot chat is reloaded once its servers listen,
 when its grants changed or a server of its was given another command or
 environment (a new token can change its tools); one owed a reload for a server
-still down gets it at the next apply. The read's `live` says a host runs. Each
+still down gets it when that server comes back by itself, once no turn, sub-agent
+or background job holds the chat, or at the next apply. The read's `live` says a host runs. Each
 non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
@@ -2064,7 +2290,10 @@ taken away. It is mounted from the running host's start-time grants
 (`boot.host_grants`, built by `grant_facades` from the servers the host runs),
 matched by the Bot's exact name: a grant saved since or denied by the policy has
 no server to answer it, and one removed since still delivers until the restart,
-so a Bot's tools and its inbound messages change together. It is mounted whatever
+so a Bot's tools and its inbound messages change together. A chat mounts it once, when
+its agent starts, so a Bot's thread is not started ahead of its first message before
+every server granted to the Bot listens (`boot.granted_servers_listen`; crew-mode.md,
+"Its session is back before the first message"). It is mounted whatever
 agent the Bot's chat runs on: on the shared conductor after its app servers
 (`bot_chat_spec`), on any other agent but the worker's with no app servers, which
 stay the conductor's (`granted_chat_spec`, from the KAS projection and

@@ -31,7 +31,7 @@ type StepMark = 'paused' | 'stopped' | 'current' | 'done' | 'failed' | 'open'
 function stepMark(step: DesktopAgentStep, last: boolean, run: DesktopAgentPanel['run'], working: boolean): StepMark {
   if (last && run === 'paused') return 'paused'
   if (last && run === 'stopped') return 'stopped'
-  if (step.failed) return 'failed'
+  if (step.failed || step.error) return 'failed'
   if (step.done) return 'done'
   return last && working ? 'current' : 'open'
 }
