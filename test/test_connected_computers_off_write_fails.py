@@ -215,7 +215,7 @@ async def test_an_off_that_fails_while_a_reconcile_reads_the_grants_starts_nothi
     monkeypatch.setattr(controller.store, "active", active)
     reconcile = asyncio.ensure_future(controller.reconcile())
     try:
-        assert await asyncio.to_thread(read.wait, FALLBACK_TIMEOUT_SECS)
+        await async_wait_until(read.is_set, describe=lambda: "the reconcile never read the grants")
         vault.writable = False
         # The preview's own Off route (``api_local_off``), the switch still on.
         with pytest.raises(VaultDocError):
