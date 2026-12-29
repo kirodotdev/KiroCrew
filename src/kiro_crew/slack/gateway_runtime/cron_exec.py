@@ -538,7 +538,9 @@ async def _deliver_script_result(
     permits the service under ``channels`` and, for a job an app created, while
     that app may send messages. ``None`` posts nothing there. With *to_session*
     False the dashboard leg is the bell even when the job has an origin session,
-    so no agent turn starts.
+    so no agent turn starts. With *remove* as well, the text is the gateway's own
+    and its note names the job's session, so the job's cron profile, as well as the
+    host's, decides whether a chat app gets a copy.
     """
     delivered = False
     # `result_ts` names the stored result the note carries (`message` is it).
@@ -621,7 +623,12 @@ async def _deliver_script_result(
         elif message and not job.silent and self.dashboard_state:
             label = redact(job.name)
             self.dashboard_state.notify(
-                "cron", f"{label}", message, meta=note_meta, waits_on_person=last_word
+                "cron",
+                f"{label}",
+                message,
+                meta=note_meta,
+                waits_on_person=last_word,
+                publisher_session=f"cron:{job.id}" if remove and not to_session else None,
             )
         delivered = True
     except Exception as notify_exc:
@@ -820,6 +827,7 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
         # Imported here: this module's functions run under the gateway's globals.
         import functools
 
+        from kiro_crew.cron_service.execution import runs_once
         from kiro_crew.cron_turn_agents import cron_turn_agent
         from kiro_crew.dashboard import page_refresh
 
@@ -937,10 +945,18 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             return None
         elif status == "done":
             msg = result.get("message")
-            # Any JSON type may arrive: redact() takes text, and an empty value sends nothing.
+            # Any JSON type may arrive: redact() takes text.
             if msg and not isinstance(msg, str):
                 msg = str(msg)
             script_msg = redact(msg, escaped_quotes=True) if msg else ""
+            # A repeating job that ends without a word would vanish unexplained. This says
+            # what the script did, not that the job is gone: the removal follows the notice
+            # and can be queued or fail, and an app can add its job again. Only the bell and
+            # the run's row carry it: in the job's channel, pin or chat it would be a new
+            # message, sent without asking the owning app's permission.
+            wordless = not script_msg and not runs_once(job)
+            if wordless:
+                script_msg = "The script finished with Done(), which ends this job."
             job.set_run_result(script_msg)
             job.last_error = ""
             job.last_status = "ok"
@@ -952,7 +968,12 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             # permanently tripped and the exemption silently stops applying.
             runtime_death.clear_shared_deaths(f"cron:{job.id}")
             await self._deliver_script_result(
-                job, script_msg, remove=True, pin=run_dest, channel=run_channel
+                job,
+                script_msg,
+                remove=True,
+                pin=("", "") if wordless else run_dest,
+                channel=("", "") if wordless else run_channel,
+                to_session=not wordless,
             )
             try:
                 sel().log_tool_invocation(
