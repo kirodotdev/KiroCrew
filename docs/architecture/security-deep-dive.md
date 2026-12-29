@@ -139,9 +139,7 @@ Two properties are load-bearing at the architecture level:
   reviewed official-Kiro spawn site delegates directly to Kiro's built-in sandbox
   before backend probing. A Kiro-looking filename is insufficient on Windows.
   Third-party ACP backends, scripts and hooks take the no-backend rule above,
-  which on Windows lets them run unconfined unless
-  `agent.sandbox_allow_unsandboxed_exec` is declared `false` or a governance
-  `sandbox.min_level` floor requires a sandbox.
+  which on Windows can let them run unconfined.
 - **Delegation is audited, never silent.** When `kiro-cli`'s internal sandbox owns
   isolation for a spawn, the decision is config-driven (never a reaction to a wrap
   failure), logged once per process, and SEL-audited on an audit-or-deny basis: if
