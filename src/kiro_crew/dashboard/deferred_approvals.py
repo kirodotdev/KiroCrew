@@ -306,14 +306,14 @@ def files_it_creates(event: Any, client: Any) -> list[str]:
     command and an MCP tool name none: what they write is not known. Each path is kept as the
     call spells it, since a link in it can lead to another folder later."""
     # circular: the runner imports this module
-    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat_runner import _client_cwd, _named_write_paths
 
     server = str(getattr(event, "mcp_server_name", "") or "")
     raw = getattr(event, "raw_tool_params", None)
     if server or not isinstance(raw, dict):
         return []
     creates: list[str] = []
-    for path in chat_runner._named_write_paths(raw, chat_runner._client_cwd(client)):
+    for path in _named_write_paths(raw, _client_cwd(client)):
         if _is_there(path) is not False:
             continue
         if len(creates) == _CREATES_MAX:

@@ -267,6 +267,8 @@ class LateApprovals:
                 raise ApprovalDeferred
         if self._full(deferred_approvals.LATE_ANSWERS_MAX):
             return await start()
+        # Before the card and its window: it can read a slow disk.
+        creates = await asyncio.to_thread(deferred_approvals.files_it_creates, event, client)
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
         holds: list[YesHolds] = []
@@ -276,7 +278,7 @@ class LateApprovals:
         yields = _card_yields.set(self._yields)
         try:
             # The task copies this context, so the approver reads what its caller set.
-            task = asyncio.ensure_future(_answered(start, event, client, made))
+            task = asyncio.ensure_future(_answered(start, creates, made))
         finally:
             _card_yields.reset(yields)
             _card_secs.reset(secs)
@@ -489,16 +491,13 @@ class LateApprovals:
             card.task.cancel()
 
 
-async def _answered(
-    start: Callable[[], Awaitable[T]], event: Any, client: Any, made: list[str]
-) -> T:
-    """*start*'s answer. A yes to a call that creates files leaves in *made* those that were
+async def _answered(start: Callable[[], Awaitable[T]], creates: list[str], made: list[str]) -> T:
+    """*start*'s answer. A yes to a call that *creates* files leaves in *made* those that were
     made while its card was open."""
-    from kiro_crew.dashboard import deferred_approvals
-
-    creates = await asyncio.to_thread(deferred_approvals.files_it_creates, event, client)
     answer = await start()
     if answer and creates:
+        from kiro_crew.dashboard import deferred_approvals
+
         made += await asyncio.to_thread(deferred_approvals.files_made_since, creates)
     return answer
 
