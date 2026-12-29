@@ -64,9 +64,9 @@ async function annotateStagedShot(page: Page, { keepOriginal = false } = {}): Pr
   await expect(attach).toBeDisabled()
 
   // Excalidraw's testid sits on a hidden radio input (opacity 0, no pointer
-  // events); a person clicks the tool's visible label around it.
-  const rectangleTool = dialog.locator('label', { has: dialog.getByTestId('toolbar-rectangle') })
-  await rectangleTool.click()
+  // events); a person clicks the visible tool button around it, titled
+  // "Rectangle — R or 2".
+  await dialog.getByTitle(/^Rectangle\b/).click()
   await expect(dialog.getByTestId('toolbar-rectangle')).toBeChecked()
   const box = await canvas.boundingBox()
   if (!box) throw new Error('the canvas has no box')
@@ -79,12 +79,14 @@ async function annotateStagedShot(page: Page, { keepOriginal = false } = {}): Pr
   await expect(attach).toBeEnabled()
   if (keepOriginal) await dialog.getByRole('checkbox', { name: 'Attach original too' }).check()
 
-  const upload = page.waitForRequest(isUpload)
+  // Chromium does not hand a multipart body that carries a Blob to
+  // `postDataBuffer()`, so read what the server stored: one path per file.
+  const upload = page.waitForResponse(res => isUpload(res.request()))
   await attach.click()
-  const body = (await upload).postDataBuffer()?.toString('latin1') ?? ''
+  const { paths } = (await (await upload).json()) as { paths: string[] }
   // One PNG, and no .excalidraw sidecar beside it.
-  expect(body).toMatch(/filename="annotated-[^"]+\.png"/)
-  expect(body).not.toMatch(/\.excalidraw"/)
+  expect(paths).toHaveLength(1)
+  expect(paths[0]).toMatch(/annotated-[^/]+\.png$/)
   await expect(dialog).toBeHidden()
 }
 
@@ -119,8 +121,11 @@ test.describe('Composer: annotate a staged image, then send', { tag: '@needs-age
     await composer.fill('What is inside the rectangle?')
     await composer.press('Enter')
 
-    // The user's turn shows the attachment it was sent with.
-    await expect(page.getByRole('img', { name: /annotated-.+\.png/ }).first()).toBeVisible({ timeout: 20000 })
-    await expect(page.getByRole('img', { name: 'shot.png' })).toHaveCount(0)
+    // The user's turn shows the attachment it was sent with, as an inline
+    // `![image](<stored path>)`: its name is "image", so match on the source.
+    const sent = page.getByRole('img', { name: 'image' })
+    await expect(sent).toHaveCount(1, { timeout: 20000 })
+    await expect(sent).toHaveAttribute('src', /annotated-[^/?&]+\.png/)
+    await expect(page.locator('img[src*="shot.png"]')).toHaveCount(0)
   })
 })
