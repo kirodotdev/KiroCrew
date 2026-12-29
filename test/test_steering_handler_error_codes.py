@@ -421,3 +421,52 @@ def test_a_failed_device_probe_closes_the_created_descriptor(tmp_path, monkeypat
     assert opened
     assert leaked == []
     assert target.read_bytes() == b""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "windows", "refused"),
+    [
+        ("COM9", True, True),
+        ("nul .md", True, True),
+        ("con.txt", True, True),
+        ("nul.tar.gz", True, True),
+        ("aux/notes.md", True, True),
+        ("aux /notes.md", True, True),
+        ("Lpt1.md", True, True),
+        pytest.param("con." + "x" * 200, True, True, id="device-past-length-bound"),
+        ("com10", True, False),
+        ("console.md", True, False),
+        ("con-1", True, False),
+        ("con.md", False, False),
+    ],
+)
+async def test_windows_refuses_a_device_named_create_before_touching_the_disk(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, name: str, windows: bool, refused: bool
+) -> None:
+    resolved: list[str] = []
+    audit = MagicMock()
+
+    def _resolve(key: str, *_a: Any) -> None:
+        resolved.append(key)
+        return None
+
+    monkeypatch.setattr(steering_mod, "_IS_WINDOWS", windows)
+    monkeypatch.setattr(steering_mod, "_resolve_blocking", _resolve)
+    monkeypatch.setattr(steering_mod, "_sel", lambda: audit)
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post(
+            "/api/steering", json={"name": name, "content": "x", "source": "user"}
+        )
+        assert resp.status == 400
+        body = await resp.json()
+    assert body == {"error": "invalid steering path", "code": "invalid_steering_path"}
+    assert bool(resolved) is not refused
+    assert sorted(p.name for p in (fake_home / ".kiro" / "steering").iterdir()) == ["a.md"]
+    if refused:
+        kwargs = audit.log_api_access.call_args.kwargs
+        assert kwargs["operation"] == "steering.create"
+        assert kwargs["outcome"] == "denied"
+        assert kwargs["resources"] == f"user/{steering_mod._safe_rel_name(name)}"
+    else:
+        audit.log_api_access.assert_not_called()
