@@ -177,6 +177,30 @@ lesson saved on purpose through `learn_add`, the dashboard or `kirocrew learn ad
 `consolidation` for one extracted from a conversation. `learn_list` and the
 Lessons table on the Memory page show it.
 
+### Bracketed names in saved text
+
+A saved lesson, fact or experience can hold a bracketed name from the table
+below. When Kiro Crew builds the blocks in that row, it writes `[marker-removed]`
+in place of the name. The stored lesson, fact or experience keeps its text.
+
+| Saved | Blocks | Names |
+|---|---|---|
+| A lesson | `[Learned corrections` and `[Learned experience` at the start of a session, the same blocks sent again after a compaction, and the lessons added per message (`memory.inject_lessons_per_turn`) | `[PERMANENT RULES]`, `[Skill:`, `[Learned corrections`, `[Learned experience` |
+| A fact | `[Semantic Memory` and `[Task facts` | `[Semantic Memory`, `[Task facts`, `[Episodic Memory`, `[Memory tools]` |
+| An experience | `[Episodic Memory` | `[Semantic Memory`, `[Task facts`, `[Episodic Memory`, `[Memory tools]` |
+
+For example, the lesson `Rules in the [PERMANENT RULES] block come first` is
+placed as `Rules in the [marker-removed] block come first`. A fact whose value
+is `the [Task facts] block is built first` has it placed as
+`the [marker-removed]] block is built first`: the name `[Task facts` ends
+before the closing bracket, so that bracket stays. Letter case makes no
+difference to these names. More names are replaced than the table lists:
+`[MEMBER IDENTITY]` in a lesson is one.
+
+To have the agent read one of the table's names in these blocks, write it
+without the square brackets: `PERMANENT RULES`, `(Task facts)` or
+`` `Task facts` ``.
+
 ## How instructions rank
 
 Steering, preferences, lessons and memory reach a session as separate blocks, and

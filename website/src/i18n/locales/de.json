@@ -20097,6 +20097,7 @@
         "woke": "Letzte Nachricht {{when}}",
         "last_check_failed": "Die letzte Prüfung ist fehlgeschlagen",
         "paused_needs_access": "Braucht deine Anmeldung oder Berechtigung",
+        "paused_program_missing": "Ein benötigtes Programm fehlt oder lässt sich nicht starten",
         "paused_target_gone": "Der Chat, Bot oder Agent existiert nicht mehr",
         "paused_by_hand": "Von Hand pausiert",
         "paused_after_failures": "Nach Fehlern pausiert",

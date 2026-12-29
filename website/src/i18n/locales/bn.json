@@ -20097,6 +20097,7 @@
         "woke": "শেষ বার্তা: {{when}}",
         "last_check_failed": "শেষ পরীক্ষা ব্যর্থ হয়েছে",
         "paused_needs_access": "এর জন্য তোমার সাইন-ইন বা অনুমতি দরকার",
+        "paused_program_missing": "এর দরকারি একটি প্রোগ্রাম নেই বা চলছে না",
         "paused_target_gone": "এর চ্যাট, Bot বা এজেন্ট আর নেই",
         "paused_by_hand": "হাতে পজ করা",
         "paused_after_failures": "ব্যর্থতার পর পজ করা",

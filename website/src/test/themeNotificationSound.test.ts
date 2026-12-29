@@ -23,7 +23,7 @@ const mockCtx = {
     type: '', frequency: { value: 0 }, onended: null,
   })),
   createGain: vi.fn(() => ({
-    gain: { setValueCurveAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+    gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
     connect: vi.fn(),
     disconnect: vi.fn(),
   })),
