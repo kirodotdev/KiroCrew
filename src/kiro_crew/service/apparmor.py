@@ -85,6 +85,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -536,6 +537,13 @@ def install(
         return ProfileOutcome(
             False, f"AppArmor profile did NOT compile, so it was not installed: {detail}", ok=False
         )
+    # A profile with a name of its own that attaches to this launcher (the workaround
+    # people write by hand) is kept: beside Kiro Crew's own the kernel applies
+    # neither, so the service would run unconfined and every chat be refused. One
+    # named by the path alone wins over ours, so ours is still written beside it.
+    conflict = named_profile_on(resolved_exec)
+    if conflict:
+        return _keep_named_profile(conflict, resolved_exec, sudo_run)
     try:
         sudo_install_file(text, PROFILE_PATH)
         sudo_run(parser, "-r", "-W", str(PROFILE_PATH))
@@ -561,6 +569,132 @@ def install(
         "— grants unprivileged userns to processes executed through the attached "
         "kirocrew launcher path (the service's ExecStart, and any launch that "
         "resolves to a file it matches), and enforcement is confirmed",
+    )
+
+
+#: The file names the AppArmor loader skips in ``/etc/apparmor.d``: package-manager
+#: leftovers and editor backups, which load nothing.
+_SKIPPED_PROFILE_SUFFIXES = (
+    ".rpmnew", ".rpmsave", ".orig", ".rej", "~", ".dpkg-new", ".dpkg-old",
+    ".dpkg-dist", ".dpkg-bak", ".dpkg-remove", ".pacsave", ".pacnew",
+)  # fmt: skip
+
+
+def named_profile_on(resolved: Path) -> str | None:
+    """A loaded file in ``/etc/apparmor.d`` whose profile with a name attaches *resolved*.
+
+    ``profile my-crew "<path>" {`` has a name; ``"<path>" {`` is named by the path
+    alone, and is not returned. It reads the same files as
+    :func:`conflicting_attachment` (:func:`_profile_files`). A match in a file the
+    loader does not load (one linked from ``disable/``, a dotfile, a backup) or in
+    Kiro Crew's own service profile is not returned, so the install then goes on as
+    before.
+    """
+    folder = LAUNCHER_PROFILE_PATH.parent
+    for entry, body in _profile_files():
+        if not _names_profile_on(body, str(resolved)):
+            continue
+        if (
+            entry.name == PROFILE_NAME
+            or entry.name.startswith(".")
+            or entry.name.endswith(_SKIPPED_PROFILE_SUFFIXES)
+            or os.path.lexists(folder / "disable" / entry.name)
+        ):
+            continue
+        return str(entry)
+    return None
+
+
+def _profile_files() -> Iterator[tuple[Path, str]]:
+    """Each top-level file of ``/etc/apparmor.d`` but the launcher profile, with its text.
+
+    The one reader both profile-head scans share. Subdirectories and unreadable files
+    are skipped, and an unreadable folder yields nothing.
+    """
+    try:
+        entries = sorted(LAUNCHER_PROFILE_PATH.parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
+                continue
+            body = entry.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        yield entry, body
+
+
+def _names_profile_on(body: str, target: str) -> bool:
+    """Whether a top-level profile head in *body* has a name and attaches *target*.
+
+    A head is the text before a top-level ``{``, over as many lines as it takes;
+    a top-level ``,`` outside parentheses ends a rule (``abi``, ``include``) instead.
+    Text in double quotes is never a brace or a comma. ``profile <path> {`` is named
+    by the path alone, as ``<path> {`` is.
+    """
+    text = "\n".join(line.split("#", 1)[0] for line in body.splitlines())
+    depth = paren = 0
+    quoted = False
+    head: list[str] = []
+    for char in text:
+        if quoted or char == '"':
+            quoted = quoted != (char == '"')
+            if depth == 0:
+                head.append(char)
+            continue
+        if depth == 0 and char in "()":
+            paren = paren + 1 if char == "(" else max(paren - 1, 0)
+        if char == "{" and paren == 0:
+            if depth == 0 and _named_head_attaches("".join(head), target):
+                return True
+            head = []
+            depth += 1
+        elif char == "}" and paren == 0:
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            if char == "," and paren == 0:
+                head = []
+            else:
+                head.append(char)
+    return False
+
+
+def _named_head_attaches(head: str, target: str) -> bool:
+    """Whether *head*, read from its last ``profile`` keyword, names a profile on *target*."""
+    words = head.split()
+    if "profile" not in words:
+        return False
+    named = words[len(words) - 1 - words[::-1].index("profile") :]
+    if len(named) < 3 or named[1].strip('"').startswith("/"):
+        return False  # no attachment, or a profile named by its path
+    rest = named[2:]
+    return target in [word.strip('"') for word in rest] or f'"{target}"' in " ".join(rest)
+
+
+def _keep_named_profile(conflict: str, resolved: Path, sudo_run) -> ProfileOutcome:
+    """Leave the hand-written profile in charge and take out Kiro Crew's own."""
+    removed = ""
+    changed = False
+    if PROFILE_PATH.exists():
+        dropped = uninstall(sudo_run)
+        changed = dropped.changed
+        removed = (
+            f" The {PROFILE_PATH} an earlier install wrote beside it was removed."
+            if dropped.ok
+            else f" The {PROFILE_PATH} an earlier install wrote beside it could not be "
+            f"removed ({dropped.message}): sudo apparmor_parser -R {PROFILE_PATH} && "
+            f"sudo rm {PROFILE_PATH}."
+        )
+    return ProfileOutcome(
+        changed,
+        f"AppArmor profile not installed: {conflict} already gives {resolved} a profile "
+        "with a name of its own, and with Kiro Crew's own beside it the kernel would apply "
+        f"neither, so that profile was left in charge.{removed} Its sandbox was not checked "
+        "(`kirocrew doctor` shows the backend). To use Kiro Crew's profile instead: "
+        f"sudo apparmor_parser -R {conflict} && sudo rm {conflict}, then run "
+        "`kirocrew service install` again.",
+        ok=False,
     )
 
 
@@ -1135,17 +1269,7 @@ def conflicting_attachment(resolved: Path) -> str | None:
     head = rf'^[ \t]*(?:profile{gap}+(?:(?:"[^"\n]*"|[^\s"#]+){gap}+)?)?"?'
     head += re.escape(str(resolved))
     head += rf'"?(?:{gap}+(?:\w+\s*(?:=\s*)?)?\([^)]*\))*{gap}*(?:\{{|\Z)'
-    try:
-        entries = sorted(LAUNCHER_PROFILE_PATH.parent.iterdir())
-    except OSError:
-        return None
-    for entry in entries:
-        try:
-            if entry.name == LAUNCHER_PROFILE_NAME or not entry.is_file():
-                continue
-            body = entry.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+    for entry, body in _profile_files():
         if re.search(head, body, re.MULTILINE):
             return str(entry)
     return None
