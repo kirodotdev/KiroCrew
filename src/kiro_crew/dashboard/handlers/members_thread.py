@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -38,6 +39,20 @@ from kiro_crew.dashboard.state import DashboardState, request_slot_origin
 from kiro_crew.members import MemberSlugError
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.members")
+
+#: One lock per slug whose thread has no binding yet, held over its first open. That open
+#: writes the thread's record before the binding, so a second one that looks in between
+#: reads the Bot's own new thread as one that lost its binding. Weak, so an entry goes
+#: once no open holds or waits on its lock.
+_FIRST_OPEN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _first_open_lock(slug: str) -> asyncio.Lock:
+    """The lock the first opens of *slug*'s thread take in turn (:data:`_FIRST_OPEN_LOCKS`)."""
+    lock = _FIRST_OPEN_LOCKS.get(slug)
+    if lock is None:
+        lock = _FIRST_OPEN_LOCKS[slug] = asyncio.Lock()
+    return lock
 
 
 def _member_thread_slot(cfg, member: str, slug: str) -> tuple[str, str]:
@@ -358,7 +373,26 @@ async def open_member_thread(
     """
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
+    if binding is not None:
+        return await _open_thread(state, slug, cfg, binding, caller, origin, refuse_new)
+    async with _first_open_lock(slug):
+        # Read both again: the open this one waited for has bound the thread, and the
+        # Bot may have gone meanwhile.
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
+        return await _open_thread(state, slug, cfg, binding, caller, origin, refuse_new)
 
+
+async def _open_thread(
+    state: DashboardState,
+    slug: str,
+    cfg: KiroCrewConfig,
+    binding: dict | None,
+    caller: str,
+    origin: Any,
+    refuse_new: Callable[[], web.Response | None] | None,
+) -> web.Response:
+    """:func:`open_member_thread` for the *binding* read on entry, ``None`` for no binding."""
     # The bound member wins as long as it still exists AND still derives this
     # slug — dm.json's `member` field is operator-editable state, so it is
     # honored only when the registry independently corroborates it (the name
