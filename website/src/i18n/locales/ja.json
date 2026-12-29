@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "サーバー停止中",
+      "server_starting": "サーバー起動中…",
       "server_down_retry": "今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。",
       "restart_exhausted_title": "{{app}} の再起動が繰り返し失敗しています",
       "restart_exhausted_message_other": "{{app}} は {{count}} 回連続で再起動に失敗し、数分ごとに再試行を続けます。今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。"
@@ -1216,6 +1217,13 @@
       "owned_by": "{{home}} にある一部の {{productName}} ファイルは {{owner}} の所有なので、{{productName}} は読み取れません。",
       "unusable": "{{home}} にある一部の {{productName}} ファイルはこのアカウントでは使えないため、{{productName}} は読み取れません。"
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "ディスクがいっぱいです：新しいメッセージは保存されていません",
+      "title_quota": "ディスククォータに達しました：新しいメッセージは保存されていません",
+      "title_read_only": "データフォルダーが読み取り専用です：新しいメッセージは保存されていません",
+      "message_free_space": "{{productName}} のデータフォルダーがあるディスクの空き容量を増やしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。",
+      "message_read_only": "{{productName}} のデータフォルダーがあるディスクを再び書き込み可能にしてください。この通知が消えるまで {{productName}} を止めないでください。止まると保存されていないメッセージは失われます。"
+    },
     "mateWorkers": {
       "approvals_label": "この Bot のセッションからのツール承認: {{n}}",
       "trust": "このセッションを信頼",
@@ -1687,7 +1695,7 @@
       "yolo_approves_everything": "YOLO はカードを表示せずに承認します。あなたがオンにしたブロックルールのほとんども含みます。",
       "normal_line": "変更する前に確認します。",
       "reads_line": "メモリと過去のチャットも検索します。",
-      "approve_for_me_line": "定型の操作を承認します。迷ったら確認します。",
+      "approve_for_me_line": "定型の操作を承認します。迷ったら確認するか拒否します。",
       "trust_line": "危険な操作だけ確認します。",
       "yolo_line": "固定の制限と YOLO 停止ルール以外はすべて承認します。",
       "how_approvals_work_link": "モードの詳細を見る",
@@ -3757,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}} はゲートウェイホストにインストール済みです。「再度確認」を押すと取り込みます。それでもこの表示が残る場合は、そのホスト上で {{productName}} を再起動してください。",
       "agent_unverified_detail": "{{productName}} は {{name}} がインストールされていることを確認できませんでした。このエージェントを使用する前に、「再度確認」を押してインストールを確認します。選んだエージェントの準備ができるまで、セットアップは開いたままになります。エージェントはここで切り替えることも、後から「設定 > エージェントハーネス」で切り替えることもできます。",
       "agent_ready_to_use": "{{name}} はインストール済みで、すぐに使用できます。",
+      "agent_version_unreadable_detail": "{{name}} はインストール済みですが、{{productName}} はここでそのバージョンを読み取れません。{{productName}} で使用できるのはバージョン {{version}} だけです。それ以外では、最初のメッセージが拒否されます。",
       "sandbox_blocked_agent_detail": "{{productName}} は {{name}} を、認証情報に手が届かないサンドボックス内で実行します。このホストは現在そのサンドボックスを用意できないため、用意できるまで {{name}} は利用できません。",
       "sandbox_windows_agent_detail": "{{productName}} は {{name}} を、認証情報に手が届かないサンドボックス内で実行します。ネイティブの Windows では {{productName}} が {{name}} 用のこのサンドボックスを作れないため、ここでは {{name}} を実行できません。ここで Windows で動作するエージェントを選ぶか、{{name}} を使うには {{productName}} を WSL、Linux、または macOS で実行してください。",
       "workload_pod_no_sandbox": "このホストではサンドボックスを作れません（Kubernetes の Restricted Pod など）。コンテナを唯一の境界にするには、これを設定して {{productName}} を再起動してください。",
@@ -4241,7 +4250,13 @@
         "cron_deny_refused_body": "ルール {{rule}} が拒否しました: {{command}}。このルールはジョブごとに許可できません。",
         "cron_deny_refused_body_about": "ルール {{rule}} が拒否しました: {{command}}。このルールについて: {{about}}。このルールはジョブごとに許可できません。",
         "cron_deny_allow_once_action": "1 回許可して今すぐ再実行",
-        "cron_deny_review_action": "ジョブで確認"
+        "cron_deny_review_action": "ジョブで確認",
+        "wake_waits_title": "閉じたチャットで再開が待機中です",
+        "wake_waits_named_title": "「{{chat}}」で再開が待機中です",
+        "wake_waits_body": "「{{text}}」の予定時刻は {{due}} でした。チャットを開くと届きます。",
+        "wake_waits_event_body": "予定時刻は {{due}} でした。チャットを開くと届きます。",
+        "wake_chat_deleted_title": "削除済みチャットの再開",
+        "wake_chat_deleted_body": "「{{text}}」の予定時刻は {{due}} でした。チャットが削除されているため届きません。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",
@@ -4930,7 +4945,8 @@
       "run": "実行",
       "run_anyway": "それでも実行",
       "title": "ターミナルで実行",
-      "title_copy": "ターミナルにコピー"
+      "title_copy": "ターミナルにコピー",
+      "written_for_linux_or_macos": "このブロックは Linux または macOS 用です。Windows のターミナルでは動作が異なる場合があります。"
     },
     "scheduleTemplateGallery": {
       "subtitle": "既成スケジュールから開始します — 実行される前に、内容を確認して保存できます。",
@@ -5696,6 +5712,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "ほか {{n}} 件",
       "work_kind_approval": "承認待ち",
+      "work_kind_background_job": "バックグラウンドジョブ",
       "work_kind_callback": "受信メッセージ",
       "work_kind_channel_handler": "チャネルのメッセージ",
       "work_kind_other": "その他の作業",
@@ -5729,7 +5746,8 @@
       "update_available": "アップデートあり",
       "update_ready": "アップデート準備完了",
       "update_when_i_restart": "再起動したときに更新",
-      "installing": "アップデートをインストールしています…"
+      "installing": "アップデートをインストールしています…",
+      "did_not_install": "アップデートはインストールされませんでした"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Escキーでキャンセル、マイクをクリックして終了",
@@ -7061,7 +7079,7 @@
       "addition_from_registry": "MCP レジストリ（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_source": "{{source}}（{{id}}）から {{name}} 専用にインストールされます。",
       "addition_from_card": "このカードで {{name}} 専用に設定されます。",
-      "addition_runs_unasked": "確認なしで実行: {{tools}}。",
+      "addition_runs_unasked": "確認なしで実行: {{tools}}。ほかのツールには今の承認設定が適用されます。",
       "addition_no_new_grants": "確認なしでツールを実行する新しい許可は追加しません。今の承認設定はそのまま適用されます。",
       "addition_runs_all_unasked": "すべてのツールが確認なしで実行されます。",
       "addition_skill": "{{name}} のワーカーにスキル {{skill}} を追加します。",
@@ -8107,6 +8125,7 @@
         "reason_goal_loop": "ゴールループが実行中です。閉じるとループは停止します。",
         "reason_monitor": "変更を監視するモニターが動作しています。閉じるとモニターは停止します。",
         "reason_work": "まだ実行中の作業があります。閉じるとその作業は停止します。",
+        "reason_background_tasks_other": "バックグラウンドタスクが {{count}} 件実行中です。閉じると停止します。",
         "reason_setting": "実行中のものはありません。設定で「{{setting}}」がオンになっているため確認しています。",
         "actions": "会話とメッセージ欄の下書きは保持され、後でセッションを再び開けます。",
         "confirm": "セッションを閉じる",
@@ -8352,7 +8371,7 @@
       "close": "閉じる",
       "confirm_uninstall": "アンインストール確認",
       "copy_command": "コマンドをコピー",
-      "cron_yes": "Cron: はい",
+      "cron_yes": "スケジュールに沿って実行",
       "desktop_app_hint": "ここから有効にできますが、アプリ独自のウィンドウには {{productName}} デスクトップアプリが必要です。",
       "details": "詳細",
       "disable": "無効",
@@ -8397,7 +8416,7 @@
       "memory_value": "メモリ: {{value}}",
       "memory_yes": "メモリ: はい",
       "min_product_version": "最小 {{productName}}: v{{version}}",
-      "network_yes": "ネットワーク: はい",
+      "network_yes": "ネットワークを使用",
       "hidden_sessions_desc": "アプリが自分専用として作成したチャットは、サイドバーやセッション一覧に表示されません。アプリのページから開いてください。その他のチャットは引き続きアプリの下に表示されます。非表示のチャットの承認や質問は引き続き届きます。",
       "next": "次へ",
       "once_launched_the_app_will_automatically_connect": "起動後、アプリはこの {{productName}} インスタンスに自動的に接続され、アプリに表示されます。",
@@ -8426,7 +8445,7 @@
       "screenshots": "スクリーンショット",
       "self_managed": "自己管理",
       "starting_install": "インストール開始中…",
-      "storage_yes": "ストレージ: はい",
+      "storage_yes": "独自のデータを保存",
       "sync": "同期",
       "sync_app_from_its_source_directory": "ソースディレクトリからアプリを同期",
       "trust_repository_and_update": "リポジトリを信頼してアップデートする",
@@ -9809,7 +9828,8 @@
         "tool_call_blocked": "ツール呼び出しがブロックされました",
         "tool_stopped_responding": "ツールが応答しなくなりました",
         "turn_interrupted": "ターンが中断されました",
-        "turn_stalled": "ターンが停止しています"
+        "turn_stalled": "ターンが停止しています",
+        "wake_up": "予約した再開"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "表示設定でカラーパレットを変更できます",
@@ -11123,7 +11143,7 @@
         "stopped_session_close": "チャットのセッションが閉じたときに停止しました",
         "stopped_shutdown": "Kiro の終了時に停止しました",
         "stopped_memory": "メモリを使いすぎたため停止しました",
-        "stopped_trust_expired": "許可していた信頼の付与が期限切れになったため停止しました",
+        "stopped_trust_expired": "許可していたYOLOが終了したため停止しました",
         "stopped_time_limit": "2時間の上限に達したため停止しました",
         "stopped_run_deadline": "実行が終了したか上限に達したため停止しました",
         "waiting_for_approval": "承認を待っています",
@@ -18182,9 +18202,9 @@
           "turn_all_off": "すべてオフ",
           "turn_all_on": "すべてオン",
           "all_off_title": "元に戻せないクラウドコマンドをすべてオフにしますか？",
-          "all_off_body": "この {{number}} 件のコマンドは、通常モードと信頼モードを含むすべてのチャットで、カードなしで実行されるようになります。ここで 1 行ずつ、または「すべてオン」でまとめて再びオンにできます。",
+          "all_off_body": "この {{number}} 行のコマンドには、ほかのコマンドと同じように承認設定が適用されます。ここで 1 行ずつ、または「すべてオン」でまとめて再び有効にできます。",
           "cancel": "キャンセル",
-          "all_off_notice": "すべてオフ：これらのコマンドはカードなしで実行されます。下で行を再びオンにするか、「すべてオン」を使ってください。",
+          "all_off_notice": "すべてオフにしました。下で行を再びオンにするか「すべてオン」を使うまで、コマンドにはほかと同じように承認設定が適用されます。",
           "switch_label": "先に確認",
           "allows_title": "許可したもの",
           "allow_exact": "このコマンドそのもの",
@@ -20501,7 +20521,7 @@
       "fresh_start": "リセットして再開",
       "fresh_start_failed": "リセットできませんでした。会話はそのままです。",
       "fresh_start_confirm_title": "この Bot をリセットして再開しますか？",
-      "fresh_start_confirm_body": "作業中のことは止まり、この会話を忘れます。メッセージは折りたたんでここに残ります。",
+      "fresh_start_confirm_body": "いまの返信とバックグラウンドジョブは止まり、この会話を忘れます。開始済みのメンバーは作業を続けます。メッセージは折りたたんでここに残ります。",
       "fresh_start_confirm_action": "リセットして再開",
       "fresh_start_failed_queued": "まだキューにメッセージがあります。終わるのを待ってから、もう一度リセットしてください。",
       "fresh_start_failed_busy": "Bot はまだ作業中で止まりませんでした。先に止めてから、もう一度お試しください。",
@@ -21210,6 +21230,7 @@
       "in_connections_other": "<names/> は<connectionsLink>接続</connectionsLink>にあります。",
       "staged_other": "未適用の変更が {{count}} 件",
       "saved_not_in_chats": "保存しました。新しいチャットで使えます。開いているチャットでは再起動が必要な場合があります。",
+      "change_restarts_chats": "サーバーを追加、削除、オン、オフにすると、開いているチャットが再起動することがあります。応答中のチャットは応答が終わってから再起動しますが、共有サーバーへの実行中の呼び出しは失敗することがあります。",
       "later": "後で",
       "restart_hint": "設定ファイルを自分で変更した場合は、開いているチャットを再起動すると反映されます。",
       "remove_title": "{{name}} を削除しますか？",
@@ -21609,6 +21630,7 @@
       "open_session": "セッションを開く",
       "new_chat_with": "{{name}} と新しいチャット",
       "session_closed": "セッションを閉じました。",
+      "session_closed_tasks_stopped_other": "セッションを閉じました。実行中のバックグラウンドタスク {{count}} 件を停止しました。",
       "undo_close": "元に戻す"
     },
     "channelOrigin": {
@@ -23116,6 +23138,7 @@
       "state_failed": "{{productName}} に接続できません",
       "allow_mic": "設定でマイクを許可してください",
       "busy": "前のリクエストをまだ処理中です",
+      "start_helper": "ヘルパーを開始しますか: {{task}}",
       "not_taken": "このチャットが空くまで待ってから、もう一度送信してください。",
       "not_taken_editor": "チャットで待機中のメッセージの編集を終えてから、もう一度送信してください。",
       "not_taken_stopping": "少し待ってから、もう一度送信してください。",

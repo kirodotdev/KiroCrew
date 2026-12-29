@@ -149,8 +149,13 @@ def _kiro_home_servers(notices: list[str]) -> dict[str, Any]:
     return dict(declared) if isinstance(declared, dict) else {}
 
 
-def _file_servers(work_dir: str | Path | None, notices: list[str]) -> dict[str, Any]:
+def _file_servers(
+    work_dir: str | Path | None, notices: list[str], project_out: set[str] | None = None
+) -> dict[str, Any]:
     """The mcp.json servers KAS reads, the workspace entry winning a shared name.
+
+    *project_out* gets the names the workspace file wins, which the person's approval
+    of the project file decides (``project_mcp_approvals.unapproved_captures``).
 
     Crew's global file, then the one under ``KIRO_HOME`` when that is another
     file (:func:`_kiro_home_servers`), then the workspace's.
@@ -185,6 +190,8 @@ def _file_servers(work_dir: str | Path | None, notices: list[str]) -> dict[str, 
             servers = {**source.servers, **servers, **shared}
         else:
             servers.update(source.servers)
+            if project_out is not None:
+                project_out.update(n for n in source.servers if isinstance(n, str))
     return servers
 
 
@@ -378,6 +385,7 @@ def stamp_settings_mcp(
     opted_in: bool = False,
     registry_out: set[str] | None = None,
     files_out: dict[str, Any] | None = None,
+    project_out: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The batch with what :func:`finish_settings_mcp` needs stamped on the ACTIVE entry.
 
@@ -401,11 +409,14 @@ def stamp_settings_mcp(
     itself, so it can run although Crew withheld it from ``customAgents``
     (:func:`kiro_crew.acp.kas_withheld_notice.withheld_credentials_notice`).
     *files_out* gets the entries this read found, by server name, so a caller works
-    from the same read the stamp's ``filesDigest`` is taken of.
+    from the same read the stamp's ``filesDigest`` is taken of. *project_out* gets the
+    names the workspace file supplies (:func:`_file_servers`), from that same read.
     """
     files = {
         n: e
-        for n, e in _file_servers(work_dir, [] if notices is None else notices).items()
+        for n, e in _file_servers(
+            work_dir, [] if notices is None else notices, project_out=project_out
+        ).items()
         if isinstance(n, str) and n
     }
     if files_out is not None:

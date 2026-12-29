@@ -356,7 +356,7 @@ class BotInbox(NoQuietTime):
         event this gateway did not sign for this very address is dropped: nothing reaches a
         Bot that its own thread did not ask for."""
         from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
-        from kiro_crew.channel_host.wake_receiver import wake_line
+        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         event = message.event
         signed = await asyncio.to_thread(wake_rights.event_follows, thread.inbox, event)
@@ -371,13 +371,15 @@ class BotInbox(NoQuietTime):
             wake_rights.runs_in_chat_mode, thread.inbox, event
         )
         message = replace(message, delivery_id=str(event["id"]))
+        line = wake_line(message, crew=crew, now=time.time())
         return await inbox_worker._receive(
             self._orch,
             "bot",
             "",
             {},
             message,
-            own_text=wake_line(message, crew=crew, now=time.time()),
+            own_text=line,
+            row_meta=row_meta(line, [line]),
             signed=True,
             crew=crew,
             tab=thread.tab,

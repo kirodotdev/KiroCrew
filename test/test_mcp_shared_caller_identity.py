@@ -531,6 +531,32 @@ class TestStdioLoopCallerIdentity:
         finally:
             harness.close()
 
+    def test_an_excluded_monitor_watch_never_reaches_its_handler(self, monkeypatch):
+        # A watch on MCP events exists only as the result of this handler, so a
+        # managedToolPolicy exclude of monitor_watch leaves no row to make.
+        ran: list = []
+
+        def handler(name: str, args: dict) -> str:
+            ran.append(name)
+            return "ok"
+
+        harness = _LoopHarness(monkeypatch, handler, server_name="kirocrew-core")
+        monkeypatch.setattr(
+            mcp_shared,
+            "_resolve_tool_policy",
+            lambda *a, **k: mcp_shared.ToolPolicy(frozenset({"monitor_watch"}), ""),
+        )
+        try:
+            harness.send(_tools_call_with_caller(41, "monitor_watch", "dashboard:chat-9"))
+            assert harness.wait_for(lambda: len(harness.responses) >= 1)
+            assert ran == []
+            outcomes = [
+                c.kwargs["outcome"] for c in harness.sel_mock.log_tool_invocation.call_args_list
+            ]
+            assert outcomes == ["rejected_excluded"]
+        finally:
+            harness.close()
+
     def test_an_explicit_exclude_refuses_the_sessions_own_result_tool(self, monkeypatch):
         # The result tool passes the include list, never an exclude that names it.
         from kiro_crew.mcp_shared_policy import parse_result_tool

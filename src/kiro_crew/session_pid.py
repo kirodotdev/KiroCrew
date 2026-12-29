@@ -1573,6 +1573,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         windows_child_trees,
     )
     from kiro_crew.session_pid_tracking import (  # noqa: F401
+        _DEFAULT_PROC_ROOT,
         _FILETIME_TICKS_PER_SECOND,
         _FILETIME_UNIX_EPOCH_OFFSET_SECONDS,
         _PID_FILE,
@@ -1585,6 +1586,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _drop_cut_entry,
         _ledger_pairs,
         _pid_age_seconds,
+        _pid_age_unknown_logged,
         _pid_field,
         _pid_gone_or_unmanaged,
         _protected_pids,
@@ -1598,6 +1600,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _untrack_pid_if_dead,
         _untrack_root_by_identity,
         _untrack_session_pid,
+        _warn_pid_age_unknown_once,
         recorded_session_pids,
         register_protected_pid,
         retained_gateway_pids,

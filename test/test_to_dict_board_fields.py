@@ -183,6 +183,34 @@ def test_pending_approval_info():
     loop.close()
 
 
+def test_the_first_of_several_open_cards_stays_and_carries_the_others():
+    """A later request never takes the place of the one a person is reading."""
+    s = _slot()
+    loop = asyncio.new_event_loop()
+    futures = {}
+    for request_id, command in (("r1", "date"), ("r2", "aws s3 rb s3://logs"), ("r3", "ls")):
+        meta = {"tool_input": command, "request_id": request_id, "outlives_turn": "1"}
+        row = s.append("permission", command, json.dumps(meta))
+        futures[request_id] = loop.create_future()
+        s.register_approval(request_id, futures[request_id], row)
+    record = {"id": "spawn:a1", "tool": "spawn_run", "instance": "ab12"}
+    s._coordinator_approvals = lambda _key: [record]
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r1" and info["card"]["tool_input"] == "date"
+    assert [card["request_id"] for card in info["more"]] == ["r2", "r3", "spawn:a1"]
+    assert [card["origin"] for card in info["more"]] == ["native", "native", "coordinator"]
+    # Only the slot's own page draws from ``card``, and only the first request.
+    assert not any("card" in card or "more" in card for card in info["more"])
+    futures["r1"].set_result("approved")
+    s._coordinator_approvals = None
+    info = s.to_dict()["pending_approval_info"]
+    assert info["request_id"] == "r2"
+    assert [card["request_id"] for card in info["more"]] == ["r3"]
+    futures["r2"].set_result("rejected_once")
+    assert "more" not in s.to_dict()["pending_approval_info"]
+    loop.close()
+
+
 def test_pending_approval_skips_resolved():
     old_meta = json.dumps({"resolved": True, "request_id": "r0"})
     new_meta = json.dumps({"tool_input": "cat foo", "request_id": "r2"})

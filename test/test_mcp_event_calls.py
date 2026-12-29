@@ -371,6 +371,18 @@ async def test_with_event_subscriptions_off_a_sources_listing_reads_nothing() ->
     assert said == "MCP event subscriptions are off on this Kiro Crew."
 
 
+@pytest.mark.asyncio
+async def test_a_switch_that_is_on_while_nothing_runs_is_not_called_off(monkeypatch) -> None:
+    from kiro_crew.config import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.mcp_gateway.event_subscriptions.enabled = True
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    said = await answer(_state(None), "s1", CHAT, {"op": "subscribe"}, binding=BINDING)
+    assert "are off" not in said
+    assert "channel_servers.wakes" in said and "mcp_gateway.stub_servers" in said
+
+
 def test_a_sources_answer_keeps_whole_entries_and_a_next_that_reads_on() -> None:
     from kiro_crew.dashboard.mcp_event_sink import ANSWER_MAX_CHARS, _answer, _fitted
 
