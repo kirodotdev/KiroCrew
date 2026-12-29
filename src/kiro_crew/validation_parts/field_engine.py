@@ -468,10 +468,20 @@ def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -
     return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
 
 
+#: The reserved purpose-note keys (``acp.types.TOOL_PURPOSE_KEYS``, spelled here so
+#: validation imports nothing from ``acp``; a test holds the two equal).
+_TOOL_PURPOSE_KEYS = frozenset({"__tool_use_purpose", "__toolUsePurpose"})
+
+
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
         raise ValidationError("args", "must be a JSON object")
+
+    # The purpose note a harness asks the model to add to a tool call is not an
+    # argument of any tool, so it is dropped here rather than refused as unknown.
+    if not _TOOL_PURPOSE_KEYS.isdisjoint(args):
+        args = {k: v for k, v in args.items() if k not in _TOOL_PURPOSE_KEYS}
 
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
