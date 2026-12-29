@@ -131,9 +131,10 @@ class LateAnswer:
     #: Too old, or one too many, to answer its call (:func:`keep_late_answer`). The agent
     #: still hears that the person said yes; the call it then makes draws a card.
     dropped: bool = False
-    #: The agent is still to hear that a file was made where the call makes one. Until then
-    #: the call counts as waiting, so the yes is not used by an agent that does not know.
-    unheard: bool = False
+    #: What the agent is still to hear before it uses the yes: that a file was made where the
+    #: call makes one. Until a turn opens with it (:func:`note_heard`) the call counts as
+    #: waiting, whatever runs or is queued before that turn.
+    unheard: str = ""
 
     #: Asked when the yes is used (:func:`yes_holds_while`). ``None``: it holds till its hour.
     holds: YesHolds | None = None
@@ -547,7 +548,7 @@ def is_waiting(slot: Any, key: str) -> bool:
     agent may not use yet (:attr:`LateAnswer.unheard`).
     """
     kept = getattr(slot, "_late_answers", {}).get(key) if key else None
-    if kept is not None and kept.unheard is True:
+    if kept is not None and kept.unheard and platform_compat.deadline_now() < kept.expires_at:
         return True
     return bool(key) and any(
         (entry.key == key or any(key == had for had, _ in entry.earlier))
@@ -662,6 +663,13 @@ def keep_late_answer(slot: Any, key: str, answer: LateAnswer) -> None:
         logger.warning(
             "[%s] More than %d late approvals: the oldest is dropped", slot.key, LATE_ANSWERS_MAX
         )
+
+
+def note_heard(slot: Any, text: str) -> None:
+    """A turn of *slot* opens with *text*: the yes it tells of may be used from now on."""
+    for answer in slot._late_answers.values():
+        if answer.unheard == text:
+            answer.unheard = ""
 
 
 def late_answer_waits(slot: Any, key: str, answer: LateAnswer) -> bool:

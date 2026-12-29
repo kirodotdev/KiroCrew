@@ -403,18 +403,19 @@ async def _keep_deferred(
     answer = _answer_kept(card.row, future, answered, allowed=allowed, reason=reason)
     answer.expires_at = expires_at
     answer.by_mode = answer.by_mode or any(by_session)
-    answer.unheard = bool(made)
     earlier = entry.earlier if allowed else []
     # Each yes keeps its own hour: this click answers one question, not the earlier ones.
     for asked, yes in (*earlier, (key, answer)):
         deferred_approvals.keep_late_answer(chat, asked, yes)
-    return answer, deferred_approvals.answer_text(
+    text = deferred_approvals.answer_text(
         entry.named,
         allowed,
         written=_redact_display_text(reason),
         by_person=not answer.by_mode,
         made=made,
     )
+    answer.unheard = text if made else ""
+    return answer, text
 
 
 def _tell_ended(entry: deferred_approvals.DeferredApproval, decided: str) -> None:
@@ -528,14 +529,9 @@ async def _pass_on_answer(
                 told = await steer_notice_into_refused_turn(slot._acp_client, text)
                 if told and answer.unheard:
                     # It asks the person now, and their reply is the next turn.
-                    asks, answer.unheard = True, False
-            await asyncio.wait({task})
-        # A queued turn can have started as that one ended. It was not told either, so the
-        # yes stays held until the turn that tells is the next to run.
-        while answer.unheard and (task := slot.task) is not None and not task.done():
+                    asks, answer.unheard = True, ""
             await asyncio.wait({task})
     finally:
-        answer.unheard = False
         waits = deferred_approvals.late_answer_waits(slot, entry.key, answer)
         if waits and not answer.allowed:
             # Kept only to see here that no Stop, and no later answer, took its place.

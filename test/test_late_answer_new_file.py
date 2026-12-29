@@ -18,14 +18,14 @@ from chat_test_helpers import _make_state
 from test_deferred_approvals import _click, _click_later, _own_turn, _yes, prompts  # noqa: F401
 from turn_harness import Do, run_turn
 
-from kiro_crew import deny_notice, platform_compat
+from kiro_crew import crew_pause, deny_notice, platform_compat
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard import chat_runner, deferred_approvals
+from kiro_crew.dashboard import approval_news, approval_opener, chat_runner, deferred_approvals
 from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
@@ -76,38 +76,59 @@ async def test_a_chats_late_yes_says_that_the_file_is_there_now(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("paused", [False, True], ids=["another turn runs", "the crew is paused"])
 async def test_the_yes_is_not_used_before_the_agent_heard_of_the_file(
-    tmp_path: Path, prompts: list  # noqa: F811
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
 ) -> None:
-    """Another turn that runs when the yes comes is not told, and can make the same call."""
+    """A turn that is not told can make the same call: one that runs, and one queued first."""
     state = _make_state(tmp_path)
     slot = _ChatSlot("chat-1")
     state._slots[slot.key] = slot
-    running, queued = asyncio.Event(), asyncio.Event()
-
-    async def turn_with_one_queued() -> None:
-        await running.wait()
-        slot.task = asyncio.ensure_future(queued.wait())  # as ``_start_next_queued_turn``
-
-    first = slot.task = asyncio.ensure_future(turn_with_one_queued())
-    yes = dataclasses.replace(_yes(), unheard=True)
+    yes = dataclasses.replace(_yes(), unheard="news")
     deferred_approvals.keep_late_answer(slot, "k", yes)
+    slot.queue_append("do it again")
+    if paused:
+        monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: True)
+    else:
+        slot.task = asyncio.ensure_future(asyncio.Event().wait())
+    approval_news.start_turn(state, slot, "news", OpenerMarks(), saves_nothing=False)
+    before, news = slot._queue
+    approval_opener.narrow_queued(slot, [before])
     assert deferred_approvals.is_waiting(slot, "k"), "the same call is put off, with no new card"
+    approval_opener.narrow_queued(slot, [news])
+    assert not deferred_approvals.is_waiting(slot, "k")
+    assert deferred_approvals.take_late_answer(slot, "k") is yes
+    if slot.task is not None:
+        slot.task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_the_yes_stays_held_as_it_is_passed_on(tmp_path: Path) -> None:
+    state = _make_state(tmp_path)
+    slot = _ChatSlot("chat-1")
+    state._slots[slot.key] = slot
+    running: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    queued = asyncio.ensure_future(asyncio.Event().wait())
+    slot.task = running  # type: ignore[assignment]
+    yes = dataclasses.replace(_yes(), unheard="news")
+    deferred_approvals.keep_late_answer(slot, "k", yes)
     entry = MagicMock(key="k", asked_by=OpenerMarks(), saves_nothing=False)
     passing = asyncio.ensure_future(
         chat_runner._pass_on_answer(MagicMock(_over=True), state, slot, entry, yes, "news")
     )
-    running.set()
-    await first
-    # Every callback of the turn that ended runs before this one.
-    await asyncio.wait({asyncio.ensure_future(asyncio.sleep(0))})
-    assert deferred_approvals.is_waiting(slot, "k"), "the queued turn was not told either"
-    assert not prompts
-    queued.set()
+    await asyncio.sleep(0)  # it waits for the running turn now
+    slot.task = queued  # as ``_start_next_queued_turn``, inside the turn that ends
+    running.set_result(None)
     await passing
-    assert [text for _kind, text in prompts] == ["news"]
+    assert [item["content"] for item in slot._queue] == ["news"]
+    assert deferred_approvals.is_waiting(slot, "k"), "the queued turn was not told"
+    queued.cancel()
+
+
+def test_a_yes_past_its_hour_holds_nothing() -> None:
+    slot = _ChatSlot("chat-1")
+    slot._late_answers["k"] = dataclasses.replace(_yes(), unheard="news", expires_at=0.0)
     assert not deferred_approvals.is_waiting(slot, "k")
-    assert deferred_approvals.take_late_answer(slot, "k") is yes
 
 
 async def _late_yes(

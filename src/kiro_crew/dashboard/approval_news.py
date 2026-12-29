@@ -263,7 +263,7 @@ def start_turn(
     # is no part of the turn this task was made in.
     asker = turn_gate.queued_initiator([{"meta": {MESSAGE_AUTHOR_META_KEY: marks.author}}])
     with turn_gate.independent_turn(), turn_gate.initiated_by(asker):
-        slot.enqueue_or_run_prompt(
+        started = slot.enqueue_or_run_prompt(
             text,
             functools.partial(
                 _run_chat,
@@ -283,6 +283,8 @@ def start_turn(
             author=marks.author,
             gateway_prompt_kind=APPROVAL_ANSWERED_PROMPT_KIND,
         )
+    if started:
+        deferred_approvals.note_heard(slot, text)  # else as its entry starts (``narrow_queued``)
     for item in slot._queue:
         if item["id"] not in waiting:
             marks.stamp(item)
