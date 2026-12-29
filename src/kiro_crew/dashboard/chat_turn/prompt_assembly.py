@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_folders import _resolve_folder_steering_dirs, slot
 from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
 from kiro_crew.dashboard.chat_tags import resolve_board_tags
 from kiro_crew.dashboard.chat_utils import (
+    _AUTO_RESUME_MSG,
     _BUSY_RECOVER_MSG,
     _CONN_RECOVER_MSG,
     _MANUAL_RESUME_MSG,
@@ -1014,7 +1015,13 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _provider_has_history
             and _synthetic_recovery_turn
             and any(
-                one in message for one in (_MANUAL_RESUME_MSG, _CONN_RECOVER_MSG, _BUSY_RECOVER_MSG)
+                one in message
+                for one in (
+                    _MANUAL_RESUME_MSG,
+                    _AUTO_RESUME_MSG,
+                    _CONN_RECOVER_MSG,
+                    _BUSY_RECOVER_MSG,
+                )
             )
         )
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
