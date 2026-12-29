@@ -3545,6 +3545,7 @@
       "or_divider": "<line/><or>또는</or><line/>",
       "sign_in_failed": "로그인 실패",
       "sign_in_failed_body": "승인을 기다리는 동안 문제가 발생했습니다",
+      "account_blocked_body": "Kiro가 이 계정을 차단했습니다. 지원팀에 문의하세요.",
       "no_kiro_profile_body": "이 계정에는 Kiro 프로필이 없어 채팅을 실행할 수 없습니다. Kiro 구독이 있는 계정으로 로그인하세요.",
       "profile_lookup_failed_body": "Kiro 프로필을 조회하지 못했습니다. 처음부터 다시 시작해 다시 시도하세요.",
       "profile_lookup_throttled_title": "Kiro 응답: 요청이 너무 많습니다",

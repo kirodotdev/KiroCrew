@@ -3617,6 +3617,7 @@
       "or_divider": "<line/><or>या</or><line/>",
       "sign_in_failed": "साइन-इन विफल रहा",
       "sign_in_failed_body": "मंज़ूरी का इंतज़ार करते समय कुछ गड़बड़ हो गई",
+      "account_blocked_body": "Kiro ने यह खाता ब्लॉक कर दिया है। सहायता टीम से संपर्क करो।",
       "no_kiro_profile_body": "इस खाते में कोई Kiro प्रोफ़ाइल नहीं है, इसलिए यह चैट नहीं चला सकता। ऐसे खाते से साइन इन करो जिसमें Kiro सदस्यता हो।",
       "profile_lookup_failed_body": "तुम्हारी Kiro प्रोफ़ाइल नहीं खोजी जा सकी। फिर से कोशिश करने के लिए फिर से शुरू करो।",
       "profile_lookup_throttled_title": "Kiro का जवाब: बहुत ज़्यादा अनुरोध",

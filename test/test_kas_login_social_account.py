@@ -1,4 +1,4 @@
-"""Google and GitHub sign-ins: the real lifetime of a code sign-in.
+"""Google and GitHub sign-ins: the real lifetime, a blocked account.
 
 The sign-in service is a loopback server, so the wire calls, the status rules, the
 store and the refresh lock run as in production. No test reaches Kiro.
@@ -13,6 +13,12 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from test_kas_login_loopback import (  # noqa: F401 - loopback_shape is a fixture
+    _hit_callback,
+    _poll_until_terminal,
+    _state_from,
+    loopback_shape,
+)
 
 from kiro_crew.auth.refresh import RefreshRejected, ensure_fresh
 from kiro_crew.auth.service import KasLoginService
@@ -20,6 +26,10 @@ from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import resolve_signed_in
 
 _ARN = "arn:aws:codewhisperer:us-east-1:1:profile/x"
+_SUPPORT = (
+    "There was an error signing in. Please contact Support "
+    "(https://support.aws.amazon.com/#/contacts/kiro) for assistance. Reference: ref-1"
+)
 
 
 class _Service:
@@ -37,6 +47,7 @@ class _Service:
             200,
             {"accessToken": "at-real", "refreshToken": "rt-real", "expiresIn": 1200},
         )
+        self.exchange: tuple[int, object] = (200, {})
         self.renewed: list[str] = []
 
     async def start(self, _request: web.Request) -> web.Response:
@@ -60,6 +71,10 @@ class _Service:
             request.transport.close()
         return web.json_response(body, status=status or 200)
 
+    async def answer_exchange(self, _request: web.Request) -> web.Response:
+        status, body = self.exchange
+        return web.json_response(body, status=status)
+
 
 @pytest_asyncio.fixture
 async def social(monkeypatch):
@@ -67,6 +82,7 @@ async def social(monkeypatch):
     app = web.Application()
     app.router.add_post("/oauth/device/authorization", svc.start)
     app.router.add_post("/oauth/device/poll", svc.answer_poll)
+    app.router.add_post("/oauth/token", svc.answer_exchange)
     app.router.add_post("/refreshToken", svc.answer_refresh)
     server = TestServer(app)
     await server.start_server()
@@ -162,3 +178,60 @@ async def test_a_sign_in_refused_at_its_usual_renewal_is_still_recorded(tmp_path
         with pytest.raises(RefreshRejected):
             await ensure_fresh(store, token, session=session)
     assert resolve_signed_in(store) is None
+
+
+# ── a blocked account ──
+
+
+async def _browser_sign_in(store: TokenStore) -> tuple[str, dict]:
+    service = KasLoginService(store)
+    try:
+        begun = await service.begin_loopback("google")
+        page = await _hit_callback(
+            begun["port"],
+            {"login_option": "google", "code": "c", "state": _state_from(begun["auth_url"])},
+        )
+        return page, await _poll_until_terminal(service, begun["login_id"])
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_account_is_told_so_and_gets_no_code(
+    tmp_path, social, loopback_shape  # noqa: F811
+):
+    social.exchange = (401, {"message": _SUPPORT})
+    store = TokenStore(tmp_path)
+    page, result = await _browser_sign_in(store)
+    assert result == {"status": "error", "code": "account_blocked"}
+    # The tab says the same, and sends nobody to a code that would fail too.
+    assert "Kiro blocked this account" in page
+    assert "https://support.aws.amazon.com/#/contacts/kiro" in page
+    assert "code shown there" not in page
+    assert "ref-1" not in page
+    assert store.resolve() is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (401, {"message": "New signups are paused."}),
+        (401, {"message": None}),
+        (401, ["https://support.aws.amazon.com/#/contacts/kiro"]),
+        (401, "not json"),
+        (400, {"message": _SUPPORT}),
+        (403, {"message": _SUPPORT}),
+        (409, {"message": "This e-mail already signs in another way."}),
+        (429, {"message": "slow"}),
+        (500, {"message": _SUPPORT}),
+    ],
+    ids=str,
+)
+@pytest.mark.asyncio
+async def test_any_other_failed_exchange_still_offers_a_code(
+    tmp_path, social, loopback_shape, answer  # noqa: F811
+):
+    social.exchange = answer
+    page, result = await _browser_sign_in(TokenStore(tmp_path))
+    assert result["code"] == "loopback_exchange_failed"
+    assert "code shown there" in page

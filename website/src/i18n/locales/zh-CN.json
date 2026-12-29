@@ -3545,6 +3545,7 @@
       "or_divider": "<line/><or>或</or><line/>",
       "sign_in_failed": "登录失败",
       "sign_in_failed_body": "等待批准时出了问题",
+      "account_blocked_body": "Kiro 已封禁此账号。请联系支持团队。",
       "no_kiro_profile_body": "此账号没有 Kiro 配置文件，因此无法运行聊天。请使用拥有 Kiro 订阅的账号登录。",
       "profile_lookup_failed_body": "无法查询你的 Kiro 配置文件。请重新开始以再试一次。",
       "profile_lookup_throttled_title": "Kiro 回复：请求过多",

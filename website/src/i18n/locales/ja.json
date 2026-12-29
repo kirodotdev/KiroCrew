@@ -3545,6 +3545,7 @@
       "or_divider": "<line/><or>または</or><line/>",
       "sign_in_failed": "サインインに失敗しました",
       "sign_in_failed_body": "承認を待つ間に問題が発生しました",
+      "account_blocked_body": "Kiro がこのアカウントをブロックしました。サポートにお問い合わせください。",
       "no_kiro_profile_body": "このアカウントには Kiro プロファイルがないため、チャットを実行できません。Kiro のサブスクリプションがあるアカウントでサインインしてください。",
       "profile_lookup_failed_body": "Kiro プロファイルを検索できませんでした。最初からやり直して、もう一度お試しください。",
       "profile_lookup_throttled_title": "Kiro の応答：リクエストが多すぎます",

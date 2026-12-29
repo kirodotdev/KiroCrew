@@ -54,6 +54,10 @@ export type KasLoginFellBack =
   | 'loopback_exchange_failed'
   | 'loopback_failed'
 
+/** Poll codes a device code cannot help with: the gateway cannot save any sign-in,
+ *  or Kiro blocked the account itself. They end on the problem screen. */
+export const NO_CODE_FALLBACK: ReadonlySet<string | undefined> = new Set(['token_store_failed', 'account_blocked'])
+
 // `extra` keeps Company SSO's start URL and region, so Start over can begin the
 // same sign-in again without the form.
 export type ActiveSession = { provider: KasLoginProvider; extra?: KasLoginExtra } & (
@@ -362,7 +366,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
-  // SAME provider on the device flow. Only a persist failure is a real dead end.
+  // SAME provider on the device flow, unless a code cannot help either.
   const pollCode = pollQuery.data?.code
   const pollStatus = pollQuery.data?.status
   useEffect(() => {
@@ -371,7 +375,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // a problem screen, never a restart on another transport.
     if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
-    if (pollCode === 'token_store_failed') return
+    if (NO_CODE_FALLBACK.has(pollCode)) return
     const provider = session.provider
     setFellBack(
       pollStatus === 'expired'

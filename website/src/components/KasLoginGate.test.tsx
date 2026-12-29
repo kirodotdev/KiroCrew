@@ -1113,6 +1113,24 @@ describe('KasLoginGate', () => {
     expect(screen.getByTestId('kas-login-fell-back')).toHaveAttribute('role', role)
   })
 
+  it.each([
+    ['gate', KasLoginGate],
+    ['card', KasLoginEmbedded],
+  ] as const)('a blocked account is told so with a link to Support and gets no code (%s)', async (_chrome, Flow) => {
+    loopbackShape()
+    kasLoginPoll.mockResolvedValue({ status: 'error', code: 'account_blocked' })
+    renderWithProviders(<Flow />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
+    expect(await screen.findByTestId('kas-login-problem-detail')).toHaveTextContent('Kiro blocked this account. Contact Support.')
+    expect(screen.getByRole('link', { name: 'https://support.aws.amazon.com/#/contacts/kiro' })).toHaveAttribute(
+      'href',
+      'https://support.aws.amazon.com/#/contacts/kiro',
+    )
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    // Another account can still sign in from here.
+    expect(screen.getByRole('button', { name: 'Use a different sign-in' })).toBeEnabled()
+  })
+
   it('"Use a code instead" cancels the listener and starts the device flow', async () => {
     loopbackShape()
     renderWithProviders(<KasLoginGate />)

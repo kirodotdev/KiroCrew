@@ -3617,6 +3617,7 @@
       "or_divider": "<line/><or>oder</or><line/>",
       "sign_in_failed": "Anmeldung fehlgeschlagen",
       "sign_in_failed_body": "Beim Warten auf die Bestätigung ist etwas schiefgelaufen",
+      "account_blocked_body": "Kiro hat dieses Konto gesperrt. Wende dich an den Support.",
       "no_kiro_profile_body": "Dieses Konto hat kein Kiro-Profil und kann deshalb keine Chats ausführen. Melde dich mit einem Konto an, das ein Kiro-Abo hat.",
       "profile_lookup_failed_body": "Wir konnten dein Kiro-Profil nicht abrufen. Beginne neu, um es noch einmal zu versuchen.",
       "profile_lookup_throttled_title": "Kiro meldet: zu viele Anfragen",
