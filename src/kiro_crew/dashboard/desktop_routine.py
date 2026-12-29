@@ -99,17 +99,20 @@ def _persons_request(state: Any, session_key: str) -> bool:
 
 def due_soon(state: Any) -> bool:
     """Whether a routine is due within :data:`READY_SECS`, from the jobs in memory. Never raises."""
-    from kiro_crew.cron_service.schedule import compute_next_run_ts, is_due
+    from kiro_crew.cron_service.schedule import is_due, next_wake_secs
 
     now = time.time()
-    # The scheduler's own check of each minute too: it runs a time that a changed clock left out,
-    # which the next run does not name.
-    minutes = (now, now + READY_SECS / 2, now + READY_SECS)
+    end = now + READY_SECS
     try:
         routines = [job for job in state.crons.list_jobs() if job.works_in_apps is True]
         for job in routines:
-            at = compute_next_run_ts(job, now)
-            if at is not None and at <= minutes[-1] or any(is_due(job, one) for one in minutes):
+            wake = next_wake_secs((job,), (), now)
+            # :func:`fire` runs a one-time routine no later than this.
+            last = min(end, (job.schedule.at_ts or end) + LATE_SECS)
+            # The scheduler's own check, at its next wake (a hair later, for the rounding) and at
+            # each minute: it also runs a time that a changed clock left out.
+            looks = (now, now + READY_SECS / 2, last, now + (wake or 0.0) + 0.001)
+            if any(now <= at <= last and is_due(job, at) for at in looks):
                 return True
     except Exception:
         return False

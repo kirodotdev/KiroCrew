@@ -635,6 +635,7 @@ function init({
         return mic.ask(arrival);
       },
       reportState: ({ live: running, listening: hearing, tray, askFirst: opensFirst, show }) => {
+        panel.heard();
         if (show === true && !broughtUp()) return false;
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told
