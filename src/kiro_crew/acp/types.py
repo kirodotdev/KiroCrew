@@ -1017,6 +1017,7 @@ class AcpEvent:
     #: layer: a consumer that re-parsed the text would be re-deciding a protocol
     #: question it does not own.
     control_notice: bool = False
+    notice_proven: bool = False  #: The frame proves the adapter wrote it (``TextNotice.proven``).
     #: On ``EVENT_STEER_CONSUMED``: the steer is a background job's notice, not a message.
     job_notice: bool = False
     #: True when this ``agent_message_chunk`` named no ``messageId``. Provenance

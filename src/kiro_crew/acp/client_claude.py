@@ -289,6 +289,14 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # consumer showing a compacting state would never leave it.
         self._claude_compaction_pending: bool = False
         self._claude_native_compaction_id: str | None = None
+        # What ``_harness_text_notice`` reads: the (adapter process, session, model)
+        # on which text last named a ``messageId``, the model output since the
+        # last "Compacting..." that tells its repeat from a new compaction, and
+        # the reason of a failure whose copy Claude Code writes next.
+        self._claude_named_text_on: tuple[object, ...] | None = None
+        self._claude_output_since_start: bool = False
+        self._claude_calls_at_start: int = 0
+        self._claude_failure_copy: str = ""
 
     # Prove and hand back Crew's ownership of a claude settings seed on disk: ``kiro_crew.acp.client_seed_ownership``.
     _claude_local_settings_path = _client_seed_ownership._claude_local_settings_path
@@ -633,7 +641,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     # Read what a claude prompt turn carries: ``kiro_crew.acp.client_claude_turn``.
     _claude_compaction_event = _client_claude_turn._claude_compaction_event
     _settle_claude_compaction = _client_claude_turn._settle_claude_compaction
-    _harness_compaction_event = _client_claude_turn._harness_compaction_event
+    _harness_text_notice = _client_claude_turn._harness_text_notice
     _settle_harness_compaction = _client_claude_turn._settle_harness_compaction
     _reset_harness_compaction = _client_claude_turn._reset_harness_compaction
     _claims_native_compaction = _client_claude_turn._claims_native_compaction

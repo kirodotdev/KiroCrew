@@ -77,6 +77,18 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     slot = turn.slot
     state = turn.state
     logger.debug("Main loop: compaction event text=%r", event.text)
+    if event.text in ("completed", "failed"):
+        # The compaction's end settles the proven notice the output after it
+        # dropped. The runner settles the held ones before a synthesized end
+        # (``stream_chunks._settle_held_before``).
+        turn._notice_dropped = None
+    if event.text in ("completed", "failed") and not event.synthesized:
+        # A reported end is also the end of the notices held for it and after
+        # it, so its card stands for them.
+        turn._notices_held.clear()
+        turn._compaction_end_seen = True
+    elif event.text == "started":
+        turn._compaction_end_seen = False
     # A harness that compacts on its own runs the summary inside this prompt; a
     # responsive send's cancel would abort it, so the send waits until a terminal.
     harness = getattr(turn.client, "harness_managed_compaction_backend", None)
