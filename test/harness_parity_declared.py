@@ -12,6 +12,13 @@ from __future__ import annotations
 #: :func:`test_every_runtime_path_identity_test_is_declared`.
 _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     (
+        "src/kiro_crew/acp/runtime_tree_kill.py",
+        "_engine_exits_on_eof",
+    ): "Positive KAS gate: only the KAS engine keeps a lease file per open session and "
+    "refuses a later load while its pid looks alive, so only its Windows teardown waits "
+    "for the exit that deletes them; every other harness is terminated at once, and no "
+    "table records which harness leases its sessions",
+    (
         "src/kiro_crew/acp/session_handle_agent_turns.py",
         "_opens_agent_turn",
     ): "Positive KAS gate: only KAS marks a turn it starts with its own turn_start "
