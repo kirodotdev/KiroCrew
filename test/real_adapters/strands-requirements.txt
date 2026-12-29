@@ -589,7 +589,9 @@ opentelemetry-exporter-otlp-proto-common==1.45.2 \
 opentelemetry-exporter-otlp-proto-http==1.45.2 \
     --hash=sha256:5984a3fb46bc4628e4e2b85d4a6e72637e03962aae6cf372791137768a4ad939 \
     --hash=sha256:6e4d025138829d0ee57946930c2ccad6491ad4d92a958e9c7eea69278fe60cfc
-    # via strands-agents
+    # via
+    #   strands-agents
+    #   strands-harness
 opentelemetry-instrumentation==0.66b2 \
     --hash=sha256:02b094150e53b76f5906d75e628dbb3833bbc6e62fa109b5c7ba0c081865e923 \
     --hash=sha256:fa9ccfdab147a14af8107d19ef0a7b5015675273c5adced7a1fc38f28b42ec4c
@@ -601,7 +603,9 @@ opentelemetry-instrumentation-threading==0.66b2 \
 opentelemetry-processor-baggage==0.66b2 \
     --hash=sha256:1c5acb98a804d62314e0743a567e959bb44a95224c0442fca422536967370bf6 \
     --hash=sha256:1d36888f686562f5f31576c4c1156d6e461c41a75162b7196b317a26194e0b8b
-    # via strands-agents
+    # via
+    #   strands-agents
+    #   strands-harness
 opentelemetry-proto==1.45.2 \
     --hash=sha256:03a7ca1b43f89fd5b965d5975902bb2515c0c86e2428b456836e9a6149c6235a \
     --hash=sha256:bd8d23cf770605b0af9b7be2071d26a464fea289d35429abfd2a66226114ad64
@@ -1152,15 +1156,15 @@ starlette==1.10.0 \
     # via
     #   mcp
     #   sse-starlette
-strands-agents==1.69.0 \
-    --hash=sha256:591f4da5407a7635793c09af3e1fc4ed351a0c4737e01126c4f2632e99962977 \
-    --hash=sha256:6b814764e8679ca609b5d09df3cd8ce442cdd09f5c8d3bccecbed48ca24854b9
+strands-agents==1.70.0 \
+    --hash=sha256:8bb960c7b7d9f4d75ef3478e442d658714cf640f3c4c611605613b0309f29691 \
+    --hash=sha256:afa50b443a4d39f012c068b061fb47fa5c7a4f48bd63450c4fc11c4090c487cb
     # via
     #   -r strands-requirements.in
     #   strands-harness
-strands-harness==0.7.0 \
-    --hash=sha256:19fe3b45b1b1509de1f1ae6ccae0f2931554e31206049d62bc840586afcad7ed \
-    --hash=sha256:b209b5cc6768d145d318efa3aabb55b0b0d46898dd483c906aa6796638773a4d
+strands-harness==0.8.0 \
+    --hash=sha256:9164145510d4f22d9d785ba4294f7ed5ab196ec18c0650c5aab2e56e19efc619 \
+    --hash=sha256:a49c2c8038bf2382269cc07c48294eb3e8bdff2828aa09f619c4e938c08de323
     # via -r strands-requirements.in
 truststore==0.10.5 \
     --hash=sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd \
