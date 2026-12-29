@@ -794,6 +794,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     _directive_teammate_origin=turn._directive_teammate_origin,
                     _live_sender_key=turn._vouched_sender,
                     _outside_text=turn._outside_text,
+                    _listed_sender=turn._listed_sender,
                     _turn_provenance_restored=turn._turn_provenance_restored,
                     _approval_opener=turn._approval_opener,
                     _mirror_reply_only=turn._mirror_reply_only,

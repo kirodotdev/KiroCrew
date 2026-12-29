@@ -1158,12 +1158,11 @@ async def _run_chat(
     # before the mirror posted its echo. Set only by the drain, from the entry's
     # ``MIRROR_ECHO_OWED_META_KEY`` stamp, so the replay is echoed once.
     _recovery_echo_owed: bool = False,
-    # The turn runs a Dashboard card's reply (``card_send``): words a page chose, not
-    # words the person typed. It never inherits an auto-approval, so every tool call
-    # it makes reaches the approval card, whatever the thread's trust, trust-reads,
-    # trusted patterns, hook auto-approve list or YOLO say (``_on_permission_request``).
-    # Stamped by ``api_chat``, carried through a recovery requeue by the entry's
-    # ``cardOrigin`` meta, and read by nothing else.
+    # The turn runs a Dashboard card's reply (``card_send``): words a page chose, not words
+    # the person typed. It never inherits an auto-approval, so every tool call it makes
+    # reaches the approval card, whatever the thread's trust, trust-reads, trusted patterns,
+    # hook auto-approve list or YOLO say (``_on_permission_request``). Stamped by
+    # ``api_chat`` and carried through a recovery requeue by the entry's ``cardOrigin`` meta.
     _card_origin: bool = False,
     # The person typed this turn's message in the dashboard composer (``api_chat``'s
     # ``_from_composer``), carried through the queue by the entry's composer-send
@@ -1189,12 +1188,10 @@ async def _run_chat(
     # it was a voice memo. The mirror speaks the answer there as an unlinked
     # thread's is spoken. None (every other turn) keeps the mirror text-only.
     _slack_voice: tuple[str, str, bool] | None = None,
-    # Who caused this turn, from the dispatch that knows -- a consumed queue
-    # entry's enqueue-time ``kind`` tag, or an injector calling this runner
-    # directly. Recorded in the session's log, so it must not be derivable from
-    # the message TEXT: a user can type the cron or sub-agent banner, and the
-    # crew log's whole premise is that a reader takes it as fact. Empty means no
-    # dispatch claimed it, which the crew log records as ``user``.
+    # Who caused this turn, from the dispatch that knows: a queue entry's enqueue-time
+    # ``kind`` tag, or an injector calling this runner directly. The crew log records it as
+    # fact, so it is never derived from the message TEXT: a user can type the cron or
+    # sub-agent banner. Empty means no dispatch claimed it, recorded as ``user``.
     _turn_actor: str = "",
     # Sound-only server provenance for a queued batch or a peer session's
     # ``session_send``. ``None`` lets the structural actor decide; a queue drain
@@ -1212,8 +1209,10 @@ async def _run_chat(
     # answer is this turn's to use. Empty for every other turn.
     _approval_opener: str = "",
     # The owner's crew did not write the text: the turn takes no chat mode
-    # (``deny_override.opener_is_outside``).
+    # (``deny_override.opener_is_outside``). *_listed_sender*: it is a listed channel sender's
+    # live message, or a wake-up its turn set (``deny_override.turn_is_listed_senders``).
     _outside_text: bool = False,
+    _listed_sender: bool = False,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1285,6 +1284,7 @@ async def _run_chat(
         _channel_replies=_channel_replies,
         _approval_opener=_approval_opener,
         _outside_text=_outside_text,
+        _listed_sender=_listed_sender,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,

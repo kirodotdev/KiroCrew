@@ -1131,8 +1131,9 @@ def _an_apps_chat(chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
 
 
 def _a_listed_sender(_chat: Chat, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A channel server's proven-live sender: the chat's tool grants, and nothing more."""
-    return {**_PEER, "_outside_text": True}
+    """A channel server's proven-live sender, or a wake-up its turn set: the chat's tool
+    grants, and nothing more."""
+    return {**_PEER, "_outside_text": True, "_listed_sender": True}
 
 
 def _a_teammate(_chat: Chat, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
