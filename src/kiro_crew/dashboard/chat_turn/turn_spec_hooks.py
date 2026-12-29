@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.checkout_agent_limits import session_projected_spec
 from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
@@ -959,9 +960,8 @@ async def _notice_tools_settings_applied_nowhere(
                 spec_project_dir(client),
                 gate_allowlists=capabilities_of(client).backend
                 in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
-                # The spec this session was projected with, for an agent only its
-                # checkout declares, which the spec reader answers as none.
-                session_spec=getattr(getattr(client, "client", None), "_session_agent_spec", None),
+                # The projected spec, for a checkout-only agent the spec reader answers {}.
+                session_spec=session_projected_spec(client),
             )
         )
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn

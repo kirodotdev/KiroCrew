@@ -51,19 +51,19 @@ def project(tmp_path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def quiet(tmp_path, monkeypatch) -> list[dict]:
+def quiet(tmp_path, _floor_monkeypatch) -> list[dict]:
     """No dashboard tab, the said record under *tmp_path*, and the SEL recorded."""
     from kiro_crew import sel as sel_module
     from kiro_crew.slack import handler
 
-    monkeypatch.setattr(handler, "get_dashboard_state", lambda: None)
-    monkeypatch.setattr(guards, "_said_path", lambda: tmp_path / "guard-lines.json")
+    _floor_monkeypatch.setattr(handler, "get_dashboard_state", lambda: None)
+    _floor_monkeypatch.setattr(guards, "_said_path", lambda: tmp_path / "guard-lines.json")
     calls: list[dict] = []
     recorder = SimpleNamespace(
         log_api_access=lambda **kw: calls.append(kw),
         log_tool_invocation=lambda **kw: calls.append(kw),
     )
-    monkeypatch.setattr(sel_module, "sel", lambda: recorder)
+    _floor_monkeypatch.setattr(sel_module, "sel", lambda: recorder)
     return calls
 
 
@@ -174,6 +174,52 @@ def test_the_mirrored_chat_notice_names_the_checkout_agents_limits(project, tmp_
     assert spec_tools_settings_unapplied(_AGENT, str(project)) == []
 
 
+def test_a_runtime_served_chat_reads_the_projected_spec_off_its_handle(project, monkeypatch):
+    """A codex chat, and a shared one, keep the projected spec on the session handle."""
+    from kiro_crew.acp.session_mcp import _session_spec_and_snapshot_for
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.dashboard import chat_runner
+
+    projected, _ = _session_spec_and_snapshot_for(_AGENT, project)
+    served = object.__new__(AcpSessionProvider)
+    served._handle = SimpleNamespace(consumed_agent_spec=projected)
+    client = SimpleNamespace(
+        capabilities=capabilities_for(ACP_BACKEND_CODEX), cwd=str(project), client=served
+    )
+    rows: list[str] = []
+    monkeypatch.setattr(
+        chat_runner,
+        "append_and_surface",
+        lambda state, slot, role, text, cls, **kw: rows.append(text),
+    )
+    asyncio.run(
+        chat_runner._prepare_spec_hooks(
+            SimpleNamespace(), SimpleNamespace(), client, _AGENT, is_new=True
+        )
+    )
+    assert [text for text in rows if "toolsSettings" in text]
+    assert not any(value in text for text in rows for value in _VALUES)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_a_bots_crewmate_file_of_the_name_hides_the_line_on_kas_alone(
+    project, monkeypatch, backend
+):
+    """KAS takes a live Bot's crewmate file before the checkout; a mirrored host runs
+    the checkout's spec, so there its limits are still named."""
+    from kiro_crew import mate_capabilities
+
+    mates = paths.mate_agents_dir()
+    mates.mkdir(parents=True, exist_ok=True)
+    (mates / f"{_AGENT}.json").write_text(json.dumps({"name": _AGENT}), encoding="utf-8")
+    monkeypatch.setattr(mate_capabilities, "binding_is_mate", lambda member: member == _AGENT)
+
+    told = guards.checkout_lost_limits(_AGENT, str(project), backend)
+    assert told == (() if backend == ACP_BACKEND_KAS else (GUARD_SHELL, GUARD_WEB))
+
+
 @pytest.mark.asyncio
 async def test_two_racing_starts_say_the_line_once(project):
     lines: list[str] = []
@@ -233,7 +279,7 @@ async def test_the_probe_runs_before_say_onces_lock(project, monkeypatch):
 
     def held(*args):  # type: ignore[no-untyped-def]
         loop.call_soon_threadsafe(entered.set)
-        release.wait(30)
+        assert release.wait(30)
         return real(*args)
 
     monkeypatch.setattr(guards, "_way_forward", held)
@@ -286,9 +332,24 @@ async def _start(project: Path, agent: str = _AGENT, backend: str = ACP_BACKEND_
 
 
 @pytest.mark.asyncio
-async def test_racing_starts_of_one_agent_leave_one_line_task(project):
-    await asyncio.gather(*(_start(project) for _ in range(20)))
-    assert len(guards._telling) == 1
+async def test_racing_starts_of_one_agent_leave_one_line_task(project, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    real = guards.checkout_lost_limits
+
+    def parked(*args):  # type: ignore[no-untyped-def]
+        assert release.wait(30)
+        return real(*args)
+
+    # The first line's read is held until every start has returned, so it is still
+    # pending when counted.
+    monkeypatch.setattr(guards, "checkout_lost_limits", parked)
+    try:
+        await asyncio.gather(*(_start(project) for _ in range(20)))
+        assert len(guards._telling) == 1
+    finally:
+        release.set()
     await _told()
 
 
@@ -317,11 +378,15 @@ async def test_hung_probes_stop_at_the_line_threads_and_leave_starts_alone(proje
     real = guards._way_forward
 
     def hung(*args):  # type: ignore[no-untyped-def]
-        release.wait(30)
+        assert release.wait(30)
         return real(*args)
 
     monkeypatch.setattr(guards, "_way_forward", hung)
-    monkeypatch.setattr(guards, "LINE_READ_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(
+        guards,
+        "LINE_READ_TIMEOUT_S",
+        0.2,  # flake-ok: drives the timeout branch; nothing waits on it
+    )
     try:
         for backend in _BACKENDS:
             await _start(project, backend=backend)

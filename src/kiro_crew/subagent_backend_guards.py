@@ -182,16 +182,18 @@ def checkout_lost_limits(agent: str, folder: str, backend: str) -> tuple[str, ..
     user level or a Crew folder declares *agent*
     (``checkout_agent_limits.checkout_only_tools_settings``). Blocking file reads.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
     from kiro_crew.agent_sdk.checkout_agent_limits import checkout_only_tools_settings
 
     if backend == ACP_BACKEND_KIRO or not folder:
         return ()
-    raw = checkout_only_tools_settings(agent, folder)
+    raw = checkout_only_tools_settings(agent, folder, backend)
     if not raw:
         return ()
     try:
-        guards = _lost_limits(raw, backend, handed=backend != ACP_BACKEND_KAS)
+        # Not handed: KAS gets none of a checkout-only spec, and the other backends'
+        # branch of _lost_limits never reads it.
+        guards = _lost_limits(raw, backend, handed=False)
     except Exception:  # noqa: BLE001 - the line is left out, the start is not touched
         logger.debug("checkout agent %r: lost limits not read", agent, exc_info=True)
         return ()

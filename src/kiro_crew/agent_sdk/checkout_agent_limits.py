@@ -20,14 +20,14 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def checkout_only_tools_settings(agent: str, folder: str | Path | None) -> Any:
+def checkout_only_tools_settings(agent: str, folder: str | Path | None, backend: str) -> Any:
     """*agent*'s ``toolsSettings`` from *folder*'s ``.kiro/agents``, when only that
-    checkout declares *agent*; ``None`` otherwise.
+    checkout declares *agent* to a session on *backend*; ``None`` otherwise.
 
     ``None`` when the user level declares the name (its spec is the one the session
     runs and the guard reader already reads), when Crew sends or resolves the agent
-    from its own folders first (the lite helper, the mate conductor and worker, a
-    crewmate file KAS is handed), when the checkout declares no such agent or its
+    from its own folders first (the lite helper, the mate conductor and worker, on KAS
+    a crewmate file it is handed), when the checkout declares no such agent or its
     spec cannot be read, and on any error: a notice that cannot be worked out is
     left out. Blocking file reads.
     """
@@ -37,6 +37,7 @@ def checkout_only_tools_settings(agent: str, folder: str | Path | None) -> Any:
         from kiro_crew.acp.kas_agents import agent_spec_absent
         from kiro_crew.acp.session_mcp import project_agent_spec
         from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.agent_sdk.kas_project_hooks import kas_handed_mate_file
         from kiro_crew.config.paths import spec_dir_for
 
@@ -44,7 +45,9 @@ def checkout_only_tools_settings(agent: str, folder: str | Path | None) -> Any:
             return None
         if not agent_spec_absent(spec_dir_for(agent), agent):
             return None
-        if kas_handed_mate_file(agent, folder):
+        # Only KAS takes a live Bot's crewmate file before the checkout; a mirrored
+        # host runs the checkout's spec (session_mcp._agent_spec_and_snapshot_for).
+        if backend == ACP_BACKEND_KAS and kas_handed_mate_file(agent, folder):
             return None
         declared, spec = project_agent_spec(agent, folder)
         if not declared or not isinstance(spec, dict):
@@ -53,3 +56,16 @@ def checkout_only_tools_settings(agent: str, folder: str | Path | None) -> Any:
     except Exception:  # noqa: BLE001 - a notice that cannot be read is left out
         logger.debug("checkout agent %r: toolsSettings not read", agent, exc_info=True)
         return None
+
+
+def session_projected_spec(provider: object) -> Any:
+    """The spec *provider*'s session was projected with, or ``None``.
+
+    A runtime-served session (codex, a shared chat) keeps it on its handle
+    (``AcpSessionHandle.consumed_agent_spec``, under the ``AcpSessionProvider`` at
+    ``provider.client``); a dedicated ``AcpClient`` keeps it on itself
+    (``_session_agent_spec``). In memory, no read.
+    """
+    inner = getattr(provider, "client", None)
+    spec = getattr(getattr(inner, "_handle", None), "consumed_agent_spec", None)
+    return spec if isinstance(spec, dict) else getattr(inner, "_session_agent_spec", None)

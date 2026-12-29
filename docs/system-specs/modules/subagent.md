@@ -2452,7 +2452,9 @@ is lost there. An agent only a checkout's `.kiro/agents` declares reads as
 no file there (an untrusted checkout's spec never answers that reader, and KAS reads
 the user level alone), so it is never held, refused or narrowed for its limits. Its
 session still runs without some: a mirrored host runs the checkout's `toolsSettings`
-as it runs any spec's, and KAS is handed none of it. So beside a start that loses
+as it runs any spec's, even when a live Bot owns a crewmate file of that name, and KAS
+is handed none of it (KAS takes that Bot's file instead, so there nothing is said). So
+beside a start that loses
 nothing, a task of its own (`_tell_checkout_loss`) reads the checkout's spec
 (`agent_sdk/checkout_agent_limits.py`), names its lost limits
 (`checkout_lost_limits`) and says them once through `say_once`, in the places the
