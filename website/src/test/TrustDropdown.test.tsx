@@ -417,6 +417,17 @@ describe('TrustDropdown without a command (hasCommand=false)', () => {
     expect(only.textContent).toContain('Trust all tools for this session')
   })
 
+  it.each([false, true])('keeps the base tier alone when only it can be granted (timedGrants=%s)', timedGrants => {
+    const onAction = vi.fn()
+    render(<TrustDropdown fullCommand="git status && ./b.sh" baseCommand="git" isShell hasCommand={false} hasBase timedGrants={timedGrants} className={btnClass} onAction={onAction} />)
+    fireEvent.click(screen.getByText('Trust'))
+    const rows = screen.getAllByRole('menuitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('git')
+    fireEvent.click(rows[0])
+    expect(onAction).toHaveBeenCalledWith('trust_base', 'git *')
+  })
+
   it('emits the plain trust decision with no pattern', () => {
     const onAction = vi.fn()
     render(<TrustDropdown fullCommand="Researcher" baseCommand="Researcher" isShell={false} hasCommand={false} className={btnClass} onAction={onAction} />)

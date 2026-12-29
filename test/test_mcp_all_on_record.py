@@ -159,6 +159,17 @@ def test_a_changed_launch_or_a_switch_on_ends_the_record(sandbox: SimpleNamespac
     assert list(_store()[mcp_mod._SWITCHED_OFF_KEY]) == ["a"]
 
 
+def test_an_auto_approve_edit_keeps_the_record(sandbox: SimpleNamespace) -> None:
+    # autoApprove counts for a project approval, never for the launch All on compares.
+    _write_store({"mcpServers": {"a": {"command": "a", "autoApprove": ["read"]}}})
+    mcp_mod._set_kirocrew_entry("a", enabled=False, record_switch_off=True)
+    store = _store()
+    store["mcpServers"]["a"]["autoApprove"] = ["*"]
+    _write_store(store)
+
+    assert mcp_mod._kirocrew_switched_off_names() == frozenset({"a"})
+
+
 def test_an_uninstall_drops_the_record_so_a_reinstall_needs_its_own_switch(
     sandbox: SimpleNamespace,
 ) -> None:
