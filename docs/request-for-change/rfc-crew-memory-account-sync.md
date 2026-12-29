@@ -16,16 +16,16 @@ superseded-by: []
 
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer and has not been
-given. A maintainer decided the questions of [§12](#12-open-questions): the upload
+given. A maintainer decided Q1–Q7 of [§12](#12-open-questions): the upload
 is off by default (Q1, 2026-12-23), and on 2026-12-27 that in this first stage a delete
 in the cloud does not touch local memory (Q5, replacing the ruling of 2026-12-23), that an
 LTS build does not upload until the organization's policy allows it (Q2), that
 registrations are not cleaned up in the first version (Q3) and that Kiro Files shows the
 records read-only (Q4), and on 2026-12-28 that a record deleted in Kiro Files is not
 uploaded again even after a later edit (Q6) and that a large local delete is held before
-it uploads (Q7). The main baseline is `8e56740fae`. The design below is the design as
-ruled. #56249 has been changed to match it, from its head `a785bfa226` on, and is still
-open.
+it uploads (Q7). Two §5.4 proposals await a maintainer's ruling (Q8): ask Keep/Delete
+before destroying a launched Crew and wait for a selected erase, and keep Delete selected
+if an erase stops. The main baseline is `8e56740fae`.
 
 ## 1. Summary
 
@@ -50,9 +50,10 @@ This RFC proposes five things:
 3. **Deletion from Kiro Files.** A memory the person deletes in Kiro Files is deleted in
    the account only. The Crew it came from keeps its local copy and does not upload that
    record again.
-4. **Deletion on removal.** Removing a Crew from another Crew's list asks whether to delete
-   that Crew's memory from the account. Keeping it is the default. The delete removes the
-   account records only; the removed Crew keeps its local memory.
+4. **Removal and destruction.** Remove asks whether to keep the Crew's account memory
+   (the default) or delete it. The Crew keeps running with its local memory. For a Crew
+   this gateway launched, §5.4 proposes the same account choice before Delete destroys
+   the Crew and its machine, taking its local memory with them.
 5. **One-time load.** When provisioning a new personal EC2 Crew, the owner can import one
    same-account snapshot into its fresh stores. The owner's terminal can instead restore
    a separate sibling home. Neither path changes the source or links the copies. An
@@ -63,7 +64,8 @@ migration cannot remove it. A maintainer decided that (Q5), that the upload is o
 default (Q1), the LTS baseline (Q2), that empty registrations stay (Q3) and that Kiro Files
 shows the records read-only (Q4), that an item whose record was deleted in Kiro Files is
 not sent again even after an edit (Q6) and that a large local delete is held before it
-uploads (Q7). No question of [§12](#12-open-questions) is open.
+uploads (Q7). [§12](#12-open-questions) Q8 remains open: should launched-Crew Delete ask
+Keep/Delete and wait for a selected erase, and should a stopped erase keep Delete selected?
 
 ## 2. Motivation
 
@@ -231,16 +233,14 @@ memory from the cloud can be considered again when the feature leaves this stage
 ### 5.4 Deleting a Crew's memory when the Crew is removed
 
 In **Settings → Remote Crew**, Remove on a Crew's row asks what to do with that Crew's
-memory in the Kiro account. Delete on a Crew this gateway launched asks the same question.
-If the owner chooses to delete its account memory, the gateway waits for the Crew to
-finish deleting those records before destroying it.
+memory in the Kiro account. For a Crew this gateway launched, Q8 proposes that Delete
+ask the same question before teardown:
 
-- **Keep its memory in my Kiro account** is the default and changes nothing.
+- **Keep its memory in my Kiro account** is the default and leaves the account records alone.
 - **Delete its memory from my Kiro account** deletes the memory records of that Crew's
-  instance namespace, then removes the row. The registration is not touched, so the
-  instance stays listed in Kiro Files, with no memory.
+  instance namespace. The registration stays listed in Kiro Files, with no memory.
 
-The removed Crew does the deleting. The gateway asks it, over the connection it already
+The Crew does the account erase. The gateway asks it, over the connection it already
 has, for one bounded step at a time. The Crew deletes with its own sign-in, for the instance
 its own home registered, after the service confirms that sign-in as the instance's owner.
 No credential and no memory crosses between the two machines. Both ends serve only the
@@ -248,18 +248,25 @@ machine owner's own dashboard session.
 
 A Crew that cannot be reached, is not signed in, or whose administrator policy forbids
 account memory deletes nothing. The row stays listed and says which it was, whether nothing
-or only part was deleted, and that the rest can be deleted in Kiro Files. Delete stays selected so the owner
-can retry. To proceed without finishing the erase, the owner must explicitly choose Keep.
+or only part was deleted, and that the rest can be deleted in Kiro Files. Q8 proposes
+keeping Delete selected so the owner can retry. To proceed without finishing the erase,
+the owner must explicitly choose Keep.
 The owner's setting does not block the delete: an owner who turned the upload off may
 still delete the copy the account holds.
 
-**What it does to the removed Crew.** Nothing on its machine. The delete removes the
-account records only: the removed Crew keeps its local memory and goes on using it, and
-Remove does not stop it. A maintainer decided this ([§12](#12-open-questions) Q5). If that
+**Remove.** The gateway removes the Remote Crew row. The Crew keeps running with its
+local memory. Choosing Delete erases only the account records. A maintainer decided this
+([§12](#12-open-questions) Q5). If that
 Crew's upload is on, its next pass reads those records as removed in the account and, as
 for any delete in Kiro Files (§5.3), does not upload them again. Memory it saves afterwards
 as new items is uploaded as before, until its owner turns the upload off there. The choice
 says before the owner confirms that the Crew keeps its memory on its own machine.
+
+**Delete on a Crew this gateway launched.** Before confirmation, the dialog explains
+that Delete destroys the Crew and its machine, so its local memory goes with it. The
+choice only decides whether the account records are deleted first. With Keep, teardown
+proceeds without an account erase. With Delete, the gateway waits for the erase to
+finish before starting teardown. The Remote Crew row disappears after teardown succeeds.
 
 ### 5.5 The one-time load into a new home
 
@@ -342,9 +349,10 @@ not give a person with more than one Crew:
   account holds one registry record (its name, which is the host name by default; host
   name; Crew version; time of the last finished pass) and that instance's memory records.
   How Kiro Files lays these out is the service's (§11). Cleanup today is per instance:
-  delete its memories in Kiro Files, or use Remove with Delete on the Remote Crew page for
-  a connected Crew (§5.4). An emptied instance stays listed. No Crew action removes a
-  registration; that is a limit of this RFC and follow-up work
+  delete its memories in Kiro Files, or choose to erase its account records when using
+  Remove on a connected Crew. Q8 proposes the same choice when using Delete on a Crew
+  this gateway launched (§5.4). An emptied instance stays listed in Kiro Files. No Crew
+  action removes a registration; that is a limit of this RFC and follow-up work
   ([§12](#12-open-questions) Q3).
 - **A delete reaches one instance's account copy.** A loaded memory is a separate record
   in each instance's namespace, so removing it from the account means deleting it in each
@@ -388,7 +396,7 @@ not give a person with more than one Crew:
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted. The default is decided: off ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, local controls, deletion of the account copy (from Kiro Files and on removal) and one-time load | Verify that a home whose owner never turned the setting on and chose no source at creation sends no memory request, that either local control stops the upload and every sync pass, that a pass holds mass deletions it would send up, and that under the policy a removal deletes nothing and says so. Verify that a record deleted in Kiro Files leaves every local store as it was and is not uploaded again, and that Delete on removal deletes account records only and leaves the removed Crew's stores as they were. Verify that before the owner confirms, the Delete choice says the removed Crew keeps its memory on its own machine. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
+| 2 | #56249: upload, local controls, deletion of the account copy (from Kiro Files and on removal) and one-time load | Verify that a home whose owner never turned the setting on and chose no source at creation sends no memory request, that either local control stops the upload and every sync pass, that a pass holds mass deletions it would send up, and that under the policy a removal deletes nothing and says so. Verify that a record deleted in Kiro Files leaves every local store as it was and is not uploaded again, and that Delete on removal deletes account records only and leaves the removed Crew's stores as they were. Verify that before the owner confirms, the Delete choice says the removed Crew keeps its memory on its own machine. For the proposed Q8 behavior, verify that launched-Crew Delete offers Keep/Delete, warns that teardown takes the local memory, and waits for a selected account erase before teardown. Verify that a stopped erase keeps the row and Delete selection until the owner retries or explicitly chooses Keep. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
@@ -486,3 +494,10 @@ account is deleted: it is not built, and the service team tracks it.
    that a pass which would delete 20 or more records in the account, and more than half of
    what it has sent, holds those deletions (§5.3). The hold on removals taken down is a
    different rule and is not part of this stage (§5.3).
+8. **What should §5.4 do on destruction and after a stopped erase?** Open for a
+   maintainer's ruling:
+   - Should Delete on a Crew this gateway launched offer Keep/Delete and wait for a
+     selected account erase before teardown, or destroy it without asking and leave
+     the account records alone?
+   - If an erase stops, should Delete stay selected for retry, or should the choice
+     reset to Keep?
