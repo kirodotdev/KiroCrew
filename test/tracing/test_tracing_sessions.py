@@ -392,7 +392,11 @@ def test_the_eager_prefetch_notes_the_workers_parent_before_it_registers(spans, 
         chat_runner._spawn_admitted_prefetch(
             state,
             worker,
-            SimpleNamespace(get_or_create=get_or_create),
+            SimpleNamespace(
+                get_or_create=get_or_create,
+                get_mirror_link=lambda key: None,
+                mirror_accepts_inbound=lambda key: False,
+            ),
             worker_key,
             0.0,
             kiro_agent=None,
