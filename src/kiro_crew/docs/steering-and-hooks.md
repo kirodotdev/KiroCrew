@@ -23,15 +23,19 @@ retype every conversation.
 
 | Scope | Location | Loaded for |
 |---|---|---|
-| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on kiro-cli and KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
+| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
 | Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions on those backends whose project directory is that project |
 
-kiro-cli and KAS load these roots natively. On Claude Code, Codex, OpenCode, Pi and Antigravity, the
-gateway loads them for the Kiro Crew default agent when project context is
-included. Custom agents on those backends, and every session on Copilot, Goose,
-DeepSeek, Strands and MiMo Code, load neither root: there a
-steering document reaches the model only when a chat folder lists its
-directory under folder steering, where it shares that section's character cap.
+KAS loads these roots natively (a saved `kiro` backend choice runs on KAS). On
+Claude Code, Codex, OpenCode, Pi and Antigravity, the gateway loads them for
+the Kiro Crew default agent when project context is included. Custom agents on
+those backends, and every session on Copilot, Goose, DeepSeek, Strands and
+MiMo Code, get neither root loaded whole: there a chat folder that lists a
+steering directory under folder steering delivers it, sharing that section's
+character cap. Two paths still reach a single file outside folder steering: a
+Bot's member chats read both roots into their essential context on any
+backend, and on Claude Code a workspace rule that `CLAUDE.md` imports arrives
+with it.
 
 Three different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
@@ -63,7 +67,8 @@ can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself. KAS reports its own steering load
-(`native_steering`), so the gateway neither loads nor repeats those roots there.
+(`native_steering`), so the gateway sends no `[Steering resources]` block
+there; when the shipped resource glob is still kept is the next paragraph.
 
 KAS loads both roots itself and honours `inclusion: manual` and `fileMatch`. So
 on a KAS session the shipped `file://.kiro/steering/**/*.md` entry is not sent
@@ -71,7 +76,8 @@ when KAS already loads every file it names; otherwise those files would load on
 every turn, and twice. When the workspace tree may hold `inclusion: auto` files,
 Crew sends just those files, each by its own path, in the entry's place. The entry
 itself is still sent when the tree holds a link or a folder Crew cannot read, or
-when KAS might read those paths otherwise or not load them all in full. The tree
+when KAS might read those paths otherwise or not load them all in full, and a
+rule in that tree can then arrive twice. The tree
 is checked when the session starts, so such a file added during a session loads
 from the next session (`src/kiro_crew/acp/kas_steering.py`).
 
