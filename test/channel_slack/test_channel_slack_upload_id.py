@@ -185,3 +185,52 @@ def test_a_reply_only_bot_may_edit_its_own_upload(
 def test_the_lookup_client_does_not_wait_out_a_rate_limit() -> None:
     client = slack_server.web_client("http://127.0.0.1:1", "x", rate_limit=False)
     assert [type(h).__name__ for h in client.retry_handlers] == ["ConnectionErrorRetryHandler"]
+
+
+COMMENT = "**Done**, see [docs](https://d.example)\n\n| a | b |\n| - | - |\n| 1 | 2 |"
+AS_TEXT = COMMENT.replace("[docs](https://d.example)", "<https://d.example|docs>")
+
+
+@pytest.mark.parametrize("thread", ["", "1.0"])
+def test_a_comment_renders_like_a_message(slack: tuple[FakeSlack, Start], thread: str) -> None:
+    fake, start = slack
+    out = _call(
+        start(), "upload_file", conversation="C1", path="a.txt", thread_id=thread, comment=COMMENT
+    )
+    (post,) = fake.messages
+    assert post.get("blocks") == [{"type": "markdown", "text": COMMENT}]
+    assert (post["ts"], post["text"]) == (out["message_id"], AS_TEXT)
+    assert (post["thread_ts"] or "") == thread and len(post["files"]) == 1
+    assert _uploads(fake) == 1
+
+
+@pytest.mark.parametrize("case", ["no id", "too long", "refused", "revoked", "slow"])
+def test_a_comment_that_cannot_be_formatted_stays_readable_and_is_sent_once(
+    slack: tuple[FakeSlack, Start], monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    fake, start = slack
+    mcp = start()
+    real = fake.api
+    edits: list[str] = []
+
+    def api(method: str, a: dict[str, Any]) -> dict[str, Any]:
+        if method == "files.info" and case == "no id":
+            return {"ok": False, "error": "missing_scope"}
+        if method == "files.info" and case == "revoked":
+            ctx = SimpleNamespace(headers={"authorization": "Bearer ev"})
+            anyio.run(lambda: mcp._tool_manager.get_tool("set_posting").fn(ctx, allowed=False))
+        if method == "chat.update":
+            edits.append(a["ts"])
+            return {"ok": False, "error": "invalid_blocks"}
+        return real(method, a)
+
+    monkeypatch.setattr(fake, "api", api)
+    if case == "slow":
+        monkeypatch.setattr(slack_server, "_COMMENT_EDIT_S", 0)
+    tail = "y" * 12_000 if case == "too long" else ""
+    out = _call(mcp, "upload_file", conversation="C1", path="a.txt", comment=COMMENT + tail)
+    (post,) = fake.messages
+    assert post["text"] == AS_TEXT + tail and not post.get("blocks")
+    assert out["file_id"] and out["message_id"] == (None if case == "no id" else post["ts"])
+    assert len(edits) == (1 if case == "refused" else 0)
+    assert _uploads(fake) == 1

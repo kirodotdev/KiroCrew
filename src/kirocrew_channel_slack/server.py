@@ -141,6 +141,9 @@ _RATE_RETRIES = 3
 _CONNECT_RETRIES = 2
 #: The errors ``_post`` names for a dropped connection, as slack_sdk's handler retries.
 _CONNECTION_ERRORS = frozenset({"URLError", "ConnectionResetError", "RemoteDisconnected"})
+#: How long an upload waits for the edit that formats its comment. Short, since a call
+#: that outlives the bot's own timeout reads as a failed upload and is sent again.
+_COMMENT_EDIT_S = 10.0
 #: Why a further write in one call is refused: the grant or the conversation is gone.
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
@@ -689,12 +692,41 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         folder.mkdir(parents=True, exist_ok=True)
         return folder
 
+    async def format_comment(
+        bot: str, conversation: str, message_id: str, body: dict[str, Any]
+    ) -> None:
+        """Edit an upload's comment, posted as text, into its ``markdown`` block.
+
+        ``files.completeUploadExternal`` takes ``blocks`` but fails on a ``markdown`` one
+        (slackapi/python-slack-sdk#1756) with ``internal_error``, after which the file may
+        or may not be up, so the block is never sent there. The file is up by now: a
+        failure here leaves the comment as text.
+        """
+        error = "timeout"
+        with anyio.move_on_after(_COMMENT_EDIT_S):
+            try:
+                if not await posting.may_write(bot, conversation):
+                    raise ToolError(_REVOKED)
+                await api.web_call(
+                    "chat.update",
+                    lambda: posting.may_write(bot, conversation),
+                    channel=conversation,
+                    ts=message_id,
+                    **body,
+                )
+                return
+            except ToolError as exc:
+                error = str(exc)
+        log("file_comment_plain", conversation=conversation, error=error)
+
     @mcp.tool(
         description="Upload a file into a Slack conversation, or into a thread when thread_id "
         "is given. path is relative to your work dir, or absolute under the outbox or the "
         f"workspace. Kiro Crew's file_send check runs first; at most {file_max} bytes. "
+        "comment is the post's text, standard Markdown up to 12,000 characters. "
         "message_id is the post's id, for update_message; null means the file was posted but "
-        "Slack did not give the id in time, so do not upload it again."
+        "Slack did not give the id in time, so its comment shows as plain text; do not upload "
+        "it again."
     )
     async def upload_file(
         ctx: Context,
@@ -709,6 +741,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         if file_gate is None:
             raise ToolError("no file check is configured (CHANNEL_FILE_GATE), so no uploads")
         _check(bot, "reply" if thread_id else "send", conversation, thread_id)
+        body = slack_md.update_body(comment, slack_md.FORMAT_MARKDOWN) if comment else {}
 
         def run() -> dict[str, Any]:
             return slack_files.upload(
@@ -721,7 +754,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 path,
                 thread_id,
                 title,
-                comment,
+                body.get("text", ""),
             )
 
         try:
@@ -737,6 +770,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             )
         if r["message_id"]:
             grants.own(bot, conversation, r["message_id"])
+            if body.get("blocks"):
+                await format_comment(bot, conversation, r["message_id"], body)
         return r
 
     @mcp.tool(
