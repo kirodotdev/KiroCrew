@@ -388,7 +388,11 @@ def raise_turn_error(
     On a process started under machine mode (:func:`runs_machine_auth`) a rejected
     credential is the host token's: a personal sign-in cannot repair it. It is raised
     as that, terminal (a retry re-sends the same token) and with none of the sign-in
-    tags, so no sign-in card is offered. Every other error raises as it did.
+    tags, so no sign-in card is offered.
+
+    A signed-out answer that follows a renewal which failed without a refusal is
+    raised as that (``sign_in_not_renewed``): the sign-in is still good. Terminal, so
+    the person reads it at once. Every other error raises as it did.
     """
     from kiro_crew.acp.client import AcpError, _raise_acp_error
     from kiro_crew.acp.error_frames import raw_error_detail
@@ -396,6 +400,14 @@ def raise_turn_error(
     try:
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
+        if err.sign_in_needed and getattr(runtime, "_kas_sign_in_not_renewed", False) is True:
+            from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED
+
+            later = AcpError(KAS_SIGN_IN_NOT_RENEWED, transient=False, user_worded=True)
+            later.sign_in_not_renewed = True
+            later.raw_detail = raw_error_detail(error)
+            # No cause chain, as below.
+            raise later from None
         # A KAS model-gateway error is the gateway's, never the machine token's.
         if not runs_machine_auth(runtime) or err.kas_gateway_error:
             raise

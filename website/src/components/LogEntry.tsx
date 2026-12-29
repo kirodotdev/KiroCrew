@@ -13,7 +13,7 @@ import { i18nT } from '../i18n/t'
 import { fmtDateTimeNumeric, fmtDuration as fmtDurationParts, fmtUnit } from '../i18n/format'
 export interface LogEntryData {
   run_id: string
-  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held'
+  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held' | 'skipped' | 'stopped'
   started_at: number
   duration_ms?: number | null
   trigger: 'scheduled' | 'manual'
@@ -47,6 +47,9 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
     : entry.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.logEntry.cancelled')}</Badge>
     // A run that met a spent usage limit and held its job: a wait, as Executions shows it.
     : entry.status === 'held' ? <Badge variant="muted" data-testid="log-entry-usage-limit-held">{i18nT('components.executionsView.held')}</Badge>
+    // A run that did not start, and one the person stopped: neither went well or badly.
+    : entry.status === 'skipped' ? <Badge variant="muted">{i18nT('components.executionsView.not_run')}</Badge>
+    : entry.status === 'stopped' ? <Badge variant="muted">{i18nT('components.executionsView.stopped')}</Badge>
     : <Badge variant="warn">{i18nT('components.logEntry.timeout')}</Badge>
 
   const triggerPill = (
@@ -65,7 +68,7 @@ export default function LogEntry({ entry, jobId, jobName }: { entry: LogEntryDat
         <ChevronRight size={14} aria-hidden="true" className={`shrink-0 text-muted transition-transform ${open ? 'rotate-90' : ''}`} />
         {statusBadge}
         <span className="text-[12px] text-muted shrink-0">{fmtDateTimeNumeric(entry.started_at)}</span>
-        <span className="text-[12px] text-muted shrink-0">{fmtDuration(entry.duration_ms)}</span>
+        <span className="text-[12px] text-muted shrink-0">{fmtDuration(entry.status === 'skipped' ? null : entry.duration_ms)}</span>
         {triggerPill}
         <span className="text-sm text-text truncate min-w-0 flex-1">{entry.summary || '—'}</span>
       </button>

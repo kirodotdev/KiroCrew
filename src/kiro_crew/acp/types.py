@@ -1621,6 +1621,7 @@ class AcpPromptStats:
     # The model Claude Code's last answer came from, ``""`` when it gave no usable name and
     # None when it said nothing of one (``parse_usage_model``). PER-TURN.
     answered_by: str | None = None
+    thinking_chunks: int = 0  # PER-TURN
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.

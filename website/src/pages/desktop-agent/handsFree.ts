@@ -23,14 +23,17 @@
  *   played to its end, or after a bare name: meant for the agent, as a
  *   follow-up;
  * - otherwise it is open, and the decision model is asked (`voice.addressed`).
+ *   When no decision model answers, the first utterance that began within
+ *   `FOLLOW_UP_MS` after the person started listening, or after any whole reply
+ *   played to its end, is meant for the agent without the name.
  */
 
 /** The session closes after this long without an utterance meant for the agent. */
 export const SESSION_IDLE_MS = 5 * 60_000
 
-/** How long after a reply that asked a question played to its end (or after a
- *  bare name) an utterance that begins is a follow-up, and how long an
- *  utterance judged none can still be taken from the mark. */
+/** How long an utterance that begins needs no name: after the person started
+ *  listening, after a reply played to its end and after a bare name. Also how
+ *  long an utterance judged none can still be taken from the mark. */
 export const FOLLOW_UP_MS = 8_000
 
 /** A session's capture runs one stream for many utterances, and the server ends
@@ -357,6 +360,9 @@ class Onset {
   private since: number | null = null
   private quietAt: number | null = null
   private stretch: number | null = null
+  /** The sound is kept until then, however long it is quiet, unless another
+   *  begins: a recognizer that is not ready can have no words of it yet. */
+  keep = 0
 
   constructor(private readonly floor: number) {}
 
@@ -391,7 +397,7 @@ class Onset {
 
   /** Whether an onset is kept at *now*. */
   heard(now: number): boolean {
-    return this.since !== null && !this.lapsed(now)
+    return this.since !== null && (now < this.keep || !this.lapsed(now))
   }
 
   clear(): void {
@@ -400,13 +406,21 @@ class Onset {
     this.stretch = null
   }
 
-  private lapsed(now: number): boolean {
+  /** Whether the sound went quiet long enough that the next one is another. */
+  lapsed(now: number): boolean {
     return this.quietAt !== null && now - this.quietAt >= SOUND_WITHOUT_WORDS_MS
   }
 
   private forget(now: number): void {
-    if (this.lapsed(now)) this.clear()
+    if (now >= this.keep && this.lapsed(now)) this.clear()
   }
+}
+
+/** When the first words of an utterance came, and whether the level meter
+ *  showed the sound they are of. */
+export interface Came {
+  at: number
+  heard: boolean
 }
 
 /**
@@ -435,6 +449,8 @@ export class SpeechStart {
   private from: number
   /** When the utterance began, kept once its words came. */
   private began: number | null = null
+  /** What `came` says, kept once its words came. */
+  private first: Came | null = null
 
   constructor(now: number) {
     this.from = now
@@ -442,19 +458,41 @@ export class SpeechStart {
 
   /** The capture level at *now*. */
   level(now: number, value: number): void {
+    // A new sound ends a kept one (`keep`) for both.
+    if (value >= SPEECH_ONSET_LEVEL && this.low.lapsed(now)) {
+      this.loud.clear()
+      this.low.clear()
+    }
     this.loud.level(now, value)
     this.low.level(now, value)
   }
 
   /** Words of the utterance in progress came at *now*. */
   words(now: number): void {
-    this.began ??= this.at(now)
+    if (this.began !== null) return
+    this.first = this.came(now)
+    this.began = this.at(now)
   }
 
   /** When the utterance whose words are heard at *now* began. */
   at(now: number): number {
     if (this.began !== null) return this.began
-    return this.loud.at(now) ?? this.low.at(now) ?? this.from
+    return this.sound(now) ?? this.from
+  }
+
+  /** When its first words came, and whether a sound dates `at`. */
+  came(now: number): Came {
+    return this.first ?? { at: now, heard: this.sound(now) !== null }
+  }
+
+  private sound(now: number): number | null {
+    return this.loud.at(now) ?? this.low.at(now)
+  }
+
+  /** Keep the sound last heard until *until* (`Onset.keep`): the recognizer is
+   *  not ready for it. */
+  keep(until: number): void {
+    this.loud.keep = this.low.keep = until
   }
 
   /** Whether an utterance is in progress at *now*. */
@@ -467,6 +505,7 @@ export class SpeechStart {
     this.loud.clear()
     this.low.clear()
     this.began = null
+    this.first = null
     this.from = now
   }
 
@@ -478,6 +517,7 @@ export class SpeechStart {
     this.loud.keepGoing(now, at)
     this.low.keepGoing(now, at)
     this.began = null
+    this.first = null
     this.from = now
   }
 }

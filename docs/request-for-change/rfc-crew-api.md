@@ -767,9 +767,10 @@ concurrency or wake limit was hit).
 | 429 | `rate_limit_error` | `quota_exhausted` | The grant's credit quota is used up; `Retry-After` runs until the quota resets |
 | 429 | `rate_limit_error` | `notification_limited` | The grant's notification limit is reached; with `Retry-After` |
 | 500 | `server_error` | `internal_error` | Gateway error. Retry with the same `Idempotency-Key` |
+| 500 | `server_error` | `config_unreadable` | Owner tier only, proposed amendment, 2026-12-23: on `GET /v1/crew/owner/settings`, the settings file could not be read |
 | 503 | `server_error` | `instance_unavailable` | The user's Kiro Crew is offline |
 | 503 | `server_error` | `prune_in_progress` | Proposed, 2026-12-28: the gateway is still tidying the Bot roster after a start, and the request waited 60 seconds for it. This holds every method but `GET`, `HEAD` and `OPTIONS` on every path under `/v1/`, and those three too on `/v1/crew/bots`, `/v1/crew/owner/bots` and every path under them. `/v1/chat/completions` is refused too, and answers in its own shape |
-| 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made |
+| 503 | `server_error` | `audit_unavailable` | Owner tier only, proposed amendment, 2026-12-18: on `PATCH /v1/crew/owner/bots/{slug}`, a change that gives the Bot more trust could not be recorded, so it was not made. Also on `GET /v1/crew/owner/settings` (proposed amendment, 2026-12-23), when the security event log cannot start |
 
 Both `type` and `code` are open sets: a client treats an unknown `code` by its HTTP status.
 
@@ -1323,10 +1324,27 @@ listed here so the count is not read as "everything the gateway exposes":
 | Embed page: `GET /embed` and its sign-in routes | The embedded page where the user signs in and answers approvals; `/embed?approval=<id>` shows one approval. Proposed amendment, 2026-12-16, for an app of local authorization in phase 1a: the page signs in through a small window on the gateway's own address, `GET /embed/sign-in?approval=<id>`, where the host owner's own sign-in lets the page answer the approvals of that one conversation for 15 minutes; the window is a static page that names neither the app nor the tool; its `POST /embed/sign-in`, made with that sign-in, gives a one-time code (with no sign-in, the window asks the owner to sign in to the dashboard and try again), which it passes to the page with `postMessage` aimed at the gateway's own origin; the page trades it for the embed credential at `POST /embed/session`, keeps it in its own memory and sends it in the `X-Crew-Embed-Credential` header, never in a cookie (a cookie of a loopback host is sent to every port of that host, an app's own server included), and reads the waiting approval (tool, reason, arguments) at `GET /embed/approval?id=<id>`. The page sends a Deny itself; an Allow is confirmed in another small window, `GET /embed/confirm?approval=<id>`, which no page can frame, so the app cannot cover the button; an approval whose arguments were cut is shown with how much was kept, and its Allow is refused (403 `approval_requires_dashboard`), so the owner allows it on the dashboard. Only a direct request from the same machine is served, the page may be framed only by a page on this machine (a loopback address, `kirocrew.localhost`, or an installed app's own `<app>.apps.localhost` origin), and the credential stops working when its grant does. Until a maintainer accepts this amendment, `POST /v1/crew/approvals/{approval_id}/decision` is labelled preview | Reachable without a token; reads no conversation data. The sign-in window's code needs the host owner's own sign-in, and the approval read needs the embed credential | 2 (the routes in the amendment: 1a) | No OpenAPI yet |
 | Site connection: `GET /connect/start`, `GET /connect/callback` | Connects the user's account at an app's site when the app's MCP server needs it | Reachable without a token; accepts only a one-time code and `state` | 2 | No OpenAPI yet |
 | `POST /v1/chat/completions` | Frozen transition route | The owner and local apps | Exists today | Not specified here |
+| Gateway settings without a dashboard: `GET /v1/crew/owner/settings` (proposed amendment, 2026-12-23) | Reads the gateway-wide settings on a fixed list, each with the value the gateway loads, its saved value, which file sets it and whether it waits for a restart | Host-owner credential, including authenticated remote access; Shared Crew teammates and app credentials get 403 `owner_only` | 1b, preview | In `crew-owner.yaml` |
 | Every other `/api/*` route | Internal | The gateway and the dashboard | — | None |
 
 The routes that are reachable without a token need a specification as detailed as the `/v1`
 operations before phase 2 starts ([Q8](#open-questions)).
+
+**Gateway settings (proposed amendment, 2026-12-23).** Waiting for a maintainer's sign-off. An
+owner whose gateway has no dashboard can read these settings and no others: `agent.model`,
+`agent.fallback_model`, `agent.acp_backend`, `agent.max_subagents`, `cron.max_workers`,
+`agent.log_level` and `timezone`.
+
+1. The list is closed. Sign-in, credentials, listeners, sandboxing, approval modes, deny rules,
+   policy, MCP servers and commands stay off it.
+2. `value` is what the gateway loads. When a file names a harness this machine's policy denies,
+   `value` is the harness that new sessions use, and `saved` still says what `config.json`
+   holds. `value` does not say that this harness is installed or signed in. When the policy denies every harness, `value` is null: no session can start.
+3. A setting that `config.local.json` sets is reported with `source: local_override`. A value
+   that waits for a restart is reported with `restart_pending: true`. A change made to a file by
+   hand that waits for the owner's review is not in use, and is not reported.
+4. A client reads the feature `gateway_settings` of `GET /v1/crew/capabilities` to know that the
+   route is there; it is false to an app.
 
 **Local authorization: how the app waits for the owner** (amendment, 2026-11-19; accepted by a
 maintainer on 2026-12-02, except the last sentence, "Proposals to be confirmed", which stays
@@ -1576,6 +1594,61 @@ turn ran.
 
 It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
 as `false`.
+
+#### 8.2 Restarting a stuck Bot (amendment, 2026-12-24)
+
+Accepted by maintainer rayrayxu and by maintainer Bolin Chen on 2026-12-28, as recorded in
+https://github.com/kirodotdev/KiroCrew/issues/61669#issuecomment-8168234728.
+
+`POST /v1/crew/owner/bots/{slug}/restart` does for the owner what Stop and then Reload session do on
+the dashboard. It keeps the same conversation and gives it another engine process; the Bot remembers
+what was said.
+
+1. A running turn is stopped the way the dashboard's Stop stops it: its approvals are rejected and
+   its questions withdrawn. An engine that does not answer the cancel in time is ended hard, and the
+   chat's queue is kept. A file the engine was writing when it was ended can be left half written;
+   the restart does not undo or finish it. Then the old engine is ended right away. The new one
+   starts right away too when it can, or else with the chat's next turn, as it always does when the
+   Bot has its own memory. An engine that other chats share keeps running for them; the Bot gets
+   another one. The answer is `200` with `stopped`, `replaced: true` and `queued`.
+2. Messages that arrive during the restart wait in the chat's queue and run after it, once each. A
+   message, schedule or wake that arrives after the stop and before the reload can start its own
+   turn; then the answer is `409 turn_started` with `replaced: false`, and `stopped: true` when the
+   restart stopped a turn (`false` when none was running): the engine was not replaced. The client
+   then calls restart again; that call stops the new turn. After the restart stops a turn, a wake
+   waits and runs after the restart. After the owner's own Stop, before or during the restart, a
+   wake waits until the chat's next turn has ended.
+3. Background work does not hold a restart back:
+   - Everything the Bot runs inside its engine stops. A background job is not started again; it is
+     listed as ended with an unknown outcome. A command that the engine no longer controls, such as
+     one put in the background with `&`, can go on. An engine workflow goes on at the chat's next
+     turn, or can go on without a break when other chats share the engine.
+   - Kiro Crew sub-agents of the chat, running or waiting to start, are stopped. What each one wrote
+     is kept, and the Bot gets its report.
+   - The Bot's worker chats, Kiro Crew workflows and schedules go on.
+
+   The sub-agents are stopped before the engine is replaced, so they can be stopped even when the
+   answer is an error with `replaced: false`.
+4. In every answer, `stopped` says whether this restart stopped a turn: with no turn running when it
+   was called, it is `false`. Nothing is replaced, and the answer says so with `stopped` and
+   `replaced: false`, when:
+   - the chat is compacting its context: `409 compacting`, and the client tries again after it;
+   - the Stop is refused: `409 stop_refused`, with the Stop's own code in `stop_code`;
+   - the turn the restart stopped has not ended by the time a Stop waits for it:
+     `409 turn_not_stopped` with `stopped: false`;
+   - the engine is busy with work that is not a turn: `409 engine_busy`, and the client tries again
+     later;
+   - the Reload fails for another reason: `restart_failed`, with the Reload's own status (`500` when
+     the new engine could not start). The client reads `health` and tries the restart again later;
+     if it keeps failing, the owner looks at the chat on the dashboard.
+5. A second restart while one runs is `409 restart_in_progress`. A Bot with no chat yet is
+   `409 no_chat`. A chat that cannot be read yet, such as one the gateway has not brought back after it
+   started again, is `409 bot_state_unknown`: the client tries again later. A paused Bot stays
+   paused, and its queue stays held.
+6. However the restart ends, failed or cancelled, the queue goes on afterwards unless the owner
+   paused the Bot.
+
+It is the machine owner's alone.
 
 ### 9. Versioning and compatibility
 

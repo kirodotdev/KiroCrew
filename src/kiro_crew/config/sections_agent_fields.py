@@ -324,6 +324,21 @@ def task_kind_role(task_kind: object) -> str:
 # would let them disagree about which agents take the role default.
 BACKGROUND_WORKER_AGENTS: tuple[str, ...] = ("kirocrew-lite", "kirocrew-heartbeat")
 
+# Cheap Claude Code model for those agents when the Background role pins nothing.
+# The ``claude_code`` seam cannot resolve ``"auto"``, so it needs a concrete model.
+# The family alias, not a versioned id that goes stale each release: it is sent the
+# way a user's own ``sonnet`` pin is (``acp_model_selection``).
+BACKGROUND_CC_MODEL = "sonnet"
+
+
+def background_cc_model(role_model: str) -> str:
+    """The Claude Code model a background agent runs on, given the Background role's model.
+
+    *role_model* is ``AgentConfig.resolve_model("background")``: a concrete pin wins,
+    ``"auto"`` or empty falls back to :data:`BACKGROUND_CC_MODEL`.
+    """
+    return role_model if role_model and role_model != DEFAULT_MODEL else BACKGROUND_CC_MODEL
+
 
 def coerce_role_models(raw: object) -> dict[str, str]:
     """Normalize the per-role model map from hand-edited config / request bodies.

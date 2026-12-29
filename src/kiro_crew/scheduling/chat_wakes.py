@@ -5,9 +5,10 @@ Two parts, one job each:
 * **When.** A second cron engine (:class:`kiro_crew.cron.CronService`) on a store of its own,
   ``<data home>/channel-host/scheduling-store``. Today's ``crons.json`` and its jobs are not
   read or written here, and an older build never opens this store, so it can never fire one
-  of these jobs in the wrong tab. At each fire the job sends one event to the chat's inbox
-  and waits, inside the run's own claim and deadline, until the chat has taken it and the
-  turn it started has ended. So the engine keeps every rule it has: no overlap with the
+  of these jobs in the wrong tab. At each fire the job writes the event it sends as its
+  pending one (:mod:`.pending`), sends it to the chat's inbox and waits, inside the run's
+  own claim and deadline, until the Receiver reports the end of the turn it started
+  (:meth:`ChatWakes.ended`). So the engine keeps every rule it has: no overlap with the
   job's previous run, Stop, the run's time limit, one-shots parked after their run.
 * **Into the chat.** Each conversation has an inbox (:mod:`kiro_crew.portable_events`), read
   by one task while something waits in it. The event comes as a background turn after the
@@ -17,6 +18,8 @@ Two parts, one job each:
 
 The same occurrence always gives the same event, and the chat's row carries that event's
 id, so a crash, a restart or a store that hands it over again never starts a second turn.
+The pending id is on disk before the send, so a restart sends that event again and never a
+new occurrence in its place.
 """
 
 from __future__ import annotations
@@ -32,18 +35,21 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypeVar
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
+from kiro_crew.scheduling import pending as pending_rows
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
     from kiro_crew.cron_service.model import CronJob
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 #: How many schedules one chat may have, how long one's text, and how far ahead a one-shot.
 WAKES_MAX = 20
@@ -56,14 +62,16 @@ STORE_DIRNAME = "scheduling-store"
 _KEY_PREFIX = "wakes:"
 #: A chat with no transcript this long after its wake-up was due is a deleted one.
 _GONE_SECS = 86400
+#: A due time from 3000-01-01 UTC on is none: Windows converts no time after that year.
+_DUE_MAX = 32_503_680_000
 #: The longest file name, in bytes, that the usual file systems take.
 _FILE_NAME_MAX = 255
 #: How long before the run's deadline a fire stops waiting, so it ends on its own terms.
 _DEADLINE_MARGIN_SECS = 30
 #: The shortest a fire waits for its turn.
 _WAIT_FLOOR_SECS = 5
-#: How many taken event ids this process remembers, so a fire of one again ends at once.
-_DONE_MAX = 4096
+#: How the event id of a one-time or cron schedule begins.
+_ID_PREFIX = "sch_"
 _NAME_PREFIX = "wake "
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
@@ -200,10 +208,13 @@ def occurrence(job: CronJob, now: float) -> int:
 
 
 def due_of(event: dict[str, Any], now: float) -> float:
-    """When *event* was due, or *now* when it does not say."""
+    """When *event* was due, or *now* when it does not say a time a clock can show: an
+    outside sender writes what it likes."""
     data = event.get("data")
     due = data.get("due") if isinstance(data, dict) else None
-    return float(due) if isinstance(due, (int, float)) and not isinstance(due, bool) else now
+    if isinstance(due, bool) or not isinstance(due, (int, float)) or not 0 <= due < _DUE_MAX:
+        return now
+    return float(due)
 
 
 def _holds(box: dict[str, Any]) -> bool:
@@ -223,6 +234,10 @@ class Reader(Protocol):
     (``channel_host.wake_receiver.WakeReceiver``). Scheduling knows it only by these calls,
     so it never imports the Receiver."""
 
+    async def recover(self) -> None:
+        """Report the ends it still owes (:meth:`ChatWakes.ended`), before the engine fires,
+        so no fire waits for a wake whose turn ended before a restart."""
+
     def start(self) -> None:
         """Look for what waits already, after the engine started."""
 
@@ -231,6 +246,9 @@ class Reader(Protocol):
 
     def reading(self, chat: Conversation | str) -> bool:
         """Whether a reader of *chat*'s inbox runs now."""
+
+    def bot_is_deleted(self, chat: Conversation) -> bool:
+        """Whether *chat* is a deleted Bot's own chat, which nothing wakes again. Blocking."""
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         """What marks a new event for *chat*'s reader."""
@@ -250,6 +268,9 @@ class Reader(Protocol):
 class NoReader:
     """The :class:`Reader` before the Receiver joins: nothing reads, what is sent stays."""
 
+    async def recover(self) -> None:
+        return None
+
     def start(self) -> None:
         return None
 
@@ -257,6 +278,9 @@ class NoReader:
         return None
 
     def reading(self, chat: Conversation | str) -> bool:
+        return False
+
+    def bot_is_deleted(self, chat: Conversation) -> bool:
         return False
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
@@ -283,16 +307,11 @@ class ChatWakes:
         #: What reads the inboxes this sends to (``channel_host.wake_receiver``), which
         #: joins at start; until then a send is stored and nothing reads it.
         self.reader: Reader = NoReader()
-        #: The fires that wait for their event's turn to end, by event id.
-        self._waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        #: The event each job's fire sent and that no turn took yet, by job id.
-        self._pending: dict[str, str] = {}
-        #: The events a chat took in this process, oldest first.
-        self._done: dict[str, None] = {}
-        #: The event id of each send this process made, by the inbox address and the
-        #: delivery id the store answered for it, oldest first: what an unsigned row
-        #: settles (:meth:`settle_id`).
-        self._sent: dict[tuple[str, str], str] = {}
+        #: Each job's pending event and last reported end (:mod:`.pending`), on disk.
+        self.pending: pending_rows.PendingRows | None = None
+        #: Told after each end :meth:`ended` wrote, so a fire that waits reads its row again.
+        #: It holds no state: what a fire waits for is the row on disk.
+        self._ended_news = asyncio.Condition()
         self._ends: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopping = False
@@ -338,7 +357,10 @@ class ChatWakes:
         idle = idle_timing.IdleRows(directory / idle_timing.FILE_NAME)
         await asyncio.to_thread(idle.load)
         await asyncio.to_thread(self.loops.load, directory)
+        pending = pending_rows.PendingRows(directory / pending_rows.FILE_NAME)
+        await asyncio.to_thread(pending.load)
         self.idle = idle
+        self.pending = pending
         # Built off the loop: the constructor reads settings and probes the store's path.
         cron = await asyncio.to_thread(
             functools.partial(
@@ -351,6 +373,16 @@ class ChatWakes:
             cron.quarantined_store = await asyncio.to_thread(cron._quarantine_unreadable_locked)
         await asyncio.to_thread(cron._history.prepare)
         self.cron = cron
+        if not cron._load_failed:
+            # The finished rows of jobs that went: one that waits for an end, maybe of a job
+            # another gateway just made, stays.
+            alive = {job.id for job in cron.list_jobs(include_disabled=True)}
+            try:
+                await self._write_pending(lambda rows: pending_rows.keep(rows, alive))
+            except OSError as exc:
+                logger.warning("chat wakes: pending wakes not saved (%s)", exc.strerror)
+        # Before the first fire: one that finds its wake ended reads the end, and sends none.
+        await self.reader.recover()
         self.reader.start()
         await self.cron.start()
         try:
@@ -423,6 +455,15 @@ class ChatWakes:
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
             return None
+        row = self.pending.row(job.id) if self.pending is not None else pending_rows.Row()
+        if loop is None and row.ended and not row.pending:
+            prefix = idle_timing.ID_PREFIX if every is not None else _ID_PREFIX
+            if row.ended == f"{prefix}{job.id}_{occurrence(job, time.time())}":
+                # This occurrence ran already, its end came after its fire's wait: the run
+                # takes that end's outcome, with no policy check and no send.
+                if row.outcome.get("error"):
+                    job.last_status, job.last_error = "error", str(row.outcome["error"])
+                return None
         loop_stop_at = 0.0
         if loop is not None:
             # Its own rules instead of a schedule's policy check and fixed limits.
@@ -458,6 +499,66 @@ class ChatWakes:
             # by the reader, as the job is gone (``wake_batch``).
             self._retire(chat, job.id)
             return None
+        # A fire whose event no report ended yet waits for that one; it sends no second.
+        # Once its end came, the next fire stands for its own occurrence again. Read again:
+        # an end may have come during the checks above.
+        if self.pending is not None:
+            row = self.pending.row(job.id)
+        event_id = row.pending
+        if not event_id:
+            prefix = idle_timing.ID_PREFIX if every is not None else _ID_PREFIX
+            # A loop's Run now is an occurrence of its own, now.
+            now = loop is not None and self.loops.running_now(job.id)
+            at = int(time.time()) if now else occurrence(job, time.time())
+            event_id = f"{prefix}{job.id}_{at}"
+        if loop is not None:
+            self.loops.sent(job.id, event_id)
+        if event_id == row.ended:
+            # This occurrence ran already: the chat holds its row, and its end's outcome
+            # is this run's.
+            if row.outcome.get("error"):
+                job.last_status, job.last_error = "error", str(row.outcome["error"])
+            return None
+        budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
+        # A loop's own waits before the send came out of the same time limit.
+        stop_at = loop_stop_at or time.monotonic() + budget
+        if not row.pending:
+            try:
+                # On disk before the send: a restart in between sends this id again. One
+                # another fire wrote meanwhile is the one sent.
+                event_id = await self._claim_pending(job.id, event_id)
+            except OSError as exc:
+                logger.warning("chat wakes: pending wake not saved (%s)", exc.strerror)
+                job.run_never_started = True
+                job.last_status, job.last_error = "error", "the schedule cannot be saved now"
+                return None
+        try:
+            await self._send_pending(chat, job, event_id, every, stop_at)
+        except Fault:
+            # Maybe not stored: the fire never started, so a one-shot stays due and is tried
+            # again. The store may have taken it all the same, so the next fire tries this
+            # occurrence again before it makes a new one.
+            job.run_never_started = True
+            job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
+            return None
+        if every is not None:
+            # The tries of the send came out of the same time limit.
+            budget = max(stop_at - time.monotonic(), _WAIT_FLOOR_SECS)
+        outcome = await self._end_of(job.id, event_id, budget)
+        if outcome is None:
+            # The chat did not take it in time: the event stays and still comes. The run is
+            # skipped, so the job's previous outcome stands, as for any skipped run.
+            job.run_skipped = True
+            return None
+        if outcome.get("error"):
+            job.last_status, job.last_error = "error", str(outcome["error"])
+        return None
+
+    async def _send_pending(
+        self, chat: Conversation, job: CronJob, event_id: str, every: int | None, stop_at: float
+    ) -> None:
+        """Send the pending *event_id* of *job*, and keep what the store answered beside it.
+        Raises ``Fault`` when the store did not take it."""
         follows = await asyncio.to_thread(
             wake_rights.grant_follows,
             job.header,
@@ -465,21 +566,6 @@ class ChatWakes:
             job.name,
             [job.message, time_rule(job)],
         )
-        # A fire whose event no turn took yet waits for that one; it sends no second. Once
-        # the chat took it, the next fire stands for its own occurrence again.
-        event_id = self._pending.get(job.id, "")
-        if not event_id or event_id in self._done:
-            self._pending.pop(job.id, None)
-            prefix = idle_timing.ID_PREFIX if every is not None else "sch_"
-            # A loop's Run now is an occurrence of its own, now.
-            now = loop is not None and self.loops.running_now(job.id)
-            at = int(time.time()) if now else occurrence(job, time.time())
-            event_id = f"{prefix}{job.id}_{at}"
-        if loop is not None:
-            self.loops.sent(job.id, event_id)
-        if event_id in self._done:
-            return None  # This occurrence ran already: the chat holds its row.
-        waiter = self._waiter(event_id)
         try:
             due = float(event_id.rsplit("_", 1)[1])
         except (IndexError, ValueError):
@@ -487,35 +573,26 @@ class ChatWakes:
         event = await asyncio.to_thread(
             wake_rights.wake_event, chat.inbox, event_id, due, job.message, follows=follows
         )
-        budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
-        # A loop's own waits before the send came out of the same time limit.
-        stop_at = loop_stop_at or time.monotonic() + budget
+        delivery = await self._send_retried(chat, event, job.id, every, stop_at)
+        now = time.time()
+
+        def receipt(rows: dict[str, pending_rows.Row]) -> bool:
+            """On the row as it is now: an end that came meanwhile stands, and an answer
+            with no delivery id keeps the one kept before. Whether a new delivery id was
+            kept."""
+            row = rows.get(job.id)
+            if row is None or row.pending != event_id:
+                return False
+            rows[job.id] = replace(row, sent=row.sent or now, delivery=delivery or row.delivery)
+            return bool(delivery) and delivery != row.delivery
+
         try:
-            await self._send_retried(chat, event, job.id, every, stop_at)
-        except Fault:
-            # Maybe not stored: the fire never started, so a one-shot stays due and is tried
-            # again. The store may have taken it all the same, so the next fire tries this
-            # occurrence again before it makes a new one.
-            self._pending[job.id] = event_id
-            job.run_never_started = True
-            job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
-            return None
-        self._pending[job.id] = event_id
-        if every is not None:
-            # The tries of the send came out of the same time limit.
-            budget = max(stop_at - time.monotonic(), _WAIT_FLOOR_SECS)
-        try:
-            outcome = await asyncio.wait_for(asyncio.shield(waiter), budget)
-        except asyncio.TimeoutError:
-            # The chat did not take it in time: the event stays and still comes. The run is
-            # skipped, so the job's previous outcome stands, as for any skipped run.
-            job.run_skipped = True
-            return None
-        self._pending.pop(job.id, None)
-        self._waiters.pop(event_id, None)
-        if outcome.get("error"):
-            job.last_status, job.last_error = "error", str(outcome["error"])
-        return None
+            if await self._write_pending(receipt):
+                # An unsigned row's end owed before this answer was kept can apply now.
+                self._keep(asyncio.create_task(self.reader.recover(), name="chat-wakes-owed"))
+        except OSError as exc:
+            # Sent and pending on disk: only an unsigned row of it settles nothing now.
+            logger.warning("chat wakes: the store's answer is not saved (%s)", exc.strerror)
 
     async def _send_retried(
         self,
@@ -524,15 +601,14 @@ class ChatWakes:
         job_id: str,
         every: int | None,
         stop_at: float,
-    ) -> None:
+    ) -> str:
         """:meth:`send`; for a quiet-time job (*every*, read by the fire) a refusal is tried
         again after :func:`.idle.backoff`, while the run's time (*stop_at*, monotonic) lasts
         and the job is still there: a cancel during the wait sends nothing more (NU-A9)."""
         tries = 0
         while True:
             try:
-                await self.send(chat, event)
-                return
+                return await self.send(chat, event)
             except Fault:
                 delay = idle_timing.backoff(tries, every) if every is not None else 0.0
                 if every is None or self._stopping or time.monotonic() + delay >= stop_at:
@@ -592,17 +668,10 @@ class ChatWakes:
         except OSError as exc:
             logger.warning("quiet-time schedules: not saved (%s)", exc.strerror)
 
-    def _waiter(self, event_id: str) -> asyncio.Future[dict[str, Any]]:
-        waiter = self._waiters.get(event_id)
-        if waiter is None or waiter.done():
-            waiter = asyncio.get_running_loop().create_future()
-            self._waiters[event_id] = waiter
-        return waiter
-
-    async def send(self, chat: Conversation | str, event: dict[str, Any]) -> None:
+    async def send(self, chat: Conversation | str, event: dict[str, Any]) -> str:
         """Store *event* in *chat*'s inbox (a conversation, or the key of an inbox a reader
-        kind takes) and make sure a reader takes it. Raises ``Fault`` when the store did
-        not take it.
+        kind takes) and make sure a reader takes it: the delivery id the store answered, or
+        "" when it gave none. Raises ``Fault`` when the store did not take it.
 
         *event* is ``wake_rights.signed_event(...)``: a pure function of what it stands for,
         so sending it again after a crash is the same delivery."""
@@ -636,25 +705,22 @@ class ChatWakes:
                 # The inboxes of gone chats went: once more.
                 address = await asyncio.to_thread(lambda: port.ensure(key=key)["address"])
             try:
-                delivery = await asyncio.to_thread(store, port, address)
-                if delivery:
-                    self._sent[(address, delivery)] = str(event["id"])
-                    while len(self._sent) > _DONE_MAX:
-                        self._sent.pop(next(iter(self._sent)))
-                    if delivery in self._done and isinstance(chat, Conversation):
-                        # Taken before the pair was known (the reader came first, or a
-                        # send whose answer was lost): settle it now, after its turn.
-                        self._taken(chat, str(event["id"]))
+                delivery: str = await asyncio.to_thread(store, port, address)
+                return delivery
             finally:
                 # Also when the answer was lost: the store may have taken it.
                 self.reader.watch(chat, address)
 
     async def _forget(self, chat: Conversation, state: Any, late: float) -> None:
-        """Remove the repeating schedules of *chat* when it is gone for good."""
-        if self.cron is None or await asyncio.to_thread(_is_trashed, chat):
+        """Remove the repeating schedules of *chat* when it is gone for good. A transcript in
+        Trash may come back, but not to a deleted Bot."""
+        if self.cron is None:
             return
-        if not await asyncio.to_thread(_is_gone, state, chat, late):
-            return
+        if not await asyncio.to_thread(self.reader.bot_is_deleted, chat):
+            if await asyncio.to_thread(_is_trashed, chat):
+                return
+            if not await asyncio.to_thread(_is_gone, state, chat, late):
+                return
         from kiro_crew.cron_service.removed_runs import end_removed_runs
 
         removed: list[str] = []
@@ -675,61 +741,6 @@ class ChatWakes:
             if self.idle is not None and [job for job in removed if self.idle.forget(job)]:
                 await self._save_idle()
             await self.loops.forget(removed)
-
-    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str:
-        """What a row handed over from inbox *address* under the store's *delivery_id*
-        settles (a fire's wait, ``_done``). *signed_id* is its event id when this gateway
-        signed it for this chat's inbox (``wake_rights.event_follows``): the signature
-        covers the inbox, the id and the type, so the id is this gateway's own proof, and it
-        holds across a restart and a lost answer. An unsigned row settles only the send of
-        this process the store answered with that pair, else its delivery id, which no fire
-        waits on: an id an outside sender wrote ends no wait and marks nothing done.
-
-        shortcut: a send answered ``conflict`` gives no delivery id, so an unsigned row of it
-        settles nothing; that needs the signing key to appear between two sends of one
-        occurrence."""
-        if signed_id is not None:
-            return signed_id
-        return self._sent.get((address, delivery_id), delivery_id)
-
-    def _taken(self, chat: Conversation, event_id: str, *, job_event: str | None = None) -> None:
-        """The chat took the row that *event_id* settles (:meth:`settle_id`): answer its
-        fire once the turn it started has ended. *job_event* is the id of a signed event,
-        signed for this chat's inbox: a quiet-time job's next deadline counts from that end
-        (:mod:`.idle`), also for an event from before a restart, which no fire waits for.
-        An unsigned event names no job."""
-        job = self.idle_job(chat, job_event) if job_event else None
-        if event_id not in self._waiters and job is None:
-            self._end(event_id, {})
-            return  # No fire waits: one from before a restart, already settled by the engine.
-        state = self._orch.dashboard_state
-        slot = state.get_slot(chat.tab) if state is not None else None
-        turn = slot.task if slot is not None and slot.turn_running else None
-
-        async def after() -> None:
-            if turn is not None:
-                try:
-                    await asyncio.wait({turn})
-                except asyncio.CancelledError:
-                    if job is not None:
-                        raise  # Stopped before its turn ended: no end, no wake counted.
-            # Cancelled while its turn ran: the job is gone, and so is its row.
-            if job is not None and self.idle is not None and self.idle_job(chat, job_event):
-                wakes = self.idle.ended(job, time.time())
-                await self._save_idle()
-                if self.loops.job(job) is not None:
-                    await self.loops.after_turn(job)
-                elif idle_timing.spent(wakes, self._created(job), time.time()):
-                    self._retire(chat, job)
-            self._end(event_id, {})
-
-        if turn is None and job is None:
-            self._end(event_id, {})
-            return
-
-        task = asyncio.create_task(after(), name=f"chat-wakes-end-{chat.tab}")
-        self._ends.add(task)
-        task.add_done_callback(self._ends.discard)
 
     def quiet_state(self, chat: Conversation, event_id: object) -> str | None:
         """For an id that names a quiet-time job (:func:`.idle.job_of`): ``live`` while that
@@ -782,18 +793,126 @@ class ChatWakes:
         job = self.cron.get_job(job_id) if self.cron is not None else None
         return job.created_ts if job is not None else 0.0
 
-    def _end(self, event_id: str, outcome: dict[str, Any]) -> None:
+    # ── The end of a wake, as the Receiver reports it ──
+
+    async def ended(self, event_id: str, outcome: dict[str, Any]) -> None:
+        """The turn a wake started ended, or its row left the inbox with no turn, with
+        *outcome* (``error``: why it did not run; ``cut``: a stop or a crash cut its turn,
+        so a quiet-time job counts no wake). *event_id* is what the Receiver settles the row
+        by: a signed event's own id, else the delivery id the store answered for the send.
+
+        It applies only when it names a job's pending event; then the job's next fire stands
+        for its own occurrence again. A second report of the same end is the same outcome.
+        The row of a job that is gone (a one-shot its run consumed) takes its end too; the
+        next start drops it.
+        Raises ``Fault``: ``stale`` for an older event of a job that is still there,
+        ``not_found`` for an id that names no job, ``unavailable`` while the store is not
+        loaded or could not be read, and for a delivery id while a send's answer is not kept
+        yet, which that id may name. Raises ``OSError`` when the end cannot be written:
+        nothing changed then.
+        """
+        held, cron = self.pending, self.cron
+        if held is None or cron is None or cron._load_failed:
+            # Which jobs there are cannot be told now: the end stays owed.
+            raise Fault("unavailable")
         self.loops.settled(event_id)
-        self._done[event_id] = None
-        while len(self._done) > _DONE_MAX:
-            self._done.pop(next(iter(self._done)))
-        # Settled here, whether or not a fire still waits: a late turn retires its job's
-        # pending occurrence and its waiter, so neither outlives it.
-        for job_id in [job for job, pending in self._pending.items() if pending == event_id]:
-            del self._pending[job_id]
-        waiter = self._waiters.pop(event_id, None)
-        if waiter is not None and not waiter.done():
-            waiter.set_result(outcome)
+        named = _job_in(event_id)
+        live = named is not None and cron.get_job(named) is not None
+
+        def decide(rows: dict[str, pending_rows.Row]) -> tuple[str, str]:
+            """Under the one writer: the job whose end this is and its event, or the error."""
+            for job, row in rows.items():
+                if row.pending and event_id in (row.pending, row.delivery):
+                    rows[job] = pending_rows.Row(
+                        sent=row.sent,
+                        delivery=row.delivery,
+                        ended=row.pending,
+                        outcome=dict(outcome),
+                    )
+                    return job, row.pending
+            if any(
+                event_id == row.ended or (not row.pending and event_id == row.delivery)
+                for row in rows.values()
+            ):
+                return "", ""  # Reported already.
+            if named is None and any(row.pending and not row.delivery for row in rows.values()):
+                # A delivery id, and a send whose answer is not kept yet: it may be that one.
+                raise Fault("unavailable")
+            if named is None or not live:
+                raise Fault("not_found")
+            if named in rows:
+                raise Fault("stale")
+            # A job with no row sent its event before this store kept rows: its end is taken.
+            rows[named] = pending_rows.Row(ended=event_id, outcome=dict(outcome))
+            return named, event_id
+
+        job_id, ended_id = await self._write_pending(decide)
+        if job_id:
+            await self._after_end(job_id, ended_id, signed=ended_id == event_id, outcome=outcome)
+        async with self._ended_news:
+            self._ended_news.notify_all()
+
+    async def _after_end(
+        self, job_id: str, event_id: str, *, signed: bool, outcome: dict[str, Any]
+    ) -> None:
+        """A quiet-time job's wake ran: its next deadline counts from now (:mod:`.idle`), and
+        its count of wakes moves. Only for an end the Receiver named by the signed id, of a
+        job still live in its chat, whose turn was not cut, so an outside event's id never
+        moves it and a cancel or a stop during the turn counts no wake."""
+        job = self.cron.get_job(job_id) if self.cron is not None else None
+        chat = (
+            loop_jobs.chat_of(job.target_session_key) or conversation_in(job.target_session_key)
+            if job is not None
+            else None
+        )
+        if not signed or outcome.get("cut") or chat is None or self.idle is None:
+            return
+        if self.idle_job(chat, event_id) != job_id:
+            return
+        wakes = self.idle.ended(job_id, time.time())
+        await self._save_idle()
+        if self.loops.job(job_id) is not None:
+            await self.loops.after_turn(job_id)
+        elif idle_timing.spent(wakes, self._created(job_id), time.time()):
+            self._retire(chat, job_id)
+
+    async def _end_of(self, job_id: str, event_id: str, budget: float) -> dict[str, Any] | None:
+        """The outcome the Receiver reported for *job_id*'s *event_id*, waiting up to
+        *budget* seconds for it; None when it did not come in that time."""
+
+        def came() -> bool:
+            row = self.pending.row(job_id) if self.pending is not None else None
+            return row is not None and not row.pending and row.ended == event_id
+
+        try:
+            async with self._ended_news:
+                await asyncio.wait_for(self._ended_news.wait_for(came), budget)
+        except asyncio.TimeoutError:
+            return None
+        return dict(self.pending.row(job_id).outcome) if self.pending is not None else {}
+
+    async def _claim_pending(self, job_id: str, event_id: str) -> str:
+        """Write *event_id* as *job_id*'s pending event unless one is there: the pending
+        event now on disk. Raises ``OSError``."""
+
+        def claim(rows: dict[str, pending_rows.Row]) -> str:
+            row = rows.get(job_id) or pending_rows.Row()
+            if not row.pending:
+                row = replace(row, pending=event_id, sent=0.0, delivery="")
+                rows[job_id] = row
+            return row.pending
+
+        return await self._write_pending(claim)
+
+    async def _write_pending(self, change: Callable[[dict[str, pending_rows.Row]], T]) -> T:
+        """Let *change* edit the pending rows as they are on disk now, and write them
+        (:meth:`.pending.PendingRows.update`), under the one writer of the store's rows
+        (:meth:`.loops.Loops.locked`): its answer. Raises what *change* raises, and
+        ``OSError`` when the rows cannot be read or written: then nothing changed."""
+        rows = self.pending
+        if rows is None:
+            raise OSError("the pending wakes are not loaded")
+        return await self.loops.locked(lambda: rows.update(change))
 
     # ── What the tool calls ──
 
@@ -963,6 +1082,16 @@ class ChatWakes:
         for task in self._ends:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _job_in(event_id: object) -> str | None:
+    """The job a schedule's event id names (``sch_<job>_<occurrence>``, or a quiet-time
+    one's, :func:`.idle.job_of`), else None. Only the pending row it is checked against
+    makes it count."""
+    if isinstance(event_id, str) and event_id.startswith(_ID_PREFIX):
+        job, _, occurrence = event_id[len(_ID_PREFIX) :].rpartition("_")
+        return job if job and occurrence.isdigit() else None
+    return idle_timing.job_of(event_id)
 
 
 def quiet_every(job: CronJob) -> int | None:

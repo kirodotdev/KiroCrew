@@ -73,7 +73,7 @@ const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
 const { isRelaunching, comesBack, watchRelaunch } = require("./relaunch-intent");
-const { takeOpenedBehind } = require("./opened-behind");
+const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
@@ -269,8 +269,9 @@ function resolvePort() {
 }
 
 // How long the main window may wait for the gateway to be looked for and spawned.
-// With nothing on the port that takes about 40 ms, and the window about 70 ms more.
-const SPAWN_BEFORE_WINDOW_MS = 80;
+// That takes 64 to 80 ms on an M2 Mac, and more on a slower computer. One that is not
+// spawned by then has to wait until the window is built, and the first chat comes 0.3 s later.
+const SPAWN_BEFORE_WINDOW_MS = 250;
 
 const PORT = resolvePort();
 const BACKEND_URL = "http://localhost:" + PORT;
@@ -356,7 +357,7 @@ let osSessionEnding = false;
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
 // This start is the return after a plain quit that had an update: nothing of it comes in front.
-const openedBehind = takeOpenedBehind();
+const openedBehind = takeOpenedBehind({ app });
 let desktopMetricsRecorder = null;
 let windows = null;
 // The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
@@ -606,6 +607,8 @@ if (!app.requestSingleInstanceLock()) {
     // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
     if (quitHold.reopen(argv)) return;
+    // The Windows installer opens the app after an update, and the person has already done so.
+    if (opensBehind(argv)) return;
     if (deepLinks && deepLinks.handleArgv(argv)) return;
     windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });

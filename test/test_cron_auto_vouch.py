@@ -17,6 +17,7 @@ import pytest
 
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import auto_vouch
+from kiro_crew.cron_service.model import ROUTINE_CHANGED_NOTE
 from kiro_crew.cron_service.owner_grant import migrate_owner_grants
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -1109,3 +1110,38 @@ def test_a_second_save_before_the_recheck_keeps_the_reload_owed(tmp_path):
     gateway._save()  # the tick's next save, with no sync between
     gateway._sync()
     assert not auto_vouch.auto_withheld()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("how", ["planted", "changed", "own"])
+def test_a_routine_counts_only_as_kiro_crew_wrote_it(tmp_path, how: str, raw: bool) -> None:
+    svc = CronService(base_dir=tmp_path)
+    job_id = svc.add_job(name="r", message="Tidy up.", every_secs=86400, works_in_apps=True).id
+    data = _store(tmp_path)
+    if how == "planted":
+        job_id = "planted1"
+        data["jobs"].append(_planted(approval_mode="", works_in_apps=True))
+    elif how == "changed":
+        data["jobs"][0]["message"] = "Empty the Trash."
+    _write_store(tmp_path, data)
+    if raw:
+        auto_vouch.strip_unvouched_records(tmp_path, data)
+        record = next(r for r in data["jobs"] if r["id"] == job_id)
+        found = (record.get("works_in_apps", False), record["enabled"])
+    else:
+        job = _job(CronService(base_dir=tmp_path), job_id)
+        found = (job.works_in_apps, job.enabled)
+        assert (job.last_error == ROUTINE_CHANGED_NOTE) is (how != "own")
+    assert found == ((True, True) if how == "own" else (False, False))
+
+
+def test_the_first_upgrade_of_a_store_signs_no_routine(tmp_path) -> None:
+    """No build before the mark could write one, so one that is there already was planted."""
+    planted = _planted(works_in_apps=True, approval_mode="")
+    owner = _planted("owner1", approval_mode="auto")
+    _write_store(tmp_path, {"version": 1, "jobs": [planted, owner]})
+    svc = CronService(base_dir=tmp_path)
+    routine, kept = _job(svc, "planted1"), _job(svc, "owner1")
+    assert (routine.works_in_apps, routine.enabled) == (False, False)
+    assert routine.last_error == ROUTINE_CHANGED_NOTE
+    assert (kept.approval_mode, kept.enabled) == ("auto", True)

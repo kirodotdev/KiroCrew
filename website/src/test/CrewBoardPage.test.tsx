@@ -289,7 +289,7 @@ describe('CrewBoardPage', () => {
     expect(alerts.filter((a) => a.textContent?.includes("couldn't send its report"))).toHaveLength(1)
     expect(alerts.filter((a) => a.textContent?.includes("couldn't read its brief"))).toHaveLength(1)
     for (const alert of alerts) {
-      expect(alert.textContent).toContain("the harness couldn't resolve the tool name")
+      expect(alert.textContent).toContain('the harness could not resolve the tool name')
     }
     // Each hand-off is scoped to its own row, and the text it hands off names the item.
     expect(within(alerts[0]).getByText('Ask the agent about tried to report')).toBeTruthy()

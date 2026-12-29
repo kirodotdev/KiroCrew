@@ -302,7 +302,7 @@ declare global {
      *  `askFirst`: only sub-agents of the run work and its field is not on
      *  screen, so the shortcut opens it (`onOpenField`) and stops at the next press.
      *  An app that predates it stops at the first. */
-    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean }) => Promise<boolean>
+    reportState: (state: { live: boolean; listening: boolean; tray?: DesktopAgentTrayFace; askFirst?: boolean; show?: boolean }) => Promise<boolean>
     hidePanel: () => void
     /** Clicks go to what lies under the panel's window (true) while the pointer is
      *  over one of its clear corners. Absent in an app that predates it. */
@@ -339,6 +339,9 @@ declare global {
      *  older app, whose window keeps its top edge and center: the page there
      *  grows from the center. */
     pinsPanelOrigin?: boolean
+    /** `true` where the shell shows a hidden panel with `reportState({ show: true })` and says
+     *  whether it is on the screen. Absent in an older app, whose yes says nothing of that. */
+    bringsUpRuns?: boolean
     /** Bring up a route of the dashboard, a session's own included, in the
      *  app's window. Resolves true
      *  once the window shows it, false at or past `expiresAt` (epoch ms) and once the

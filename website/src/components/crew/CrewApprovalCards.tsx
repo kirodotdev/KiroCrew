@@ -8,6 +8,7 @@ import { switchSlot } from '../../store/chatSlice'
 import { Btn } from '../ui'
 import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
+import ModeSetAsideNote, { modeSetAsideText } from '../ModeSetAsideNote'
 import { i18nT } from '../../i18n/t'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useCrewWorkerSummary, crewWorkersQueryKey } from '../../pages/chat/command-center/CrewWorkerList'
@@ -164,7 +165,6 @@ export function MateApprovalCards({ root }: { root: string }) {
 function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { root: string; request: CrewApprovalRequest; compact?: boolean; tree?: ApprovalTree }) {
   // What Trust grants, worded for who it trusts: a crew member, or a session a
   // crewmate opened.
-  const trustHint = tree === 'mate' ? i18nT('components.mateWorkers.trust_hint') : i18nT('components.crewMode.approval_trust_hint')
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   // The card is another chat's: its name is the way there.
@@ -172,6 +172,9 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   const [done, setDone] = useState(false)
   const locked = useRef(false)
   const { worker, title, task, approval } = request
+  // On a call a job wake's hold kept from the mode, Trust does not promise no more asks.
+  const trustHint = modeSetAsideText(approval.mode_set_aside) ? i18nT('components.modeSetAside.trust_hint')
+    : tree === 'mate' ? i18nT('components.mateWorkers.trust_hint') : i18nT('components.crewMode.approval_trust_hint')
   // The whole input the server sent, never a cut: Approve authorizes all of it,
   // so the person must be able to read all of it (the region scrolls).
   const input = approval.tool_input || ''
@@ -229,6 +232,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
           <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'} ${CONFIRM_DANGER_CLASS}`} disabled={busy} onClick={() => decide('approve')}><ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel></button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
         </div>
+        <ModeSetAsideNote reason={approval.mode_set_aside} className="pl-[22px]" />
         {irreversible && !gone && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} className="pl-[22px] text-[11px]" />}
         {approval.reading_id && <div className="pl-[22px]"><ReadingView id={approval.reading_id} foldSteps fallback={null} /></div>}
         <div className="flex items-start gap-3 pl-[22px] text-[11px] text-muted">
@@ -288,6 +292,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         ><ApprovalInputText text={input} /></pre>
         } />
       )}
+      <ModeSetAsideNote reason={approval.mode_set_aside} />
       {/* A failed decision with nothing to lose: the request is already on the
           server and the composer's draft is saved per chat (utils/chatDrafts),
           so the hand-off may navigate. The wording is the per-slot card's
