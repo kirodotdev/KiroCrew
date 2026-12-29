@@ -413,6 +413,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (  # noqa: E402,F401
     chat_message_note,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_interruption_stale,
     is_model_unavailable_row,
     is_quiet_end_row,

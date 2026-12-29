@@ -189,6 +189,11 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
 )
+/** The kinds above that open a turn of their own; `recovery` and `user_replay` go on with
+ *  the turn above them. Mirrors `TURN_OPENING_INJECT_KINDS` in the same Python file. */
+const TURN_OPENING_INJECT_KINDS: ReadonlySet<unknown> = new Set(
+  [...TURN_INJECT_KINDS].filter((k) => k !== 'recovery' && k !== 'user_replay'),
+)
 /** Roles the continue scans walk past: they are not the conversation's floor.
  *  Mirrors `_is_interrupted` (`src/kiro_crew/dashboard/chat_api/continue_turn.py`) /
  *  `_has_conversation` (`src/kiro_crew/dashboard/chat_handlers.py`), which likewise only read
@@ -284,10 +289,11 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       if ((m.meta?.restored === true || putBackHead) && turnAwaitsResume(state, key)) continue
       return false
     }
-    // A heartbeat prompt delivered to an unused chat is the only request there,
-    // so a first turn that fails to start stays resumable from it. Mirrors
-    // `_has_conversation` (`src/kiro_crew/dashboard/chat_handlers.py`).
-    if (m.role === 'inject' && m.content && (m.meta as { injectKind?: unknown } | undefined)?.injectKind === 'heartbeat') return true
+    // A prompt that opened a turn of its own (a webhook's message, a heartbeat)
+    // delivered to an unused chat is the only request there, so a first turn that
+    // was cut stays resumable from it. Mirrors `holds_conversation`
+    // (`src/kiro_crew/dashboard/state_parts/transcript_rows.py`).
+    if (m.role === 'inject' && m.content && TURN_OPENING_INJECT_KINDS.has((m.meta as { injectKind?: unknown } | undefined)?.injectKind)) return true
     if (CONTINUE_SCAN_SKIP.has(m.role)) continue
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       // System notices (compaction, session reload) are assistant-role status

@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         deny_app_slot_access,
         effective_session_key,
         holds_conversation,
+        holds_spoken_row,
         is_gateway_subagent_card,
         is_stop_event_row,
         is_system_notice,
@@ -426,12 +427,14 @@ async def continue_slot_turn(
         # something to continue. The marks a read found stand. A request that could not be
         # found takes every limit the marks leave open (``RequestMarks``). A chat with no
         # request at all, which only the older rows make continuable, is taken as a
-        # card's: its limits, never a person's authority.
+        # card's: its limits, never a person's authority. So is one whose only request
+        # is a row the crew wrote (a webhook's) that does not say how its turn ran.
         window_decides = older_unread or (
             (slot._disk_older_count, slot._disk_older_durable_count) != counts
         )
         floor = holds_conversation(slot.messages, older_rows=False)
-        if not older_unread and not marks.opened and not floor:
+        told = floor and (marks.crew is not None or holds_spoken_row(slot.messages))
+        if not older_unread and not marks.opened and not told:
             marks = marks._replace(card=True)
         if not (floor if window_decides else _has_conversation(slot)):
             raise SlotContinueRefusal("nothing to continue", "slot_empty")

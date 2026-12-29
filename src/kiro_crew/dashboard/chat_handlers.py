@@ -795,6 +795,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     chat_message_frame,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,

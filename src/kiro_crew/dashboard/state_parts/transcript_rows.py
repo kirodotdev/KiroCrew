@@ -535,36 +535,46 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_spoken_row(messages: list[dict]) -> bool:
+    """True when *messages* hold a user or assistant row with content; a system notice
+    such as a compaction notice is scaffolding."""
+    return any(
+        m.get("role") in ("user", "assistant")
+        and bool(m.get("content"))
+        and not is_system_notice(m.get("role"), m.get("meta"))
+        for m in messages
+    )
+
+
 def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
     """True when *messages*, a slot's window, hold a real turn to continue FROM.
 
     The conversation's floor qualifies: a user or assistant row with content
-    (a system notice such as a compaction notice is scaffolding), or a heartbeat
-    prompt's ``inject`` row, which delivered to an unused chat is the only
-    request there. Rows are walked with the same skip rules as
-    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+    (:func:`holds_spoken_row`), or an ``inject`` row that opened a turn of its own
+    (:data:`TURN_OPENING_INJECT_KINDS`: a webhook's message, a heartbeat's prompt),
+    which delivered to an unused chat is the only request there. A recovery or a
+    replay goes on with the rows above it, so alone it is no request. Rows are walked
+    with the same skip rules as ``is_turn_interrupted``, so the two cannot disagree
+    about what the floor is.
 
     With *older_rows* (rows older than the window are on disk), a ``tool`` row
     qualifies too: a long turn pushes its own opener and reply out of the window
     and leaves its tool rows here. An error row or notices alone are no turn of
     their own and never qualify.
     """
+    if holds_spoken_row(messages):
+        return True
     saw_tool = False
     for m in messages:
-        role = m.get("role")
         meta = m.get("meta")
-        if is_system_notice(role, meta):
-            continue
-        if role in ("user", "assistant") and m.get("content"):
-            return True
         if (
-            role == "inject"
+            m.get("role") == "inject"
             and m.get("content")
             and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
+            and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
         ):
             return True
-        saw_tool = saw_tool or role == "tool"
+        saw_tool = saw_tool or m.get("role") == "tool"
     return older_rows and saw_tool
 
 
