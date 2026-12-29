@@ -3062,6 +3062,7 @@
       "work_holders_more_one": "{{n}} more",
       "work_holders_more_other": "{{n}} more",
       "work_kind_approval": "waiting for approval",
+      "work_kind_background_job": "background job",
       "work_kind_callback": "incoming message",
       "work_kind_channel_handler": "channel message",
       "work_kind_other": "other work",

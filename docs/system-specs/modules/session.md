@@ -2112,6 +2112,14 @@ from a pre-await snapshot would drop a concurrently parked runtime from the
 only list that still references it. Parked runtimes stay PID-shielded, count
 against sweep completeness, and are torn down at `close_all`.
 
+The gate never waits for the background runtime's own start. That start holds
+`_bg_runtime_lock` for a second or more, and it runs when the first page of a gateway
+start opens, which is when a person's first message passes the gate. While the lock is
+held the check of that one runtime is left to `_check_bg_stamp_after_start`: a task that
+stands in the lock's queue before the gate returns and before anything else that is ready
+runs, so a background session asked for later still finds the runtime checked. One such task waits at a time and compares against
+the account the newest caller read.
+
 ## Key Behaviors
 
 - **Empty-response recovery ladder** (dashboard chat runner, depth-0 turns
@@ -2813,7 +2821,7 @@ against sweep completeness, and are torn down at `close_all`.
   `configKey="session.compaction_method"`, saved through the panel's
   `optimisticConfigOpts` so the pick shows at once, option labels
   `pages.settings.chatPanel.compaction_method_*` in `en.manual.json`), through
-  the dashboard PATCH allowlist (`handlers/core_config_schema._EDITABLE_CONFIG`, an `enum`
+  the dashboard PATCH allowlist (`dashboard/core_config_schema._EDITABLE_CONFIG`, an `enum`
   over `COMPACTION_METHODS`, so a method added to the tuple is writable without
   a second list); the pins are
   `test_compaction_method_config.TestTheSettingIsWritableFromTheDashboard` and
@@ -7285,7 +7293,8 @@ refused like any other request, and the gateway ends too.
 - **Focus.** A `slot_focused` frame asks for its tab the same way, whether or not the
   restore has started (`slot_retention.note_foreground`). `_handle_slot_focused` finds no
   slot then, so the socket runs it once more when the tab is built, if that tab is still
-  the one it shows (`owed_tabs.when_built`); its debounce and limits are unchanged. The
+  the one it shows (`owed_tabs.when_built`); its limits are unchanged, and a frame that
+  skips the wait of a built tab skips it here too, whichever of that tab's frames it was. The
   same moment starts the tab's skill read and the replay of its finished sub-agents, and a
   Bot thread's welcome (`warm_task_brief`) waits for its own.
 - **A worker somebody opens** follows its creator's approval mode, which the restore hands

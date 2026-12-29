@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "サーバー停止中",
+      "server_starting": "サーバー起動中…",
       "server_down_retry": "今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。",
       "restart_exhausted_title": "{{app}} の再起動が繰り返し失敗しています",
       "restart_exhausted_message_other": "{{app}} は {{count}} 回連続で再起動に失敗し、数分ごとに再試行を続けます。今すぐ再試行するには、{{app}} を無効にしてから再度有効にしてください。"
@@ -5155,6 +5156,7 @@
       "search": "検索",
       "search_everywhere": "すべてを検索",
       "show_or_focus_the_kiro_crew_window": "{{productName}} ウィンドウを表示・フォーカス",
+      "split_view_read_failed": "分割表示の設定を読み取れなかったため、分割表示のショートカットはこの一覧に表示されていません。",
       "use_ctrl_not_option_for_chat_1_9": "チャット 1–9 には ⌃ Ctrl を使用してください (⌥ Option ではなく)",
       "use_ctrl_not_option_for_chat_1_to_9": "チャット 1 から 9 には Ctrl を使用してください (Option ではなく)",
       "browser_reserved_hint": "ブラウザーのタブでは、これらのショートカットはページに届く前にブラウザーが処理します。代替の組み合わせはどこでも使え、デスクトップアプリでは両方が使えます。",
@@ -5698,6 +5700,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "ほか {{n}} 件",
       "work_kind_approval": "承認待ち",
+      "work_kind_background_job": "バックグラウンドジョブ",
       "work_kind_callback": "受信メッセージ",
       "work_kind_channel_handler": "チャネルのメッセージ",
       "work_kind_other": "その他の作業",
@@ -12197,6 +12200,10 @@
       "keep_sign_in_how": "ボタンで {{productName}} サインイン設定を開き、オンになっていることを確認してください。",
       "run_on_kiro_agent_how": "設定 → {{tab}}で Kiro Agent を選択してください。",
       "google_client_how": "「{{type}}」を選び、「{{field}}」に各アドレスを追加して、「{{option}}」にチェックを入れてください。"
+    },
+    "connectPage": {
+      "no_handler": "このバージョンの {{productName}} ではこのリンクを開けません。{{productName}} を更新してから、もう一度リンクを開いてください。",
+      "link_used": "この接続リンクは使用済みか、不完全です。リンクを送ったアプリから、もう一度リンクを開いてください。"
     },
     "contextBreakdown": {
       "axis_turn_n": "{{n}} ターン目",
@@ -19645,6 +19652,7 @@
         "woke": "最後のメッセージ: {{when}}",
         "last_check_failed": "前回の確認に失敗しました",
         "paused_needs_access": "サインインまたは許可が必要です",
+        "paused_program_missing": "必要なプログラムがないか、実行できません",
         "paused_target_gone": "送り先のチャット、Bot、またはエージェントがありません",
         "paused_by_hand": "手動で一時停止中",
         "paused_after_failures": "失敗が続いたため一時停止中",

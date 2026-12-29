@@ -535,6 +535,7 @@
   "apps": {
     "backend": {
       "server_down": "Serveur arrêté",
+      "server_starting": "Démarrage du serveur…",
       "server_down_retry": "Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
       "restart_exhausted_title": "{{app}} n’arrive pas à redémarrer",
       "restart_exhausted_message_one": "{{app}} n’a pas réussi à redémarrer {{count}} fois de suite et continuera d’essayer toutes les quelques minutes. Pour réessayer maintenant, désactive {{app}} puis réactive-la.",
@@ -5357,6 +5358,7 @@
       "search": "Rechercher",
       "search_everywhere": "Rechercher partout",
       "show_or_focus_the_kiro_crew_window": "Afficher ou mettre au premier plan la fenêtre {{productName}}",
+      "split_view_read_failed": "Le raccourci de la vue divisée n’apparaît pas ici, car le réglage Vue divisée n’a pas pu être lu.",
       "use_ctrl_not_option_for_chat_1_9": "Utilisez ⌃ Ctrl (pas ⌥ Option) pour les conversations 1–9",
       "use_ctrl_not_option_for_chat_1_to_9": "Utilisez Ctrl (pas Option) pour les conversations 1 à 9",
       "browser_reserved_hint": "Dans un onglet de navigateur, le navigateur intercepte ces raccourcis avant que la page ne les voie — les alternatives fonctionnent partout ; l'application de bureau prend en charge les deux.",
@@ -5908,6 +5910,7 @@
       "work_holders_more_one": "{{n}} autre",
       "work_holders_more_other": "{{n}} autres",
       "work_kind_approval": "en attente d’approbation",
+      "work_kind_background_job": "tâche en arrière-plan",
       "work_kind_callback": "message entrant",
       "work_kind_channel_handler": "message du canal",
       "work_kind_other": "autre travail",
@@ -12837,6 +12840,10 @@
       "keep_sign_in_how": "Ouvre le paramètre de connexion par {{productName}} avec le bouton et vérifie qu’il est activé.",
       "run_on_kiro_agent_how": "Dans Paramètres → {{tab}}, choisis Kiro Agent.",
       "google_client_how": "Choisis « {{type}} », ajoute chaque adresse sous « {{field}} » et coche « {{option}} »."
+    },
+    "connectPage": {
+      "no_handler": "Cette version de {{productName}} ne peut pas ouvrir ce lien. Mets à jour {{productName}}, puis rouvre le lien.",
+      "link_used": "Ce lien de connexion a déjà été utilisé ou est incomplet. Rouvre le lien depuis l’application qui l’a envoyé."
     },
     "contextBreakdown": {
       "axis_turn_n": "Tour {{n}}",
@@ -20569,6 +20576,7 @@
         "woke": "Dernier message {{when}}",
         "last_check_failed": "La dernière vérification a échoué",
         "paused_needs_access": "Elle a besoin de ta connexion ou de ton autorisation",
+        "paused_program_missing": "Un programme dont elle a besoin est absent ou ne démarre pas",
         "paused_target_gone": "Son chat, son Bot ou son agent n'existe plus",
         "paused_by_hand": "Mise en pause à la main",
         "paused_after_failures": "Mise en pause après des échecs",
