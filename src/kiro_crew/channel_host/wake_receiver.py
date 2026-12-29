@@ -208,6 +208,10 @@ class WakeReceiver:
             if news.is_set():
                 return True
             if not any(chat_wakes._holds(box) for box in left["inboxes"]):
+                if isinstance(chat, Conversation):
+                    await self._notes.forget(chat)
+                    if news.is_set():
+                        return True
                 # Nothing waits: the next event starts a new reader.
                 self._forget_reader(chat)
                 return False

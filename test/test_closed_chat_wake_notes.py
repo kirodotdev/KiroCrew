@@ -13,6 +13,7 @@ from chat_test_helpers import _make_state
 from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build, wake_line
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
+from kiro_crew.notifications.bus import NotificationPayload
 from kiro_crew.portable_events.worker import Message, NotNow
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import Conversation
@@ -40,12 +41,24 @@ class _Bell:
     def __init__(self, log: _Log) -> None:
         self.conversation_log = log
         self.notes: list[dict[str, Any]] = []
+        self.stores = True
 
     def get_slot(self, _key: str) -> None:
         return None
 
-    def notify(self, kind: str, title: str, body: str, **more: Any) -> None:
-        self.notes.append({"kind": kind, "title": title, "body": body, **more})
+    @property
+    def notification_bus(self) -> _Bell:
+        return self
+
+    @property
+    def last_notification_persist(self) -> Any:
+        async def stored() -> bool:
+            return self.stores
+
+        return stored()
+
+    def push(self, note: NotificationPayload) -> None:
+        self.notes.append(vars(note))
 
 
 @pytest.fixture
@@ -74,7 +87,7 @@ async def test_the_note_names_the_chat_the_reminder_and_the_local_time(bell: _Be
     assert note["body"] == (
         "“Pay the rent” was due 2026-12-28 12:00 PST. It comes when you open the chat."
     )
-    assert note["meta"] == {"slot": CHAT.tab}
+    assert note["meta"] == {"slot": CHAT.tab, "history_key": "dashboard:tab-1"}
     params = {"due": DUE, "text": "Pay the rent", "chat": "Rent"}
     assert note["i18n"] == {"id": "wake_waits_named", "params": params}
 
@@ -116,19 +129,69 @@ async def test_an_unreadable_file_still_tells(bell: _Bell) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_file_keeps_the_chats_told_last(
+async def test_a_chat_with_nothing_waiting_leaves_the_file(bell: _Bell) -> None:
+    from kiro_crew.channel_host import wake_notes
+
+    notes = wake_receiver.WakeNotes()
+    other = CHAT._replace(tab="tab-2")
+    for chat in (CHAT, other):
+        await notes.tell(bell, chat, "w", due=DUE, said="x")
+    await notes.forget(CHAT)
+    assert list(wake_notes._load()) == [other.inbox]
+
+
+@pytest.mark.asyncio
+async def test_a_note_that_was_not_stored_is_tried_again(bell: _Bell) -> None:
+    notes = wake_receiver.WakeNotes()
+    bell.stores = False
+    await notes.tell(bell, CHAT, "w", due=DUE, said="x")
+    bell.stores = True
+    await notes.tell(bell, CHAT, "w", due=DUE, said="x")
+    await notes.tell(bell, CHAT, "w", due=DUE, said="x")
+    # The same key: the second try takes the place of the first.
+    assert [note["key"] for note in bell.notes] == ["wake:w", "wake:w"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_is_tried_again_with_no_second_note(
     bell: _Bell, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from kiro_crew.channel_host import wake_notes
 
-    monkeypatch.setattr(wake_notes, "CHATS_MAX", 2)
+    def full(_told: Any) -> None:
+        raise OSError("disk full")
+
     notes = wake_receiver.WakeNotes()
-    for n in range(3):
-        await notes.tell(bell, CHAT._replace(tab=f"tab-{n}"), "w", due=DUE, said="x")
-    assert [chat_wakes.conversation_in(inbox).tab for inbox in wake_notes._load()] == [
-        "tab-1",
-        "tab-2",
-    ]
+    with monkeypatch.context() as broken:
+        broken.setattr(wake_notes, "_save", full)
+        await notes.tell(bell, CHAT, "w", due=DUE, said="x")
+    await notes.tell(bell, CHAT, "w", due=DUE, said="x")
+    assert wake_notes._load() == {CHAT.inbox: "w"}
+    assert len(bell.notes) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode, private", [("persistent", False), (None, False), ("incognito", True), ("gone", True)]
+)
+async def test_an_export_leaves_out_a_private_chats_reminder(
+    bell: _Bell, mode: str | None, private: bool
+) -> None:
+    if mode == "gone":
+        bell.conversation_log.found.clear()
+    else:
+        bell.conversation_log.found[CHAT.history]["memory_mode"] = mode
+    await wake_receiver.WakeNotes().tell(bell, CHAT, "w", due=DUE, said="x")
+    assert bell.notes[0]["restricted"] is private
+
+
+@pytest.mark.asyncio
+async def test_resume_opens_a_chat_not_named_after_its_transcript(
+    bell: _Bell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chat_wakes, "closed_chat_session_key", lambda state, chat: "taskrunner:7")
+    await wake_receiver.WakeNotes().tell(bell, CHAT, "w", due=DUE, said="x")
+    assert bell.notes[0]["meta"]["history_key"] == "taskrunner:7"
 
 
 @pytest.mark.asyncio
@@ -140,7 +203,7 @@ async def test_a_deleted_chats_note_promises_nothing_and_opens_nothing(bell: _Be
     assert note["body"] == (
         "“Pay the rent” was due 2026-12-28 12:00 PST. Its chat is deleted, so it cannot come."
     )
-    assert "meta" not in note and note["i18n"]["id"] == "wake_chat_deleted"
+    assert note["meta"] == {} and note["i18n"]["id"] == "wake_chat_deleted"
     # A subscribed event of such a chat is nobody's reminder.
     await wake_receiver.WakeNotes().tell(bell, CHAT, "evt_a_1", due=DUE, said="")
     assert len(bell.notes) == 1

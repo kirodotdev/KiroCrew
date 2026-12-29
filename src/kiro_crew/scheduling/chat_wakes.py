@@ -931,19 +931,18 @@ def is_deleted(state: Any, chat: Conversation) -> bool:
     return _is_gone(state, chat, _GONE_SECS) and not _is_trashed(chat)
 
 
-def title_of(state: Any, chat: Conversation) -> str:
-    """The saved title of *chat*, or "". Blocking."""
+def saved_meta(state: Any, chat: Conversation) -> dict[str, Any]:
+    """What the saved transcript of *chat* says of itself, or nothing. Blocking."""
     from kiro_crew.history_files import transcript_lock_stems
 
     log = getattr(state, "conversation_log", None)
     if log is None:
-        return ""
+        return {}
     for name in (*transcript_lock_stems(chat.history), *_older_names(chat.history)):
         meta, readable = log.get_metadata_status(name)
-        title = meta.get("title")
-        if readable and meta.get("created_at") == chat.born and isinstance(title, str):
-            return title.strip()
-    return ""
+        if readable and meta.get("created_at") == chat.born:
+            return dict(meta)
+    return {}
 
 
 def _is_trashed(chat: Conversation) -> bool:

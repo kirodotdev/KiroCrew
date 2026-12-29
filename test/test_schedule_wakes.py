@@ -65,7 +65,8 @@ def chat(monkeypatch: pytest.MonkeyPatch) -> Chat:
 
 
 def _orch() -> Any:
-    state = SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    bell = SimpleNamespace(push=lambda note: None)
+    state = SimpleNamespace(get_slot=lambda _key: None, notification_bus=bell)
     return SimpleNamespace(dashboard_state=state)
 
 

@@ -1717,8 +1717,11 @@ it keeps; the time lives in cron instead of the inbox store.
   conversation has the transcript's name, or a day after its time when the transcript is gone.
   The note (`channel_host/wake_notes.py`) names the chat by its title, when it has one, shows
   the reminder's text (never a third party's) and gives the time in the reader's own zone. It
-  comes once per wake-up: `told.json`, beside the schedules' store, keeps the last one each chat
-  was told about, so a restart repeats none. When the transcript is deleted for good the note
+  comes once per wake-up: `told.json`, beside the schedules' store, keeps the one each chat was
+  told about while anything waits for that chat, so a restart repeats none. It is written after
+  the note is stored; a write that fails is tried again at the next look. The note is marked
+  `restricted`, so an export leaves it out, unless the saved transcript shows an ordinary chat
+  (an Incognito or Temporary one, or a deleted one that nothing tells of). When the transcript is deleted for good the note
   says so and opens no chat; one in Trash can be restored, so its note is a closed chat's.
   An older build may have saved the chat with `dashboard_` once or twice more in the file name.
   While such a file holds this conversation, or cannot be read, the chat is not gone.

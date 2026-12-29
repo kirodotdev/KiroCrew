@@ -1,6 +1,7 @@
 """The bell note about a wake-up whose chat is not open: which chat or reminder waits, and
-since when. One note per wake-up, also across a gateway restart: the last wake-up each chat
-was told about is kept in :data:`FILE_NAME` beside the schedules' store.
+since when. One note per wake-up, also across a gateway restart: the wake-up each chat was
+told about is kept in :data:`FILE_NAME` beside the schedules' store while anything waits for
+that chat, so the file holds no more chats than the store does.
 """
 
 from __future__ import annotations
@@ -8,17 +9,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from kiro_crew.notifications.bus import (
+    NotificationPayload,
+    NotificationValidationError,
+    payload_from_legacy,
+)
 from kiro_crew.scheduling import chat_wakes
 from kiro_crew.scheduling.chat_wakes import Conversation
 
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "told.json"
-#: How many chats the file remembers, the ones told last.
-CHATS_MAX = 1000
 #: How much of a reminder's text a note shows.
 _TEXT_MAX = 120
 
@@ -29,36 +34,68 @@ class WakeNotes:
     def __init__(self) -> None:
         #: Chat inbox -> the id of the wake-up it was told about. None until it was read.
         self._told: dict[str, str] | None = None
+        #: Whether the file is behind :attr:`_told`; the next look at the chat writes it.
+        self._unsaved = False
         self._lock = asyncio.Lock()
 
     async def tell(
         self, state: Any, chat: Conversation, wake_id: str, *, due: float, said: str
     ) -> None:
         """Raise the note about the wake-up *wake_id* of *chat*, unless it was raised. *said*
-        is the reminder's text, or "" when *chat*'s own agent did not write it."""
+        is the reminder's text, or "" when *chat*'s own agent did not write it. A note that
+        could not be stored counts as not raised: the reader's next look tries again."""
         async with self._lock:
-            if self._told is None:
-                self._told = await asyncio.to_thread(_load)
-            if self._told.get(chat.inbox) == wake_id:
-                return
-            self._told.pop(chat.inbox, None)
-            self._told[chat.inbox] = wake_id
-            while len(self._told) > CHATS_MAX:
-                self._told.pop(next(iter(self._told)))
-            note = await asyncio.to_thread(_note, state, chat, due, said)
-            if note is not None:
-                state.notify("agent", note.pop("title"), note.pop("body"), **note)
-            try:
-                await asyncio.to_thread(_save, dict(self._told))
-            except OSError:
-                logger.warning(
-                    "chat wakes: could not save %s; a restart may repeat a note", FILE_NAME
-                )
+            told = await self._read()
+            if told.get(chat.inbox) != wake_id:
+                note = await asyncio.to_thread(_note, state, chat, wake_id, due, said)
+                if note is not None and not await _push(state, note):
+                    return
+                told[chat.inbox] = wake_id
+                self._unsaved = True
+            await self._write()
+
+    async def forget(self, chat: Conversation) -> None:
+        """Nothing waits for *chat* any more."""
+        async with self._lock:
+            if (await self._read()).pop(chat.inbox, None) is not None:
+                self._unsaved = True
+            await self._write()
+
+    async def _read(self) -> dict[str, str]:
+        if self._told is None:
+            self._told = await asyncio.to_thread(_load)
+        return self._told
+
+    async def _write(self) -> None:
+        if not self._unsaved:
+            return
+        try:
+            await asyncio.to_thread(_save, dict(self._told or {}))
+        except OSError:
+            logger.warning("chat wakes: could not save %s; the next look tries again", FILE_NAME)
+        else:
+            self._unsaved = False
 
 
-def _note(state: Any, chat: Conversation, due: float, said: str) -> dict[str, Any] | None:
+async def _push(state: Any, note: NotificationPayload) -> bool:
+    """Whether *note* needs no other try. One the bell refuses never passes, and must not
+    fail the wake-up it is about."""
+    try:
+        state.notification_bus.push(note)
+    except NotificationValidationError:
+        logger.warning("chat wakes: the bell refused a note", exc_info=True)
+        return True
+    # Read before any await: a later note replaces the state-wide future.
+    stored = getattr(state, "last_notification_persist", None)
+    return stored is None or bool(await stored)
+
+
+def _note(
+    state: Any, chat: Conversation, wake_id: str, due: float, said: str
+) -> NotificationPayload | None:
     """The note's words and links. None when there is nothing to say. Blocking."""
     from kiro_crew.cron_service.schedule import get_local_tz
+    from kiro_crew.history_derivation import is_incognito_transcript
     from kiro_crew.row_cut import cut_text
 
     text = " ".join(said.split())
@@ -68,27 +105,36 @@ def _note(state: Any, chat: Conversation, due: float, said: str) -> dict[str, An
     # what shows the stored text.
     when = datetime.fromtimestamp(due, get_local_tz()[1]).strftime("%Y-%m-%d %H:%M %Z")
     params: dict[str, Any] = {"due": due, **({"text": text} if text else {})}
+    meta: dict[str, Any] = {}
+    saved = chat_wakes.saved_meta(state, chat)
     if chat_wakes.is_deleted(state, chat):
         if not text:
             return None  # An event the deleted chat subscribed to: nobody waits for it.
-        return {
-            "title": "Wake-up of a deleted chat",
-            "body": f"“{text}” was due {when}. Its chat is deleted, so it cannot come.",
-            "i18n": {"id": "wake_chat_deleted", "params": params},
-        }
-    name = chat_wakes.title_of(state, chat)
-    if name:
-        params["chat"] = name
-    return {
-        "title": f"Wake-up waiting in “{name}”" if name else "Wake-up waiting in a closed chat",
-        "body": (f"“{text}” was due {when}." if text else f"It was due {when}.")
-        + " It comes when you open the chat.",
-        "meta": {"slot": chat.tab},
-        "i18n": {
-            "id": "wake_waits" + ("_named" if name else "") + ("" if text else "_event"),
-            "params": params,
-        },
-    }
+        title = "Wake-up of a deleted chat"
+        body = f"“{text}” was due {when}. Its chat is deleted, so it cannot come."
+        copy = "wake_chat_deleted"
+    else:
+        name = str(saved.get("title") or "").strip()
+        if name:
+            params["chat"] = name
+        title = f"Wake-up waiting in “{name}”" if name else "Wake-up waiting in a closed chat"
+        body = f"“{text}” was due {when}." if text else f"It was due {when}."
+        body += " It comes when you open the chat."
+        copy = "wake_waits" + ("_named" if name else "") + ("" if text else "_event")
+        meta["slot"] = chat.tab
+        # A tab not named after its transcript (a Task Runner result) opens by this key.
+        key = chat_wakes.closed_chat_session_key(state, chat)
+        if key:
+            meta["history_key"] = key
+    i18n = {"id": copy, "params": params}
+    return replace(
+        payload_from_legacy("agent", title, body, meta, i18n=i18n),
+        # One note per wake-up, also when a try is repeated.
+        key=f"wake:{wake_id[:200]}",
+        # An export leaves the note out unless the saved chat shows that it is no Incognito
+        # or Temporary one: a closed chat has no tab to ask, a deleted one nothing at all.
+        restricted=not saved or is_incognito_transcript(saved.get("memory_mode")),
+    )
 
 
 def _load() -> dict[str, str]:
