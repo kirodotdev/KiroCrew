@@ -26,7 +26,9 @@ passes it to `AgentImportFlow` as `keepOpenWhenEmpty`. First run has two
 chapters, Import setup and then the Customize tour. While a replayed importer is
 open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
-chapter.
+chapter. The page beside one of the tour's popovers can be used: a page the user
+opens there stays open, and so does the popover, until Next or Skip. Next asks
+that page's leave guard first, so an unsaved draft there is not lost.
 
 A reload during the Customize tour resumes it from two browser keys
 `website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in

@@ -297,11 +297,17 @@ contract:
    { accessToken: string;            // required
      expiresAt: string;              // required ISO-8601, MUST be > now + 3min
      profileArn?: string;            // SHOULD; missing -> region falls back us-east-1 + warn
-     authMethod?: string;            // 'external_idp' -> TokenType header; else omit
+     authMethod?: string;            // 'external_idp' -> TokenType header; else 'acp_callback'
      provider?: string; }            // governance classification (see below)
    ```
 
 Required fields either way: **`accessToken`** + **`expiresAt` (delivered ≥ now+3min)**.
+
+The vault's answer always carries `authMethod`. The engine keeps the last one it was
+given when an answer has none, so after a switch away from a Work account during a turn
+the new token would go out under the old token type. A sign-in with no token type sends
+`acp_callback`, the value the engine itself uses when it was never given one; it adds no
+header.
 
 ### Identity classification — the `provider` field
 
@@ -484,7 +490,8 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
 `KIRO_AUTH_PORTAL_URL` for the portal):
 
 - **Loopback:** open
-  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli&state_ext=amp1`;
+  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli&state_ext=amp1&signin_methods=<google|github>`
+  (`signin_methods` is the clicked button's provider, so the page offers only that one);
   listen on a **Cognito-allowlisted port** (see below); portal redirects to
   `/oauth/callback?login_option=<google|github>&code=…&state=…`, where `state` is the
   sent state, or `<sent state>.<base64url(device id)>` when the portal answers the
@@ -856,6 +863,12 @@ with no new discovery, and the login goes on. The endpoints come
 from the issuer's own discovery document, never from the redirect. The stored scope is
 the one the token response granted (the requested one when the response names none);
 the refresh repeats it and the `audience`, and keeps a narrower scope a refresh grants.
+The refresh also asks for `offline_access` when the stored scope lacks it, since every
+Work account sign-in asked for it and a provider may leave it out of the scope it names.
+If the provider answers that refresh with a 4xx other than 429, it is asked once more
+with exactly the stored scope, and only the second answer is recorded or held. A 429, a
+5xx, or an answer naming `slow_down`, `temporarily_unavailable` or `expired_token` starts
+no second request. An answer that names no scope stores the scope that was sent.
 
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a
@@ -945,6 +958,32 @@ is unchanged. Known limit: the renewed token reaches the retried start because
 each start gets its own engine process by default. Sessions that share one
 engine process (chats sharing one, with Runtime Fabric on or, with it off, the `chat_runtime_sharing` preview on, or a subagent inside its
 parent's process) keep the engine's cached token until it expires.
+
+A **prompt** the engine answers with a refused credential is checked the same way
+before it reads as signed out (`acp/kas_refused_sign_in.raise_prompt_error`), because
+one sentence covers a dead sign-in, an account whose subscription is not active yet and
+a token refused before its expiry. Only an engine on Crew's sign-in is checked; a
+machine-mode, workload-identity or API-key engine keeps its error.
+
+| After the one renewal | The turn |
+|---|---|
+| Refused, or nothing stored | Ends signed out, with the sign-in card |
+| Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+
+The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
+too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
+When the engine did (`forceRefresh` above), the callback records the new token
+(`note_renewed`), so Crew neither renews nor runs the turn again; and a `forceRefresh`
+for a recorded token is answered with the stored one, so other engines refused with it,
+a chat title's included, make no renewal. Both read the vault, so a new sign-in is
+served at once. The error then carries
+`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
+that row sends the refused message again, attachments included
+(`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
+turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
+account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
+failure count, the task queue) treat it as they treat a sign-in error.
 
 ### Proxy
 
