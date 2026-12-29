@@ -103,7 +103,9 @@ async def test_a_chat_with_no_title_and_an_event_with_no_own_text(bell: _Bell) -
     assert note["i18n"] == {"id": "wake_waits_event", "params": {"due": DUE}}
 
 
-@pytest.mark.parametrize("due", [DUE * 1000, 1e300, float("nan"), -1, 10**400, True, "soon", None])
+@pytest.mark.parametrize(
+    "due", [DUE * 1000, 202612282000, 1e300, float("nan"), -1, 10**400, True, "soon", None]
+)
 def test_a_due_that_is_no_date_reads_as_now_so_the_event_still_comes(due: Any) -> None:
     event = {"id": "evt_1", "data": {"due": due, "text": "hi"}}
     assert chat_wakes.due_of(event, DUE) == DUE

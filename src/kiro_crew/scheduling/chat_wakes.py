@@ -198,8 +198,8 @@ def occurrence(job: CronJob, now: float) -> int:
     return int(now // 60 * 60)
 
 
-# 9999-12-31 00:00 UTC: every time zone can still write a time before it as a date.
-_DUE_END = 253_402_214_400
+# 3000-01-01 UTC. Windows converts no time after that year, in any time zone.
+_DUE_END = 32_503_680_000
 
 
 def due_of(event: dict[str, Any], now: float) -> float:
