@@ -5804,6 +5804,7 @@
       "work_holders_more_one": "{{n}} weiteres",
       "work_holders_more_other": "{{n}} weitere",
       "work_kind_approval": "wartet auf Freigabe",
+      "work_kind_background_job": "Hintergrundjob",
       "work_kind_callback": "eingehende Nachricht",
       "work_kind_channel_handler": "Kanalnachricht",
       "work_kind_other": "andere Arbeit",

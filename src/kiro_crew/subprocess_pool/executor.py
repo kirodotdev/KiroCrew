@@ -122,6 +122,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
 
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -486,6 +487,10 @@ class _Child:
         # sandbox leaves writable, and this child runs outside the sandbox.
         from kiro_crew import supervised_tree  # call time: the pool loads before it
 
+        # ``CREATE_NO_WINDOW``: under a gateway with no console (``pythonw``, or a
+        # launcher passing ``DETACHED_PROCESS``) Windows gives each console child a
+        # NEW visible window, and this slot respawns a dead child, so the desktop
+        # would flash a window per child and per respawn. 0 on POSIX.
         return subprocess.Popen(
             [*supervised_tree.supervisor_interpreter_prefix(), "-I", "-S", "-c", self.source],
             stdin=subprocess.PIPE,
@@ -493,6 +498,7 @@ class _Child:
             stderr=subprocess.DEVNULL,
             close_fds=True,
             bufsize=0,
+            creationflags=_SUBPROCESS_NO_WINDOW,
         )
 
     def _kill_locked(self, *, wait: bool = True) -> None:

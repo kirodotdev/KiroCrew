@@ -5699,6 +5699,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "还有 {{n}} 项",
       "work_kind_approval": "等待批准",
+      "work_kind_background_job": "后台任务",
       "work_kind_callback": "传入消息",
       "work_kind_channel_handler": "频道消息",
       "work_kind_other": "其他工作",
