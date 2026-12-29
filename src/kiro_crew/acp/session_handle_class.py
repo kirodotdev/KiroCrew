@@ -10,6 +10,7 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import deque
 from collections.abc import Callable
 from functools import partial
@@ -40,6 +41,7 @@ from kiro_crew.acp.compaction_summary import CompactionSummaries
 from kiro_crew.acp.elicitation import ElicitationRequest
 from kiro_crew.acp.engine_fallback import EngineFallbackTracker
 from kiro_crew.acp.liveness import (
+    VERDICT_WORKING,
     InFlightToolTracker,
     InteractiveClassification,
     LivenessOracle,
@@ -599,6 +601,8 @@ class AcpSessionHandle:
         self._native_child_requests: dict[str, str] = {}
         # Last monotonic ts a WORKING-verdict deferral was logged (rate limit).
         self._working_logged_ts = _WORKING_NEVER_LOGGED
+        # When the watchdog last held off because the oracle saw the turn work.
+        self._working_seen_ts = _WORKING_NEVER_LOGGED
         # Terminal compaction status captured by compact() while draining its
         # own prompt turn (kiro-cli may emit _kiro.dev/compaction/status
         # BEFORE end_turn). wait_for_compaction() consumes it first so the
@@ -1450,6 +1454,12 @@ class AcpSessionHandle:
     def backend(self) -> str:
         """The runtime's backend id, under the name the shared surface readers take."""
         return str(getattr(getattr(self, "_runtime", None), "acp_backend", "") or "")
+
+    @property
+    def last_liveness_verdict(self) -> str:
+        """``working`` while the watchdog holds off for the silent turn, else ``""``."""
+        seen = time.monotonic() - self._working_seen_ts
+        return VERDICT_WORKING if seen < _sh_watchdog._WORKING_VOUCHES_SECS else ""
 
     @property
     def _acp_config_options(self) -> list[dict[str, Any]]:

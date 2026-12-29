@@ -270,7 +270,7 @@ _BASE_NAMES = frozenset("""
         tighten_live_slot_memory_mode tighten_replacement_to_restricted_original time timezone
         title_then_refresh tool_approval_timeout_secs tool_calls_are_read_only_preparation
         transient_retry_delay turn_outcome
-        turn_stats_meta unsafe_bash_reason unverified_directive_notice
+        turn_stats_meta unverified_directive_notice
         unverified_directive_outcome usage_has_billing user_text_span uuid
         validate_ask_user_question validate_file_path verify_mirror_admission
         warm_project_agent_names with_bounded_redaction_records
