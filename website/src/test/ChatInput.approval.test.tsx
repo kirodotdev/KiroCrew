@@ -404,8 +404,12 @@ describe('ChatInput approval flow', () => {
 
   it('opens with a status pill where the lock was', () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still: a motion element would carry an inline style.
+    const dot = pill.querySelector('.bg-current')!
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {

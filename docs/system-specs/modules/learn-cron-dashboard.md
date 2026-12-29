@@ -10167,7 +10167,7 @@ marker (`CONN_RECOVERY_PREFIX`, `BUSY_RECOVERY_PREFIX`), is folded by the fronte
 - **Typography scale**: body 14px, descriptions/details 14px (`text-sm`), labels/buttons/sidebar 13px, badges/captions 12px, decorative icons 10-11px. Minimum readable text: 11px. Code blocks: 13px mono. No text below 10px anywhere.
 - CSS grid shell: topbar + nav sidebar + content area
 - Nav sidebar: collapsible (220px full / 56px icon-only), prominent logo (frameless, radial gradient accent wash, 80px with drop-shadow)
-- Animations: rise, slide-up, slide-in, scale-in, shimmer thinking bar, dot-breathe health indicator, brand-glow
+- Animations: rise, slide-up, slide-in, scale-in, shimmer thinking bar, brand-glow
 
 ### Custom Domain
 
