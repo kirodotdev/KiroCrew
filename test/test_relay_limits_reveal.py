@@ -8,7 +8,7 @@ The relayed-pane table already denies it (``instance_pane_route_class``).
 
 The routes that write a credential (connection mints, an MCP client secret, a cron
 job's secrets, the Kiro API key, the Tailscale credential and invites, and the
-sign-in link status) are held local the same way (TT P600189833). The agent config
+sign-in link status) are held local the same way. The agent config
 and file-download reads are not.
 """
 
@@ -93,7 +93,7 @@ def test_secret_writing_routes_are_local_credential_routes(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        # Out of scope for P600189833: reads, and writes that store nothing.
+        # Out of scope: reads, and writes that store nothing.
         "/api/agent/config",
         "/api/file-download",
         "/api/kas-login",
