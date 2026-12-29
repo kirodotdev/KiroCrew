@@ -292,15 +292,22 @@ class TestCrashMidPromotion:
     ) -> None:
         """Stopped before the swap, then the directory at the slug is replaced by one
         with the same bytes (a copy), or by a link to the original: neither is the
-        journal's directory, so the record is removed, not restored."""
+        journal's directory, so the record is removed, not restored. The copy is made
+        while the original still exists and then renamed into place, as a promotion
+        makes its stage, so it cannot reuse the original's inode (a reused one is
+        its own case, below)."""
         _crash_at(themes_dir, tmp_path, monkeypatch, "stash-after")
         pack = themes_dir / "lcars"
         moved = tmp_path / "moved-pack"
-        shutil.copytree(pack, moved)
-        shutil.rmtree(pack)
         if how == "copied":
-            shutil.copytree(moved, pack)
+            copy = themes_dir / ".lcars-copy"
+            shutil.copytree(pack, copy)
+            shutil.copytree(pack, moved)
+            shutil.rmtree(pack)
+            copy.rename(pack)
         else:
+            shutil.copytree(pack, moved)
+            shutil.rmtree(pack)
             try:
                 os.symlink(moved, pack, target_is_directory=True)
             except (OSError, NotImplementedError):
