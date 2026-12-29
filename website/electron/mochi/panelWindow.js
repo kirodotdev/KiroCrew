@@ -27,6 +27,7 @@ const fs = require("fs");
 const { revealLocalFile } = require("../app-local-files");
 const { mochiPageUrl } = require("./pageUrl");
 const { registerCaptureSurface } = require("../capture-trust");
+const { registerTunnelDocument } = require("../permission-handler");
 const { onQuitForUpdate } = require("../close-action");
 
 // Returns the dashboard main window (a BaseWindow owned by main.js) or null.
@@ -264,6 +265,8 @@ function createPanelWindow(baseUrl, token = "") {
   // keeps it on baseUrl; registering the origin is what makes that checkable
   // at capture time rather than assumed.
   registerCaptureSurface(win.webContents, baseUrl);
+  // A remote crew's panel is trusted for its permissions on this origin only.
+  registerTunnelDocument(win.webContents, baseUrl);
   win.loadURL(mochiPageUrl(baseUrl, "panel.html", token));
   // On every Space. Without `skipTransformProcessType`, Electron on macOS shows the
   // app in the Dock again here, and while the app is active that hands activation to

@@ -2,6 +2,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   isAppOrigin,
+  registerTunnelDocument,
   requestsVideo,
   isNoteworthyDenial,
   createPermissionRequestHandler,
@@ -60,11 +61,27 @@ describe("isAppOrigin — two sources", () => {
     // would widen an authorization surface for a document this app never opens.
     assert.equal(isAppOrigin(wcAt("http://localhost:5476/chat/x?token=abc"), undefined), true);
     assert.equal(isAppOrigin(undefined, "http://localhost:5476/"), true);
-    assert.equal(isAppOrigin(wcAt(`${tunnelOrigin(7778)}/app-windows/mochi/panel.html`), undefined), true);
-    assert.equal(isAppOrigin(null, tunnelOrigin(7778)), true);
+    const panel = wcAt(`${tunnelOrigin(7778)}/app-windows/mochi/panel.html`);
+    assert.equal(registerTunnelDocument(panel, tunnelOrigin(7778)), true);
+    assert.equal(isAppOrigin(panel, undefined), true);
     assert.equal(isAppOrigin(null, "http://[::1]:5476/"), false);
     assert.equal(isAppOrigin(null, "http://127.0.0.2:5476/"), false);
     assert.equal(isAppOrigin(null, "http://kirocrew.localhost:5476/"), false);
+  });
+
+  it("trusts 127.0.0.1 only on the exact origin registered for that window", () => {
+    // A remote crew's gateway chooses what its window loads: a redirect to
+    // another loopback port must not inherit the window's microphone grant.
+    let url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    const panel = { getURL: () => url };
+    registerTunnelDocument(panel, `${tunnelOrigin(7778)}/`);
+    assert.equal(isAppOrigin(panel, tunnelOrigin(7778)), true);
+    url = "http://127.0.0.1:9999/evil.html";
+    assert.equal(isAppOrigin(panel, "http://127.0.0.1:9999"), false);
+    assert.equal(isAppOrigin(wcAt(`${tunnelOrigin(7778)}/`), tunnelOrigin(7778)), false);
+    assert.equal(isAppOrigin(null, tunnelOrigin(7778)), false);
+    assert.equal(registerTunnelDocument(wcAt("x"), "http://localhost:7778/"), false);
+    assert.equal(registerTunnelDocument(wcAt("x"), "not a url"), false);
   });
 
   it("compares hostname, never a substring (no localhost.evil bypass)", () => {
