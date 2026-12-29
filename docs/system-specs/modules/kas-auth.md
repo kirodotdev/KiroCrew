@@ -480,7 +480,8 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
 `KIRO_AUTH_PORTAL_URL` for the portal):
 
 - **Loopback:** open
-  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli&state_ext=amp1`;
+  `GET {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256&redirect_uri=http://localhost:<port>&redirect_from=kirocli&state_ext=amp1&signin_methods=<google|github>`
+  (`signin_methods` is the clicked button's provider, so the page offers only that one);
   listen on a **Cognito-allowlisted port** (see below); portal redirects to
   `/oauth/callback?login_option=<google|github>&code=…&state=…`, where `state` is the
   sent state, or `<sent state>.<base64url(device id)>` when the portal answers the

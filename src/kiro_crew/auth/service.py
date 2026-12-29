@@ -1503,7 +1503,13 @@ class KasLoginService:
             raise LoopbackUnavailableError(str(err)) from err
         verifier = portal.generate_code_verifier()
         state = portal.generate_state()
-        auth_url = portal.build_auth_url(port, state, portal.generate_code_challenge(verifier))
+        auth_url = portal.build_auth_url(
+            port,
+            state,
+            portal.generate_code_challenge(verifier),
+            # Any other choice on that page cannot finish this sign-in.
+            signin_methods=provider.value.lower(),
+        )
         task = asyncio.create_task(
             self._run_loopback(sock, port, provider, state, verifier),
             name=f"kas-loopback-{port}",
@@ -1702,9 +1708,9 @@ class KasLoginService:
             redirect_uri = portal.rebuild_redirect_uri(
                 port, callback["path"], callback["login_option"]
             )
-            # The portal page is where the user actually picks Google vs GitHub;
-            # the button they clicked here only chose the transport. Trust the
-            # callback's login_option so the stored provider matches the account.
+            # The page is asked to offer only the clicked provider, but the sign-in
+            # happens there. Trust the callback's login_option so the stored provider
+            # matches the account.
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:

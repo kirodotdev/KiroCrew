@@ -6,7 +6,7 @@ and exchanges the returned code at the social service:
 
   open  {portal}/signin?state=…&code_challenge=…&code_challenge_method=S256
                         &redirect_uri=http://localhost:<port>&redirect_from=kirocli
-                        &state_ext=amp1
+                        &state_ext=amp1&signin_methods=<google|github>
   callback  http://localhost:<port>/oauth/callback?login_option=<p>&code=…&state=…
   exchange  POST {service}/oauth/token  {code, code_verifier, redirect_uri}
 
@@ -190,10 +190,11 @@ def build_auth_url(
 ) -> str:
     """The portal ``/signin`` URL for this listener.
 
-    *signin_methods* narrows the choices the portal offers (``external_idp`` for the
-    organization sign-in). *external_idp* adds the portal's optional lookup hints
-    (``external_idp_domain``, ``external_idp_start_url``, ``external_idp_region``);
-    only those keys are sent, and only when non-empty. *ask_device_id* adds the
+    *signin_methods* narrows the choices the portal offers (``google`` or ``github``
+    for that button, ``external_idp`` for the organization sign-in). *external_idp*
+    adds the portal's optional lookup hints (``external_idp_domain``,
+    ``external_idp_start_url``, ``external_idp_region``); only those keys are sent,
+    and only when non-empty. *ask_device_id* adds the
     ``state_ext`` opt-in; it is for the Google and GitHub sign-in only, and the
     organization sign-in passes False (its callback never carries a device ID).
     """

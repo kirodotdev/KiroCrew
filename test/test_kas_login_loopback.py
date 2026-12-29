@@ -145,9 +145,12 @@ async def test_begin_loopback_rejects_non_social_provider(tmp_path, loopback_sha
 
 
 @pytest.mark.asyncio
-async def test_begin_loopback_returns_portal_url_and_holds_a_port(tmp_path, loopback_shape):
+@pytest.mark.parametrize("provider", ["google", "github"])
+async def test_begin_loopback_returns_portal_url_and_holds_a_port(
+    tmp_path, loopback_shape, provider
+):
     service, _ = _service(tmp_path)
-    begin = await service.begin_loopback("google")
+    begin = await service.begin_loopback(provider)
     try:
         assert 0 < begin["port"] < 65536
         assert not _port_is_closed(begin["port"])  # the listener is up before we return
@@ -157,6 +160,8 @@ async def test_begin_loopback_returns_portal_url_and_holds_a_port(tmp_path, loop
         assert q["code_challenge_method"] == ["S256"]
         assert q["redirect_uri"] == [f"http://localhost:{begin['port']}"]
         assert q["redirect_from"] == ["kirocli"]
+        # The page offers only the button's own provider.
+        assert q.get("signin_methods") == [provider]
         assert begin["auth_url"] == begin["verification_uri_complete"]
         assert await service.poll_device(begin["login_id"]) == {"status": "pending"}
     finally:
@@ -572,9 +577,9 @@ async def test_all_ports_busy_is_loopback_unavailable(tmp_path, loopback_shape, 
 
 @pytest.mark.asyncio
 async def test_loopback_provider_follows_the_portal_choice_not_the_button(tmp_path, loopback_shape):
-    """The Kiro portal is where Google vs GitHub is actually picked.
+    """The callback, not the clicked button, names the provider that signed in.
 
-    Clicking Google here only opened the portal; if the user picks GitHub on it,
+    The Google button asks the portal for Google only; if GitHub comes back anyway,
     the stored credential must say GitHub — KAS classifies the account by it.
     """
     ok = {"accessToken": "a", "expiresIn": 3600, "profileArn": "arn:p"}
