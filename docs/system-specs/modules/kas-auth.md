@@ -1189,7 +1189,12 @@ processes without refusing the send.
 - **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
   marker the same way (§ Changing the profile after sign-in).
 - **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes
-  every slot. `kirocrew kas login` on a vault that already holds a usable sign-in
+  every slot. A Google or GitHub one is then revoked at the sign-in service
+  (`POST {host}/logout` `{refreshToken}`, `KasLoginService._revoke_social`), with the
+  token the delete returned. The call runs after the local sign-out, in its own task,
+  for at most `REVOKE_TIMEOUT` (5s); any failure is only logged, without the token. The
+  shell command waits for it before it ends. A switch, a new sign-in over the same slot
+  and the crew container's seed remove a social token without revoking it. `kirocrew kas login` on a vault that already holds a usable sign-in
   prints `Already signed in to Kiro Crew` and tells you to log out first, so from
   a shell a switch is `logout` then `login`. A check that runs between the two
   (and between a dashboard Sign out and the next sign-in) sees a sign-out, not a

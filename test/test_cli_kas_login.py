@@ -14,6 +14,7 @@ import argparse
 import errno
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -48,9 +49,12 @@ def _token(identity="builder_id", provider="BuilderId") -> KasToken:
 def home_store(tmp_path, monkeypatch) -> TokenStore:
     """Point the verbs' ``default_token_store`` at a vault under tmp_path."""
     from kiro_crew.auth import bridge
+    from kiro_crew.auth.service import KasLoginService
 
     store = TokenStore(tmp_path)
     monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+    # A sign-out asks the real sign-in service to revoke; never from here.
+    monkeypatch.setattr(KasLoginService, "_revoke_social", AsyncMock())
     return store
 
 

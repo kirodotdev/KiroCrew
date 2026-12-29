@@ -517,6 +517,8 @@ class TestTheRecordingFollowsTheVault:
         store = TokenStore(tmp_path)
         monkeypatch.setattr(bridge, "default_token_store", lambda: store)
         monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        # A sign-out asks the real sign-in service to revoke; never from here.
+        monkeypatch.setattr(KasLoginService, "_revoke_social", AsyncMock())
         return store
 
     async def _record_under_the_vault(self) -> None:

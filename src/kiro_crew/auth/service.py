@@ -67,6 +67,10 @@ _HEADERS = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
 # the count, so only a sustained outage crosses it.
 MAX_POLL_TRANSPORT_FAILURES = 3
 
+# The whole time a sign-out's revoke call may take. The local sign-out is already
+# done by then, so this only bounds a shell command's or a shutdown's wait for it.
+REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
+
 # How long an approved company sign-in that lists several Kiro profiles waits for
 # the user to pick one, capped by the approved token's own expiry.
 PROFILE_CHOICE_WAIT = timedelta(minutes=10)
@@ -581,6 +585,8 @@ class KasLoginService:
         # would put a credential back into a vault the user had just emptied.
         self._epoch = 0
         self._lock = asyncio.Lock()
+        # Revoke calls of finished sign-outs, held so they are not collected.
+        self._revokes: set[asyncio.Task[None]] = set()
 
     async def _http(self) -> aiohttp.ClientSession:
         # Lazy: constructing the session at gateway boot would bind it to a loop the
@@ -597,6 +603,8 @@ class KasLoginService:
             self._pending.clear()
         await _release_and_wait(entries)
         await portal.close_finished_listeners()
+        if self._revokes:
+            await asyncio.wait(set(self._revokes))
         if self._session is not None and not self._session.closed:
             await self._session.close()
         self._session = None
@@ -1804,7 +1812,11 @@ class KasLoginService:
         written after a sign-out reports success. A begin still talking to the
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
+
+        A Google or GitHub sign-in is then also revoked at the sign-in service
+        (:meth:`_revoke_social`), in a task this does not wait for; :meth:`close` does.
         """
+        social: KasToken | None = None
         async with self._lock:
             self._epoch += 1
             entries = list(self._pending.values())
@@ -1822,10 +1834,11 @@ class KasLoginService:
                 raise ValueError(f"unknown identity kind: {identity!r}")
 
             def _delete_all_and_bump() -> None:
-                self._store.delete(identity)
-                for other in KNOWN_IDENTITIES:
-                    if other != identity:
-                        self._store.delete(other)
+                nonlocal social
+                for slot in (identity, *(o for o in KNOWN_IDENTITIES if o != identity)):
+                    removed = self._store.delete(slot)
+                    if slot == "social":
+                        social = removed
                 # Then tell every OTHER process on this host: a login pending in
                 # the gateway while this runs in a shell (or the reverse) compares
                 # this before it persists, and refuses. Deletes and bump sit under
@@ -1833,11 +1846,40 @@ class KasLoginService:
                 # slip a write between them.
                 self._store.bump_signout_generation()
 
-            await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            try:
+                await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            finally:
+                # Also when a later step failed: this token is gone from here for good.
+                if social is not None and social.refresh_token:
+                    task = asyncio.create_task(self._revoke_social(social.refresh_token))
+                    self._revokes.add(task)
+                    task.add_done_callback(self._revokes.discard)
             # Nothing may resolve after a sign-out. A slot that survived is a
             # failure to sign out, not a detail.
             if await asyncio.to_thread(self._store.resolve) is not None:
                 raise TokenStoreError("a stored Kiro identity survived sign-out")
+
+    async def _revoke_social(self, refresh_token: str) -> None:
+        """Ask the sign-in service to revoke a signed-out Google or GitHub sign-in.
+
+        Best effort: the local sign-out is done, so a failure is only logged, and
+        never with the token.
+        """
+        url = f"{social_service_url()}/logout"
+        try:
+            session = await self._http()
+            async with session.post(
+                url,
+                json={"refreshToken": refresh_token},
+                headers=_HEADERS,
+                proxy=resolve_proxy(url),
+                timeout=REVOKE_TIMEOUT,
+                allow_redirects=False,  # the token goes to this host only
+            ) as resp:
+                if not 200 <= resp.status < 300:
+                    logger.warning("sign-out revoke answered HTTP %s", resp.status)
+        except Exception as err:  # noqa: BLE001 - signed out already, whatever failed
+            logger.warning("sign-out revoke failed: %s", type(err).__name__)
 
     def _drop_records(self, login_id: str) -> _PendingKind | None:
         """Remove every per-login record (caller holds ``self._lock``); returns the entry.
