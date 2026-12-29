@@ -734,10 +734,17 @@ class TestKillBroadcastGuard:
         # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing literal pid on a mocked process moved verbatim; tracked for a de-flake pass
         proc.pid = 2**22 + 54321  # nonexistent real int pid
         proc.poll.return_value = None  # "still running"
+        proc.returncode = None
         proc.terminate.side_effect = OSError("terminate failed")
         _RUNNING_PROCS["flagleak"] = proc
         try:
-            assert kill_running_process("flagleak") is False
+            # No group and no tree to signal, so terminate() is what is left to try.
+            with (
+                patch("kiro_crew.cron_script._resolve_safe_pgid", return_value=None),
+                patch.object(pc, "kill_process_tree", side_effect=ProcessLookupError),
+            ):
+                assert kill_running_process("flagleak") is False
+            proc.terminate.assert_called_once_with()
             assert "flagleak" not in _CANCELLED_PROC_JOBS
         finally:
             _RUNNING_PROCS.pop("flagleak", None)
@@ -891,7 +898,9 @@ class TestPostKillDrainTimeoutHardening:
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only: the path resolver's pool spawns its children on
+            # its own thread, and a mock there would count their pipe closes here.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch(
                 # Stub the reap at the shim, NOT via the subprocess.Popen patch above:
                 # same reason as TestRunScriptSandboxedTimeout.
@@ -944,7 +953,8 @@ class TestPostKillDrainTimeoutHardening:
         mock_proc.pid = 2**22 + 12345  # > PID_MAX default, never a real pid
         mock_proc.communicate.side_effect = sp.TimeoutExpired("cmd", 30)
         with (
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only, as in the script test above.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch("kiro_crew.platform_compat.kill_process_tree", return_value=True),
         ):
             result = run_command_sandboxed("sleep 30", timeout=30)
@@ -953,6 +963,7 @@ class TestPostKillDrainTimeoutHardening:
             "status": "error",
             "output": "Error: Command timed out after 30s",
             "exit_code": -1,
+            "timed_out": True,
         }
         mock_proc.stdout.close.assert_called_once()
         mock_proc.stderr.close.assert_called_once()

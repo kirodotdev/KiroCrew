@@ -23,11 +23,11 @@ from yarl import URL
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards as cards
+from kiro_crew.dashboard import config_all_settings as settings
 from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers import change_cards as card_routes
-from kiro_crew.dashboard.handlers import config_all_settings as settings
 from kiro_crew.dashboard.handlers import knowledge
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CARD_UNDO_CREWMATE_EXPECT
 from kiro_crew.shared_crew import owner, teammate_gate
@@ -63,6 +63,7 @@ REFUSED = {
     "channels.connect": ("PUT", "/api/telegram/config"),
     "bot_channels.connect": ("PUT", "/api/members/scout/channels/slack"),
     "webhooks.switch": ("PUT", "/api/webhooks/switch"),
+    "webhooks.connections": ("DELETE", "/api/webhooks/tokens/t1"),
     "security_policy.write": ("PATCH", "/api/security/denied-commands/scope"),
     "config_pending.resolve": ("POST", "/api/security/config-pending/config.json/apply"),
     "bots_missing.resolve": ("POST", "/api/security/bots-missing/put-back"),
@@ -106,7 +107,11 @@ OPEN = (
     ("POST", "/api/system/session-storage/trash"),
     ("POST", "/api/members/scout/channels/restart"),
     ("GET", "/api/slack/config"),
+    ("GET", "/api/webhooks"),
     ("GET", "/api/security/denied-commands"),
+    ("GET", "/api/mcp/sources"),
+    ("POST", "/api/mcp/discover/install"),
+    ("POST", "/api/connections/github/mint"),
     ("GET", "/api/artifacts/report"),
     ("DELETE", "/api/artifacts/report/comments/c1"),
     ("DELETE", "/api/artifact-folders/f1"),
@@ -118,6 +123,11 @@ OPEN = (
     ("POST", "/api/computer-use/frame"),
     ("PUT", "/api/prompts/review"),
     ("DELETE", "/api/cloud/launch/job-1"),
+    # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
+    ("POST", "/api/security/tool-grants"),
+    ("POST", "/api/security/tool-grants/remove"),
+    # A steer stays open; only the steered run's chat mode is the owner's (its row).
+    ("POST", "/api/spawn/run-1/steer"),
 )
 
 
@@ -233,6 +243,23 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     assert rule is not None and rule.action == "chat_questions.answer"
     assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
     assert rule.action in owner_only_actions()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/connections/github/access-token"),
+        ("DELETE", "/api/connections/github/access-token"),
+        ("POST", "/api/mcp/sources"),
+        ("PATCH", "/api/mcp/sources/custom-1"),
+        ("DELETE", "/api/mcp/sources/custom-1"),
+    ],
+)
+def test_the_routes_that_save_a_token_or_a_source_key_are_the_owners(
+    method: str, path: str
+) -> None:
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "saved_credentials.write"
 
 
 def test_a_method_nobody_registered_is_a_write() -> None:
@@ -637,3 +664,35 @@ def test_every_action_the_dashboard_asks_about_is_a_row() -> None:
     }
     assert asked, "the dashboard asks about no action: has the hook been renamed?"
     assert asked <= set(owner_only_actions())
+
+
+def test_a_teammates_steer_ends_the_runs_chat_mode_because_its_row_says_so() -> None:
+    """``subagent.steer_keeps_chat_mode`` is the one place this is held back: the steer
+    route stays open, and ``deny_override.asked_work_follows`` asks the row. Without the
+    row a teammate's steer would keep the mode, as the owner's does."""
+    from kiro_crew.dashboard.deny_override import steer_keeps_following
+    from kiro_crew.shared_crew import teammate_rules
+
+    rule = owner_rule_for("POST", "/api/spawn/run-1/steer")
+    assert rule is not None and rule.action == teammate_rules.STEER_KEEPS_CHAT_MODE
+    assert rule.reason is Reason.SECURITY
+    assert rule.held_in == "kiro_crew.dashboard.deny_override"
+
+    def steer(who: str) -> bool:
+        request = make_mocked_request(
+            "POST", "/api/spawn/run-1/steer", app={"state": SimpleNamespace(owner_id=OWNER)}
+        )
+        _publish(request, who)
+        return steer_keeps_following(request, request.app["state"])
+
+    assert steer("owner") is True
+    assert steer("ssm") is False
+    without = {
+        k: v
+        for k, v in teammate_rules._BY_ACTION.items()
+        if k != teammate_rules.STEER_KEEPS_CHAT_MODE
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(teammate_rules, "_BY_ACTION", without)
+        assert steer("ssm") is True
+        assert steer("owner") is True

@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import chunk_generation, open_construct_at_end
 from kiro_crew.dashboard.live_thinking import note_live_thinking
-from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.alternation_echo import (
+    could_be_echo,
+    echo_prefix_len,
+    is_echo,
+    past_echo,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -120,6 +125,10 @@ async def _on_text_chunk(
     in_tool_group = False
     turn.in_tool_group = in_tool_group
     if turn._terminal_directive_applied and not _person_steered_turn and not released:
+        if turn._held_after_job_notice is not None and not event.control_notice:
+            turn._held_after_job_notice.append(event)
+            await _answer_job_notice(turn)
+            return None
         # Turn-end contract: the applied terminal directive is the
         # turn's LAST act, so text after it is never the turn's
         # output. It is not accumulated, streamed or persisted: a
@@ -312,12 +321,32 @@ async def _drop_echo(turn: _ChatTurn) -> None:
     logger.info("dropped the backend's alternation placeholder echoed on %s", turn.slot.key)
 
 
+async def _answer_job_notice(turn: _ChatTurn, *, settle: bool = False) -> None:
+    """Take the quiet end back once the text held since a job's notice is a reply.
+
+    Blank text and the placeholder leave the quiet end in place. ``settle``: no more
+    text comes, so text that only opens like the placeholder is a reply too.
+    """
+    held = turn._held_after_job_notice
+    if not held:
+        return None
+    reply = past_echo("".join(e.text or "" for e in held))
+    if not reply.strip() or (not settle and could_be_echo(reply)):
+        return None
+    turn.leave_quiet_end()
+    # Text still held for a person's steer came first, so it goes out first.
+    await _release_held_text(turn, before_tool=True)
+    await _on_text_chunk(turn, _event_with_text(held[-1], text=reply))
+    return None
+
+
 async def _settle_echo_hold(turn: _ChatTurn) -> None:
     """End the placeholder hold at a segment's end (a tool call, the turn's end).
 
     A held segment that is the whole placeholder is dropped; any other is replayed
     in order, so the transcript keeps the model's own words.
     """
+    await _answer_job_notice(turn, settle=True)
     _echo_held = turn._echo_held
     if not _echo_held:
         return None

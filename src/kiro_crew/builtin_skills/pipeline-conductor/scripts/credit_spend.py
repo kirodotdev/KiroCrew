@@ -50,7 +50,7 @@ from pathlib import Path
 
 def data_home() -> Path:
     env = os.environ.get("KIROCREW_HOME")
-    return Path(env) if env else Path.home() / ".kiro" / "crew"
+    return Path(env).expanduser() if env else Path.home() / ".kiro" / "crew"
 
 
 #: The fields a usage row holds a turn's spend in when its harness does not

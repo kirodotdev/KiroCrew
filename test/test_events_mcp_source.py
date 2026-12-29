@@ -7,7 +7,9 @@ real gatewayd. A real ``events.db`` holds the rows.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -81,6 +83,11 @@ class _Holder:
         self.fail = fail
         self.first = first
         self.polls: dict[str, tuple[str, dict[str, Any], Optional[str]]] = {}
+        #: The server's ``events/list`` pages, read as the real holder reads them.
+        self.pages: Optional[list[list[dict[str, Any]]]] = None
+        self.reads = 0
+        self.pages_read = 0
+        self.push: dict[str, Optional[bool]] = {}
 
     @property
     def rows(self) -> list[str]:
@@ -91,12 +98,38 @@ class _Holder:
             raise RuntimeError(self.fail)
 
     async def list_events(
-        self, *, find: Any = None, before_page: Any = None
+        self, *, find: Any = None, before_page: Any = None, until: Any = None
     ) -> tuple[list[dict[str, Any]], bool]:
-        return self.listed, self.whole
+        if self.pages is None:
+            return self.listed, self.whole
+        from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX, LIST_PAGES_MAX
 
-    def add(self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]):
+        self.reads += 1
+        found: list[dict[str, Any]] = []
+        cap = FIND_PAGES_MAX if find is not None or until is not None else LIST_PAGES_MAX
+        for n in range(min(cap, len(self.pages))):
+            if n and before_page is not None:
+                await before_page()
+            found.extend(self.pages[n])
+            self.pages_read += 1
+            if n == len(self.pages) - 1:
+                return found, True
+            if until is not None and until(found):
+                return found, False
+        return found, False
+
+    def add(
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
+        opened: bool = False,
+    ):
         self.polls[row_id] = (name, arguments, cursor)
+        self.push[row_id] = push
         first = asyncio.Event()
         if self.first:
             first.set()
@@ -109,6 +142,9 @@ class _Holders:
         self.held: dict[str, int] = {}
         self.kept: set[tuple[str, str]] = set()
         self.ensured: list[str] = []
+
+    async def attached(self, session_key: str, server: str) -> bool:
+        return session_key == SESSION and server in self.servers
 
     async def ensure(
         self,
@@ -170,6 +206,151 @@ async def test_two_calls_at_once_hold_one_row(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_subscription_its_caller_no_longer_admits_saves_nothing(tmp_path: Path) -> None:
+    holder = _Holder(LISTED)
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    with pytest.raises(Refused) as refused:
+        await source.subscribe(
+            SESSION, ADDRESS, "fake", "thing.happened", {"topic": "a"}, "x", admit=lambda: False
+        )
+    assert refused.value.code == "not_admitted"
+    assert (await source.rows(SESSION, ADDRESS))["rows"] == []
+    assert list(holder.polls) == []
+    # Admitted as the row is saved, refused before its poll is registered: taken back.
+    answers = iter([True, False])
+    with pytest.raises(Refused):
+        await source.subscribe(
+            SESSION,
+            ADDRESS,
+            "fake",
+            "thing.happened",
+            {"topic": "a"},
+            "x",
+            admit=lambda: next(answers),
+        )
+    assert (await source.rows(SESSION, ADDRESS))["rows"] == []
+    assert list(holder.polls) == []
+
+
+def _no_then(*answers: bool) -> Any:
+    left = iter(answers)
+    return lambda: next(left)
+
+
+async def _again(source: McpSource, admit: Any, **kw: Any) -> None:
+    with pytest.raises(Refused):
+        await source.subscribe(
+            SESSION,
+            ADDRESS,
+            "fake",
+            "thing.happened",
+            {"topic": "a"},
+            "new text",
+            admit=admit,
+            **kw,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_live_row_a_refused_repeat_saved_gets_its_subscription_back(
+    tmp_path: Path,
+) -> None:
+    holder = _Holder(LISTED)
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    held = await source.subscribe(
+        SESSION,
+        ADDRESS,
+        "fake",
+        "thing.happened",
+        {"topic": "a"},
+        "old text",
+        grant="g-old",
+        binding=("agent-old", ""),
+    )
+    row_id = str(held["id"])
+    await _again(source, _no_then(True, False), grant="g-new", binding=("agent-new", ""))
+    row = source._events.get(row_id)
+    assert row is not None
+    assert row["grant"] == "g-old"
+    assert row["source"]["instruction"] == "old text"
+    assert row["source"]["binding"] == ["agent-old", ""]
+    assert row_id in holder.polls  # its poll was never touched
+    assert row_id not in source._awaiting
+
+
+@pytest.mark.asyncio
+async def test_an_ended_row_a_refused_repeat_saved_is_deleted(tmp_path: Path) -> None:
+    from kiro_crew.events.mcp_source import HEALTH_GONE
+
+    holder = _Holder(LISTED)
+    holders = _Holders({"fake": holder})
+    source = _source(tmp_path, _Inbox(), holders)
+    row_id = await _subscribe(source)
+    source._events.take(row_id, state={"cursor": "c1", "ended": HEALTH_GONE}, health=HEALTH_GONE)
+    holders.remove(row_id)
+    await _again(source, _no_then(True, False))
+    assert source._events.get(row_id) is None
+    assert row_id not in holder.polls
+    # Nothing is left for a restart to resume.
+    fresh = _Holder(LISTED)
+    again = _source(tmp_path, _Inbox(), _Holders({"fake": fresh}))
+    await again.start()
+    assert fresh.polls == {}
+    await again.close()
+
+
+class _SwappedHolders(_Holders):
+    """The holder a subscribe reads under its row lock is a new one, and saving that
+    Register fails: a discovery replaced the holder and the store refused the write."""
+
+    def __init__(self, servers: dict[str, _Holder], replacement: _Holder) -> None:
+        super().__init__(servers)
+        self.replacement = replacement
+        self.swap = False
+        self.calls = 0
+
+    async def ensure(
+        self,
+        session_key: str,
+        server: str,
+        *,
+        fresh: bool = False,
+        hold: bool = False,
+        check: Any = None,
+    ) -> _Holder:
+        found = await super().ensure(session_key, server, fresh=fresh, hold=hold, check=check)
+        if not self.swap or hold:
+            return found  # The listing's held ensure is not the subscribe's own.
+        self.calls += 1
+        return found if self.calls == 1 else self.replacement
+
+    async def keep(self, session_key: str, server: str) -> None:
+        if self.swap and self.calls >= 2:
+            raise OSError("the Register store refused the write")
+        await super().keep(session_key, server)
+
+
+@pytest.mark.asyncio
+async def test_a_live_row_whose_new_register_cannot_be_saved_keeps_its_poll(
+    tmp_path: Path,
+) -> None:
+    holder, replacement = _Holder(LISTED), _Holder(LISTED)
+    holders = _SwappedHolders({"fake": holder}, replacement)
+    source = _source(tmp_path, _Inbox(), holders)
+    held = await source.subscribe(
+        SESSION, ADDRESS, "fake", "thing.happened", {"topic": "a"}, "old text", grant="g-old"
+    )
+    row_id = str(held["id"])
+    holders.swap = True
+    await _again(source, lambda: True, grant="g-new")
+    row = source._events.get(row_id)
+    assert row is not None
+    assert (row["grant"], row["source"]["instruction"]) == ("g-old", "old text")
+    assert row_id in holder.polls or row_id in replacement.polls
+    assert row_id not in source._awaiting
+
+
+@pytest.mark.asyncio
 async def test_a_restart_polls_every_live_row_from_its_stored_cursor(tmp_path: Path) -> None:
     inbox, holder = _Inbox(), _Holder(LISTED)
     source = _source(tmp_path, inbox, _Holders({"fake": holder}))
@@ -202,14 +383,14 @@ async def test_a_gone_chat_ends_its_rows(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
-    push_only = [{"name": "thing.happened", "delivery": ["push"]}]
+    webhook_only = [{"name": "thing.happened", "delivery": ["webhook"]}]
     holders = _Holders(
-        {"fake": _Holder(LISTED), "push": _Holder(push_only), "down": _Holder([], fail="x")}
+        {"fake": _Holder(LISTED), "hook": _Holder(webhook_only), "down": _Holder([], fail="x")}
     )
     source = _source(tmp_path, _Inbox(), holders)
     cases = {
         "nobody": "server_not_attached",
-        "push": "unsupported_delivery",
+        "hook": "unsupported_delivery",
         "down": "unavailable",
     }
     for server, code in cases.items():
@@ -218,6 +399,21 @@ async def test_subscribe_refusals_name_the_cause(tmp_path: Path) -> None:
         assert refused.value.code == code, server
     # Every hold a call took is given back, refused or not.
     assert all(count == 0 for count in holders.held.values()), holders.held
+
+
+@pytest.mark.asyncio
+async def test_a_type_offered_by_push_is_subscribed_as_push(tmp_path: Path) -> None:
+    pushed = [{"name": "thing.happened", "delivery": ["push"], "inputSchema": SCHEMA}]
+    holders = _Holders({"fake": _Holder(LISTED), "push": _Holder(pushed)})
+    source = _source(tmp_path, _Inbox(), holders)
+    for server, mode in (("fake", "poll"), ("push", "push")):
+        held = await source.subscribe(
+            SESSION, ADDRESS, server, "thing.happened", {"topic": "a"}, "Check it."
+        )
+        assert held["mode"] == mode, server
+        # The holder reads the row the way the subscribe's own lookup found it.
+        assert holders.servers[server].push[held["id"]] is (mode == "push"), server
+    await source.close()
 
 
 @pytest.mark.asyncio
@@ -343,7 +539,7 @@ async def test_the_policy_is_asked_with_the_makers_own_binding(tmp_path: Path) -
     asked: list[Any] = []
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         asked.append(binding)
         return True
@@ -400,7 +596,7 @@ async def test_a_restart_judges_each_row_by_its_own_maker(tmp_path: Path) -> Non
     answers = {"ok": True, "later": None}
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answers[binding[0]]
 
@@ -480,7 +676,7 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -504,6 +700,44 @@ async def test_a_fresh_or_changed_policy_answer_is_recorded(tmp_path: Path) -> N
     answer[0], tick[0] = None, 200.0
     assert await source.may_poll(row_id) is False  # Changed: recorded.
     assert audited == [True, True, True, None]
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_asks_the_policy_apart_from_the_outbox(tmp_path: Path) -> None:
+    audited: list[Optional[bool]] = []
+    answer: list[Optional[bool]] = [True]
+
+    async def permitted(
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
+    ) -> Optional[bool]:
+        if audit:
+            audited.append(answer[0])
+        return answer[0]
+
+    inbox = _Inbox()
+    source = _source(
+        tmp_path, inbox, _Holders({"fake": _Holder(LISTED)}), permitted=permitted, sleep=_halt
+    )
+    row_id = await _subscribe(source)
+    inbox.down = True
+    assert await source.on_page(row_id, _page("e1"), "c1", False) == STORED
+    await async_wait_until(lambda: not source._senders, describe=lambda: "the sender runs")
+    # A wake is owed: the poll waits, the stream's policy answer is not hidden by it.
+    assert await source.may_poll(row_id) is False
+    before = len(audited)
+    assert await source.may_stream(row_id) is True
+    assert not await source.wait_room(row_id, 0.01)
+    # Every read of a stream's policy is a fresh one, recorded: none is cached.
+    assert await source.may_stream(row_id) is True
+    assert audited[before:] == [True, True]
+    inbox.down = False
+    room = asyncio.ensure_future(source.wait_room(row_id, FALLBACK_TIMEOUT_SECS))
+    source._send_soon(row_id)
+    # The sender's send wakes the stream that waits for room.
+    assert await asyncio.wait_for(room, FALLBACK_TIMEOUT_SECS) is True
+    answer[0] = False
+    assert await source.may_stream(row_id) is False
     await source.close()
 
 
@@ -538,7 +772,7 @@ async def test_a_revoked_policy_starts_nothing_on_subscribe_or_lookup(tmp_path: 
     """Subscribe and a lookup by name ask the policy before any holder."""
 
     async def denied(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return False
 
@@ -549,6 +783,11 @@ async def test_a_revoked_policy_starts_nothing_on_subscribe_or_lookup(tmp_path: 
     assert refused.value.code == "denied"
     with pytest.raises(Refused):
         await source.describe(SESSION, "zed", "thing.happened")
+    # Discovery asks first too: a denied server is named nowhere and starts nothing.
+    assert await source.sources(SESSION, {"fake", "zed", "elsewhere"}) == {
+        "servers": [],
+        "next": None,
+    }
     assert holders.ensured == []
     await source.close()
 
@@ -558,7 +797,7 @@ async def test_a_start_asks_the_policy_fresh_not_the_cached_answer(tmp_path: Pat
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -578,7 +817,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -594,7 +833,7 @@ async def test_a_held_calls_answer_is_recorded_each_time(tmp_path: Path) -> None
 
 
 async def _always_true(
-    session_key: str, server: str, binding: Any, *, audit: bool = False
+    session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
 ) -> Optional[bool]:
     return True
 
@@ -605,7 +844,7 @@ async def test_a_row_records_one_policy_read_an_hour_and_every_change(tmp_path: 
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         if audit:
             audited.append(answer[0])
@@ -683,6 +922,9 @@ async def test_an_event_past_what_was_read_is_not_said_to_be_absent(tmp_path: Pa
     with pytest.raises(Refused) as refused:
         await source.subscribe(SESSION, ADDRESS, "fake", "far.away", {}, "x")
     assert refused.value.code == "unavailable" and "more events" in refused.value.reason
+    # A listing that stopped before the server's end says where to read on.
+    page = await source.sources(SESSION, {"fake"})
+    assert page["servers"][0]["events_next"] == "thing.happened"
     await source.close()
 
 
@@ -713,13 +955,17 @@ async def test_a_lookup_asks_the_policy_again_before_each_further_page(tmp_path:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
     class _Paged(_Holder):
         async def list_events(
-            self, *, find: Any = None, before_page: Any = None
+            self,
+            *,
+            find: Any = None,
+            before_page: Any = None,
+            until: Any = None,
         ) -> tuple[list[dict[str, Any]], bool]:
             answer[0] = False  # Revoked while page one was read.
             if before_page is not None:
@@ -979,7 +1225,7 @@ async def test_the_policy_is_asked_before_each_request(tmp_path: Path) -> None:
     answer: list[Optional[bool]] = [True]
 
     async def permitted(
-        session_key: str, server: str, binding: Any, *, audit: bool = False
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
     ) -> Optional[bool]:
         return answer[0]
 
@@ -1118,3 +1364,483 @@ async def test_an_id_twice_in_one_page_is_sent_once(tmp_path: Path) -> None:
     assert [e["id"] for e in inbox.events] == _ids(inbox, row_id, "e1", "e2")
     assert source._senders == {}  # A finished sender is not kept.
     await source.close()
+
+
+# -- list(kind=sources) -------------------------------------------------------
+
+
+def _named(page: dict[str, Any]) -> list[str]:
+    return [entry["server"] for entry in page["servers"]]
+
+
+def _events(n: int, prefix: str = "e") -> list[dict[str, Any]]:
+    return [{"name": f"{prefix}{i:03}", "delivery": ["poll"]} for i in range(n)]
+
+
+class _Paused(_Holder):
+    async def wait_live(self, timeout: float) -> None:
+        from kiro_crew.mcp_gateway.resource_holder import HolderPaused
+
+        raise HolderPaused("no backend")
+
+
+@pytest.mark.asyncio
+async def test_sources_page_through_servers_and_mark_a_broken_one(tmp_path: Path) -> None:
+    many = _events(60) + [{"name": "bad name!"}, {"name": "push.only", "delivery": ["push"]}]
+    holders = _Holders({"fake": _Holder(many), "down": _Paused([])})
+    source = _source(tmp_path, _Inbox(), holders)
+    page = await source.sources(SESSION, {"fake", "down", "elsewhere"})
+    assert page["next"] is None
+    by_name = {entry["server"]: entry for entry in page["servers"]}
+    assert set(by_name) == {"fake", "down"}
+    assert by_name["fake"]["events"] == [f"e{i:03}" for i in range(50)]
+    # Not cut silently: the entry says where that server's names go on.
+    assert by_name["fake"]["events_next"] == "e049"
+    assert by_name["down"]["health"] == "unreachable"
+    assert all(count == 0 for count in holders.held.values())
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_sources_list_a_type_read_by_push_and_not_a_webhook_only_one(
+    tmp_path: Path,
+) -> None:
+    listed = [
+        {"name": "pushed", "delivery": ["push"]},
+        {"name": "hooked", "delivery": ["webhook"]},
+        {"name": "polled", "delivery": ["poll"]},
+    ]
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": _Holder(listed)}))
+    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
+    assert entry["events"] == ["pushed", "polled"]
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_many_events_is_read_to_its_end_through_its_continuation(
+    tmp_path: Path,
+) -> None:
+    holder = _Holder([])
+    # 130 names over five server pages, with a repeat and a name no row can poll.
+    holder.pages = [_events(130)[i : i + 30] for i in range(0, 130, 30)]
+    holder.pages[0].append({"name": "e001", "delivery": ["poll"]})
+    holder.pages[3].append({"name": "not pollable", "delivery": ["poll"]})
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    first = await source.sources(SESSION, {"fake"})
+    (entry,) = first["servers"]
+    read, after = list(entry["events"]), entry.get("events_next")
+    calls = 0
+    while after is not None:
+        calls += 1
+        page = await source.sources(SESSION, {"fake"}, events_after=after)
+        (entry,) = page["servers"]
+        assert page["next"] is None and len(entry["events"]) <= 50
+        read += entry["events"]
+        after = entry.get("events_next")
+        assert calls < 10
+    assert read == [f"e{i:03}" for i in range(130)]
+    assert calls == 2 and "more_events_unlisted" not in entry
+    # Each listing stops once it holds more than one entry shows.
+    assert holder.pages_read == 2 + 4 + 5
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_past_what_one_listing_reads_a_server_says_so(tmp_path: Path) -> None:
+    from kiro_crew.mcp_gateway.event_holder import FIND_PAGES_MAX
+
+    holder = _Holder([])
+    holder.pages = [[{"name": f"e{i:03}", "delivery": ["poll"]}] for i in range(FIND_PAGES_MAX + 8)]
+    source = _source(tmp_path, _Inbox(), _Holders({"fake": holder}))
+    (entry,) = (await source.sources(SESSION, {"fake"}))["servers"]
+    assert len(entry["events"]) == FIND_PAGES_MAX and entry["events_next"] == "e031"
+    # The pages a lookup by name reads are the pages a listing reads: past them the entry
+    # says there is more rather than show a name subscribe could not find.
+    (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e031"))["servers"]
+    assert entry["events"] == [] and entry["more_events_unlisted"] is True
+    assert "events_next" not in entry
+    # A name that is not listed now, on a server read whole, is said, not guessed past.
+    holder.pages = [_events(3)]
+    (entry,) = (await source.sources(SESSION, {"fake"}, events_after="e999"))["servers"]
+    assert entry["events"] == [] and "not listed now" in entry["note"]
+    await source.close()
+
+
+def test_only_servers_whose_both_checks_said_yes_are_ever_named() -> None:
+    from kiro_crew.events.mcp_source import ASKED, sources_page
+
+    names = ["a", "b", "c", "d", "e", "f", "g"]
+    checks: dict[str, Optional[bool]] = {
+        "a": True,  # Answered.
+        "b": False,  # The policy, or the attachment, said no.
+        "c": None,  # A check gave no answer (an error, a timeout).
+        "d": True,  # Asked, and not answered in time.
+        "e": True,  # Its listing found it is not this chat's after all.
+        "f": True,  # Never asked: the next page.
+        "g": True,
+    }
+    results: dict[str, Any] = {
+        "a": {"server": "a", "health": "ok", "events": ["x"]},
+        "d": ASKED,
+        "e": None,
+    }
+    page = sources_page(names, checks, results, None)
+    assert page == {
+        "servers": [
+            {"server": "a", "health": "ok", "events": ["x"]},
+            {"server": "d", "health": "unreachable", "reason": "did not answer in time"},
+        ],
+        "next": "d",
+    }
+    # Nothing on a page depends on a name not shown: every way a server is not shown
+    # gives the page it gives with that server not there at all.
+    for hidden in ("b", "c", "e"):
+        assert sources_page(names, checks, results, None) == sources_page(
+            [n for n in names if n != hidden], checks, results, None
+        )
+    # Nothing written yet: the cursor stays the caller's own, never a hidden name.
+    assert sources_page(["b", "f"], {"b": False, "f": True}, {}, "a0") == {
+        "servers": [],
+        "next": "a0",
+    }
+    assert sources_page(["c"], {"c": None}, {}, None) == {"servers": [], "next": None}
+
+
+def _policy(answers: dict[str, Any]) -> Any:
+    async def permitted(
+        session_key: str, server: str, binding: Any, *, audit: bool = False, to: Any = None
+    ) -> Optional[bool]:
+        said = answers.get(server, True)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    return permitted
+
+
+class _Attach(_Holders):
+    """Holders whose attachment check answers per server: True, False or an error."""
+
+    def __init__(self, servers: dict[str, _Holder], said: dict[str, Any]) -> None:
+        super().__init__(servers)
+        self.said = said
+
+    async def attached(self, session_key: str, server: str) -> bool:
+        said = self.said.get(server, True)
+        if isinstance(said, Exception):
+            raise said
+        return bool(said) and await super().attached(session_key, server)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "attachment"),
+    [
+        (False, True),  # The policy said no.
+        (None, True),  # The policy could not tell.
+        (RuntimeError("policy store down"), True),  # The policy check failed.
+        (True, False),  # Not this session's server.
+        (True, NotAttached("the daemon would not describe it")),  # No answer.
+        (True, ConnectionError("the daemon went away")),  # The check failed.
+    ],
+)
+async def test_a_hidden_server_answers_as_one_that_does_not_exist(
+    tmp_path: Path, policy: Any, attachment: Any
+) -> None:
+    from kiro_crew.dashboard.mcp_event_sink import McpEvents, answer
+
+    holders = _Attach({"fake": _Holder(LISTED), "hid": _Holder(_events(70))}, {"hid": attachment})
+    source = _source(tmp_path, _Inbox(), holders, permitted=_policy({"hid": policy}))
+    found = McpEvents(source, holders, lambda: frozenset({"fake", "hid"}))
+    state = SimpleNamespace(_mcp_events=found, _slots={})
+
+    async def said(body: dict[str, Any]) -> str:
+        return await answer(state, SESSION, None, body, binding=("agent", ""))
+
+    listing = {"op": "list", "kind": "sources"}
+    whole = await said(listing)
+    assert "hid" not in whole and json.loads(whole.split("\n", 1)[1])["outside_data"] == {
+        "servers": [{"server": "fake", "health": "ok", "events": ["thing.happened"]}],
+        "next": None,
+    }
+    # Every way of asking about it reads as asking about a server that is not there.
+    for extra in ({}, {"after": "e049"}, {"after": "thing.happened"}):
+        hidden = await said({**listing, "server": "hid", **extra})
+        assert hidden == await said({**listing, "server": "nowhere", **extra})
+        assert "hid" not in hidden
+    for after in ("a", "fake", "g", "hic", "hid", "hz"):
+        page = await said({**listing, "after": after})
+        assert "hid" not in page.replace(f'"{after}"', "")
+    assert holders.held.get("hid", 0) == 0 and "hid" not in holders.ensured
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_hidden_between_two_pages_is_named_on_neither(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "SERVERS_PER_PAGE", 2)
+    policy: dict[str, Any] = {}
+    servers = {name: _Holder(LISTED) for name in ("a", "b", "c", "d", "e")}
+    source = _source(tmp_path, _Inbox(), _Holders(servers), permitted=_policy(policy))
+    first = await source.sources(SESSION, set(servers))
+    assert _named(first) == ["a", "b"] and first["next"] == "b"
+    policy["c"] = False  # Hidden before the next page.
+    second = await source.sources(SESSION, set(servers), first["next"])
+    assert _named(second) == ["d", "e"] and second["next"] is None
+    assert '"c"' not in json.dumps(second)
+    # And a server hidden while its own events are paged reads as one never there.
+    many = _Holder(_events(70))
+    (tmp_path / "2").mkdir()
+    source2 = _source(tmp_path / "2", _Inbox(), _Holders({"m": many}), permitted=_policy(policy))
+    (entry,) = (await source2.sources(SESSION, {"m"}))["servers"]
+    assert entry["events_next"] == "e049"
+    policy["m"] = False
+    hidden = await source2.sources(SESSION, {"m"}, events_after="e049")
+    assert hidden == await source2.sources(SESSION, set(), events_after="e049")
+    assert hidden == {"servers": [], "next": None}
+    await source.close()
+    await source2.close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_hidden_during_its_listing_is_not_named(tmp_path: Path) -> None:
+    policy: dict[str, Any] = {}
+
+    class _Turns(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            policy["turns"] = False  # Revoked after both checks said yes.
+
+    holders = _Holders({"fake": _Holder(LISTED), "turns": _Turns(LISTED)})
+    source = _source(tmp_path, _Inbox(), holders, permitted=_policy(policy))
+    page = await source.sources(SESSION, {"fake", "turns"})
+    assert page == {
+        "servers": [{"server": "fake", "health": "ok", "events": ["thing.happened"]}],
+        "next": None,
+    }
+    assert all(count == 0 for count in holders.held.values())
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_sources_page_ends_in_time_and_marks_a_slow_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "LIST_DEADLINE_SECS", 0.2)  # flake-ok: the slow one never ends
+    never = asyncio.Event()
+
+    class _Slow(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            await never.wait()
+
+    holders = _Holders({"a": _Holder(LISTED), "b": _Slow(LISTED), "c": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), holders)
+    page = await source.sources(SESSION, {"a", "b", "c"})
+    # Every server read in time is kept; the slow one is said so, and the page moves on.
+    assert [(s["server"], s["health"]) for s in page["servers"]] == [
+        ("a", "ok"),
+        ("b", "unreachable"),
+        ("c", "ok"),
+    ]
+    assert page["next"] is None
+    # The slow one's cleanup ends on its own, after the page answered.
+    await async_wait_until(
+        lambda: all(count == 0 for count in holders.held.values()), describe=lambda: holders.held
+    )
+    # No server on the page (none named, or a cursor past the last): an empty last page.
+    assert await source.sources(SESSION, set()) == {"servers": [], "next": None}
+    assert await source.sources(SESSION, {"a"}, "z") == {"servers": [], "next": None}
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_page_leaves_servers_not_asked_for_the_next_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "LIST_AT_ONCE", 1)
+    monkeypatch.setattr(module, "LIST_DEADLINE_SECS", 0.2)  # flake-ok: the slow one never ends
+    never = asyncio.Event()
+
+    class _Slow(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            await never.wait()
+
+    holders = _Holders({"a": _Slow(LISTED), "b": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), holders)
+    page = await source.sources(SESSION, {"a", "b", "gone"})
+    # "a" was asked and did not answer; "b" never got a slot, so it waits for the next page.
+    assert page == {
+        "servers": [{"server": "a", "health": "unreachable", "reason": "did not answer in time"}],
+        "next": "a",
+    }
+    assert _named(await source.sources(SESSION, {"a", "b", "gone"}, page["next"])) == ["b"]
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_names_nothing_and_the_page_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "LOOK_DEADLINE_SECS", 0.2)  # flake-ok: the check never ends
+    never = asyncio.Event()
+
+    class _SlowCheck(_Holders):
+        async def attached(self, session_key: str, server: str) -> bool:
+            if server == "slow":
+                await never.wait()
+            return await super().attached(session_key, server)
+
+    holders = _SlowCheck({"fake": _Holder(LISTED), "slow": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), holders)
+    page = await source.sources(SESSION, {"fake", "slow"})
+    assert _named(page) == ["fake"] and page["next"] is None
+    assert "slow" not in holders.ensured
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_hidden_during_its_listing_leaves_the_page_as_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "SERVERS_PER_PAGE", 2)
+    policy: dict[str, Any] = {}
+
+    class _Turns(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            policy["b"] = False  # Revoked after both checks said yes.
+
+    def page_of(servers: dict[str, _Holder], where: Path) -> Any:
+        where.mkdir()
+        source = _source(where, _Inbox(), _Holders(servers), permitted=_policy(policy))
+        return source, source.sources(SESSION, set(servers))
+
+    with_b, listing = page_of(
+        {"a": _Holder(LISTED), "b": _Turns(LISTED), "c": _Holder(LISTED)}, tmp_path / "1"
+    )
+    page = await listing
+    policy.clear()
+    without_b, listing = page_of({"a": _Holder(LISTED), "c": _Holder(LISTED)}, tmp_path / "2")
+    assert page == await listing
+    assert _named(page) == ["a", "c"] and page["next"] is None
+    await with_b.close()
+    await without_b.close()
+
+
+@pytest.mark.asyncio
+async def test_servers_slow_to_check_never_hold_up_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "LOOK_DEADLINE_SECS", 0.3)  # flake-ok: the checks never end
+    never = asyncio.Event()
+
+    class _SlowCheck(_Holders):
+        async def attached(self, session_key: str, server: str) -> bool:
+            if server.startswith("a"):
+                await never.wait()
+            return await super().attached(session_key, server)
+
+    slow = {f"a{n:02}": _Holder(LISTED) for n in range(20)}
+    holders = _SlowCheck({**slow, "zed": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), holders)
+    page = await source.sources(SESSION, set(holders.servers))
+    assert page == {
+        "servers": [{"server": "zed", "health": "ok", "events": ["thing.happened"]}],
+        "next": None,
+    }
+    await source.close()
+
+
+def test_the_longest_entry_fits_one_answer() -> None:
+    from kiro_crew.dashboard.mcp_event_sink import ANSWER_MAX_CHARS, _answer
+    from kiro_crew.events.mcp_source import NAME_MAX_CHARS, NAMES_PER_SERVER, server_entry
+
+    longest = [
+        {"name": f"{n:03}" + "x" * (NAME_MAX_CHARS - 3), "delivery": ["poll"]}
+        for n in range(NAMES_PER_SERVER + 1)
+    ]
+    entry = server_entry("s" * 128, longest, True, None)
+    assert len(entry["events"]) == NAMES_PER_SERVER and entry["events_next"]
+    text = _answer({"servers": [entry], "next": None}, outside=True)
+    assert len(text) < ANSWER_MAX_CHARS and "[cut" not in text
+
+
+class _NoEvents(_Holder):
+    async def wait_live(self, timeout: float) -> None:
+        from kiro_crew.mcp_gateway.event_holder import NoEvents
+
+        raise NoEvents("'tools' does not offer MCP events")
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_offers_no_events_is_not_a_source_and_takes_no_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.events.mcp_source as module
+
+    monkeypatch.setattr(module, "SERVERS_PER_PAGE", 2)
+    servers: dict[str, _Holder] = {f"a{n}": _NoEvents([]) for n in range(5)}
+    servers.update({"b": _Holder(LISTED), "c": _Holder(LISTED)})
+    source = _source(tmp_path, _Inbox(), _Holders(servers))
+    page = await source.sources(SESSION, set(servers))
+    assert _named(page) == ["b", "c"] and page["next"] is None
+    await source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_servers_trouble_reaches_the_chat_redacted(tmp_path: Path) -> None:
+    secret = "https://user:hunter2@example.com/path?token=abc123secretvalue"
+
+    class _Leaky(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            from kiro_crew.mcp_gateway.resource_holder import HolderPaused
+
+            raise HolderPaused(f"events/list was refused: see {secret}")
+
+    source = _source(tmp_path, _Inbox(), _Holders({"leaky": _Leaky([])}))
+    (entry,) = (await source.sources(SESSION, {"leaky"}))["servers"]
+    assert entry["health"] == "unreachable"
+    assert "hunter2" not in entry["reason"] and "abc123secretvalue" not in entry["reason"]
+    await source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["look", "list"])
+async def test_a_cancelled_listing_leaves_nothing_running_unowned(
+    tmp_path: Path, phase: str
+) -> None:
+    never, started = asyncio.Event(), asyncio.Event()
+
+    class _SlowCheck(_Holders):
+        async def attached(self, session_key: str, server: str) -> bool:
+            if phase == "look":
+                started.set()
+                await never.wait()
+            return await super().attached(session_key, server)
+
+    class _Slow(_Holder):
+        async def wait_live(self, timeout: float) -> None:
+            started.set()
+            await never.wait()
+
+    source = _source(tmp_path, _Inbox(), _SlowCheck({"fake": _Slow(LISTED)}))
+    call = asyncio.ensure_future(source.sources(SESSION, {"fake"}))
+    await asyncio.wait_for(started.wait(), FALLBACK_TIMEOUT_SECS)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    # What the call started is the source's own now, so its close ends it.
+    assert source._tasks
+    await source.close()
+    assert all(task.done() for task in source._tasks)

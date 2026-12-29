@@ -61,6 +61,8 @@ _MAX_SKIP_DATE_LOOKAHEAD = 500_000  # absolute safety ceiling (anti-infinite-loo
 # Jitter bounds (seconds) to spread job execution and avoid traffic spikes
 _JITTER_HOURLY_MAX = 5 * 60  # 0–5 minutes for hourly jobs
 _JITTER_DAILY_MAX = 59 * 60  # 0–59 minutes for daily jobs
+# A Bot's Daily Goal Reminder (``goal_reminder.managed_key``), at a time a person set.
+_DAILY_REMINDER_KEY = "goal-daily:"
 # Longest single sleep inside the jitter wait. The wait ends on a WALL-CLOCK
 # deadline, but asyncio sleeps on time.monotonic(), which on macOS
 # (mach_absolute_time) does not advance while the host is asleep. Slicing the
@@ -1057,6 +1059,9 @@ def jitter_bound(job: CronJob) -> float:
     - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
       jitter. Jitter spreads agent turns; a reminder runs none, so a wait
       would only deliver it late.
+    - A Bot's Daily Goal Reminder: no jitter. Its page shows the set time, and no page
+      shows a wait. The weekly report and the monthly review share that time and keep
+      theirs: a check-in that finds the Bot busy with an ordinary turn is skipped.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
@@ -1064,6 +1069,8 @@ def jitter_bound(job: CronJob) -> float:
     - Unrecognized cron patterns (fallback): 0–5 min
     """
     if job.strict_schedule or job.notify_only is True:
+        return 0.0
+    if job.managed_by.startswith(_DAILY_REMINDER_KEY):
         return 0.0
     sched = job.schedule
     if sched.kind == "at":
@@ -1190,22 +1197,18 @@ def _skipped_cron_minute(job: CronJob, now: float, since: float | None, tz: tzin
     """The start of the cron minute a late timer tick skipped, which is due now, or ``None``.
 
     ``since`` is the previous tick, at most the grace before ``now``. The minute is the
-    latest one after its minute and before ``now``'s that the expression matches, and
-    after the job's creation, its last run's end and any failure backoff. A process's
-    first tick has no ``since``.
+    latest one after its minute and before ``now``'s that the expression matches, after
+    the job's creation and its last run's end, and not before a failure backoff ends. A
+    process's first tick has no ``since``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if since is None or not job.schedule.cron_expr or now - since > _LATE_TICK_GRACE_SECS:
         return None
-    floor = max(
-        since,
-        job.created_ts,
-        job.last_run_ts or 0.0,
-        job.failure_backoff_until() or 0.0,
-    )
+    floor = max(since, job.created_ts, job.last_run_ts or 0.0)
+    backoff_end = job.failure_backoff_until() or 0.0  # often a slot itself, which is due
     minute = (int(now) // 60 - 1) * 60
-    while minute > floor:
+    while minute > floor and minute >= backoff_end:
         if seams.cron_expr_matches(
             job.schedule.cron_expr, seams.datetime.fromtimestamp(minute, tz=tz)
         ):

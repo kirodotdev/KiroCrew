@@ -126,6 +126,19 @@ def test_the_registry_row_decides_what_the_card_showed() -> None:
     assert _card_hosts({"manifest": {"permissions": {"hosts": True}}}, {}) == []
 
 
+def test_an_index_row_reads_the_manifest_its_listing_showed(monkeypatch) -> None:
+    from kiro_crew.apps.registry_pipeline import catalog
+
+    cached = {"permissions": {"hosts": True}}
+    monkeypatch.setattr(catalog, "_read_manifest_cache", lambda entry, ignore_ttl=False: cached)
+    repo = "https://example.invalid/x.git"
+    row = {"name": _APP, "repo": repo, "gitUrl": repo, "_registry": "mine"}
+    sent = {"hosts": ["ownLaunches"]}
+    assert hosts_grant.row_hosts_consent(row, sent) == ["ownLaunches"]
+    assert hosts_grant.row_hosts_consent(row, {}) == []
+    assert hosts_grant.row_hosts_consent({**row, "_catalog": True}, sent) == []
+
+
 def test_a_first_set_from_the_manifest_alone_holds_hosts() -> None:
     """Every path that builds a first approved set from a manifest starts ``hosts`` empty."""
     from kiro_crew.apps.point_grants import grant_source

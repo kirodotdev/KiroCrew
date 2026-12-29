@@ -13,6 +13,8 @@ through the relay (``kiro_relay.limits`` refuses everything under
   person (``relay_viewer.crew_notices``).
 * ``POST /api/relay-viewer/crews/seen``: the owner's dashboard records that the
   person saw or opened those Crews, which clears their dot.
+* ``POST /api/relay-viewer/redact``: the desktop app, in the owner's dashboard session,
+  has what a relay Crew's inbox answered redacted before the page gets any of it.
 * ``POST /api/relay-viewer/token``: the desktop app's main process gets an access
   token for one of them. Admitted like ``/api/token/local``: loopback (or the
   dashboard's unix socket from this user), the local secret, and a verified host
@@ -164,15 +166,16 @@ async def _settings() -> Optional[tuple[str, str, str]]:
     return url, ref, domain if url else ""
 
 
-def _control_plane(cps_url: str, profile_arn: str) -> str:
+def _control_plane(cps_url: str, profile_arn: str, ref: str = "") -> str:
     """*cps_url* when it is set, else the built-in control plane for the sign-in's region.
 
     The built-in hosts are the ones sign-in already sends this bearer to. With no
     profile (the test credential, a Builder ID sign-in) or a value that is not a
-    profile ARN, it is the table's us-east-1 host, as sign-in does.
+    profile ARN, it is the table's us-east-1 host, as sign-in does. An override
+    is used only when its host belongs to the profile's partition. An explicit
+    credential with a refused override stops rather than reaching another host.
     """
-    if cps_url:
-        return cps_url
+    from kiro_crew import kiro_cps_hosts
     from kiro_crew.auth.login.control_plane import (
         ControlPlaneError,
         control_plane_url,
@@ -183,6 +186,12 @@ def _control_plane(cps_url: str, profile_arn: str) -> str:
         region = profile_region(profile_arn) if profile_arn else ""
     except ControlPlaneError:
         region = ""
+    if cps_url and kiro_cps_hosts.cps_url_matches_region(cps_url, region):
+        return cps_url
+    if cps_url and ref:
+        from kiro_crew.relay_viewer import cps
+
+        raise cps.CpsRefused(cps.NOT_SET_UP, "the control plane does not match the credential")
     return control_plane_url(region)
 
 
@@ -413,7 +422,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
         crews = await _with_sign_in(
             ref,
             lambda bearer, token_type, profile_arn: cps.list_crew_endpoints(
-                _control_plane(cps_url, profile_arn),
+                _control_plane(cps_url, profile_arn, ref),
                 bearer,
                 crew_domain=crew_domain,
                 token_type=token_type,
@@ -486,6 +495,35 @@ async def api_relay_viewer_crews_seen(request: web.Request) -> web.Response:
     return _ok({"ok": True})
 
 
+async def api_relay_viewer_redact(request: web.Request) -> web.Response:
+    """POST /api/relay-viewer/redact: a relay Crew's inbox reply, redacted as a peer's.
+
+    The desktop app reads that Crew itself, so the reply never met the instance proxy's
+    redactor. The body is ``{"reply": ...}`` and the answer is the same JSON through the
+    same pass. Owner-only, and it stores nothing.
+    """
+    if await _settings() is None:
+        return _off()
+    from kiro_crew.dashboard.handlers_instances_peer import (
+        ProxyReplyUnredactable,
+        _redact_peer_payload,
+    )
+    from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+
+    if published_relay_caller(request) is not None:
+        return _error("Not available through the relay.", "relay_local_credential", 403)
+    denied = await require_owner_dashboard_request(request, "relay_viewer.redact")
+    if denied is not None:
+        denied.headers.update(_NO_STORE)
+        return denied
+    raw = (await request.read()).decode("utf-8", "replace")
+    try:
+        text = await asyncio.to_thread(lambda: _redact_peer_payload(raw))
+    except ProxyReplyUnredactable:
+        return _error("The Crew's reply could not be read.", "INVALID_REQUEST", 400)
+    return web.Response(text=text, content_type="application/json", headers=_NO_STORE)
+
+
 def _audit(
     request: web.Request,
     outcome: str,
@@ -554,7 +592,7 @@ async def _mint_checked(
     ) -> tuple[cps.CrewEndpoint, cps.CrewAccessToken]:
         # Listed again on each call because the list is the only source of the
         # Crew's URL (and its domain check), so the URL is the one CPS gives now.
-        url = _control_plane(cps_url, profile_arn)
+        url = _control_plane(cps_url, profile_arn, ref)
         crew = next(
             (
                 c

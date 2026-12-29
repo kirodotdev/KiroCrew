@@ -380,6 +380,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _spawn_precreates_policy_directory,
     )
     from kiro_crew.cli_commands_security import (  # noqa: F401
+        _POLICY_RESTART_NOTE,
         _TIME_SELECTOR_RE,
         _TIME_SELECTOR_UNITS,
         _control_text,
@@ -400,8 +401,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tailnet,
     )
     from kiro_crew.cli_commands_telemetry import (  # noqa: F401
+        _export_posture,
         _format_recording_status,
         _kiro_telemetry_listed,
+        _print_recording_stays_on,
         _report_env_pin,
         _telemetry,
     )

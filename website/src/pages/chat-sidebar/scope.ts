@@ -45,6 +45,7 @@ import type { AgentInfo, HistoryItem, Slot } from './types'
 import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import type { UseQueryResult, useQueryClient } from '@tanstack/react-query'
 import type { useNavigate } from 'react-router-dom'
+import type { ErrorReport } from '../../utils/errorReport'
 
 export interface ChatSidebarProps {
   slots: Slot[]
@@ -178,6 +179,8 @@ export interface SidebarScope {
 
   // Its own state and what it derives
   seedError: string
+  /** The report behind `seedError`, only while `message` is still the line showing. */
+  seedErrorReport: { message: string; report: ErrorReport | undefined } | null
   setSeedError: SetState<string>
   toggleSaveFailed: boolean
   setToggleSaveFailed: SetState<boolean>
@@ -370,6 +373,8 @@ export interface SidebarScope {
   /** The key of a tab here that reads an Older Sessions hit's transcript and that the
    *  chat page can show, or null when there is none. */
   openHitSlot: (hitKey: string) => string | null
+  /** The slot key the closed session on its way will have (`RowStatus.openingSlot`). */
+  openingSlot: string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>
@@ -603,6 +608,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createFavoriteChatMutation: ReturnType<typeof useSessionCreate>['createFavoriteChatMutation']
   createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`

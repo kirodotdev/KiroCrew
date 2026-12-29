@@ -244,6 +244,7 @@ _FLOOR_PARTS = (
     "conftest_floor_git",
     "conftest_floor_read_budget",
     "conftest_floor_facades",
+    "conftest_floor_monkeypatch",
 )
 
 
@@ -307,12 +308,14 @@ from conftest_floor_determinism import (  # noqa: E402,F401 -- bound for pytest 
     _AuditState,
     _bind_unbound_kiro_crew_modules,
     _classify_kill_target,
+    _join_shared_pool_work,
     _kill_finding,
     _network_finding,
     _PackageTable,
     _pool_activity,
     _process_zone,
     _runner_timeout_secs,
+    _track_pool_calls,
     frozen_prompt_clock,
     local_tz,
     manual_clock,
@@ -474,6 +477,7 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
     _checkout_start,
     _CheckoutStart,
     _create_tmp_root,
+    _delete_tmp_path_with_the_real_calls,
     _note_test_start,
     _note_tmp_creator,
     _prefer_short_tmp_base,
@@ -505,7 +509,9 @@ if _READ_BUDGET_RAISE:
 # Every mirrored facade imported once per worker, before any test can patch a source name.
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
+    _restore_owner_gate_bindings,
 )
+from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
 
 @floor_guard
@@ -704,6 +710,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _pin_the_profile_standalone_for_the_process()
     _prefer_short_tmp_base()
     _install_short_tmp_root()
+    _delete_tmp_path_with_the_real_calls()
     _redirect_hypothesis_database()
     _redirect_bytecode_cache()
     _install_determinism_audit_hook()
@@ -1152,6 +1159,8 @@ def pytest_runtest_teardown(item, nextitem):
     """
     _join_install_receipt_workers()
     _join_test_loop_executor(item)
+    # After the loop join: its cancels are what let go of shielded pool work.
+    _join_shared_pool_work()
     # LAST, and the order is load-bearing: everything above cancels tasks, joins executor
     # jobs and drains the crew-log writer, and the ``finally`` blocks that run as they
     # unwind APPEND -- which reaches ``note_commit``, and an enqueue after a stop starts a
@@ -1470,6 +1479,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
 def _determinism_floors_begin(item) -> None:
     item.stash[_TZ_STATE] = _process_zone()
     item.stash[_POOL_STATE] = _pool_activity()
+    _track_pool_calls()
     state = _AUDIT
     state.nodeid = item.nodeid
     state.pid = os.getpid()

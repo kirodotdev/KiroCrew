@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
 from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_REGION,
@@ -49,7 +50,7 @@ from kiro_crew.auth.store import (
     TokenStore,
     TokenStoreError,
 )
-from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, is_signed_in, recorded_start_url
 from kiro_crew.connections.l0_probe import _https_url
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -260,8 +261,8 @@ def _is_domain(name: str) -> bool:
     )
 
 
-# The control-plane region an organization sign-in resolves its profile in when the
-# user names none (the same default as the IdC flow).
+# The control-plane region an organization sign-in resolves its profile in when neither
+# the user nor the portal's callback names one (the same default as the IdC flow).
 _EXTERNAL_IDP_DEFAULT_REGION = BUILDER_ID_REGION
 
 # login_option / provider name the dashboard sends for the organization sign-in.
@@ -311,6 +312,21 @@ def _clean_external_idp_start_url(value: str) -> str:
 # suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
 # so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
 _REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
+# Access portal hosts that name their Identity Center's Region, in group 1, 2 or 3. A
+# GovCloud ``us-gov-home`` host may name none: ``us-gov-west-1``, never a commercial Region.
+_PORTAL_HOST_RE = re.compile(
+    r"https://(?:ssoins-[0-9a-z]+\."
+    r"(?:([a-z0-9-]+)\.portal\.amazonaws\.com|portal\.([a-z0-9-]+)\.app\.aws)"
+    r"|start\.(?:(us-gov-[a-z0-9-]+)\.)?us-gov-home\.awsapps\.com)(?:/.*)?"
+)
+
+
+def _portal_region(start_url: str) -> str:
+    """The Region a canonical *start_url*'s own host names, or ``""``."""
+    match = _PORTAL_HOST_RE.fullmatch(start_url)
+    region = (match[1] or match[2] or match[3] or "us-gov-west-1") if match else ""
+    return region if _REGION_RE.fullmatch(region) else ""
 
 
 @dataclass
@@ -684,7 +700,7 @@ class KasLoginService:
                 raise MissingStartUrlError("idc login requires the company start URL")
             return await self._begin_oidc(
                 start_url=cleaned,
-                region=region or BUILDER_ID_REGION,
+                region=region or _portal_region(cleaned) or BUILDER_ID_REGION,
                 identity="identity_center",
                 provider="Enterprise",
                 resolve_profile=True,
@@ -1301,6 +1317,10 @@ class KasLoginService:
         transiently is exactly the one that would otherwise survive and resolve
         later. A removal that fails is reported, not hidden: the re-read status
         will still show the account that won, and Sign out clears it by hand.
+        Without *replaces*, only an outranking slot that does not count as signed
+        in (:func:`kiro_crew.auth.whoami.is_signed_in`), or is expired with a
+        ``refresh_blocker``, is removed, the same way, so a dead slot cannot shadow
+        the new sign-in for any caller; an outranking slot that stays is reported.
 
         *profile_only* (a profile choice of the stored sign-in,
         :meth:`begin_profile_choice`) makes this a change to that sign-in, not a new
@@ -1314,6 +1334,56 @@ class KasLoginService:
             refused = ""
             removed: list[str] = []
             failed = False
+
+            def _drop_dead_shadows() -> None:
+                # A sign-in that names no slot to replace (the dashboard
+                # card at the "sign in" banner) still lands under any slot that
+                # outranks it, so a lapsed or refresh-refused entry there would
+                # keep the user signed out. Such a slot is removed; a slot that
+                # still counts as signed in, or whose state cannot be read, stays.
+                # Judged under the slot's refresh lock (``delete_if``), so a refresh
+                # in another process cannot renew it between the check and the delete.
+                nonlocal failed
+
+                shadowing = False
+
+                def _dead(held: KasToken) -> bool:
+                    nonlocal shadowing
+                    # Dead is what every reader already calls signed out
+                    # (``is_signed_in``), plus an expired token that cannot even
+                    # attempt a refresh (``refresh_blocker``), which those readers
+                    # still count as usable. Any slot kept here outranks the new
+                    # sign-in, so the poll says the previous one may still win.
+                    # SSO-OIDC refuses a refresh past the client registration's
+                    # own expiry with a bare invalid_client, so that counts too.
+                    lapse = held.client_secret_expires_at
+                    unrenewable = bool(held.refresh_blocker()) or (
+                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
+                    )
+                    if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
+                        return True
+                    shadowing = True
+                    return False
+
+                for other in KNOWN_IDENTITIES:
+                    if other == token.identity:
+                        break  # only slots that outrank the new one shadow it
+                    try:
+                        shadowing = False
+                        if self._store.delete_if(other, _dead):
+                            removed.append(other)
+                        elif shadowing:
+                            failed = True
+                    except TokenStoreError as err:
+                        logger.warning("could not remove lapsed KAS identity %s: %s", other, err)
+                        failed = True
+                    except (OSError, ValueError) as err:
+                        # An unreadable refused-refresh marker: keep the slot, and say
+                        # the new sign-in may still be shadowed.
+                        logger.warning(
+                            "kept KAS identity %s, its state is unreadable: %s", other, err
+                        )
+                        failed = True
 
             def _compare_save_replace() -> None:
                 nonlocal refused, failed
@@ -1340,6 +1410,7 @@ class KasLoginService:
                 self._store.bump_signin_generation()
                 self._store.save(token)
                 if not replaces:
+                    _drop_dead_shadows()
                     return
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:
@@ -1498,9 +1569,7 @@ class KasLoginService:
             ask_device_id=False,
         )
         task = asyncio.create_task(
-            self._run_external_idp_loopback(
-                sock, port, state, region=cleaned_region or _EXTERNAL_IDP_DEFAULT_REGION
-            ),
+            self._run_external_idp_loopback(sock, port, state, region=cleaned_region),
             name=f"kas-loopback-external-idp-{port}",
         )
 
@@ -1536,14 +1605,27 @@ class KasLoginService:
         which is exchanged at the discovered token endpoint (public client, no
         secret). The profile ARN is then resolved as the IdC path does, with the
         ``EXTERNAL_IDP`` token type. Like :meth:`_run_loopback` nothing is persisted
-        here.
+        here. An empty *region* becomes the one leg one names, else the default. A typed
+        one wins, except over a leg-one Region in the other AWS partition: that ends the
+        sign-in before discovery.
         """
         redirect_uri = f"http://localhost:{port}{portal.IDP_CALLBACK_PATH}"
         verifier = portal.generate_code_verifier()
         resolved: dict[str, external_idp.ExternalIdpMetadata] = {}
 
         async def _handoff(query: Any) -> tuple[str, str]:
+            nonlocal region
             handoff = external_idp.handoff_from_callback(query)
+            # No code is exchanged yet, so stopping here leaves no token to misroute.
+            if region and handoff.region:
+                found = kiro_cps_hosts.is_govcloud(handoff.region)
+                if kiro_cps_hosts.is_govcloud(region) != found:
+                    raise external_idp.ExternalIdpAuthError(
+                        f"Your organization was found in {handoff.region}, but you typed "
+                        f"{region}. Leave Region empty, or enter the Region your organization "
+                        "uses together with your work e-mail."
+                    )
+            region = region or handoff.region or _EXTERNAL_IDP_DEFAULT_REGION
             meta = await external_idp.discover(handoff, session=await self._http())
             resolved["meta"] = meta
             idp_state = portal.generate_state(32)

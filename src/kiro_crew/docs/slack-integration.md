@@ -32,7 +32,7 @@ Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
 
 | Command | Description |
 |---------|-------------|
-| `!yolo` / `!yolo on/off/renew` | Show, toggle, or renew auto-approve for all tool calls |
+| `!yolo` / `!yolo on/off/renew` | Show, toggle, or renew auto-approve for tool calls. `on` is refused while the dashboard shows YOLO as off; with YOLO set to per chat in Settings > Security it covers this channel only. See "Tool Approval Flow" below |
 | `!trust` / `!trust off` / `!trust status` | Put this thread's session on Trust (it stops asking), take it off, or show it. A shared user's covers their own messages only. See "Trust one thread" below |
 | `!agent <name>` | Switch to a different agent globally |
 | `!agent off` | Switch back to default kirocrew agent |
@@ -70,7 +70,7 @@ its Bot, its Conductor or the bare `!channel` status line.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
-| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. It is answered at once, even while a turn runs in the thread, and does not stop that turn; one sent with `!queue`, `!temporary` or `!incognito` waits for the turn, as other commands do. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A job runs for at most 2 hours; then Kiro Crew stops it and says so in the thread. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
 | `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
 | `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
@@ -105,7 +105,7 @@ Available to all allowed users (no `!` prefix needed):
 | `/kirocrew bot` | List Crew Bots, each by the key you type and the name the dashboard's Bots page shows (the first Bot reads `` `mate` (Bot) `` until you rename it); either one names it. The reserved `default` agent is not in the list. Slack runs no slash command in a thread, so send `!bot <name>` as a thread's first message to run that thread as a Bot |
 | `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and shared users' messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on. With the `canvases:write` scope granted, a channel's Conductor threads also keep their work in progress in one canvas, **Conductor work board**, a tab of the channel that each thread's board links |
 | `/kirocrew voice` | Configure TTS voice settings |
-| `/kirocrew yolo` | Toggle auto-approve for all tool calls |
+| `/kirocrew yolo` | Same as `!yolo` |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
 | `/kirocrew users` | One line that says where the owner adds people: the dashboard's sharing page (see "Access control") |
 | `/kirocrew channels` | Manage tracked channels |
@@ -119,7 +119,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
 
 1. **Auto mode** (default, `agent.approval_mode: "auto"`): approves every tool
    call the tool gate allows, with no buttons. `!yolo on` switches a gateway
-   set to interactive to it, and `!yolo off` switches back.
+   set to interactive to it, and `!yolo off` switches back. While YOLO is off
+   in the dashboard, as it is by default, `!yolo on` is refused; turn YOLO on in
+   Settings > Security first. A `--slack-only` gateway has no Settings page and takes `!yolo on`.
 2. **Interactive mode** (opt in with `agent.approval_mode: "interactive"` or
    `kirocrew gateway --approval interactive`, then restart the gateway): posts
    Approve / Trust session / Reject buttons
@@ -813,7 +815,7 @@ exactly as with the switch off, and the page says why under the switch.
   - the app must stay internal: Slack blocks MCP for a publicly distributed app that is not
     listed in the Slack Marketplace;
   - each person still connects on their own: on the Slack card under **Settings →
-    Connections** they save this app's Client ID and Client Secret, then select
+    Connections & MCP** they save this app's Client ID and Client Secret, then select
     **Connect** (see `docs/guides/oauth-app-registration/slack.md`). The card offers
     **Connect** once the Crew-owned sign-in preview is on and chats run on Kiro Agent;
   - on a PKCE app Slack expires refresh tokens 30 days after sign-in, so each person

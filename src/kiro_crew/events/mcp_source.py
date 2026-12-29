@@ -25,7 +25,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any, Optional, Protocol
 
@@ -44,6 +44,8 @@ from kiro_crew.events.resource_source import AsyncSend, _next_day_starts, utc_da
 logger = logging.getLogger(__name__)
 
 #: ``events/list`` answers the agent reads (design §12.3).
+SERVERS_PER_PAGE = 50
+NAMES_PER_SERVER = 50
 NAME_MAX_CHARS = 128  # ``channel_host.auto_detect.EVENT_NAME_MAX_CHARS``; a test pins them equal
 DESCRIPTION_MAX_CHARS = 2000
 SCHEMA_MAX_BYTES = 16 * 1024
@@ -54,8 +56,13 @@ SEEN_MAX = 256
 WAKES_PER_DAY = 48
 #: How long a holder may take to come up for one call of the agent.
 LIVE_WAIT_SECS = 30.0
-#: How long a lookup by name waits for its server's holder.
+#: How long a listing waits for one server, and how many it asks at once.
 LIST_WAIT_SECS = 10.0
+LIST_AT_ONCE = 4
+#: How long one ``list(kind=sources)`` page may take, inside the tool's 60 s deadline:
+#: first to learn which servers this chat may see, then to list them.
+LOOK_DEADLINE_SECS = 15.0
+LIST_DEADLINE_SECS = 25.0
 #: How long a row waits to find its holder again after a start that could not.
 RESUME_RETRY_SECS = 60.0
 #: How long one answer of the policy ceiling and the chat's presence is reused.
@@ -86,10 +93,18 @@ class Holder(Protocol):
         *,
         find: Optional[str] = None,
         before_page: Optional[Callable[[], Awaitable[None]]] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     def add(
-        self, row_id: str, name: str, arguments: dict[str, Any], cursor: Optional[str]
+        self,
+        row_id: str,
+        name: str,
+        arguments: dict[str, Any],
+        cursor: Optional[str],
+        *,
+        push: Optional[bool] = None,
+        opened: bool = False,
     ) -> asyncio.Event: ...
 
 
@@ -117,6 +132,8 @@ class Holders(Protocol):
 
     def remove(self, row_id: str) -> None: ...
 
+    async def attached(self, session_key: str, server: str) -> bool: ...
+
     async def keep(self, session_key: str, server: str) -> None: ...
 
     async def reconcile(self, live: set[tuple[str, str]]) -> None: ...
@@ -129,7 +146,8 @@ BuildEvent = Callable[[dict[str, Any], str, str, dict[str, Any], float], dict[st
 Binding = Optional[tuple[str, str]]
 #: Whether the policy lets *session_key*, bound as *binding*, use *server* now; None when
 #: that cannot be told (no binding and no tab to read one from). Called with ``audit=True``
-#: for a fresh decision, which then goes to the SEL trail.
+#: for a fresh decision, which then goes to the SEL trail, and with ``to=`` the row's
+#: address when the question is about a row that exists.
 Permitted = Callable[..., Awaitable[Optional[bool]]]
 #: Whether the conversation an address names is gone for good.
 Gone = Callable[[str], Awaitable[bool]]
@@ -142,7 +160,7 @@ def unsigned_event(
 
 
 async def _always(
-    session_key: str, server: str, binding: Binding, *, audit: bool = False
+    session_key: str, server: str, binding: Binding, *, audit: bool = False, to: Any = None
 ) -> Optional[bool]:
     return True
 
@@ -222,6 +240,118 @@ def _end_reason(row: dict[str, Any]) -> str:
     return str((row.get("state") or {}).get("reason") or row.get("reason") or "")
 
 
+#: A listing that was sent and not answered in time.
+ASKED = object()
+
+
+def _unreachable(server: str, reason: str) -> dict[str, Any]:
+    # The server's own words may carry a credential: redacted before they reach the chat.
+    reason = _cut(redacted(reason), REASON_MAX_CHARS)
+    return {"server": server, "health": "unreachable", "reason": reason}
+
+
+def event_names(listed: list[dict[str, Any]]) -> list[str]:
+    """The names in *listed* a subscription can read (by poll or push), in the server's
+    order, each once."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for entry in listed:
+        name = listed_name(entry)
+        if name is not None and name not in seen and _readable(entry):
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _names_after(names: list[str], after: Optional[str]) -> Optional[list[str]]:
+    """*names* past *after* (all of them with none); None when *after* is not among them."""
+    if after is None:
+        return names
+    try:
+        return names[names.index(after) + 1 :]
+    except ValueError:
+        return None
+
+
+def enough_names(after: Optional[str]) -> Callable[[list[dict[str, Any]]], bool]:
+    """Whether what a listing read so far holds more names past *after* than one entry
+    shows, so reading on could add nothing to the entry."""
+
+    def enough(listed: list[dict[str, Any]]) -> bool:
+        rest = _names_after(event_names(listed), after)
+        return rest is not None and len(rest) > NAMES_PER_SERVER
+
+    return enough
+
+
+def server_entry(
+    server: str, listed: list[dict[str, Any]], whole: bool, after: Optional[str]
+) -> dict[str, Any]:
+    """One server's entry in a ``list(kind=sources)`` page. Pure.
+
+    It shows at most :data:`NAMES_PER_SERVER` names past *after*, the event name this
+    server's own continuation gave. When more remain, or the listing stopped before the
+    server's end, ``events_next`` is the last name shown, and ``list(kind=sources, server,
+    after=events_next)`` reads on from there. Nothing is left out without saying so: past
+    what one listing reads (``FIND_PAGES_MAX`` pages of ``events/list``) the entry says
+    ``more_events_unlisted``."""
+    # ponytail: each continuation reads the server's events/list from its start again, up
+    # to FIND_PAGES_MAX pages, the same pages describe and subscribe can find a name in;
+    # past them the entry says more_events_unlisted.
+    entry: dict[str, Any] = {"server": server, "health": HEALTH_OK, "events": []}
+    rest = _names_after(event_names(listed), after)
+    if rest is None:
+        if whole:
+            entry["note"] = "the event given as after is not listed now; ask without after"
+        else:
+            entry["more_events_unlisted"] = True
+        return entry
+    shown = rest[:NAMES_PER_SERVER]
+    entry["events"] = shown
+    if len(rest) > len(shown) or not whole:
+        if shown:
+            entry["events_next"] = shown[-1]
+        else:
+            entry["more_events_unlisted"] = True
+    return entry
+
+
+def sources_page(
+    names: list[str],
+    checks: dict[str, Optional[bool]],
+    results: dict[str, Any],
+    after: Optional[str],
+) -> dict[str, Any]:
+    """The only writer of server names in a ``list(kind=sources)`` page. Pure.
+
+    *names* are this page's candidates in order; *checks* says per name whether both its
+    checks came back yes (True), one said no (False), or one gave no answer (None);
+    *results* holds a listing's entry (None: it turned out not to be this chat's), or
+    :data:`ASKED` for one sent and not answered, and has no key for one never sent.
+
+    Only a name whose checks were both yes is ever written, in an entry or in ``next``,
+    and nothing on the page depends on any other name: a no, an error or a timeout leaves
+    no entry, no note and no count, and only written entries count toward the page's
+    size, so a server the chat may not see answers as one that does not exist. ``next``
+    is the last name written (or the caller's own *after*)."""
+    servers: list[dict[str, Any]] = []
+    last, more = after, False
+    shown = [name for name in names if checks.get(name) is True]
+    for name in shown:
+        if len(servers) == SERVERS_PER_PAGE or name not in results:
+            more = True  # Not sent yet: it and the rest go to the next page.
+            break
+        result = results[name]
+        if result is ASKED:
+            servers.append(_unreachable(name, "did not answer in time"))
+        elif result is not None:
+            servers.append(result)
+        else:
+            continue
+        last = name
+    return {"servers": servers, "next": (last or "") if more else None}
+
+
 def _cut(text: object, limit: int) -> str:
     text = text if isinstance(text, str) else ""
     return text if len(text) <= limit else text[: limit - 6] + " [cut]"
@@ -261,10 +391,11 @@ def listed_name(entry: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _pollable(entry: dict[str, Any]) -> bool:
-    from kiro_crew.channel_host.auto_detect import _pollable as pollable
-
-    return pollable(entry.get("delivery"))
+def _readable(entry: dict[str, Any]) -> bool:
+    """Whether the holder can read *entry*'s events: no ``delivery`` (the default,
+    poll), or one that names ``poll`` or ``push``. Webhook alone it cannot."""
+    delivery = entry.get("delivery")
+    return not isinstance(delivery, list) or "poll" in delivery or "push" in delivery
 
 
 def _terminal(row: dict[str, Any]) -> bool:
@@ -336,6 +467,8 @@ class McpSource:
         self._awaiting: set[str] = set()
         #: The one sender of each row's outbox while it runs.
         self._senders: dict[str, asyncio.Task[None]] = {}
+        #: Set by a row's sender each time it sends an entry: a stream waiting for room.
+        self._drained: dict[str, asyncio.Event] = {}
         self._closed = False
 
     def bind(self, holders: Holders) -> None:
@@ -428,6 +561,7 @@ class McpSource:
                     row = await asyncio.to_thread(self._events.get, row_id)
                     head = await asyncio.to_thread(self._events.outbox_head, row_id)
                     if row is None or head is None:
+                        self._room_made(row_id)
                         if row is not None and row["health"] == HEALTH_PAUSED:
                             await asyncio.to_thread(self._events.set_health, row_id, HEALTH_OK)
                         return
@@ -451,6 +585,7 @@ class McpSource:
                         await asyncio.to_thread(
                             functools.partial(self._events.outbox_done, row_id, seq, wake=wake)
                         )
+                        self._room_made(row_id)
                         if refused or row["health"] in (HEALTH_PAUSED, HEALTH_RETRYING):
                             if not _terminal(row):
                                 await asyncio.to_thread(
@@ -530,7 +665,9 @@ class McpSource:
             # Its chat was deleted while the gateway was down: nothing to wake.
             await self._end(current)
             return None
-        allowed = await self._permitted(session_key, server, _binding_of(current), audit=True)
+        allowed = await self._permitted(
+            session_key, server, _binding_of(current), audit=True, to=current["to"]
+        )
         if allowed is False:
             async with self._lock(current["id"]):
                 await self._stop(
@@ -559,7 +696,11 @@ class McpSource:
     def _poll(self, holder: Holder, row: dict[str, Any]) -> None:
         source = row["source"]
         holder.add(
-            row["id"], source["event"], source.get("arguments") or {}, row["state"].get("cursor")
+            row["id"],
+            source["event"],
+            source.get("arguments") or {},
+            row["state"].get("cursor"),
+            opened=bool(row["state"].get("accepted")),
         )
 
     async def close(self) -> None:
@@ -568,6 +709,16 @@ class McpSource:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _let_finish(self, tasks: Iterable["asyncio.Future[Any]"]) -> None:
+        """Cancel what is still running and let its cleanup (a holder's release) end on
+        its own, owned by this source, so the page answers at its deadline."""
+        for task in tasks:
+            if task.done():
+                continue
+            task.cancel()
+            self._tasks.add(task)  # type: ignore[arg-type]
+            task.add_done_callback(self._tasks.discard)  # type: ignore[arg-type]
 
     # -- what the agent asks ----------------------------------------------
 
@@ -597,13 +748,17 @@ class McpSource:
         *,
         keep: Optional[Callable[[], Awaitable[Optional[bool]]]] = None,
         find: Optional[str] = None,
+        until: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
+        checked: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         """*server*'s ``events/list`` and whether it was read to its end, read on this
-        session's own holder after the policy said yes, and asked again before each page.
-        *find* reads on until that event.
+        session's own holder after the policy said yes (*checked*: the caller just asked
+        it), and asked again before each page. *find* reads on until that event, *until*
+        until it says what was read is enough.
         With *keep* (the caller's own hold check) the holder stays held for the caller,
         which releases it with that check."""
-        await self._allowed(session_key, server, binding)
+        if not checked:
+            await self._allowed(session_key, server, binding)
         holders = self._held()
         check = keep or self._hold_check(session_key, server, binding)
         # The call's own question is asked again before the holder registers or
@@ -616,6 +771,7 @@ class McpSource:
             await self._allowed(session_key, server, binding)
             listed = await holder.list_events(
                 find=find,
+                until=until,
                 before_page=functools.partial(self._allowed, session_key, server, binding),
             )
             kept = keep is not None
@@ -623,6 +779,101 @@ class McpSource:
         finally:
             if not kept:
                 await holders.release(session_key, server, held=True, check=check)
+
+    async def sources(
+        self,
+        session_key: str,
+        servers: Iterable[str],
+        after: Optional[str] = None,
+        *,
+        events_after: Optional[str] = None,
+        binding: Binding = None,
+    ) -> dict[str, Any]:
+        """A page of this session's servers past *after*, each with its health and event
+        names past *events_after* (a continuation of one server's names).
+
+        A server enters the page only when both its checks in this call came back yes:
+        the policy, and being one of this session's servers. :func:`sources_page` is the
+        only writer of names, so a no, an error or a timeout never names one. Each
+        server's checks run at once, so one that is slow to answer never holds up
+        another's."""
+        names = sorted(s for s in set(servers) if after is None or s > after)
+        if not names:
+            return {"servers": [], "next": None}
+
+        async def visible(server: str) -> Optional[bool]:
+            try:
+                allowed = await self._permitted(session_key, server, binding, audit=True)
+                if allowed is not True:
+                    return allowed  # A no, or no answer (the chat cannot be read).
+                return await self._held().attached(session_key, server) is True
+            except Exception:  # noqa: BLE001 - no answer, never a yes
+                logger.warning("events: a server could not be checked for a listing")
+                return None
+
+        tasks = {name: asyncio.ensure_future(visible(name)) for name in names}
+        try:
+            await asyncio.wait(tasks.values(), timeout=LOOK_DEADLINE_SECS)
+        finally:
+            # Also when this call is cancelled: nothing it started outlives it unowned.
+            self._let_finish(tasks.values())
+        checks: dict[str, Optional[bool]] = {}
+        for name, task in tasks.items():
+            done = task.done() and not task.cancelled()
+            checks[name] = task.result() if done else None
+        waiting = iter([name for name in names if checks[name] is True])
+        asked: list[str] = []
+        results: dict[str, Any] = {}
+        taken = 0  # Entries written or still being listed: a page holds at most its size.
+
+        async def lister() -> None:
+            nonlocal taken
+            while taken < SERVERS_PER_PAGE:
+                server = next(waiting, None)
+                if server is None:
+                    return
+                taken += 1
+                asked.append(server)
+                results[server] = await self._source_entry(
+                    session_key, server, events_after, binding
+                )
+                if results[server] is None:
+                    taken -= 1  # Not named: the next server takes its place.
+
+        listers = [asyncio.ensure_future(lister()) for _ in range(LIST_AT_ONCE)]
+        try:
+            await asyncio.wait(listers, timeout=LIST_DEADLINE_SECS)
+        finally:
+            self._let_finish(listers)
+        for server in asked:
+            results.setdefault(server, ASKED)
+        return sources_page(names, checks, results, after)
+
+    async def _source_entry(
+        self, session_key: str, server: str, after: Optional[str], binding: Binding
+    ) -> Optional[dict[str, Any]]:
+        """*server*'s entry on a sources page, read past *after*: None when it turned out
+        not to be this chat's to see, when it offers no events, or when its listing failed
+        in a way that is not the server's own trouble."""
+        from kiro_crew.mcp_gateway.event_holder import NoEvents, NotAttached
+        from kiro_crew.mcp_gateway.resource_holder import HolderPaused
+
+        try:
+            listed, whole = await self._listing(
+                session_key, server, binding, until=enough_names(after), checked=True
+            )
+        except NoEvents:
+            return None  # A healthy server that offers no events is not a source.
+        except (NotAttached, Refused) as exc:
+            if isinstance(exc, NotAttached) or exc.code == "denied":
+                return None  # Not this chat's to see (it left, or a no).
+            return _unreachable(server, exc.reason)
+        except (HolderPaused, ConnectionError, asyncio.TimeoutError) as exc:
+            return _unreachable(server, str(exc))
+        except Exception:  # noqa: BLE001 - a check that failed names nothing
+            logger.warning("events: a server's listing failed", exc_info=True)
+            return None
+        return server_entry(server, listed, whole, after)
 
     async def describe(
         self, session_key: str, server: str, event: str, *, binding: Binding = None
@@ -683,18 +934,30 @@ class McpSource:
         *,
         grant: str = "",
         binding: Binding = None,
+        admit: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
 
         Answers ``{id, server, event, mode, started}``: *started* is False while the first
-        page is not stored yet, from which on nothing that happens is missed.
+        page is not stored yet, from which on nothing that happens is missed. *admit*, when
+        given, is asked again just before the row is saved and just before its poll is
+        registered; a no leaves no new row and no poll.
         """
         # Held from the listing on; released, or kept up by the row it now carries.
         check = self._hold_check(session_key, server, binding)
         entry = await self._entry(session_key, server, event, binding, keep=check)
         try:
             return await self._subscribe(
-                session_key, to, server, event, entry, arguments, instruction, grant, binding
+                session_key,
+                to,
+                server,
+                event,
+                entry,
+                arguments,
+                instruction,
+                grant,
+                binding,
+                admit,
             )
         finally:
             await self._held().release(session_key, server, held=True, check=check)
@@ -710,12 +973,15 @@ class McpSource:
         instruction: str,
         grant: str,
         binding: Binding,
+        admit: Optional[Callable[[], bool]] = None,
     ) -> dict[str, Any]:
-        if not _pollable(entry):
-            raise Refused("unsupported_delivery", f"{event!r} is not offered by poll")
+        if not _readable(entry):
+            raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
         # The server checks the arguments against its inputSchema: a refusal of the first
         # poll is this subscribe's answer, so the gateway loads no schema checker.
         digest = _digest(arguments)
+        # The holder streams a type its server offers by push, and polls the rest.
+        push = "push" in (entry.get("delivery") or [])
         row_id = row_id_of(session_key, to, server, event, digest)
         holder = await self._held().ensure(session_key, server)
         try:
@@ -728,6 +994,8 @@ class McpSource:
         waits = False
         async with self._lock(row_id):
             kept = await asyncio.to_thread(self._events.get, row_id)
+            if admit is not None and not admit():
+                raise Refused("not_admitted", "the chat changed while the watch was set up")
             row = await asyncio.to_thread(
                 functools.partial(
                     self._events.put,
@@ -762,9 +1030,13 @@ class McpSource:
             paused = (
                 kept["reason"] if kept is not None and kept["health"] == HEALTH_PAUSED else None
             )
+            # Whether this call put the row among the ones awaiting a first page; only that
+            # mark is this call's to take away again.
+            marked = False
             if state.get("cursor") is None and paused is None:
                 # Waiting before the poll starts: a refusal of the first poll is then this
                 # call's answer, never a second notice in the chat.
+                marked = row_id not in self._awaiting
                 self._awaiting.add(row_id)
                 waits = True
             saved = holder
@@ -772,7 +1044,19 @@ class McpSource:
                 # The current holder, read with no await before the add: a discovery
                 # may have replaced the one held above, and a closed one polls nothing.
                 holder = await self._held().ensure(session_key, server)
-                first = holder.add(row_id, event, arguments, state.get("cursor"))
+                if admit is not None and not admit():
+                    # Asked again with no await before the poll is registered: a row
+                    # saved for a caller that now refuses it is taken back.
+                    await self._take_back(row_id, kept)
+                    raise Refused("not_admitted", "the chat changed while the watch was set up")
+                first = holder.add(
+                    row_id,
+                    event,
+                    arguments,
+                    state.get("cursor"),
+                    push=push,
+                    opened=bool(state.get("accepted")),
+                )
                 if holder is not saved:
                     # The row polls another Register than the one saved: that one is
                     # saved now, or the row is taken back, so a restart restores the
@@ -780,14 +1064,13 @@ class McpSource:
                     try:
                         await self._held().keep(session_key, server)
                     except Exception as exc:  # noqa: BLE001 - said to the caller
-                        self._held().remove(row_id)
-                        if kept is None:
-                            await asyncio.to_thread(self._events.delete, id=row_id)
+                        await self._take_back(row_id, kept)
                         raise Refused(
                             "unavailable", "the subscription could not be saved; try again"
                         ) from exc
             except BaseException:
-                self._awaiting.discard(row_id)
+                if marked:
+                    self._awaiting.discard(row_id)
                 raise
         started = True
         now_row: Optional[dict[str, Any]] = None
@@ -813,7 +1096,7 @@ class McpSource:
             "id": row["id"],
             "server": server,
             "event": event,
-            "mode": "poll",
+            "mode": "push" if push else "poll",
             "started": started,
         }
         if paused is not None:
@@ -822,6 +1105,23 @@ class McpSource:
         if not started and now_row is not None and now_row["reason"]:
             answer["server_said"] = now_row["reason"]
         return answer
+
+    async def _take_back(self, row_id: str, kept: Optional[dict[str, Any]]) -> None:
+        """Undo what one subscribe call saved of *row_id*, under its row lock. A new row or
+        an ended one made again (*kept* None or terminal) is deleted with any poll it got:
+        an ended row has nothing to restore, and left as made again it would read as live
+        and be resumed. A live one gets its previous subscription back (grant, address,
+        source); its state and its running poll stay as they were."""
+        if kept is None or _terminal(kept):
+            self._held().remove(row_id)
+            await asyncio.to_thread(self._events.delete, id=row_id)
+            return
+        await asyncio.to_thread(
+            functools.partial(
+                self._events.put,
+                subscription={key: kept[key] for key in ("id", "made_by", "to", "grant", "source")},
+            )
+        )
 
     async def rows(self, session_key: str, to: str, after: Optional[str] = None) -> dict[str, Any]:
         """A page of this session's event rows that send to *to*, with their health."""
@@ -868,6 +1168,7 @@ class McpSource:
                 self._release_later(row)
         self._checked.pop(row["id"], None)
         self._audited.pop(row["id"], None)
+        self._drained.pop(row["id"], None)
 
     # -- what the holders hand over (``EventListener``) --------------------
 
@@ -876,10 +1177,37 @@ class McpSource:
         chat is not gone, and the policy says yes. Asked again every :data:`CHECK_SECS`,
         or now with *fresh* (before a start). A no stops or ends the row; no answer
         waits."""
+        return await self._may(row_id, fresh=fresh, room=True)
+
+    async def may_stream(self, row_id: str) -> bool:
+        """Whether *row_id*'s stream may go on: :meth:`may_poll` without its outbox
+        question (:meth:`wait_room` asks that), so an owed wake never hides a no. Every
+        answer is read now and recorded: no cached answer lets an event through."""
+        return await self._may(row_id, fresh=True, room=False)
+
+    async def wait_room(self, row_id: str, timeout: float) -> bool:
+        """True once *row_id*'s outbox owes nothing, False when *timeout* passes first.
+        Woken by the row's sender, not by a timer. A store fault raises."""
+        drained = self._drained.setdefault(row_id, asyncio.Event())
+        drained.clear()
+        if not await self._owes(row_id):
+            return True
+        try:
+            await asyncio.wait_for(drained.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        return not await self._owes(row_id)
+
+    def _room_made(self, row_id: str) -> None:
+        drained = self._drained.get(row_id)
+        if drained is not None:
+            drained.set()
+
+    async def _may(self, row_id: str, *, fresh: bool, room: bool) -> bool:
         checked = self._checked.get(row_id)
         if not fresh and checked is not None and self._clock() - checked[0] < CHECK_SECS:
             # Only the policy answer is cached: the outbox is asked every time.
-            return checked[1] is True and not await self._owes(row_id)
+            return checked[1] is True and not (room and await self._owes(row_id))
         row = await asyncio.to_thread(self._events.get, row_id)
         if row is None or _terminal(row):
             if self.holders is not None:
@@ -889,7 +1217,7 @@ class McpSource:
             logger.info("events: the chat of %s is gone; the row ends", row_id)
             await self._end(row)
             return False
-        if await self._owes(row_id):
+        if room and await self._owes(row_id):
             # A page still being sent: the next is read only after it, so an outbox
             # holds at most one page.
             return False
@@ -901,9 +1229,13 @@ class McpSource:
         renew = (
             fresh or checked is None or now - self._audited.get(row_id, -1e18) >= AUDIT_RENEW_SECS
         )
-        allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=renew)
+        allowed = await self._permitted(
+            row["made_by"], server, _binding_of(row), audit=renew, to=row["to"]
+        )
         if not renew and checked is not None and allowed != checked[1]:
-            allowed = await self._permitted(row["made_by"], server, _binding_of(row), audit=True)
+            allowed = await self._permitted(
+                row["made_by"], server, _binding_of(row), audit=True, to=row["to"]
+            )
             renew = True
         if renew:
             self._audited[row_id] = now

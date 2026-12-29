@@ -111,6 +111,19 @@ def _shown_name(folded: str) -> str:
     return " ".join(_NAME_MARKS.sub("", kept).split())
 
 
+def heard_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
+    """Whether *event* is a plain message from an id *listed* names: what the Bot's
+    server received from someone it listens to, live or read back after a restart.
+
+    Decided by the sender id the server read from the chat app, never by a name or
+    the text. A button press, a reaction, or an event that does not say what it is,
+    is not one.
+    """
+    d = event["data"]
+    sender = d.get("user_id")
+    return d.get("kind") == "message" and isinstance(sender, str) and listed(sender)
+
+
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
     """Whether *event* is a plain message, proven live, from an id *listed* names.
 
@@ -125,16 +138,12 @@ def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool
     says whether the server start that vouched for that answer still runs. The
     proof is of where the message came from, read once when the message is taken.
     """
-    d = event["data"]
-    sender = d.get("user_id")
     vouched = event.get("vouched")
     return (
-        d.get("kind") == "message"
-        and d.get("live") == "true"
+        event["data"].get("live") == "true"
         and callable(vouched)
         and vouched() is True
-        and isinstance(sender, str)
-        and listed(sender)
+        and heard_message(event, listed)
     )
 
 
@@ -195,7 +204,7 @@ def _role_block(
 
 
 #: The words of a ``[Channel message``, ``[MCP event`` or ``[Wake-up`` header
-#: (``scheduling.chat_wakes.wake_line``), whatever spacing, zero-width or punctuation sits
+#: (``channel_host.wake_receiver.wake_line``), whatever spacing, zero-width or punctuation sits
 #: inside them. A ``[`` before them, with only such characters between, reads as the
 #: header's own (:func:`_unheadered`).
 _HEADER_WORDS = re.compile(
@@ -310,6 +319,42 @@ def _json_framed(text: str) -> str:
     # A redacted cut can draw in a string that was not scrubbed, or break a string's
     # quoting: no bracket is left there to open a header.
     return kept if scrubbed.startswith(kept) else kept.replace("[", "(")
+
+
+def sender_meta(
+    event: dict[str, Any], *, owner: bool, trusted: bool, member: str, entry_owner: str = ""
+) -> dict[str, Any] | None:
+    """The row meta that gives a Slack sender's turn its ``[SLACK SENDER]`` block, or None.
+
+    Only for a person's own post the host proved (*trusted*, the host's one answer)
+    on a Slack entry (*member*, the entry's ``channel_type``) that is not the
+    owner's (*owner*, which ``[role owner]`` already names): bots, apps' posts,
+    reactions, button presses and unproven messages get none, so their turn reads
+    as before. The stamp holds the proven workspace and *entry_owner*, so the turn
+    reads the people record only where :func:`_role_block` reads it
+    (``sender_label.record_workspace``).
+    """
+    d = event["data"]
+    user_id = d.get("user_id")
+    if member != "slack" or owner or not trusted or not person_message(event):
+        return None
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack.sender_label import channel_server_meta
+
+    if not isinstance(user_id, str) or not is_slack_user_id(user_id):
+        return None
+    from kiro_crew.slack import handler, shared_access
+
+    # With nobody on the shared list the turn reads as before (no line, no block).
+    if not shared_access.listed_ids(handler.slack_cfg()):
+        return None
+    workspace = d.get("workspace")
+    return channel_server_meta(
+        user_id,
+        display_name(d.get("user_name")),
+        workspace=workspace if isinstance(workspace, str) else "",
+        entry_owner=entry_owner,
+    )
 
 
 def event_text(
@@ -476,7 +521,10 @@ async def deliver_to_session(
     delivery_id: str = "",
     crew: bool = False,
     tab: str = "",
+    replies_to: frozenset[tuple[str, str, str]] = frozenset(),
     turn_ids: tuple[str, ...] = (),
+    row_meta: dict[str, Any] | None = None,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -518,6 +566,13 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
+    *row_meta* (:func:`sender_meta` or ``wake_receiver.row_meta``, never a steer) rides the message's user row or
+    its queue entry, so the turn names its Slack sender.
+    *on_turn* is called with the resolved chat slot when *text* starts a turn of its
+    own, before the save is awaited (``slot.task`` is that turn). A message that only
+    joins the chat's queue does not call it.
+    *replies_to* is the ``(server, bot, conversation)`` the message came from: the
+    turn it starts may reply there in text without asking (``reply_grant``).
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -627,17 +682,24 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                replies_to=replies_to,
             ),
-            queue_meta=(
+            queue_meta={
+                **(row_meta or {}),
                 # One turn that takes several messages lists them all (``wake_batch``).
-                {session_deliver.DELIVERY_ID_META_KEY: list(turn_ids) or delivery_id}
-                if delivery_id
-                else None
-            ),
+                **(
+                    {session_deliver.DELIVERY_ID_META_KEY: list(turn_ids) or delivery_id}
+                    if delivery_id
+                    else {}
+                ),
+            }
+            or None,
             author=author,
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
+        on_turn(slot)
     return await _saved(state, slot, session_key)
 
 

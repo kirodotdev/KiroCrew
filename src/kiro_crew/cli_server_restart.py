@@ -724,9 +724,10 @@ def _poll_until_serving(
     A boot-time update apply binds nothing, so a long one reads as a hang. While
     the process *apply_pid* names reports applying, the deadline moves to the end
     of the apply bound plus *extension* (the readiness window that follows it),
-    with one line saying so. The clock and the sleep are this module's ``time``,
-    read at call time, so a test that drives it through the facade drives both
-    waiters.
+    with one line saying so. An apply seen earlier in this wait that has ended keeps
+    that window, counted from when it was last seen. The clock and the sleep are this
+    module's ``time``, read at call time, so a test that drives it through the facade
+    drives both waiters.
     """
     start = time.monotonic()
     started_wall = update_next_start.wall_clock()
@@ -734,6 +735,7 @@ def _poll_until_serving(
     checkpoint = start + _RESTART_READY_SOFT_CHECKPOINT
     checkpoint_printed = False
     applying_printed = False
+    applied_at: float | None = None
     exec_hands_off = platform_compat.IS_WINDOWS
     exec_status: int | None = None
     while True:
@@ -755,6 +757,14 @@ def _poll_until_serving(
         if not checkpoint_printed and checkpoint <= now < deadline:
             _print_still_starting(now - start)
             checkpoint_printed = True
+        # By pid, or by a record written since this wait began: a replacement
+        # started through a launcher shim has a pid of its own.
+        pid = apply_pid()
+        applying = update_next_start.applying_started(pid) if pid is not None else None
+        if applying is None:
+            applying = update_next_start.applying_started(None, since=started_wall)
+        if applying is not None:
+            applied_at = now
         if now >= deadline:
             if exited is not None:
                 status = exited()
@@ -764,12 +774,6 @@ def _poll_until_serving(
                     if status != 0 or not exec_hands_off:
                         return _POLL_EXITED, status, 0
                     exited, exec_status = None, status
-            pid = apply_pid()
-            # By pid, or by a record written since this wait began: a replacement
-            # started through a launcher shim has a pid of its own.
-            applying = update_next_start.applying_started(pid) if pid is not None else None
-            if applying is None:
-                applying = update_next_start.applying_started(None, since=started_wall)
             if applying is not None:
                 left = max(0.0, update_next_start.APPLY_BOUND_SECS - (time.time() - applying))
                 extended = now + left + extension
@@ -780,6 +784,10 @@ def _poll_until_serving(
                     deadline = extended
                     time.sleep(_RESTART_READY_POLL_INTERVAL)
                     continue
+            elif applied_at is not None and now < applied_at + extension:
+                deadline = applied_at + extension
+                time.sleep(_RESTART_READY_POLL_INTERVAL)
+                continue
             # The seconds waited: a slow last pass ends the wait past the deadline.
             return _POLL_EXPIRED, exec_status, int(now - start)
         time.sleep(_RESTART_READY_POLL_INTERVAL)
@@ -835,7 +843,7 @@ def _died_replacement_message(pid: int, exit_status: int | None, port: int) -> s
 def _signing_key_refusal_lines() -> list[str]:
     """Repair steps to print when a gateway that just failed to start sits on a truncated key.
 
-    The gateway's own refusal (``slack.gateway.signing_key_preflight``) prints these
+    The gateway's own refusal (``kiro_crew.signing_key_preflight``) prints these
     steps to its stderr, which a detached or service-managed gateway sends to a log
     the person running ``kirocrew restart`` has not opened. Repeating them here puts
     the fix in the terminal that asked for the restart.
@@ -948,9 +956,11 @@ def _print_running_cron_runs() -> None:
     nothing retries that run. Whether the JOB runs again is its stored schedule's
     answer (``job_schedules_from_disk``), so each job gets its own line:
 
-    * a ``delete_after_run`` job (what ``cron add --at`` makes) is consumed by the
-      result merge, or auto-paused when its run had already failed: it does not
-      run again, and the operator schedules it again if it is still needed;
+    * a ``delete_after_run`` job (what ``cron add --at`` makes) may be removed or
+      kept, depending on how far its run got: consumed by the result merge when the
+      run had started, auto-paused when it had already failed, kept when the stop
+      cut it before ``_execute``; the marker alone does not say which, so the line
+      sends the operator to Schedule and the run history before scheduling it again;
     * a one-shot that keeps its row is left enabled (the stop never reaches the
       one-shot park), so it runs at its set time, at once when the gateway is back
       if that time has passed;
@@ -964,7 +974,7 @@ def _print_running_cron_runs() -> None:
     signalled. The line says what a restart does, never that this one goes ahead:
     a refusal can still follow it (the service manager's, a service alias, the
     desktop app's), and then nothing was signalled. The source is the in-flight
-    marker a run writes once its payload starts (``cron_inflight``), kept to
+    marker a run writes before ``_execute`` (``cron_inflight``), kept to
     markers whose writer is alive here: one a crashed gateway left names no run
     that is still going. A run still in its jitter wait has started nothing, and
     ``read_markers`` leaves its marker out. Best-effort: nothing readable prints nothing.
@@ -991,7 +1001,10 @@ def _print_running_cron_runs() -> None:
             if stored is None or m.job_id in after:
                 continue
             if stored.delete_after_run:
-                outlook = "does not run again, so schedule it again if it is still needed."
+                outlook = (
+                    "may be removed or kept, depending on how far its run got; check Schedule "
+                    "and its run history before scheduling it again."
+                )
             elif not stored.enabled:
                 continue
             elif stored.kind == "at":
@@ -1042,23 +1055,32 @@ _now = time.time
 
 
 def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
-    """Name ``kirocrew resume`` when this restart's stop recorded cut chats. Never resumes them.
+    """Say what happens to the chats this restart's stop cut. Never resumes them.
+
+    After an update the new gateway resumes them by itself, and this says so; on the
+    same build nothing does, and this names ``kirocrew resume``.
 
     Only a record written at or after *started* is this restart's: a crash, or a
     restart with no gateway running, runs no graceful stop, and an older record
     names another stop's chats. On a coarse-mtime filesystem that can drop a
     real hint; on a local filesystem it cannot print a wrong one.
     """
-    from kiro_crew.dashboard.restart_resume import last_stop_record
+    from kiro_crew.dashboard.restart_resume import last_stop_record, last_stop_was_another_build
 
     try:
         record = last_stop_record()
+        updated = record is not None and last_stop_was_another_build()
     except OSError:
         return
     if record is None or record[0] < started or not record[1]:
         return
     command = "kirocrew resume" if cli_port is None else f"kirocrew resume --port {port}"
-    print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
+    cut = f"   {len(record[1])} chat(s) were cut by the stop."
+    if updated:
+        print(f"{cut} After an update they resume by themselves.")
+        print(f"   If one does not, run: {command}")
+        return
+    print(f"{cut} To resume them, run: {command}")
 
 
 def _restart(cli_port: int | None = None) -> None:
@@ -1107,9 +1129,15 @@ def _restart(cli_port: int | None = None) -> None:
     It resumes nothing itself: a stop may have been the way to end those
     turns, so resuming them is the operator's call.
     """
+    # The start this waits for may install an armed update, which can remove the folder
+    # this command runs from. So what it needs from that folder afterwards is read here.
+    from kiro_crew import port_resolution, sock_diag  # noqa: F401
     from kiro_crew.cli_restart_headless import live_gateway_headless
     from kiro_crew.cli_restart_in_place import restart_in_place
+    from kiro_crew.dashboard import restart_resume, urls  # noqa: F401
     from kiro_crew.dashboard.headless import print_client_access
+
+    port_resolution._gateway_module_roots()  # kept for the life of this process
 
     port = resolve_client_port(cli_port)
     started = _now()

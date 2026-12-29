@@ -176,7 +176,7 @@ function NotificationsBell({ hidden = false, dndBadge = true, inbox }: { hidden?
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
   const shortcut = useNavShortcutHint('/notifications')
-  const sheet = useNotificationSheet(!!inbox)
+  const sheet = useNotificationSheet(!!inbox, inbox?.items)
   const { items, open, containerRef, bellRef } = sheet
   // Badge counts attention-worthy rows only (RFC Phase 3): passive and
   // muted-channel (silenced) rows are excluded, mirroring the backend's
@@ -739,13 +739,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             // popover's metrics control its own ref (metricsSegment).
             const readouts = (withReadings: boolean, inFold: boolean): ReactNode[] => {
               const out: ReactNode[] = []
-              // Resource pressure indicator — always visible when tight/critical
-              if (sysMetrics?.posture && sysMetrics.posture !== 'ample' && sysMetrics.posture !== 'unknown') {
+              // Memory pill — always visible while the gateway asks for one
+              if (sysMetrics?.memoryPill) {
                 out.push(
                   <ResourcePostureChip
                     key="resource-health"
-                    posture={sysMetrics.posture}
-                    availableGb={sysMetrics.availableGb}
+                    pill={sysMetrics.memoryPill}
                     subagentCap={sysMetrics.subagentCap}
                     seg={seg}
                   />

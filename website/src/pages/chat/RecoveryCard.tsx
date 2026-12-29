@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
+import { AlarmClock, Anchor, ChevronRight, Info, Layers, MessageSquareReply, RotateCcw, TriangleAlert } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
 import { DENY_REASON_MARKER } from '../../utils/denyReason'
@@ -7,6 +7,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { ChatMessage } from '../../types'
 import { TURN_OPENER_ROLES } from './groupDisplayItems'
+import { readEnvelope, withoutEnvelope } from './sessionRelay'
 
 /**
  * The synthetic-continuation prefixes the gateway prepends when it recovers a
@@ -40,6 +41,8 @@ export type RecoveryKind =
   | 'hook'
   | 'hook_halted'
   | 'synthesis'
+  /** A wake-up the chat's own agent set (`meta.wake`, {@link resolveWakeCard}). */
+  | 'wake'
   /**
    * Catch-all for an `inject` row this build has no dedicated prefix for — a
    * gateway newer than the frontend, or a shape nobody has written copy for yet.
@@ -232,7 +235,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
     return {
       kind,
-      title: answer.startsWith('The person rejected')
+      title: answer.startsWith('The approval card for this call closed')
+        ? i18nT('pages.chat.recoveryCard.approval_card_closed')
+        : answer.startsWith('The person rejected')
         ? i18nT('pages.chat.recoveryCard.approval_answered_no')
         : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
       detail: '',
@@ -581,6 +586,32 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
 }
 
 /**
+ * The note a wake-up's row gets, or null for any other row. The row's role is `user`, as
+ * a peer's message, because it opens a turn as one does; the gateway marks it with
+ * `meta.wake` (`channel_host/wake_receiver.py`), which no client can send. `envelope`
+ * names the gateway's own words in it, so the closed note reads the reminder alone.
+ */
+export function resolveWakeCard(m: Pick<ChatMessage, 'role' | 'content' | 'meta'>): ParsedRecovery | null {
+  const wake = (m.meta as { wake?: unknown } | undefined)?.wake
+  if (m.role !== 'user' || !wake || typeof wake !== 'object') return null
+  const body = m.content ?? ''
+  return {
+    kind: 'wake',
+    title: i18nT('pages.chat.recoveryCard.wake_up'),
+    detail: withoutEnvelope(body, readEnvelope((wake as { envelope?: unknown }).envelope)) ?? '',
+    chip: '',
+    body,
+  }
+}
+
+/** The folded note a row draws as, or null when another renderer owns it. */
+export const resolveNoteCard = (m: ChatMessage): ParsedRecovery | null =>
+  m.role === 'inject' ? resolveInjectCard(m) : resolveWakeCard(m)
+
+/** The `inject` row a Resume press lands as (the `manual` kind); the resume after a restart sends the same row. */
+export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
+
+/**
  * Compact one-line card for an automatic turn-recovery continuation.
  *
  * The injected text is machine-facing instruction ("decide how to proceed…") —
@@ -614,6 +645,7 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
     kind === 'refusal_fallback' ||
     kind === 'hook' ||
     kind === 'synthesis' ||
+    kind === 'wake' ||
     kind === 'generic'
   // Synthesis is routine, but the retry glyph would misdescribe it — nothing is
   // being retried, several results are being folded into one. Layers says that.
@@ -629,9 +661,11 @@ export default memo(function RecoveryCard({ parsed, disclosureKey }: { parsed: P
           ? Anchor
           : kind === 'approval_answered'
             ? MessageSquareReply
-            : routine
-              ? RotateCcw
-              : TriangleAlert
+            : kind === 'wake'
+              ? AlarmClock
+              : routine
+                ? RotateCcw
+                : TriangleAlert
 
   return (
     <div

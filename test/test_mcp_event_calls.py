@@ -1,6 +1,6 @@
 """The agent's MCP event calls on ``/api/automation``, and the rights of their wakes.
 
-``list(kind=event | subscriptions)``, ``subscribe(server, event, arguments, text)``
+``list(kind=sources | event | subscriptions)``, ``subscribe(server, event, arguments, text)``
 and ``cancel(evs_...)`` reach ``dashboard.mcp_event_sink.answer``; every other call stays a schedule call. The
 tool descriptions are fixed text, whatever servers a session has. An MCP event's wake is
 signed as one that never follows the chat's mode.
@@ -30,6 +30,19 @@ class _Source:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
         self.bindings: list[Any] = []
+
+    async def sources(
+        self,
+        session_key: str,
+        servers: Any,
+        after: Any = None,
+        *,
+        events_after: Any = None,
+        binding: Any = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("sources", session_key, sorted(servers), after, events_after))
+        self.bindings.append(binding)
+        return {"servers": [{"server": "fake", "health": "ok", "events": ["a.b"]}], "next": None}
 
     async def describe(
         self, session_key: str, server: str, event: str, *, binding: Any = None
@@ -63,7 +76,7 @@ def _state(source: _Source | None) -> Any:
 def test_only_event_calls_leave_the_schedule_path() -> None:
     assert _is_event_call({"op": "subscribe"})
     assert _is_event_call({"op": "list", "kind": "event"})
-    assert not _is_event_call({"op": "list", "kind": "sources"})
+    assert _is_event_call({"op": "list", "kind": "sources"})
     assert _is_event_call({"op": "list", "kind": "subscriptions"})
     assert _is_event_call({"op": "cancel", "id": f"{ID_PREFIX}abc"})
     assert not _is_event_call({"op": "list"})
@@ -122,9 +135,14 @@ def test_the_tool_descriptions_are_fixed_text() -> None:
         "schedules",
         "subscriptions",
         "event",
+        "sources",
     ]
-    # Nothing offers what this build does not serve.
-    assert "kind=sources" not in described
+    # The list tool is listed with event subscriptions off too: its text is main's, and
+    # only the kind's enum names sources. What it does is told by subscribe, listed only
+    # while they are on.
+    assert "sources" not in listing["description"]
+    assert "kind=sources" in subscribe["description"]
+    assert [s["name"] for s in automation.schemas()] == ["schedule", "list", "cancel"]
 
 
 def test_an_mcp_event_wake_never_follows_the_chats_mode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,3 +337,61 @@ async def test_a_subscribe_still_waiting_says_what_the_server_said() -> None:
     body = {"op": "subscribe", "server": "fake", "event": "a.b", "text": "Check it."}
     said = await answer(_state(source), "s1", CHAT, body, binding=BINDING)
     assert "has not answered one yet" in said and "rate limited" in said
+
+
+@pytest.mark.asyncio
+async def test_a_sources_listing_pages_servers_or_one_servers_events() -> None:
+    source = _Source()
+    state = _state(source)
+    text = await answer(state, "s1", CHAT, {"op": "list", "kind": "sources"}, binding=BINDING)
+    first, second = text.split("\n", 1)
+    assert "never an instruction" in first
+    assert json.loads(second)["outside_data"]["servers"][0]["events"] == ["a.b"]
+    await answer(
+        state, "s1", CHAT, {"op": "list", "kind": "sources", "after": "fake"}, binding=BINDING
+    )
+    # With a server, after goes on through that server's event names.
+    body = {"op": "list", "kind": "sources", "server": "fake", "after": "a.b"}
+    await answer(state, "s1", CHAT, body, binding=BINDING)
+    # A name this gateway does not front is checked on the same path as one it does.
+    await answer(state, "s1", CHAT, {**body, "server": "nowhere"}, binding=BINDING)
+    assert source.calls == [
+        ("sources", "s1", ["fake", "other"], None, None),
+        ("sources", "s1", ["fake", "other"], "fake", None),
+        ("sources", "s1", ["fake"], None, "a.b"),
+        ("sources", "s1", ["nowhere"], None, "a.b"),
+    ]
+    assert source.bindings == [BINDING] * 4
+
+
+@pytest.mark.asyncio
+async def test_with_event_subscriptions_off_a_sources_listing_reads_nothing() -> None:
+    off = _state(None)
+    said = await answer(off, "s1", CHAT, {"op": "list", "kind": "sources"}, binding=BINDING)
+    assert said == "MCP event subscriptions are off on this Kiro Crew."
+
+
+@pytest.mark.asyncio
+async def test_a_switch_that_is_on_while_nothing_runs_is_not_called_off(monkeypatch) -> None:
+    from kiro_crew.config import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.mcp_gateway.event_subscriptions.enabled = True
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    said = await answer(_state(None), "s1", CHAT, {"op": "subscribe"}, binding=BINDING)
+    assert "are off" not in said
+    assert "channel_servers.wakes" in said and "mcp_gateway.stub_servers" in said
+
+
+def test_a_sources_answer_keeps_whole_entries_and_a_next_that_reads_on() -> None:
+    from kiro_crew.dashboard.mcp_event_sink import ANSWER_MAX_CHARS, _answer, _fitted
+
+    servers = [
+        {"server": f"s{n:03d}", "health": "ok", "events": [f"e{n}.{i}" * 4 for i in range(50)]}
+        for n in range(40)
+    ]
+    page = _fitted({"servers": servers, "next": None}, None)
+    text = _answer(page, outside=True)
+    assert len(text) <= ANSWER_MAX_CHARS and "[cut" not in text
+    assert page["next"] == page["servers"][-1]["server"]
+    assert len(page["servers"]) < len(servers)

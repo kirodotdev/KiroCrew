@@ -14,8 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
-from kiro_crew.dashboard.handlers import config_all_settings as all_settings
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
+from kiro_crew.dashboard import config_all_settings as all_settings
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
 
 _BY_PATH = {e.path: e for e in SCHEMA_REGISTRY}
 
@@ -279,6 +279,10 @@ _REVIEWED_EDITABLE = frozenset(
         "dashboard.shared_crew.principal_concurrency",
         "dashboard.shared_crew.crew_concurrency",
         "dashboard.shared_crew.typing_idle_seconds",
+        # The port of the direct tailnet listener's HTTPS site. It takes effect on a
+        # restart, the change card classifies turning it on or moving it as widening,
+        # and it serves the same gated routes as the plain listener.
+        "dashboard.shared_crew.tailnet_direct_https_port",
         # Which tier a lesson from a turn no person sent lands in; an enum whose
         # opt-in values only tighten that, so it is not a reach or run boundary.
         "memory.lesson_origin_gate",

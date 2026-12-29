@@ -112,6 +112,8 @@ cross-home flake three tests later.
      -- nonce and permission state for the previous gateway's tokens.
    * ``dashboard.revocation_gen._gen`` -- memoised revocation generation,
      loaded from the home's counter file.
+   * ``dashboard.cautious_boot._battery_started`` -- whether the boot's MCP
+     servers have all been launched; a boot sets it once, seconds after ready.
    * ``crash_guard._CRASH_LOG`` -- crash-record path pinned to the home by
      ``install_loop_handler``.
    * ``safety_override`` singleton and the pushed yolo-policy verdict -- an
@@ -362,6 +364,7 @@ from kiro_crew import (
     recall_pool,
     safety_override,
     sandbox,
+    sandbox_wrap,
     shutdown_event,
     update_next_start,
     vector_memory_member,
@@ -384,6 +387,7 @@ from kiro_crew.config.loader import CREDENTIAL_KEYS
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import (
     app_token_denials,
+    cautious_boot,
     loop_watchdog,
     revocation_gen,
     status_counts,
@@ -411,6 +415,9 @@ try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
     import resource as _resource
 except ImportError:  # pragma: no cover - Windows
     _resource = None  # type: ignore[assignment]
+
+#: When a fresh process's seal began, so each boot starts sealed as a new process does.
+_FRESH_SEAL_BEGAN = getattr(sandbox_wrap, "_seal_began", None)
 
 #: Opt-in switch for the whole directory (see module docstring, "Opt-in").
 INTEGRATION_ENV = "KIROCREW_INTEGRATION"
@@ -887,6 +894,7 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_cache.clear()
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
+    cautious_boot._battery_started = False
     # The first boot's shutdown closed the refusal table, and a new process starts
     # with it open and empty, so the next boot's first refusal is a row again.
     app_token_denials._reset()
@@ -919,6 +927,9 @@ def _reset_home_bound_globals() -> None:
     sandbox._SLICE_MEMHIGH_EVENTS_SEEN = None
     sandbox._SLICE_OOM_SEEN = None
     sandbox._SHIM_ARGV_CACHE.clear()
+    sandbox_wrap._unsealed_spawn = False
+    if hasattr(sandbox_wrap, "_seal_began"):
+        sandbox_wrap._seal_began = _FRESH_SEAL_BEGAN
     credential_masks.clear_cache()
     manager_records._recorded_names_cache.clear()
     with app_agent_tools._cache_lock:

@@ -16,7 +16,8 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
+``launch_argv``, ``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``,
+``stdin``.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from kiro_crew.mcp_gateway import resolve_once as _resolve_once
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
+from kiro_crew.mcp_gateway.backend_stubs import _EVENTS_STREAM_METHOD
 from kiro_crew.mcp_gateway.backend_wire import (
     _STDERR_TAIL_LINES,
     BackendGone,
@@ -115,6 +117,8 @@ def _is_heartbeat_id(msg_id: Any) -> bool:
 #: The newer MCP protocol's change stream: a client keeps this one request open
 #: for its whole session, so neither its age nor its abandonment is tool work.
 _LISTEN_METHOD = "subscriptions/listen"
+#: The requests that are streams, not work: never aged, waited for or recycled on.
+_STREAM_METHODS = frozenset({_LISTEN_METHOD, _EVENTS_STREAM_METHOD})
 
 #: Requests a departing stub may abandon without the backend being recycled:
 #: a ping and the read-only listings run no tool work, so there is nothing a
@@ -133,7 +137,7 @@ _RECYCLE_EXEMPT_METHODS = frozenset(
         "resources/list",
         "resources/templates/list",
         "server/discover",
-        _LISTEN_METHOD,
+        *_STREAM_METHODS,
     }
 )
 
@@ -424,7 +428,7 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
         # skipped the same way: it is the stream a client keeps for its
         # whole session, not work that can get stuck.
         oldest_any_age = max(oldest_any_age, age)
-        if pending.cancelled or pending.method == _LISTEN_METHOD:
+        if pending.cancelled or pending.method in _STREAM_METHODS:
             continue
         if age > oldest_age:
             oldest_age = age
@@ -738,6 +742,10 @@ async def recycle_if_idle(self: Backend) -> bool:
                     pid,
                     kill_failed,
                 )
+            try:
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
             # SEL audit: SIGKILLing a pooled backend is a security-relevant
             # action — record it in the HMAC-chained event log regardless
             # of which path (abort frame or plain disconnect) got us here.
@@ -755,6 +763,54 @@ async def recycle_if_idle(self: Backend) -> bool:
                 logger.debug("SEL audit for backend recycle kill failed", exc_info=True)
             return True
     return False
+
+
+def _wsl_distribution(argv: tuple[str, ...]) -> str:
+    """The distribution ``wsl.exe``'s own options pick (``-d``, ``--distribution-id``,
+    ``--system``), else ``""`` for the default one.
+
+    Reading stops at ``--``, ``-e``, ``--exec`` or the first bare word: past those
+    the args are the Linux command's, whose ``-d`` is not a distribution.
+    """
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-d", "--distribution"):
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if arg == "--distribution-id":
+            return f"id {argv[i + 1]}" if i + 1 < len(argv) else ""
+        if arg == "--system":
+            return "system"
+        if arg in ("-u", "--user", "--cd", "--shell-type"):
+            i += 2
+        elif arg.startswith("-") and arg not in ("--", "-e", "--exec"):
+            i += 1
+        else:
+            return ""
+    return ""
+
+
+def _warn_wsl_survivor(pid: int, argv: tuple[str, ...]) -> None:
+    """Say that a stop aimed at a ``wsl.exe`` backend may have left its Linux server running.
+
+    The Linux server runs under the distribution's init, so ``taskkill /T`` and
+    ``TerminateProcess`` never reach it: a server that ignores stdin EOF and
+    SIGHUP keeps running. The gateway holds no Linux-side handle to end it. The
+    args are left out of the line: they can carry a credential.
+    """
+    # Same test as ``doctor_deadpath._runs_in_wsl``, spelled here: that module is not
+    # loaded in the daemon, and a late import after the kill can raise mid-stop. No
+    # ``ntpath`` import either: the facade re-exports this module's bindings.
+    name = argv[0].replace("\\", "/").rsplit("/", 1)[-1] if argv else ""
+    if name.casefold().removesuffix(".exe") != "wsl":
+        return
+    logger.warning(
+        "backend pid=%s was a wsl.exe launch (distribution=%s): the stop acted on the "
+        "Windows launcher, so a Linux server that ignores stdin EOF and SIGHUP may "
+        "still be running inside the distribution",
+        pid,
+        _wsl_distribution(argv) or "default",
+    )
 
 
 async def shutdown(self: Backend, timeout: float = 5.0) -> None:
@@ -858,6 +914,10 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     self.process.kill()
                 except ProcessLookupError:
                     pass
+            try:
+                _warn_wsl_survivor(self.process.pid, self.launch_argv)
+            except Exception:  # a log line must never cut a stop short
+                logger.debug("wsl survivor warning failed", exc_info=True)
             try:
                 await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:

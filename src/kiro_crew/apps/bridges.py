@@ -27,6 +27,7 @@ from kiro_crew import _facade_mirror
 #   ``bridges_sources`` -- Which manifest and root an app registers from, its resource names and target dirs.
 #   ``bridges_mcp_config`` -- Kiro Crew's own agent config file: its path, its lock, locked reads and writes.
 #   ``bridges_agents`` -- Materializing an app's agents into the kiro-cli agents directory.
+#   ``bridges_agent_copies`` -- When an agent spec is copied, restored from a copy, or its copy ends.
 #   ``bridges_skills`` -- Linking an app's skills into the Kiro Crew skills directory.
 #   ``bridges_crons`` -- An app's cron manifest and its jobs in the running CronService.
 #   ``bridges_mcp`` -- Registering an app's MCP servers, and resolving each stdio server's command.
@@ -38,6 +39,7 @@ _OWNERS = (
     "kiro_crew.apps.bridges_sources",
     "kiro_crew.apps.bridges_mcp_config",
     "kiro_crew.apps.bridges_agents",
+    "kiro_crew.apps.bridges_agent_copies",
     "kiro_crew.apps.bridges_skills",
     "kiro_crew.apps.bridges_crons",
     "kiro_crew.apps.bridges_mcp",
@@ -53,6 +55,16 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.apps.bridges_agent_copies import (  # noqa: F401
+        _agent_copy_for,
+        _copy_agents,
+        _copy_decides,
+        _finish_agent_copy,
+        _install_or_blank,
+        _other_source,
+        discard_agent_copies,
+        keep_agent_edits_over_repair,
+    )
     from kiro_crew.apps.bridges_agents import (  # noqa: F401
         _AUDIT_TOOL_NAMES_MAX,
         _FRAMEWORK_OWNED_AGENT_KEYS,
@@ -101,10 +113,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _changed_manifest_keys,
         _clip,
         _cron_defs_from_manifest,
+        _cron_restore_denied,
         _deregister_crons,
         _field_digest,
         _installed_manifest_cron_defs,
         _join_stamp,
+        _judge_job_owners,
         _left_out_line,
         _manifest_job_fields,
         _overwritten_fields,
@@ -145,6 +159,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_live_mcp_url,
         _schedule_unresolvable_warning,
         _scrub_legacy_shared_mcp,
+        _shared_mcp_names,
         _strip_deps_pythonpath,
         _targets_gateway_module,
         _warn_unresolvable_stdio_command,
@@ -159,18 +174,30 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         with_app_mcp_env,
     )
     from kiro_crew.apps.bridges_mcp_config import (  # noqa: F401
+        _AgentConfigInHand,
+        _change_mcp_json,
+        _changed,
         _health_reconcile_guard,
+        _in_hand,
         _mcp_json_path,
         _mcp_lock,
+        _McpChange,
         _read_mcp_json,
         _read_mcp_json_unlocked,
         _sync_app_tool_refs,
         _write_mcp_json_unlocked,
+        one_agent_config_write,
+        write_owner_only,
     )
     from kiro_crew.apps.bridges_register import (  # noqa: F401
         RegistrationResult,
         SessionPointerCleanup,
+        _has_unregistered_agent_files,
+        _packaged_copy_unconfirmed,
+        _prune_dropped_agents,
+        _prune_dropped_mcp_servers,
         _prune_stale_app_resources,
+        _remove_denied_agents,
         app_conversation_keys,
         deregister_app,
         discard_app_session_pointers,
@@ -186,6 +213,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESERVED_SKILL_DIRS,
         _deregister_skills,
         _holds_exactly,
+        _links_to,
         _register_skills,
         _write_app_skill_links,
         reconcile_app_skills,
@@ -193,9 +221,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.bridges_sources import (  # noqa: F401
         KIRO_AGENTS_DIR,
         SKILLS_DIR_NAME,
+        _agents_dir_names,
         _app_resource_root,
         _kiro_agents_dir,
         _namespace,
+        _registers_itself,
         _registration_denied,
         _registration_source,
         _safe_link_name,
@@ -247,6 +277,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         platform_compat,
         skill_live_loaders,
     )
+    from kiro_crew.apps import agent_copies  # noqa: F401
     from kiro_crew.apps import deps_boot as _deps_boot_module  # noqa: F401
     from kiro_crew.apps.agent_mcp_policy_entry import (  # noqa: F401
         AmbientMcpUnreadable,
@@ -265,6 +296,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         CronSDK,
     )
     from kiro_crew.apps.execution import (  # noqa: F401
+        UnreadDenial,
         app_execution_denied,
         shipped_builtin_app_root,
     )
@@ -279,6 +311,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         app_data_dir,
         app_dir,
         app_enabled_state,
+        builtin_owns_installed,
         get_app,
         get_app_manifest,
         list_apps,

@@ -341,7 +341,7 @@ def data_home() -> Path:
     outside the package.
     """
     env = os.environ.get("KIROCREW_HOME")
-    return Path(env) if env else Path.home() / ".kiro" / "crew"
+    return Path(env).expanduser() if env else Path.home() / ".kiro" / "crew"
 
 
 def default_db_path() -> Path:

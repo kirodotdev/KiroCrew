@@ -133,11 +133,16 @@ class _ChatTurn:
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
     _goal_checkin: "bool"
+    # A job's wake Kiro Crew starts itself (``_run_chat``'s ``_job_wake``).
+    _job_wake: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # The ``(server, bot, conversation)`` the turn's channel message came from: a text
+    # reply into it goes without asking (``channel_host.reply_grant``). One or none.
+    _channel_replies: "set[tuple[str, str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
@@ -369,12 +374,21 @@ class _ChatTurn:
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
+    _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
     # cards) or reached it while it ran, so the turn does not report as a sub-agent
     # run's agent (``queue_report.turn_reported_agent``).
     _carries_others_words: "bool"
+    # The slot's ``_desktop_run`` that this turn's prompt carries.
+    _desktop_run_told: "tuple[dict[str, Any], ...]"
+    # The desktop panel's ask that this turn's words are of, and the run they started.
+    _desktop_began: "tuple[Any, Any] | None"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -435,6 +449,10 @@ class _ChatTurn:
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
+    # The text chunks since the turn read a background job's notice after its quiet end,
+    # None when it read none. A reply or a tool call takes the quiet end back
+    # (``leave_quiet_end``).
+    _held_after_job_notice: "list[Any] | None"
     _terminal_directive_kind: "str"
     _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
@@ -523,6 +541,10 @@ class _ChatTurn:
     label: "str"
     memory_store: "str | None"
     needs_conversation_discard: "bool"
+    #: (slot, session) Stop counts read before an overflow compaction.
+    _overflow_stop_gens: "tuple[int, int]"
+    #: Native session whose images are taken out once its process is down.
+    strip_images_sid: "str"
     needs_session_reset: "bool"
     owner_agent: "str"
     owner_app: "str"
@@ -585,10 +607,12 @@ class _ChatTurn:
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
         _goal_checkin: "bool" = False,
+        _job_wake: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",
@@ -645,10 +669,12 @@ class _ChatTurn:
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
         self._goal_checkin = _goal_checkin
+        self._job_wake = _job_wake
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._channel_replies = set(_channel_replies)
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
@@ -683,6 +709,11 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
+        self._desktop_run_told = ()
+        self._desktop_began = None
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._approval_deferred = False
@@ -719,6 +750,19 @@ class _ChatTurn:
         """Extend the open segment by *chunk* without copying what it already holds."""
         if chunk:
             self._assistant_parts.append(chunk)
+
+    def leave_quiet_end(self) -> None:
+        """Take back the turn's quiet end when a job notice read after it gets output.
+
+        With no output after the notice the quiet end stands: the model read the
+        notice and ended quietly again. A later quiet end counts anew.
+        """
+        if self._held_after_job_notice is None:
+            return
+        self._held_after_job_notice = None
+        self._terminal_directive_applied = False
+        self._terminal_directive_kind = ""
+        self._terminal_directive_text = ""
 
     @property
     def has_assistant_text(self) -> bool:

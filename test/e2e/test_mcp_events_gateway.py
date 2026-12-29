@@ -53,7 +53,7 @@ _TEXT = "MCP-EVENT-WAKE read the event and report"
 _FAKE_SERVER = Path(__file__).resolve().parents[1] / "fake_pool_mcp_server.py"
 
 
-def _configure(events_file: Path) -> Any:
+def _configure(events_file: Path, extra_env: dict[str, str]) -> Any:
     def before_spawn(env: dict[str, str], _cwd: Path) -> None:
         home = Path(env["KIROCREW_HOME"])
         config = home / "config.json"
@@ -78,6 +78,7 @@ def _configure(events_file: Path) -> Any:
                         "FAKE_POOL_EVENTS_FILE": str(events_file),
                         # Its subscription mode also answers ping, as a real server does.
                         "FAKE_POOL_SUBSCRIBE_LOG": str(events_file.with_suffix(".subscribes")),
+                        **extra_env,
                     },
                 }
             },
@@ -88,7 +89,9 @@ def _configure(events_file: Path) -> Any:
 
 
 @contextmanager
-def _booted(events_file: Path) -> Iterator[tuple[Any, _Client]]:
+def _booted(
+    events_file: Path, extra_env: dict[str, str] | None = None
+) -> Iterator[tuple[Any, _Client]]:
     from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in
     from kiro_crew.testing.harness import fake_acp_backend_launcher, spawn_feature_gateway
 
@@ -97,7 +100,7 @@ def _booted(events_file: Path) -> Iterator[tuple[Any, _Client]]:
             fixture="minimal",
             approval="reads",
             kas_backend=fake_acp_backend_launcher(Path(launcher_dir)),
-            before_spawn=_configure(events_file),
+            before_spawn=_configure(events_file, extra_env or {}),
         ) as handle:
             client = _Client(handle.port, handle.token)
             client.diagnostics = handle.diagnostics
@@ -259,7 +262,7 @@ def _state(handle: Any, gateway: Gateway, chat: str) -> str:
     return f"rows {found}; items {said}"
 
 
-def _settled(home: Path) -> bool:
+def _settled(home: Path, cursor: str = "1") -> bool:
     """Whether nothing is left that could bring a second wake: the row read past the one
     event and owes no send, and nothing waits in the chat's inbox."""
     import sqlite3
@@ -271,7 +274,7 @@ def _settled(home: Path) -> bool:
         rows = db.execute("SELECT state, pending FROM subscription").fetchall()
     finally:
         db.close()
-    if len(rows) != 1 or rows[0][1] is not None or json.loads(rows[0][0]).get("cursor") != "1":
+    if len(rows) != 1 or rows[0][1] is not None or json.loads(rows[0][0]).get("cursor") != cursor:
         return False
     port = SqliteStore(home / "channel-host" / "wakes.db").for_account("crew")
     return not any(box["waiting"] or box["parked"] for box in port.backlog()["inboxes"])
@@ -304,6 +307,29 @@ def test_one_local_mcp_event_wakes_the_chat_once(
             token = _attest(handle.home, session_key)
             entry = _stub_entry(handle.home)
             stub = loop.run_until_complete(_stub(entry, handle.home, session_key, token))
+
+            # The agent finds the server and its event first.
+            find = {"kind": "sources"}
+            listed = wait_until(
+                lambda: (lambda text: text if SERVER in text else "")(
+                    _call(handle, session_key, token, {"op": "list", "tool": "list", "args": find})
+                ),
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+            page = json.loads(listed.split("\n", 1)[1])["outside_data"]
+            assert page == {
+                "servers": [{"server": SERVER, "health": "ok", "events": [EVENT]}],
+                "next": None,
+            }, listed
+            # A server this session does not have reads as an empty page, as one hidden.
+            none = {"kind": "sources", "server": "nowhere"}
+            nowhere = _call(
+                handle, session_key, token, {"op": "list", "tool": "list", "args": none}
+            )
+            assert json.loads(nowhere.split("\n", 1)[1])["outside_data"] == {
+                "servers": [],
+                "next": None,
+            }
 
             args = {"server": SERVER, "event": EVENT, "arguments": {"topic": "a"}, "text": _TEXT}
             body = {"op": "subscribe", **args, "tool": "subscribe", "args": args}

@@ -392,7 +392,8 @@ def crew_loads_spec_steering(provider_type: str | None) -> bool:
 
     *provider_type* is the session's provider label, as context assembly receives
     it. True for a harness in ``ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`` (claude,
-    codex, opencode and pi), which is handed no spec and so reads none of its ``resources``.
+    codex, opencode, pi and antigravity), which is handed no spec and so reads none
+    of its ``resources``.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_LOADS_SPEC_STEERING
 
@@ -451,7 +452,7 @@ def advertised_model_ids(entries: object) -> list[str]:
 
     Thin delegation to :func:`kiro_crew.acp.client.advertised_model_ids`, the shared
     shape parser of a live session's advertised list, so the dashboard's model-pin
-    validator (``dashboard/handlers/core_config_models.py``) reads a session's
+    validator (``dashboard/core_config_models.py``) reads a session's
     evidence through the SDK surface instead of importing the ACP layer (the
     agent-sdk-boundary gate refuses a new edge). Plain data in, a list of strings
     out. Function-local import for the same reason as :func:`resolve_pin_spelling`,
@@ -547,7 +548,7 @@ def model_is_unusable(model_id: str, advertised: object) -> bool:
 
     Thin delegation to :func:`kiro_crew.acp.client.model_is_unusable`, the one
     entitlement predicate the session-start withhold also applies, so the
-    dashboard's model-pin validator (``dashboard/handlers/core_config_models.py``)
+    dashboard's model-pin validator (``dashboard/core_config_models.py``)
     and the wire cannot disagree. Plain data in, a bool out. Function-local import
     for the same reason as :func:`resolve_pin_spelling`.
     """
@@ -706,14 +707,16 @@ def backend_delivers_spec_servers(backend: str) -> bool:
 
     kiro-cli and KAS read the spec itself (``ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE``); a
     backend with a mirror (``providers.mirrors.has_mirror``) is handed them in its
-    ``session/new`` array. A broker-only backend (pi) runs the pooled stubs and, outside
-    crewmate sessions, only Crew's own control plane from the spec. Asked here
+    ``session/new`` array, and a broker-only backend (pi) in its handoff file. Asked here
     so a caller above the boundary need not import the mirror registry.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE as OFF_WIRE
     from kiro_crew.providers.mirrors import has_mirror
+    from kiro_crew.providers.mirrors.registry import PROJECTIONS, ProjectionKind
 
-    return backend in ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE or has_mirror(backend)
+    declared = PROJECTIONS.get(backend)
+    in_handoff = declared is not None and declared.kind is ProjectionKind.BROKER_ONLY
+    return backend in OFF_WIRE or has_mirror(backend) or in_handoff
 
 
 def agent_spec_mcp_refs(
@@ -775,9 +778,10 @@ def agent_spec_mcp_refs(
     for the same boot-path reason as every other function here.
     """
     from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp.harness.pi import pi_spec_servers
     from kiro_crew.acp.mcp_ref_guard import drop_gate_withheld, drop_opted_out
     from kiro_crew.acp.session_mcp import agent_spec_snapshot
-    from kiro_crew.acp_backends import selectable_backend_values
+    from kiro_crew.acp_backends import ACP_BACKEND_PI, selectable_backend_values
     from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
     from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
     from kiro_crew.providers.mirrors import has_mirror, mirror_for
@@ -794,6 +798,8 @@ def agent_spec_mcp_refs(
                 params = mirror.session_params(agent, permission_surface_owned=True)
                 raw = params.get("mcpServers")
                 wire = list(raw) if isinstance(raw, list) else []
+            elif backend == ACP_BACKEND_PI:
+                wire = pi_spec_servers(agent)
             judged = session_spec_on(backend, agent, spec)
             # Same filters as the runtime detector, so doctor's per-backend rows and a
             # session's report agree on a gate-withheld or an excluded server.
@@ -1510,11 +1516,12 @@ def self_served_install_command(backend: str) -> str:
     return launch_for(backend).install_command
 
 
-def self_served_wrong_version(backend: str) -> str:
+def self_served_wrong_version(backend: str) -> str | None:
     """The release *backend*'s binary would run, when it is not the one Crew verified.
 
-    ``""`` when the binary does not resolve, when its release cannot be read, when it
-    is the verified one, and for every harness with no verified release. Copilot CLI
+    ``None`` when OpenCode's release cannot be read. ``""`` when the binary does not
+    resolve, when Copilot CLI's release cannot be read, when the release is the
+    verified one, and for every harness with no verified release. Copilot CLI
     has one release (``COPILOT_VERIFIED_VERSION``) and OpenCode one major line
     (``OPENCODE_TESTED_RELEASE``): a session on any other is refused at the start, so
     an install row that only looked for the binary would call a harness ready that
@@ -1544,7 +1551,7 @@ def self_served_wrong_version(backend: str) -> str:
 
 
 def self_served_verified_release(backend: str) -> str:
-    """The release a wrong-version row of *backend* names as missing (Copilot or OpenCode)."""
+    """The release *backend* must be, named by its install row (Copilot or OpenCode)."""
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, COPILOT_VERIFIED_VERSION
 
     if backend == ACP_BACKEND_OPENCODE:

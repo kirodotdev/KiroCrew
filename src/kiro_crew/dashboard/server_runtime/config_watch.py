@@ -162,6 +162,16 @@ def _register_config_watch(
                 "refused, or the existing spec could not be read)"
             )
         logger.info("agent.role_models.background changed -- background agent specs rebuilt")
+        # The open background sessions keep the model they started on, across
+        # conversations: reset each once no turn holds it, so no running turn is
+        # cut. Best-effort: the specs are written, so a failed reset must not make
+        # the watcher rebuild them again.
+        from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY
+
+        try:
+            await state.sessions.reset_after_turns((BACKGROUND_KEY, CONSOLIDATE_KEY))
+        except Exception:
+            logger.warning("background sessions not reset for the new model", exc_info=True)
 
     default_model_failure_notified = False
 
@@ -362,7 +372,11 @@ def _register_config_watch(
         if change.touched("decisions"):
             state.push_refresh("decisions")
 
-    smart_notification_keys = ("dashboard.smart_notification", "session_summary.enabled")
+    smart_notification_keys = (
+        "dashboard.smart_notification",
+        "dashboard.smart_notification_remote_crews",
+        "session_summary.enabled",
+    )
 
     def _push_smart_notification(change: ConfigChange) -> None:
         # The bell, its badge, the banner and the sounds read the saved value off the
@@ -376,6 +390,18 @@ def _register_config_watch(
         # the running gateway lists.
         if change.old is not None and change.touched("dashboard.smart_notification"):
             hold_file_to_ring(on=change.old.dashboard.smart_notification)
+
+    def _push_note_feedback(change: ConfigChange) -> None:
+        # The bell's answer buttons and Settings -> Notifications' switch read the saved
+        # value off the shared config query, so a switch set from the CLI, $EDITOR, a
+        # change card or another dashboard reaches every open one only through a
+        # refresh frame.
+        if change.touched("dashboard.note_feedback"):
+            state.push_refresh("config")
+            # Turned on: read the learned rule file in a worker, as a start with it on does.
+            from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+            load_rules_soon(state)
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
@@ -662,6 +688,9 @@ def _register_config_watch(
             *smart_notification_keys,
             callback=_push_smart_notification,
             name="dashboard.smart_notification",
+        ),
+        live.subscribe(
+            "dashboard.note_feedback", callback=_push_note_feedback, name="dashboard.note_feedback"
         ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"

@@ -1,9 +1,8 @@
 """The internal API path sets the dashboard's request barriers classify by.
 
-Which paths only internal processes may call (loopback plus ``X-Internal-Secret``),
-which the browser may also call, and the constants the deny-audit, CSRF and audit
-layers read with them. Pure data (a shipped built-in app's exact strict paths, read
-from its host grants, are data too):
+Which paths only internal processes may call (loopback plus ``X-Internal-Secret``) and
+which the browser may also call. Pure data (a shipped built-in app's exact strict paths,
+read from its host grants, are data too):
 ``kiro_crew.dashboard.server`` imports every name here and is the only module that
 does, so the server's binding is the one its owners read and the one a test rebinds.
 """
@@ -331,36 +330,6 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
     # once the boot's adoption pass has run, for a pin row's frozen grants.
     | _builtin_strict_internal_paths()
 )
-
-
-#: Statuses the deny-audit boundary treats as a permission decision. Deliberately
-#: not "any 4xx": a 404 from routing and a 302 from host canonicalization are
-#: outcomes, not refusals. Nothing raises 401 today (``token_auth_middleware``
-#: RETURNS its 401/403 and audits each itself), but a barrier that raises one is
-#: the same class of event as a raised 403, so it is covered by position too.
-_PRE_AUDIT_DENY_STATUSES = frozenset({401, 403})
-
-
-#: Suffix appended to an audited identity that reached the gateway THROUGH a
-#: proxy rather than from the client itself. ``<name>_via_proxy`` means a
-#: forwarder presented it.
-#:
-#: Read provenance from ``metadata["forwarded"]`` (``True`` / ``False``), not
-#: from this suffix. Every ``api_access`` row written while a request is being
-#: served records it: the auth and audit layers pass it explicitly, and a
-#: handler's own row takes the verdict the deny-audit boundary binds for the
-#: request (``kiro_crew.sel_request_provenance``). It means the same thing
-#: whichever of them wrote the row. A row with no ``forwarded`` key has no
-#: provenance recorded (one written outside any request, or by a background task
-#: after its request ended), which is never "made directly". The suffix is kept,
-#: unchanged, so existing readers and queries keyed on it keep matching.
-_VIA_PROXY_SUFFIX = "_via_proxy"
-
-
-#: Methods the CSRF barrier skips. A safe method does not mutate state, and
-#: GET-based exfiltration is covered by the Host barrier above, which runs on
-#: every method.
-_CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 # Mixed internal API paths — called by BOTH internal processes (loopback +

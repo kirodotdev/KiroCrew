@@ -27,7 +27,8 @@
 // Main to renderer, no payload but for the last to the panel: `desktop-agent:shortcut`,
 // `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
 // can open: the field takes the keys, and it is never a listen, a send or a
-// stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
+// stop), `desktop-agent:open-field` (the shortcut was pressed while the panel's
+// report said `askFirst`: it opens the run with its field), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
 // ends its own listening and sends) and `desktop-agent:panel-hidden` (the
 // panel's window hid, so the panel ends its listening) and
 // `desktop-agent:panel-shown` (it is in view again) and
@@ -51,7 +52,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -231,16 +232,30 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
   // the panel goes away. A report that waited on the gate while the panel went
   // away answers false: its turn finds no panel. `tray` is the menu bar
   // item's face from a closed list (tray-face.js `TRAY_FACES`); a missing or
-  // unknown one reads as `rest`.
+  // unknown one reads as `rest`. `askFirst`: a press of the shortcut opens the field
+  // before one stops the run.
   ipcMain.handle("desktop-agent:state", async (event, state) => {
     if (!state || typeof state !== "object") return false;
     const live = state.live === true;
     const listening = state.listening === true;
     const tray = reportedTrayFace(state.tray);
-    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening, tray }));
+    const askFirst = state.askFirst === true;
+    return fromPanel(event, "desktop-agent:state", () => agent.reportState({ live, listening, tray, askFirst }));
   });
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+
+  // The pointer is over a clear corner of the panel's window, or no longer. It
+  // changes nothing but that window's own clicks, so it takes no turn behind the
+  // panel's calls and no gate of its own: a click can follow the move at once.
+  ipcMain.on("desktop-agent:pass-clicks", (event, on) => {
+    if (!fromPanelTop(event)) return;
+    try {
+      agent.passClicks(on === true);
+    } catch (err) {
+      log(`desktop agent: desktop-agent:pass-clicks failed: ${err && err.message}`);
+    }
+  });
 
   ipcMain.on("desktop-agent:claim-mic", (event) => fromPanel(
     event, "desktop-agent:claim-mic", () => agent.claimMic(event.sender),

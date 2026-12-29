@@ -130,6 +130,10 @@ _ERR_NOT_BUILT = (
     "macOS could not create the input events for this {gesture}, so nothing was sent. "
     "It is safe to try again."
 )
+#: The caller took its permission back between two characters: whole ones only went out.
+_ERR_TEXT_STOPPED = "typing was stopped after {typed} of {total} character(s)"
+_ERR_TEXT_REFUSED = "{refusal} {typed} of {total} character(s) had been typed"
+_ERR_TEXT_ENDED = "typing ended after {typed} of {total} character(s): {why}"
 #: Each typed character is its own gesture. The ones before it went out whole, and it
 #: was not sent at all, so the model can type exactly the rest.
 _ERR_TEXT_CUT_SHORT = (
@@ -391,7 +395,33 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
         )
 
 
-def post_text(pid: int, text: str) -> None:
+class TextCutShort(ComputerUseError):
+    """Typing that failed part way. ``sent`` is how many characters the app may have."""
+
+    def __init__(self, message: str, sent: int) -> None:
+        super().__init__(message)
+        self.sent = sent
+
+
+def typable(text: str) -> list[bytes]:
+    """*text* as the units of each character, or a refusal for one that cannot be typed."""
+    try:
+        return [char.encode("utf-16-le") for char in text]
+    except UnicodeEncodeError as exc:
+        raise ComputerUseUnsupported(
+            f"the text contains a character that cannot be typed ({exc.reason}); "
+            "nothing was sent"
+        ) from exc
+
+
+def post_text(
+    pid: int,
+    text: str,
+    *,
+    done: int = 0,
+    total: int = 0,
+    why_stop: "Callable[[], str] | None" = None,
+) -> None:
     """Type *text* into *pid* as unicode key events.
 
     Uses ``CGEventKeyboardSetUnicodeString`` with a keycode of 0 rather than a
@@ -424,17 +454,23 @@ def post_text(pid: int, text: str) -> None:
     short accept the same way. Building every event of the string first would make the
     NULL case refuse with nothing typed too, but it would hold two events per character
     at once.
+
+    A text sent in parts names the *done* characters before this one and the *total*, so a
+    refusal counts in the whole text. Every refusal after the encoding is a
+    :class:`TextCutShort`.
+
+    A fast run's text passes ``structured.gate`` first, and ``structured.may_type`` is asked
+    right before each character's key-down, once its events are built. A no stops typing there,
+    with no key held, and the refusal says how many characters were typed. *why_stop* is asked
+    at the same place for every text, and any reason it gives ends the typing there.
     """
+    from kiro_crew.computer_use import served_call, structured
+
     libs = _frameworks()
-    try:
-        encoded = [char.encode("utf-16-le") for char in text]
-    except UnicodeEncodeError as exc:
-        raise ComputerUseUnsupported(
-            f"the text contains a character that cannot be typed ({exc.reason}); "
-            "nothing was sent"
-        ) from exc
-    total = len(encoded)
-    for typed, units in enumerate(encoded):
+    encoded = typable(text)
+    total = total or done + len(encoded)
+    structured.gate(acts=False)
+    for typed, units in enumerate(encoded, start=done):
         buf = (c_uint16 * (len(units) // 2)).from_buffer_copy(units)
 
         def build(is_down: bool, buf: "Array[c_uint16]" = buf) -> "c_void_p | None":
@@ -446,6 +482,15 @@ def post_text(pid: int, text: str) -> None:
         )
         try:
             with _built(libs, (True, False), build, refusal) as built:
+                # The window first, since that read can wait. Then whether the call may still
+                # act, with nothing after it: a yes to a fast run counts as sent.
+                if why_stop is not None and (why := why_stop()):
+                    raise ComputerUseError(_ERR_TEXT_ENDED.format(why=why, **where))
+                ended = served_call.current().refusal()
+                if ended:
+                    raise ComputerUseError(_ERR_TEXT_REFUSED.format(refusal=ended, **where))
+                if not structured.may_type():
+                    raise ComputerUseError(_ERR_TEXT_STOPPED.format(**where))
                 _post_built(
                     built,
                     lambda _is_down, event: libs.cg.CGEventPostToPid(int(pid), event),
@@ -455,17 +500,17 @@ def post_text(pid: int, text: str) -> None:
                     gesture="text",
                 )
         except _ReleaseNotPosted as exc:
-            raise ComputerUseError(_ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)) from exc
-        except ComputerUseError:
-            raise
+            message = _ERR_TEXT_KEY_HELD.format(**where, detail=exc.detail)
+            raise TextCutShort(message, typed - done + 1) from exc
+        except ComputerUseError as exc:
+            raise TextCutShort(str(exc), typed - done) from exc
         except Exception as exc:
             # Raised before this character's key-down was posted. With nothing typed
             # yet there is no count to report, so the error passes through as it is.
             if not typed:
                 raise
-            raise ComputerUseError(
-                _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
-            ) from exc
+            message = _ERR_TEXT_NOT_SENT.format(**where, detail=type(exc).__name__)
+            raise TextCutShort(message, typed - done) from exc
 
 
 def post_scroll(
@@ -919,10 +964,12 @@ __all__ = [
     "ax_is_process_trusted",
     "ax_owned_attr",
     "ax_perform",
+    "ax_range_length",
     "ax_retained_elements",
     "ax_set_str",
     "ax_set_true",
     "ax_str",
+    "ax_url",
     "ax_window_id",
     "capture_window_jpeg",
     "cf_array_items",
@@ -931,6 +978,8 @@ __all__ = [
     "cf_number_int",
     "cf_string",
     "cf_string_value",
+    "TextTooLong",
+    "TextLimit",
     "cf_true",
     "event_source",
     "executable_path",
@@ -976,11 +1025,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
         _READ_SCOPE,
         _SETUP_CLICK,
+        _TOKEN_MARK,
+        _TOKEN_NUMBERS,
+        _TOKEN_SECS,
         AX_NOT_GRANTED,
         AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
+        MAX_ARRAY_PART,
+        MAX_ARRAY_SCAN,
         AXHit,
         AxReadScope,
+        AxRun,
+        _ax_from_token,
         _ax_value_point,
         _ax_value_size,
         _bounded,
@@ -994,6 +1050,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_actions,
         ax_app_element,
         ax_application,
+        ax_array_part,
         ax_attr,
         ax_attr_error,
         ax_bool,
@@ -1009,18 +1066,25 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_parent,
         ax_perform,
         ax_perform_bounded,
+        ax_pid,
+        ax_range_length,
         ax_read_scope,
         ax_read_timed_out,
         ax_retained_elements,
+        ax_set_bool,
         ax_set_str,
         ax_set_true,
         ax_set_true_bounded,
         ax_settable_opt,
         ax_setup_click,
         ax_str,
+        ax_switch_opt,
         ax_system_wide,
         ax_timed_out,
+        ax_url,
+        ax_visible_run,
         ax_window_id,
+        ax_windows_by_id,
         release_all,
         retain,
         same_element,
@@ -1031,6 +1095,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FRAMEWORK_NAMES,
         _LIBPROC_FALLBACK_PATH,
         _OPTIONAL_FN_SPECS,
+        _SYM_AX_FROM_TOKEN,
         _SYM_AX_GET_WINDOW,
         _SYM_CG_SESSION_DICTIONARY,
         _SYM_RESPONSIBLE_PID,
@@ -1055,6 +1120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CG_WINDOW_LAYER_DOCK,
         CG_WINDOW_LAYER_MODAL_PANEL,
         CG_WINDOW_LAYER_NORMAL,
+        CG_WINDOW_LAYER_NOTIFICATION_CENTER,
         CG_WINDOW_NAME,
         CG_WINDOW_NUMBER,
         CG_WINDOW_OWNER_NAME,
@@ -1063,6 +1129,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ELECTRON_OPT_IN_WAIT_SECS,
         IO_KEY_LOSSY_QUALITY,
         IO_KEY_MAX_PIXEL_SIZE,
+        K_AX_VALUE_CF_RANGE,
         K_AX_VALUE_CG_POINT,
         K_AX_VALUE_CG_SIZE,
         K_CF_NUMBER_DOUBLE,
@@ -1085,6 +1152,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CG_MOUSE_BUTTON_RIGHT,
         K_CG_NULL_WINDOW_ID,
         K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
+        K_CG_WINDOW_LIST_ALL,
         K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
         K_CG_WINDOW_LIST_INCLUDING_WINDOW,
         K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
@@ -1100,6 +1168,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PROC_PIDPATH_MAX,
         PROC_PIDT_SHORTBSDINFO,
         UTI_JPEG,
+        CFRange,
         CGRect,
         CGSize,
         TypeIds,
@@ -1111,6 +1180,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_library,
         _type_ids,
         available,
+        ax_from_token_function,
         ax_get_window_function,
         cg_session_dictionary_function,
         frameworks,
@@ -1119,9 +1189,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         type_ids,
     )
     from kiro_crew.computer_use.macos_ffi_cf import (  # noqa: F401
+        _TEXT_LIMIT,
+        TextLimit,
+        TextTooLong,
         _cf_type_dict,
         cf_array_items,
         cf_bool_value,
+        cf_false,
         cf_is,
         cf_number_double,
         cf_number_int,
@@ -1156,11 +1230,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dict_int,
         _dict_str,
         _image_has_content,
+        _listed,
         _pixel_layout,
         _session_dictionary,
         _window_info,
         active_displays,
         all_pids,
+        all_windows,
         capture_window_jpeg,
         display_bounds_at,
         executable_path,

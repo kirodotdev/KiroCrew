@@ -279,6 +279,12 @@ def main() -> int:
 
     # One line per process launch.
     _record(log, f"{os.getpid()}\n")
+    if os.environ.get("FAKE_POOL_PUSH") == "1":
+        # The push-only events server, started as every fake backend is.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from fake_push_events_server import main as push_main
+
+        return push_main()
 
     # Optional slow handshake, for the admission tests: sleep this long before
     # answering ``initialize`` so spawn+initialize windows overlap and the

@@ -203,7 +203,7 @@ export default function DetailPanel({ title, icon, onClose, footer, headerAction
       {customHeader ?? (<>
       <div className={`flex items-center justify-between px-3 h-12 shrink-0 border-b ${headerClassName ?? 'border-border'}`}>
         <div className="flex items-center gap-2 min-w-0">
-          <Btn className="p-1.5 shrink-0" onClick={onClose} aria-label={i18nT('components.detailPanel.close_panel')} title={i18nT('components.detailPanel.close_panel')}><X size={16} /></Btn>
+          <Btn className="p-1.5 shrink-0" onClick={onClose} data-guarded-close="" aria-label={i18nT('components.detailPanel.close_panel')} title={i18nT('components.detailPanel.close_panel')}><X size={16} /></Btn>
           {icon}
           <span className="text-base font-semibold text-text-strong truncate">{title}</span>
         </div>

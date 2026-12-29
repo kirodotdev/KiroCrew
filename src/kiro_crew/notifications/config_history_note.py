@@ -3,15 +3,18 @@
 A save goes ahead without its copy (``config.config_history``), so nothing else in the
 dashboard would say that the newest versions cannot be put back. The note is raised once
 per run of failures, not per save, and not again after the owner deletes it; it is
-acknowledged when a copy is written again, also after a restart: the note itself records
-that it is open. It names the folder and the system's reason, never a setting.
+acknowledged when a copy is written again, by any process, also after a restart: the note
+itself records that it is open. It names the folder and the system's reason, never a setting.
 """
 
 from __future__ import annotations
 
+import math
+from datetime import datetime
 from typing import Any
 
 from kiro_crew.config import config_history
+from kiro_crew.notifications import settings_notes
 
 #: Internal note key. Underscore-prefixed, so a pushed note's meta can never set it.
 NOTE_KEY = "_config_history"
@@ -21,11 +24,18 @@ NOTE_KEY = "_config_history"
 _raised = False
 
 
+def _raised_at(note: dict) -> float:
+    try:
+        return datetime.fromisoformat(note["ts"]).timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return math.inf
+
+
 async def publish(state: Any) -> None:
     """Raise or acknowledge the note. Called from the heartbeat's config sync."""
-    from kiro_crew.notifications.bus import NotificationPayload
-
     global _raised
+    # The disk that takes no copy may not take the log either.
+    await settings_notes.save_again(state, "history")
     reason = config_history.failure()
     opened = [
         note
@@ -34,24 +44,21 @@ async def publish(state: Any) -> None:
     ]
     if reason is None:
         _raised = False
-        if opened and config_history.writes_land():
-            for note in opened:
-                note[NOTE_KEY]["resolved"] = True
-                if not note.get("acked"):
-                    await state.ack_notification(note["ts"])
-            await state._rewrite_notifications_async()
-        return
-    if opened or _raised:
-        return
-    _raised = True
-    note = state.notification_bus.push(
-        NotificationPayload(
-            source="system",
-            # The channel users cannot mute: a missing copy is only noticed when needed.
-            channel="system.approval",
-            # Not the channel's critical default: no agent turn waits on this.
-            priority="default",
-            kind="agent",
+        for note in opened:
+            if not config_history.writes_land(_raised_at(note)):
+                continue
+            # Read and resolved in one row, built under the log's lock and set in memory once
+            # it is written: no stored log holds the note read but open, or resolved but
+            # unread. A note the owner already read is written too, for its record. A failed
+            # write leaves the note as it was, so the next sync tries again.
+            resolved = {NOTE_KEY: {**note[NOTE_KEY], "resolved": True}}
+            await state.ack_notification(note["ts"], fields=resolved)
+    elif not opened and not _raised:
+        _raised = True
+        await settings_notes.push(
+            state,
+            "history",
+            {NOTE_KEY: {"resolved": False}},
             title="Earlier versions of your settings are not being kept",
             body=(
                 "Your settings are saved, but Kiro Crew could not keep a copy of config.json in "
@@ -61,7 +68,3 @@ async def publish(state: Any) -> None:
             ),
             group_key="config-history",
         )
-    )
-    note[NOTE_KEY] = {"resolved": False}
-    # The delivery already queued its row; persist the record with it.
-    await state._rewrite_notifications_async()

@@ -45,6 +45,7 @@ import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import { serverDownNotice } from '../../utils/backendStatus'
 
 /** Management verbs the tile can request. */
 export type LaunchpadAction = 'enable' | 'disable' | 'uninstall' | 'update'
@@ -124,14 +125,17 @@ export default function LaunchpadTile({
   // Status caption under the name: an in-flight management action wins (the
   // overflow menu closes on click, so this caption is the only in-view
   // signal that Update/Disable/Enable/Uninstall is running — without it a
-  // multi-second update reads as a no-op and invites a re-click), else the
-  // pin state. An enabled app with no sidebar destination says so instead of
-  // silently showing nothing next to captioned siblings. A disabled app shows
-  // its Enable button here instead, which carries the in-flight caption as
-  // its label.
+  // multi-second update reads as a no-op and invites a re-click), else a
+  // server of its own that starts or does not run, else the pin state. An enabled app
+  // with no sidebar destination says so instead of silently showing nothing
+  // next to captioned siblings. A disabled app shows its Enable button here
+  // instead, which carries the in-flight caption as its label.
   const actionInFlight = !!actionLoading && actionLoading.startsWith(`${name}:`)
+  const serverDown = actionInFlight ? null : serverDownNotice(display, app.backend_status)
   const caption = actionInFlight
     ? i18nT('apps.commandBar.working')
+    : !disabled && app.backend_status?.starting ? i18nT('apps.backend.server_starting')
+    : serverDown ? i18nT('apps.backend.server_down')
     : !pinnable
       ? i18nT('pages.libraryPage.tile_no_sidebar_page')
       : pinned
@@ -221,7 +225,7 @@ export default function LaunchpadTile({
             {actionInFlight ? caption : i18nT('components.appstore.installedAppCard.enable')}
           </Btn>
         ) : (
-          <span className="text-[10.5px] text-muted leading-none pl-1.5">{caption}</span>
+          <span className={`text-[10.5px] leading-none pl-1.5 ${serverDown ? 'text-warn-text' : 'text-muted'}`}>{caption}</span>
         )}
         <DropdownMenu onOpenChange={onMenuOpenChange}>
           <DropdownMenuTrigger asChild>

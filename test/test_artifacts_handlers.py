@@ -469,6 +469,122 @@ class TestList:
         assert len(_json_body(resp)["artifacts"]) == 2
 
 
+class TestListForAnApp:
+    """An app's list carries records only: no ``snippet``, and no search of a body.
+
+    With ``content=1`` its ``q`` still reads the name, tags and description, which its
+    rows carry anyway.
+
+    The app claim is what token auth publishes for an app token, and for the internal
+    secret from a session an app owns. Every other caller keeps both options.
+    """
+
+    BODY = "line one\nline two\nPROJECT-CODENAME is INERT-42\nline four\nline five\n"
+    APP_CLAIMS = [
+        {"app": "ledger-lens", "auth_token": "t"},
+        {"app": "ledger-lens", "internal_auth": True},
+    ]
+    OTHER_CLAIMS = [
+        {"internal_auth": True},
+        {"app": "local-grant:abc123", "auth_token": "t"},
+        {"app": "Not A Name", "auth_token": "t"},
+        {"app": 7},
+        {"app": None},
+    ]
+
+    @staticmethod
+    def _as(claims: dict, query: dict):
+        req = _request(query=query)
+        req.get = lambda key, default=None: claims.get(key, default)
+        return req
+
+    @staticmethod
+    def _library(store) -> None:
+        store.create(name="Owner plan", content=TestListForAnApp.BODY, kind="markdown")
+        store.create(
+            name="Lens report",
+            content="app report text\n",
+            kind="markdown",
+            tags=["archive"],
+            description="codename summary",
+            created_by_app="ledger-lens",
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("claims", APP_CLAIMS, ids=["token", "owned-session"])
+    @pytest.mark.parametrize("flag", ["1", "true", "yes", "TRUE"])
+    async def test_an_app_gets_no_snippet_of_any_artifact(
+        self, claims, flag, isolated_store, patch_restricted
+    ) -> None:
+        self._library(isolated_store)
+        resp = await api_artifacts_list(self._as(claims, {"snippet": flag}))
+        rows = _json_body(resp)["artifacts"]
+        assert sorted(r["slug"] for r in rows) == ["lens-report", "owner-plan"]
+        assert all("snippet" not in r for r in rows)
+        assert "INERT-42" not in resp.body.decode() and "app report" not in resp.body.decode()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("claims", APP_CLAIMS, ids=["token", "owned-session"])
+    @pytest.mark.parametrize(
+        ("q", "found"),
+        [
+            ("inert-42", []),  # in a body only
+            ("report text", []),  # in the app's own body only
+            ("codename", ["lens-report"]),  # in a description; also in another body
+            ("summary app", []),  # runs from a description into the body after it
+            ("archive", ["lens-report"]),  # in a tag only
+            ("summary ", ["lens-report"]),  # the end of a description, as on main
+            ("lens", ["lens-report"]),  # in a name
+            ("plan", ["owner-plan"]),  # in a name
+        ],
+    )
+    async def test_an_app_search_reads_the_record_and_never_a_body(
+        self, claims, q, found, isolated_store, patch_restricted
+    ) -> None:
+        self._library(isolated_store)
+        query = {"q": q, "content": "1", "snippet": "1"}
+        resp = await api_artifacts_list(self._as(claims, query))
+        rows = _json_body(resp)["artifacts"]
+        assert [r["slug"] for r in rows] == found
+        assert all("snippet" not in r for r in rows)
+        # Each row is the one a caller that is no app gets for the same search.
+        other = await api_artifacts_list(_request(query={"q": q, "content": "1"}))
+        assert rows == [r for r in _json_body(other)["artifacts"] if r["slug"] in found]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "query", [{}, {"tag": "archive"}, {"q": "plan"}, {"kind": "markdown"}, {"content": "1"}]
+    )
+    async def test_an_app_list_without_the_options_is_the_owners_list(
+        self, query, isolated_store, patch_restricted
+    ) -> None:
+        self._library(isolated_store)
+        as_app = await api_artifacts_list(self._as(self.APP_CLAIMS[0], query))
+        as_owner = await api_artifacts_list(_request(query=query))
+        assert as_app.status == as_owner.status == 200
+        assert _json_body(as_app) == _json_body(as_owner)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "claims", OTHER_CLAIMS, ids=["internal", "crew-api-grant", "no-app-name", "int", "none"]
+    )
+    async def test_a_caller_that_is_no_app_keeps_both_options(
+        self, claims, isolated_store, patch_restricted
+    ) -> None:
+        self._library(isolated_store)
+        prefix = await api_artifacts_list(self._as(claims, {"snippet": "1"}))
+        snippets = {r["slug"]: r["snippet"] for r in _json_body(prefix)["artifacts"]}
+        assert snippets["owner-plan"].startswith("line one line two PROJECT-CODENAME")
+        assert snippets["lens-report"] == "app report text"
+        query = {"q": "inert-42", "content": "1", "snippet": "1"}
+        (row,) = _json_body(await api_artifacts_list(self._as(claims, query)))["artifacts"]
+        assert row["slug"] == "owner-plan"
+        assert row["snippet"].split("\n") == self.BODY.split("\n")[:-1]
+        by_description = {"q": "codename summary", "content": "1"}
+        rows = _json_body(await api_artifacts_list(self._as(claims, by_description)))["artifacts"]
+        assert [r["slug"] for r in rows] == ["lens-report"]
+
+
 # ── Create ──────────────────────────────────────────────────────────────────
 
 
@@ -858,6 +974,40 @@ class TestCreate:
         resp = await api_artifacts_create(_request(body=body))
         assert resp.status == 400
         assert "outside the locations" in _json_body(resp).get("error", "")
+
+    @pytest.mark.asyncio
+    async def test_a_marked_file_in_a_moved_downloads_is_copied_not_refused(
+        self, isolated_store, patch_restricted, linkable_project, tmp_path, monkeypatch
+    ) -> None:
+        """A moved Windows Downloads is the user's own folder: copy it, do not 400."""
+        from kiro_crew import artifact_source
+
+        moved = tmp_path / "moved" / "Downloads"
+        moved.mkdir(parents=True)
+        (moved / "Makefile").write_text("all:\n", encoding="utf-8")
+        note = moved / "notes.md"
+        note.write_text("# notes", encoding="utf-8")
+        monkeypatch.setattr(
+            type(isolated_store),
+            "allowed_source_roots",
+            lambda self, source_root="": [Path(isolated_store.root)],
+        )
+        monkeypatch.setattr(
+            artifact_source,
+            "windows_known_folder",
+            lambda fid, verify=True: (
+                str(moved) if fid == artifact_source._FOLDERID_DOWNLOADS else None
+            ),
+        )
+        body = {
+            "name": "moved",
+            "content": "# notes",
+            "kind": "markdown",
+            "source": "manual",
+            "source_path": str(note),
+        }
+        resp = await api_artifacts_create(_request(body=body))
+        assert resp.status == 201
 
     @pytest.mark.asyncio
     async def test_promotion_of_a_vanished_source_keeps_no_pointer(

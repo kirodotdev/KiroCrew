@@ -64,7 +64,7 @@ the whole one.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from aiohttp import web
@@ -86,6 +86,8 @@ from kiro_crew.usage_rows import (  # noqa: F401 - sibling handlers read the row
     _shard_rows,
     _str_field,
     _sum,
+    usage_day,
+    usage_zone,
 )
 
 #: Dimensions a caller may stack by. Everything but ``cohort`` is a row field.
@@ -106,14 +108,14 @@ TOP_BUCKETS = 7
 OTHER_KEY = "__other__"
 
 
-def _row_from(obj: dict[str, Any]) -> _Row | None:
+def _row_from(obj: dict[str, Any], zone: tzinfo | None) -> _Row | None:
     """The admitted row *obj* holds, its channel from the usage facade's ``usage_channel_of``.
 
     :func:`kiro_crew.usage_rows._row_from` with the facade's classifier, read on each
     call, so a patch of it through the facade reaches every row the chart and the
-    Wrapped card read.
+    Wrapped card read. The row's day is cut in *zone* (:func:`usage_zone`).
     """
-    return _rows._row_from(obj, _usage.usage_channel_of)
+    return _rows._row_from(obj, _usage.usage_channel_of, zone)
 
 
 def load_rows() -> _Scan:
@@ -127,15 +129,15 @@ def load_rows() -> _Scan:
     return _rows.load_rows(_usage._shards_in_window, _usage.usage_channel_of)
 
 
-def _week_monday(ts: float) -> str:
-    """The Monday of the ISO week containing the LOCAL day of ``ts``."""
-    local = datetime.fromtimestamp(ts).astimezone()
-    monday = local.date() - timedelta(days=local.isoweekday() - 1)
-    return monday.isoformat()
+def _week_monday(ts: float, zone: tzinfo | None) -> str:
+    """The Monday of the ISO week containing the usage day of ``ts`` in *zone*."""
+    day = usage_day(datetime.fromtimestamp(ts), zone)
+    return (day - timedelta(days=day.isoweekday() - 1)).isoformat()
 
 
 def _cohort_of_slot(rows: list[_Row]) -> dict[str, str]:
     """Each session's cohort: the ISO week of its first row inside the window."""
+    zone = usage_zone()
     first_seen: dict[str, float] = {}
     for row in rows:
         if not row.slot:
@@ -143,7 +145,7 @@ def _cohort_of_slot(rows: list[_Row]) -> dict[str, str]:
         seen = first_seen.get(row.slot)
         if seen is None or row.ts < seen:
             first_seen[row.slot] = row.ts
-    return {slot: _week_monday(ts) for slot, ts in first_seen.items()}
+    return {slot: _week_monday(ts, zone) for slot, ts in first_seen.items()}
 
 
 def _bucket_key(row: _Row, by: str, cohorts: dict[str, str]) -> str:
@@ -170,7 +172,7 @@ def build_series(
     ``complete_from`` the first day it left whole; both pass through as the
     payload's truncation disclosure.
     """
-    today = today or datetime.now().astimezone().date()
+    today = today or usage_day(datetime.now(), usage_zone())
     dates = _day_axis(days, today)
     index = {d: i for i, d in enumerate(dates)}
     window_rows = [r for r in rows if r.day in index]

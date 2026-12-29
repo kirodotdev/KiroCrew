@@ -46,6 +46,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
+    K_CG_WINDOW_LIST_ALL,
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
     K_CG_WINDOW_LIST_INCLUDING_WINDOW,
     K_CG_WINDOW_LIST_ON_SCREEN_ONLY,
@@ -92,11 +93,24 @@ def window_list(*, titles: bool = True) -> list[WindowInfo]:
     helper 1614 shadowed the real 942. The pid that owns a visible, layer-0
     window is the one whose accessibility tree is populated.
     """
+    return _listed(K_CG_WINDOW_LIST_ON_SCREEN_ONLY, titles=titles)
+
+
+def all_windows(*, titles: bool = True) -> list[WindowInfo]:
+    """Every window of the session, on the screen or not, excluding desktop elements.
+
+    Minimized and hidden windows, those of other Spaces and helpers on no Space are all in
+    it, with nothing that tells them apart, so only ``other_space_macos`` and
+    ``point_guard_macos.window_above_target`` read it.
+    """
+    return _listed(K_CG_WINDOW_LIST_ALL, titles=titles)
+
+
+def _listed(option: int, *, titles: bool) -> list[WindowInfo]:
     libs = _frameworks()
     info = c_void_p(
         libs.cg.CGWindowListCopyWindowInfo(
-            K_CG_WINDOW_LIST_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
-            K_CG_NULL_WINDOW_ID,
+            option | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP, K_CG_NULL_WINDOW_ID
         )
     )
     if not info:
@@ -161,7 +175,9 @@ def window_identity(window_id: int) -> "WindowIdentity | None":
         for entry in cf_array_items(described):
             window = _window_info(entry) if cf_is(entry, dict_type) else None
             if window is not None and window.window_id == wanted and window.bounds is not None:
-                return WindowIdentity(pid=window.pid, layer=window.layer, bounds=window.bounds)
+                return WindowIdentity(
+                    pid=window.pid, layer=window.layer, bounds=window.bounds, title=window.title
+                )
         return None
     finally:
         libs.cf.CFRelease(described)

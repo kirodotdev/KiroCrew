@@ -68,6 +68,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.transparent, true);
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
+  assert.equal(win.options.roundedCorners, false, "the shadow follows the page's round shapes, not a rounded square");
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
   // The orb, until the page reports what it shows.
   assert.equal(win.options.width, PANEL_ORB_SIZE);
@@ -105,6 +106,37 @@ test("a press on the visible, idle panel makes it key again without showing it a
   press();
   assert.equal(count("showInactive"), 1);
   assert.equal(count("focus"), 2, "typing after the press reaches the panel again");
+});
+
+test("while only sub-agents work the first press opens the field with the keys, and the next one stops, whatever the panel did", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  await report(h, win.webContents, { live: true, askFirst: true });
+  const focusBefore = win.calls.filter(([call]) => call === "focus").length;
+  press();
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focusBefore + 1);
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  assert.deepEqual(h.gateway.seen(), [], "nothing is stopped");
+  // The page says the same again: it did not open, or its report was on its way.
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  await h.agent.whenStopSettled();
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
+  // Opened, then folded again: a press opens it once more.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  press();
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  // Behind a locked screen nothing opens: a press stops at once.
+  await report(h, win.webContents, { live: true });
+  await report(h, win.webContents, { live: true, askFirst: true });
+  h.powerMonitor.emit("lock-screen");
+  press();
+  await h.agent.whenStopSettled();
+  assert.equal(h.gateway.seen().length, 2);
 });
 
 test("a press during a run is the shell's one stop: the panel shows if hidden, keeps off the keys, and hears it", BOUNDED, async () => {
@@ -739,6 +771,8 @@ test("the stopper never rejects and never logs the token", BOUNDED, async () => 
 test("only an idle or stopped run counts as not going", () => {
   assert.equal(runNotGoing({ run: { state: "idle" } }), true);
   assert.equal(runNotGoing({ run: { state: "stopped" } }), true);
+  // Its sub-agents are still being ended, and no request is taken meanwhile.
+  assert.equal(runNotGoing({ run: { state: "stopped", helpers: true } }), false);
   for (const body of [
     { run: { state: "running" } }, { run: { state: "paused" } }, { run: { state: "" } }, { run: { state: "IDLE" } },
     { run: "stopped" }, { run: null }, {}, null, undefined, "stopped", { state: "stopped" },

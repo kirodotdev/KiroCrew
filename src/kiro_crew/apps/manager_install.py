@@ -338,6 +338,14 @@ def install_app(
             ),
         )
 
+    # A record that is there but does not read: this install repairs the app, so the
+    # owner's agent edits belong to it too (``keep_agent_edits_over_repair`` below).
+    from kiro_crew.apps.agent_copies import install_id
+    from kiro_crew.apps.manager_lookup import _record_absent
+
+    repairs = not _record_absent(dest / INSTALLED_META_FILENAME)
+    earlier_install = install_id(name) if repairs else ""
+
     # Ticked Bots that an earlier install under this name left behind go before
     # this one exists; if they cannot be removed, nothing is installed.
     # Deferred: an MCP server lists its tools without loading the Bot grant store.
@@ -670,6 +678,17 @@ def install_app(
             record_written=record_written,
         )
 
+    if repairs:
+        # circular import: bridges imports this family at load
+        from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+        try:
+            keep_agent_edits_over_repair(
+                name, earlier_install=earlier_install, source=meta.sourceUrl or meta.source
+            )
+        except Exception:  # noqa: BLE001 - the app is installed either way
+            logger.warning("could not copy the agent files of %r", name, exc_info=True)
+
     def _finish() -> AppResult:
         # Audit successful install for all callers (CLI, registry, dashboard)
         sel().log_api_access(
@@ -713,6 +732,17 @@ def install_app(
 # ---------------------------------------------------------------------------
 # Update (re-install in place)
 # ---------------------------------------------------------------------------
+
+
+@dataclass
+class UpdateWaits(AppResult):
+    """``update_app``'s answer when it waits for the person's yes to what the update adds;
+    ``asks`` is what they are shown (``update_ask.question``)."""
+
+    asks: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**super().to_dict(), **(self.asks or {})}
 
 
 @dataclass(frozen=True)
@@ -778,7 +808,11 @@ def update_app(
             code = _min_version_refusal_code(source) or code
         return AppResult(ok=False, error="; ".join(errors), error_code=code)
 
-    manifest = AppManifest.from_json_file(source / APP_MANIFEST_FILENAME)
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: PLC0415
+
+    manifest_bytes = read_bytes_with_retry(source / APP_MANIFEST_FILENAME)
+    manifest = AppManifest.from_json_bytes(manifest_bytes)
     name = manifest.name
     if expected_name is not None and name != expected_name:
         return AppResult(
@@ -999,6 +1033,14 @@ def update_app(
                 error_code=update_consent.NEEDS_CONSENT_CODE,
             )
 
+    # An update a person asked for names what works at once and waits for their yes.
+    # This is the check that binds; the earlier ones only ask before the app is stopped.
+    from kiro_crew.apps import update_ask
+
+    asks = update_ask.settled(name, old_manifest, manifest)
+    if asks is not None:
+        return update_ask.waits(name, asks)
+
     # Carry every persisted field forward from ``existing``, overriding only
     # what the update changes. Keeping this metadata inside the file transaction
     # means any write failure restores the old tree and old metadata together.
@@ -1207,6 +1249,13 @@ def update_app(
             # kill restores only the tree with this stem (``manager_adopt``).
             protected_app_state.write_update_stem(name, stem)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
+            # Everything above, the owner's yes included, was decided on the bytes read
+            # first. Nothing locks the source folder, so the copied ones are compared.
+            if read_bytes_with_retry(staging / APP_MANIFEST_FILENAME) != manifest_bytes:
+                raise InstalledTreeRefused(
+                    f"{APP_MANIFEST_FILENAME} changed while the app was being copied; "
+                    "nothing was updated. Update it again"
+                )
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
             out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))

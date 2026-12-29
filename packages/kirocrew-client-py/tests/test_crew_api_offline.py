@@ -402,6 +402,22 @@ def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() ->
     assert json.loads(seen[0].content) == sent
 
 
+def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
+    seen: list[httpx.Request] = []
+    turn = "resp_" + "0" * 32
+    answer = {"object": "chat.cancel", "chat": "chat_" + "0" * 32, "response_id": turn, "status": "cancelling"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.cancel_chat_turn(crew, "chat_1", {"response_id": turn}).status == "cancelling"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
+    assert json.loads(request.content) == {"response_id": turn}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {
@@ -662,6 +678,21 @@ def test_the_app_kit_modules_are_still_attributes_of_the_package() -> None:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr[-600:]
     assert done.stdout.split() == ["KiroCrewClient", "KiroCrewError", "WsClient"]
+
+
+def test_a_bot_health_with_values_added_later_is_read() -> None:
+    health = {
+        "object": "bot.health",
+        "bot": "scout",
+        "status": "later_status",
+        "engine": "later_engine",
+        "queued": 0,
+        "stall_after_seconds": 600,
+        "turn": {"started_at": 1, "last_activity_at": 2, "waiting_for": "later_wait", "stalled": False},
+    }
+    read = models.OwnerBotHealth.model_validate(health)
+    assert read.status == "later_status"
+    assert read.model_dump(mode="json") == health
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
@@ -1120,6 +1151,55 @@ def test_an_owner_question_operation_sends_its_method_path_query_and_body(
     assert (json.loads(request.content) if request.content else None) == sent
 
 
+def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:
+    """The loop of the README's "Waiting questions"."""
+    found: list[models.OwnerQuestion] = []
+    after = None
+    while True:
+        try:
+            page = _call(mode, handler, "list_owner_questions", after=after, limit=100)
+        except CrewApiError as err:
+            if after is None or err.code != "invalid_request":
+                raise
+            found, after = [], None  # the question in `after` ended: start again
+            continue
+        found += page.data
+        if not page.has_more:
+            return found
+        after = page.data[-1].id
+
+
+@BOTH_CLIENTS
+def test_a_question_that_ends_between_two_pages_starts_the_read_again(mode: str) -> None:
+    second = {**CHOICE, "id": "que_" + "1" * 32}
+    more = httpx.Response(200, json={"object": "list", "data": [CHOICE], "has_more": True})
+    last = httpx.Response(200, json={"object": "list", "data": [second], "has_more": False})
+
+    def refused(code: str) -> httpx.Response:
+        error = {"type": "invalid_request_error", "code": code, "message": "no"}
+        return httpx.Response(400, json={"error": error})
+
+    def reading(*replies: httpx.Response) -> tuple[list[str], Any]:
+        targets: list[str] = []
+        waiting = list(replies)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            targets.append(request.url.raw_path.decode())
+            return waiting.pop(0)
+
+        return targets, handler
+
+    targets, handler = reading(more, refused("invalid_request"), last)
+    assert [question.id for question in _waiting_questions(mode, handler)] == [second["id"]]
+    root = "/v1/crew/owner/questions"
+    assert targets == [f"{root}?limit=100", f"{root}?after={QUESTION_ID}&limit=100", f"{root}?limit=100"]
+
+    # Any other refusal, and one of the first page, ends the read.
+    for replies in ([more, refused("some_future_code")], [refused("invalid_request")]):
+        with pytest.raises(CrewApiError):
+            _waiting_questions(mode, reading(*replies)[1])
+
+
 @BOTH_CLIENTS
 def test_every_page_of_the_waiting_questions_is_read_and_one_is_answered(mode: str) -> None:
     second = {**CHOICE, "id": "que_" + "1" * 32}
@@ -1132,15 +1212,7 @@ def test_every_page_of_the_waiting_questions_is_read_and_one_is_answered(mode: s
         last = "after" in request.url.params
         return httpx.Response(200, json={"object": "list", "data": [second if last else CHOICE], "has_more": not last})
 
-    # The loop of the README's "Waiting questions".
-    found: list[models.OwnerQuestion] = []
-    after = None
-    while True:
-        page = _call(mode, handler, "list_owner_questions", after=after, limit=100)
-        found += page.data
-        if not page.has_more:
-            break
-        after = page.data[-1].id
+    found = _waiting_questions(mode, handler)
     assert [question.id for question in found] == [QUESTION_ID, second["id"]]
     body = {"action": "accept", "answers": {"q1": "A"}}
     _call(mode, handler, "answer_owner_question", found[1].id, body)
@@ -1184,3 +1256,16 @@ def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
     assert models.CreateScheduleRequest.model_validate(
         {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
     ).schedule
+
+
+@pytest.mark.parametrize("crew_field", [None, models.CreateResponseCrew(max_credits=None)])
+def test_a_turn_cap_of_none_is_not_sent(crew_field: models.CreateResponseCrew | None) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(401, json={})
+
+    with pytest.raises(CrewApiError):
+        api.create_response(_crew(handler), models.CreateResponseRequest(model="kiro", input="hi", crew=crew_field))
+    assert sent == [{"model": "kiro", "input": "hi"}]

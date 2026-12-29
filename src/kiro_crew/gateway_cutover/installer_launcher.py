@@ -165,7 +165,10 @@ def record_first_cutover(live_program: Path, current: str | None) -> bool:
     the installer's and never replaces it. An already-pinned pointer does not block
     recording, since a foreground or staged-only cutover pins without rewriting the
     launcher. Raises ``OSError`` when the write or its link check fails; the caller
-    logs it and cuts over anyway.
+    logs it and cuts over anyway. When the write or its link check fails it first
+    deletes any older record, which names a launcher the installer has since replaced,
+    so Restore refuses with ``restore_no_installer_record`` instead of writing that
+    older build back. A staging directory the check refuses is left as it is.
     """
     if current is None or not is_installers(current):
         return False
@@ -175,14 +178,18 @@ def record_first_cutover(live_program: Path, current: str | None) -> bool:
             return False
     except (OSError, ValueError, AttributeError):
         pass
+    # Outside the try: a staging directory the check refuses is not one to delete through.
     staging = live_target.ensure_staging_dir()
-    payload = {"version": _VERSION, "live_program": str(live_program), "content": current}
-    dest = staging / _FILENAME
-    atomic_write(dest, json.dumps(payload, indent=2) + "\n", mode=0o600, restrict_to_owner=True)
-    final = os.lstat(dest)
-    if not stat.S_ISREG(final.st_mode) or final.st_nlink != 1:
-        dest.unlink(missing_ok=True)
-        raise OSError(errno.EMLINK, f"refusing {dest}: it has {final.st_nlink} hard link(s)")
+    try:
+        payload = {"version": _VERSION, "live_program": str(live_program), "content": current}
+        dest = staging / _FILENAME
+        atomic_write(dest, json.dumps(payload, indent=2) + "\n", mode=0o600, restrict_to_owner=True)
+        final = os.lstat(dest)
+        if not stat.S_ISREG(final.st_mode) or final.st_nlink != 1:
+            raise OSError(errno.EMLINK, f"refusing {dest}: it has {final.st_nlink} hard link(s)")
+    except OSError:
+        forget_record()
+        raise
     return True
 
 

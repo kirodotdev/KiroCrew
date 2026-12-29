@@ -1155,7 +1155,7 @@ class GatewayManager:
     def _gatewayd_log_path() -> Path:
         """Return the path gatewayd stdout/stderr get redirected to."""
         home = os.environ.get("KIROCREW_HOME")
-        base = Path(home) if home else config_dir()
+        base = Path(home).expanduser() if home else config_dir()
         return base / "logs" / "mcp-gatewayd.stdout"
 
     async def ping(self) -> bool:

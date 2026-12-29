@@ -114,6 +114,8 @@ if False:  # typing-only import guard
 if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
     from typing import Literal
 
+    from kiro_crew.mcp_server_policy import StartedServers
+
 logger = logging.getLogger(__name__)
 
 
@@ -177,6 +179,13 @@ class Backend:
     # name-only target mapping may serve with another. Empty for a backend no
     # spawn made (a test double).
     launch_hash: str = ""
+    # The command and args :func:`spawn_backend` ran, so a forced stop can name a
+    # ``wsl.exe`` launch. Empty for a backend no spawn made (a test double).
+    launch_argv: tuple[str, ...] = field(default=(), repr=False)
+    # What the ``mcp_servers`` scope judges a call served by this process on
+    # (``mcp_server_policy.shared_server``), read once before it was spawned. Set by
+    # gatewayd's spawn; None for a backend no spawn made.
+    governed_as: Optional["StartedServers"] = None
     # ``launch_approval.env_fingerprint`` of the declared env that spawn applied:
     # one command run with two declared envs is two launches. Set by gatewayd's
     # spawn from the same read that supplied the env; empty for a test double.
@@ -956,6 +965,7 @@ async def spawn_backend(
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
         launch_hash=_hashing.hash_command(command, list(args)),
+        launch_argv=(command, *args),
     )
     backend._last_ping_response_mono = now  # cold-start: not insta-stale
     backend._stderr_task = stderr_task
@@ -1218,8 +1228,8 @@ async def _spawn_backend_process(
     """Start *argv*: a sandboxed backend with the session-host resource limits.
 
     An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
-    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
-    reaches the server as given.
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, and a ``wsl.exe``
+    head as the argv it writes, so each argument reaches the server as given.
     """
     if not sandboxed:
         # Imported here so the facade's star-import surface stays as it was.
@@ -1232,7 +1242,7 @@ async def _spawn_backend_process(
             from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
 
             return await create_subprocess_command_line(command, program=argv[0], **kwargs)
-        return await asyncio.create_subprocess_exec(*argv, **kwargs)
+        return await asyncio.create_subprocess_exec(*command, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 
     # A long-lived server, like the agent's own host: the one-shot ``tool``
@@ -1378,6 +1388,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LISTEN_METHOD,
         _RECYCLE_EXEMPT_METHODS,
         _STDERR_DRAIN_WAIT_SECS,
+        _STREAM_METHODS,
         HARD_WEDGE_CEILING_SECS,
         HEARTBEAT_PING_ID,
         HEARTBEAT_TIMEOUT_SECS,
@@ -1388,6 +1399,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_heartbeat_id,
         _kill_exited_group,
         _wait_root_exit,
+        _warn_wsl_survivor,
+        _wsl_distribution,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
@@ -1403,10 +1416,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         mcp_apps_env_override,
     )
     from kiro_crew.mcp_gateway.backend_routing import (  # noqa: F401
+        _EVENTS_LIST_CHANGED,
+        _EVENTS_NOTIFICATION_PREFIX,
         _GLOBAL_BROADCAST_NOTIFICATIONS,
         _METRICS_PATH,
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
+        _is_push_frame,
         _listen_stream_frame,
         _progress_frame,
         _routed_update,
@@ -1414,6 +1430,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
+        _EVENTS_STREAM_METHOD,
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,

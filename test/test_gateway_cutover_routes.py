@@ -63,6 +63,7 @@ POINTER_STATE_KEYS = {
     "live_verified",
     "pinned",
     "restore_restart_pending",
+    "restorable",
 }
 #: A service answer as ``gateway_service_facts.facts`` shapes it.
 SERVICE = {
@@ -409,6 +410,7 @@ async def test_the_pointer_answers_an_app_holding_its_exact_entry(
         "live_verified": True,
         "pinned": False,
         "restore_restart_pending": False,
+        "restorable": False,
     }
     assert body["service"] == SERVICE
     cutover.pointer_state.assert_awaited_once_with(fresh=True)

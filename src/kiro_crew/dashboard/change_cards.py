@@ -43,7 +43,9 @@ Execution is persist-before-you-publish: a step's admission is written to disk
 that cannot be admitted durably runs nothing. A record loaded with a step still in
 flight never reported back, so it may or may not have taken effect: it is marked
 for review (``partial`` with ``error.code == "interrupted"`` and no undo) and is
-never re-admitted.
+never re-admitted. A step whose route is still running in this gateway
+(:meth:`CardStore.running_here`) is never read as one that stopped reporting, however long
+it takes: its route's own answer settles it.
 
 The readers (:func:`read_state`, :func:`read_context`) are the gateway's own read
 of what a card replaces. They return names, flags and settings values only:
@@ -65,6 +67,8 @@ import secrets
 import sys as _sys
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -109,6 +113,7 @@ from kiro_crew.dashboard.change_cards_records import (
     rebuild_record,
     valid_card_id,
 )
+from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
 logger = logging.getLogger("kiro_crew.dashboard.change_cards")
 
@@ -162,6 +167,15 @@ class CardStore:
         #: New card id -> the older cards it closed, with what each was, until its own save
         #: ends (:meth:`take_replaced`, :meth:`discard`). Memory only: never saved.
         self._replaced: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+        #: Card ids whose step's route this process runs right now (:meth:`running_here`).
+        #: Memory only: a restart reads every step still in flight as interrupted.
+        self._running: set[str] = set()
+        #: New card id -> the store's order before it and the cards its proposal pruned for
+        #: room, until its own save ends: :meth:`discard` puts them back. Memory only.
+        self._pruned: dict[str, tuple[list[str], dict[str, dict[str, Any]]]] = {}
+        #: Card id -> the change count at the person's Decline or dismiss of it, until a
+        #: save covers it (:meth:`committed`). Memory only.
+        self._answered: dict[str, int] = {}
         self._loaded = path is None
         self._seq = 0
         self._written_seq = 0
@@ -312,12 +326,9 @@ class CardStore:
         return json.dumps({"version": 1, "cards": signed}, ensure_ascii=False)
 
     async def flush(self, *, strict: bool = False) -> None:
-        """Write the current state if it changed.
-
-        By default a failed write is logged and swallowed. With ``strict`` it
-        raises :class:`CardError` (``503 checkpoint_failed``): the caller is
-        about to act on this state being durable and must not.
-        """
+        """Write the current state if it changed. A failed write is logged and swallowed; with
+        ``strict`` it raises :class:`CardError` (``503 checkpoint_failed``), as the caller is
+        about to act on this state being durable and must not."""
         if self._path is None:
             return
         target = self._seq
@@ -331,15 +342,19 @@ class CardStore:
                 # Read after the await: a change made while the key loaded is in this payload.
                 seq = self._seq
                 payload = self.serialize(key)
-                await asyncio.to_thread(_write_locked, self._path, payload)
+                await run_to_completion(self._write(self._path, payload, seq))
             except Exception:
                 logger.warning("could not persist change cards", exc_info=True)
                 if strict:
                     raise CardError(
                         503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
                     ) from None
-                return
-            self._written_seq = max(self._written_seq, seq)
+
+    async def _write(self, path: Path, payload: str, seq: int) -> None:
+        """Save *payload* and note it holds change *seq*. Run to its end under the write lock:
+        its thread goes on when the caller is cancelled."""
+        await asyncio.to_thread(_write_locked, path, payload)
+        self._written_seq = max(self._written_seq, seq)
 
     # ── reads ──
 
@@ -447,15 +462,31 @@ class CardStore:
         now = self._clock()
         return frozenset(rec["slot_key"] for rec in self._cards.values() if self._is_open(rec, now))
 
-    @classmethod
-    def _is_open(cls, rec: dict[str, Any], now: float) -> bool:
+    @contextmanager
+    def running_here(self, rec: dict[str, Any]) -> Iterator[None]:
+        """Hold *rec*'s step as running in this process while its route runs.
+
+        A held step is never stale (:meth:`_refresh` leaves it, :meth:`_is_open` keeps
+        it open): a route that takes longer than :data:`INFLIGHT_STALE_SECONDS`, such
+        as a detach that stops pods one by one, settles the card with its own answer.
+        """
+        self._running.add(rec["id"])
+        try:
+            yield
+        finally:
+            self._running.discard(rec["id"])
+
+    def _held(self, rec: dict[str, Any]) -> bool:
+        return bool(rec.get("inflight")) and rec["id"] in self._running
+
+    def _is_open(self, rec: dict[str, Any], now: float) -> bool:
         if rec.get("dismissed"):
             # :meth:`pending` hides a dismissed card whether or not it has expired,
             # so a cleared one leaves nothing for the person to act on here either.
             return False
         if rec["status"] not in (STATUS_PENDING, STATUS_FAILED, STATUS_APPLYING):
             return False
-        return cls._refresh_verdict(rec, now)[1] == _KEEP
+        return self._held(rec) or self._refresh_verdict(rec, now)[1] == _KEEP
 
     @classmethod
     def _refresh_verdict(cls, rec: dict[str, Any], now: float) -> tuple[bool, str]:
@@ -556,6 +587,8 @@ class CardStore:
         self._dirty()
 
     def _refresh(self, rec: dict[str, Any]) -> bool:
+        if self._held(rec):
+            return False
         clear_inflight, outcome = self._refresh_verdict(rec, self._clock())
         if outcome == _REVIEW:
             self.mark_needs_review(rec, CODE_INTERRUPTED, _INTERRUPTED_MESSAGE)
@@ -573,7 +606,7 @@ class CardStore:
                     nothing_applied=True,
                 )
                 return True
-            # No Undo: it needs rec["after"], which only complete_apply sets.
+            # No Undo: only complete_apply builds its plan.
             self.mark_needs_review(rec, CODE_STOPPED, _STOPPED_MESSAGE)
             return True
         if clear_inflight:
@@ -722,12 +755,14 @@ class CardStore:
             raise CardError(429, "too_many_cards", "this conversation has too many open cards")
         same = self.open_duplicate(slot_key, kind, params)
         if same is not None:
-            raise CardError(
+            repeat = CardError(
                 409,
                 "duplicate_card",
                 f"the same change is already on card {same['id']}, waiting for the person: "
                 "this one would only repeat it",
             )
+            repeat.card_id = same["id"]
+            raise repeat
         if len(self._cards) >= MAX_STORED_CARDS and not any(
             self._evictable(r) for r in self._cards.values()
         ):
@@ -765,11 +800,16 @@ class CardStore:
                 self._replaced[rec["id"]] = closed
         self._cards[rec["id"]] = rec
         self._dirty()
+        order, held = list(self._cards), dict(self._cards)
         self.sweep()
+        pruned = {cid: r for cid, r in held.items() if cid not in self._cards}
+        if pruned:
+            self._pruned[rec["id"]] = (order, pruned)
         return rec
 
     def take_replaced(self, card_id: str) -> list[dict[str, Any]]:
         """The older cards *card_id* closed, once, for the caller that saved it to publish."""
+        self._pruned.pop(card_id, None)
         return [rec for rec, _snapshot in self._replaced.pop(card_id, ())]
 
     def open_duplicate(
@@ -901,16 +941,38 @@ class CardStore:
             raise CardError(409, "stale_revision", "the card changed; reload it")
 
     def cancel(self, rec: dict[str, Any], revision: object) -> dict[str, Any]:
+        """The person's Decline of *rec*."""
         self._require_open(rec, revision)
         self._finish(rec, STATUS_CANCELLED)
+        if rec["kind"] == catalog.KIND_OWNER_ACTION:
+            from kiro_crew.change_card_owner_action import DECLINED_KEY
+
+            # The owner's own no, which a card cancelled because its chat closed is not.
+            rec["result"] = {**(rec.get("result") or {}), DECLINED_KEY: True}
+        self._answered[rec["id"]] = self._seq
         return rec
 
     def dismiss(self, rec: dict[str, Any]) -> dict[str, Any]:
         if rec["status"] not in FINISHED_STATUSES:
             raise CardError(409, "card_open", "only a finished card can be dismissed")
+        progress = rec.get("progress") or {}
+        if rec.get("inflight") or (progress.get("op") == catalog.OP_UNDO and progress.get("done")):
+            # An Undo runs, or is between two of its steps: hidden now, a failed Undo's
+            # Retry and its reason would be out of the person's sight.
+            raise CardError(409, "card_busy", "a step of this card is still running")
         rec["dismissed"] = True
         self._dirty()
+        self._answered[rec["id"]] = self._seq
         return rec
+
+    def committed(self, card_id: str) -> bool:
+        """Whether the person's last Decline or dismiss of *card_id* is saved: until then a
+        failed save can still put the card back as it was."""
+        seq = self._answered.get(card_id)
+        if self._path is None or seq is None or seq <= self._written_seq:
+            self._answered.pop(card_id, None)
+            return True
+        return False
 
     def snapshot(self, rec: dict[str, Any]) -> dict[str, Any]:
         """A copy of *rec* that :meth:`restore` can put back."""
@@ -922,43 +984,58 @@ class CardStore:
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
 
-    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
-        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+    def change_mark(self) -> int:
+        """The newest change's number, for :meth:`save_restored` to ask about later."""
+        return self._seq
 
-        While the write runs, memory still holds *rec* as it is (an admitted card is
-        busy, so no owner press acts on it). A failed write raises :class:`CardError`
-        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any], mark: int) -> None:
+        """Put *rec*, admitted at *mark* (:meth:`change_mark`), back to *snapshot*.
+
+        Decided once earlier saves ended: any may have written the admission. If none did,
+        memory is put back at once, so a full disk leaves the card usable. If one did,
+        *snapshot* is saved first, while memory still holds *rec* busy; a failed save raises
+        :class:`CardError` (``503 checkpoint_failed``) and leaves *rec* as it was in both.
         """
-        if self._path is None:
-            self.restore(rec, snapshot)
-            return
         async with self._write_lock:
-            try:
-                key = await asyncio.to_thread(self._store_key)
-                live = copy.deepcopy(rec)
-                # No await while *rec* reads as the snapshot: only the payload sees it.
-                rec.clear()
-                rec.update(copy.deepcopy(snapshot))
+            path = self._path if self._written_seq >= mark else None
+            if path is not None:
                 try:
-                    seq = self._seq
-                    payload = self.serialize(key)
-                finally:
+                    key = await asyncio.to_thread(self._store_key)
+                    live = copy.deepcopy(rec)
+                    # No await while *rec* reads as the snapshot: only the payload sees it.
                     rec.clear()
-                    rec.update(live)
-                await asyncio.to_thread(_write_locked, self._path, payload)
-            except Exception:
-                logger.warning("could not persist change cards", exc_info=True)
-                raise CardError(
-                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
-                ) from None
-            self._written_seq = max(self._written_seq, seq)
-        self.restore(rec, snapshot)
+                    rec.update(copy.deepcopy(snapshot))
+                    try:
+                        seq = self._seq
+                        payload = self.serialize(key)
+                    finally:
+                        rec.clear()
+                        rec.update(live)
+                    await run_to_completion(self._write(path, payload, seq))
+                except Exception:
+                    logger.warning("could not persist change cards", exc_info=True)
+                    raise CardError(
+                        503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                    ) from None
+            self.restore(rec, snapshot)
+        if path is None:
+            await self.flush()
 
     def discard(self, card_id: str) -> list[dict[str, Any]]:
         """Forget a card that was never saved (its proposal's checkpoint failed). Puts back
-        the older cards it closed, each only while it still is as it was closed, and returns
-        them for the caller to publish."""
+        the cards its proposal pruned for room, and the older cards it closed, each only while
+        it still is as it was closed, and returns those for the caller to publish."""
         if self._cards.pop(card_id, None) is not None:
+            self._dirty()
+        order, pruned = self._pruned.pop(card_id, ([], {}))
+        if pruned:
+            # The cards its proposal pruned for room, back in their places.
+            for cid, kept in pruned.items():
+                self._cards.setdefault(cid, kept)
+            rank = {cid: i for i, cid in enumerate(order)}
+            ranked = sorted(self._cards.items(), key=lambda item: rank.get(item[0], len(rank)))
+            self._cards.clear()
+            self._cards.update(ranked)
             self._dirty()
         back = []
         for rec, snapshot in self._replaced.pop(card_id, ()):
@@ -1447,6 +1524,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FIND_STOPWORDS,
         _FIND_TAILS,
         _FINDING_RANK,
+        _FORMER_NAMES,
         _KIROCREW_STORE,
         _REGISTRY_PATH,
         _SENSITIVE_SEGMENTS,

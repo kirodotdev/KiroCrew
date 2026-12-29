@@ -730,6 +730,10 @@ class WalkResult:
     #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
     #: position is always below its child's, and a parent's children keep their order.
     parents: "list[int | None]" = field(default_factory=list)
+    #: Each element's place in the app's own tree: which child it is at every level below
+    #: the root. In a list past the child cap the walk reads other rows once it is
+    #: scrolled, so there a position in ``elements`` does not say which row it was.
+    places: "list[tuple[int, ...]]" = field(default_factory=list)
     #: Why the walk was cut, a ``walk_stop`` code, and for a time cut how many
     #: elements had children it never read.
     stop: str = ""
@@ -852,9 +856,17 @@ def walk_bounded(
                     result.time_truncated = True
                     result.pending = len(frontier) - read + len(next_frontier)
                     break
+                places: list[int] = []
                 children, capped, failed = _cached_children(
-                    parent, cache, max_children_per_node, scratch
+                    parent,
+                    cache,
+                    max_children_per_node,
+                    scratch,
+                    scan_until=deadline,
+                    places=places,
                 )
+                above = () if parent_at is None else result.places[parent_at]
+                left_out = 0
                 if capped or failed:
                     # A provider failure means this parent's subtree was never
                     # scanned, so the secure-field scan cannot have covered it.
@@ -864,6 +876,7 @@ def walk_bounded(
                 for position, child in enumerate(children):
                     if keeps is not None and not keeps(child):
                         release(child)
+                        left_out += 1
                         continue
                     if len(result.elements) >= max_nodes:
                         result.truncated = True
@@ -879,6 +892,7 @@ def walk_bounded(
                         break
                     result.elements.append(child)
                     result.parents.append(parent_at)
+                    result.places.append((*above, places[position] - left_out))
                     next_frontier.append(child)
                     next_frontier_at.append(len(result.elements) - 1)
                     spent = spends_depth is None or spends_depth(child)
@@ -917,9 +931,20 @@ def walk_bounded(
 
 
 def _cached_children(
-    parent: Any, cache: Any, limit: int, scratch: list[Any]
+    parent: Any,
+    cache: Any,
+    limit: int,
+    scratch: list[Any],
+    *,
+    scan_until: "float | None" = None,
+    places: "list[int] | None" = None,
 ) -> "tuple[list[Any], bool, bool]":
     """Children of *parent* via one cached refresh. ``(children, capped, failed)``.
+
+    At most *limit* of them: the first ones, except that with *scan_until* given, a child
+    past the limit that is in *parent*'s view takes the place of one that is not
+    (:func:`_with_children_in_view`), until ``time.monotonic()`` reaches it. *places*
+    gets which child of *parent* each child in the answer is.
 
     ``capped`` is detected as ``count >= limit`` rather than by re-reading the
     array for a true count: re-reading would reintroduce the cost the cap exists
@@ -974,6 +999,7 @@ def _cached_children(
         total = int(count.value)
         capped = total >= limit
         out: list[Any] = []
+        at: list[int] = []
         # A PER-CHILD failure counts as ``failed`` too. Skipping one silently and
         # still answering ``failed=False`` says "these are all the children" about a
         # list that is missing one — and if the missing node was a password field, the
@@ -994,11 +1020,90 @@ def _cached_children(
                 and child
             ):
                 out.append(child)
+                at.append(i)
             else:
                 missed = True
+        if scan_until is not None and total > limit:
+            out, at = _with_children_in_view(out, at, arr, total, parent, limit, scan_until)
+        if places is not None:
+            places.extend(at)
         return out, capped, missed
     finally:
         release(arr)
+
+
+#: How long one read looks for the rows in view of a list past its cap. A row took 0.07 ms,
+#: so this reaches about 28,000 rows and leaves the rest of the window its share of
+#: :data:`MAX_WALK_SECS`.
+_VIEW_SCAN_SECS = 2.0
+
+
+def _with_children_in_view(
+    first: list[Any],
+    places: list[int],
+    arr: Any,
+    total: int,
+    parent: Any,
+    limit: int,
+    until: float,
+) -> "tuple[list[Any], list[int]]":
+    """*first*, with the children past it that *parent* shows now in place of hidden ones.
+
+    *places* says which child of *parent* each one of *first* is, and the second value
+    says it for the answer.
+
+    A list box lists every row it holds, so the first *limit* rows of a long one never
+    include those it was scrolled to, and nothing could read or click them. The ones past
+    *limit* are read from the cache already fetched, with no call into the app, and
+    *parent*'s own rectangle from the cache of the walk's level above, so the window's own
+    children, whose parent no level read, stay the first ones. The hidden children given up
+    are the last of *first*, so the order stays the app's and the result holds at most
+    *limit*. A child that cannot be read is passed over: the caller has the read marked as
+    cut already.
+    """
+    view = cached_prop(parent, UIA_BoundingRectanglePropertyId)
+    if not _overlaps(view, view):
+        return first, places
+    hidden = [
+        position
+        for position in reversed(range(len(first)))
+        if not _overlaps(cached_prop(first[position], UIA_BoundingRectanglePropertyId), view)
+    ]
+    until = min(until, time.monotonic() + _VIEW_SCAN_SECS)
+    shown: list[Any] = []
+    shown_at: list[int] = []
+    for i in range(limit, total):
+        if len(shown) >= len(hidden) or time.monotonic() >= until:
+            break
+        child = ctypes.c_void_p()
+        hr = int(vcall(arr, "IUIAutomationElementArray", "GetElement")(arr, i, ctypes.byref(child)))
+        if hr != S_OK or not child:
+            continue
+        if _overlaps(cached_prop(child, UIA_BoundingRectanglePropertyId), view):
+            shown.append(child)
+            shown_at.append(i)
+        else:
+            release(child)
+    given_up = set(hidden[: len(shown)])
+    release_all([first[position] for position in given_up])
+    kept = [position for position in range(len(first)) if position not in given_up]
+    return [first[p] for p in kept] + shown, [places[p] for p in kept] + shown_at
+
+
+def _overlaps(rect: object, view: object) -> bool:
+    """Whether UIA's ``[left, top, width, height]`` *rect* has an area inside *view*."""
+    if not (isinstance(rect, (list, tuple)) and isinstance(view, (list, tuple))):
+        return False
+    if len(rect) != 4 or len(view) != 4:
+        return False
+    left, top, width, height = rect
+    x, y, w, h = view
+    return (
+        min(left + width, x + w) > max(left, x)
+        and min(top + height, y + h) > max(top, y)
+        and width > 0
+        and height > 0
+    )
 
 
 def _any_has_children(frontier: "Sequence[Any]", cache: Any, scratch: list[Any]) -> bool:

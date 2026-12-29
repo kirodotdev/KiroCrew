@@ -198,6 +198,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # The direct tailnet listener's TLS certificate and private key
+    # (``dashboard/tailnet_direct_tls``): ``tailscale cert`` writes them and the gateway
+    # loads them, outside any sandbox. The key is valid for every port of the machine's
+    # MagicDNS name, so a same-UID agent or app backend that read it could impersonate
+    # the dashboard; mode 0600 does not separate two processes of one user. A TOP-LEVEL
+    # leaf for the ``transfer-staging`` reason: a mask covers the leaf, not its ancestors.
+    "tailnet-tls",
     # Quarantine markers for Auto-Improvement app clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to

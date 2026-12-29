@@ -27,6 +27,7 @@ from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
 from kiro_crew.agent_spec_format import mcp_file_digest
+from kiro_crew.build_reuse import once_while_apps_stand, reuse
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -55,6 +56,7 @@ from kiro_crew.mcp_provenance import (
     MISSING_KEY,
     SOURCE_KEY,
     WITHHELD_KEY,
+    asked_by_mount,
     command_is_ours,
     is_missing_mute,
     is_withheld_mute,
@@ -65,9 +67,9 @@ from kiro_crew.mcp_provenance import (
 )
 from kiro_crew.mcp_rebuild_mutes import (
     keeps_declaration,
-    lift_missing_mute,
-    lift_withheld_mute,
+    lift_rebuild_mutes,
     mute_missing,
+    mute_refused,
     mute_withheld,
     scope_declares,
 )
@@ -113,12 +115,16 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
         # Imported lazily: kiro_crew.apps imports back into agent/security (an import cycle).
         from kiro_crew.apps import bridges as app_bridges
         from kiro_crew.apps.bridges import is_app_backend_mcp_url, registered_app_mcp_servers
-        from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, list_apps
+        from kiro_crew.apps.manager import (
+            get_app_manifest,
+            installed_app_names,
+            is_app_enabled,
+        )
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
         return servers
 
     try:
-        apps = list_apps()
+        names = installed_app_names()
     except Exception:  # noqa: BLE001
         return servers
 
@@ -129,10 +135,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     # is the fallback only for a stdio/command server.
     registered = registered_app_mcp_servers()
 
-    for app in apps:
-        name = app.get("name") if isinstance(app, dict) else None
-        if not name:
-            continue
+    for name in names:
         try:
             if not is_app_enabled(name):
                 continue
@@ -166,6 +169,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     return servers
 
 
+@once_while_apps_stand
 def _app_owned_mcp_keys() -> dict[str, bool]:
     """Every ALIAS an INSTALLED app declares mapped to its enablement.
 
@@ -205,21 +209,15 @@ def _app_owned_mcp_keys() -> dict[str, bool]:
         from kiro_crew.apps.manager import (
             app_enabled_state,
             get_app_manifest,
-            list_apps,
+            installed_app_names,
         )
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
         return owned
     try:
-        apps = list_apps()
+        names = installed_app_names()
     except Exception:  # noqa: BLE001 — an unreadable registry claims nothing KNOWABLE
         return owned
-    for app in apps:
-        name = app.get("name") if isinstance(app, dict) else None
-        if not name:
-            # Keys are minted FROM the name, so a nameless row owns nothing. Not
-            # flagged as unreadable, or one malformed row would narrow every
-            # rebuild's exemption.
-            continue
+    for name in names:
         try:
             _state = app_enabled_state(name)
         except Exception:  # noqa: BLE001 — an unreadable switch is not a switch-off
@@ -266,12 +264,15 @@ def _app_owned_mcp_server_apps(mounted_servers: Mapping[str, Any]) -> dict[str, 
     Never raises.
     """
     owners: dict[str, str] = {}
-    declared = _collect_app_mcp_servers(audit=False)
+    # One session start asks this for each server it mounts.
+    declared = reuse(
+        ("mcp_sources.app_servers",),
+        lambda: frozenset(_collect_app_mcp_servers(audit=False)),
+        weight=lambda names: sum(map(len, names)),
+    )
     for key, spec in mounted_servers.items():
         source = spec.get(SOURCE_KEY) if isinstance(spec, dict) else None
-        if not (isinstance(source, str) and ":" in source):
-            continue
-        if source not in declared:
+        if not isinstance(source, str) or ":" not in source or source not in declared:
             continue
         app = source.split(":", 1)[0]
         owners[key] = app
@@ -1254,6 +1255,8 @@ def entry_as_enabled(name: str, entry: dict) -> dict:
     if is_missing_mute(entry):  # its program is still missing: the next pass lifts it
         return entry
     live = {k: v for k, v in entry.items() if k not in ("disabled", WITHHELD_KEY)}
+    if mute_refused(own := {name: live}, audit_as="mcp_enable"):
+        return own[name]
     if "command" in live and _unrouted_secret_reference(
         name, live, _gateway_routed_names, _app_owned_mcp_keys
     ):
@@ -1472,7 +1475,7 @@ def resolve_mcp_servers(
         # and which therefore supplied nothing -- means we own nothing here, and
         # the entry's own wire values are the only copy of configuration written
         # in a file we do not control.
-        spec = lift_missing_mute(spec)  # before the url branch: a new url lifts it too
+        spec = lift_rebuild_mutes(spec)  # an earlier pass's: each reason is decided afresh
         if spec.get("url"):
             # An entry with no store owner is unmanaged: its own wire values are
             # the only copy of configuration written in a file we do not control,
@@ -1524,9 +1527,6 @@ def resolve_mcp_servers(
             # secret snapshotted here could be retired by the time it is written.
             _oauth_client_targets[name] = _store_entry is not None
             continue
-        # A mute this rebuild wrote on an earlier pass is lifted before anything
-        # reads the entry, so the decision below is taken afresh every pass.
-        spec = lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
         # the unit _merge_command_unit returned last, or after the winner for a _Pin.
@@ -1684,6 +1684,7 @@ def resolve_mcp_servers(
                     MCP_PATH_HINT,
                 )
             agent_mod.logger.debug("MCP %r resolution failed; tried %s", name, "; ".join(tried))
+    mute_refused(valid_servers, audit_as="mcp_session_start")  # last: on what will run
     config["mcpServers"] = valid_servers
     return ResolvedServers(_unresolved_this_pass, _oauth_client_targets, _unresolved_commands)
 
@@ -1704,7 +1705,8 @@ def sync_shared_server_refs(
     Withheld by governance, ``hooks.confirm_tools``, ``hooks.auto_deny_tools`` or a muted entry
     whose alias family it is in: every grant goes; :func:`add_sibling_grants` then grants each
     known tool no deny names when only the deny withholds an installed, non-*mount_only* server.
-    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay. A
+    Named in *mount_only* (mid-chat additions): the bare grant goes, per-tool ones stay; with an
+    Ask list (``ASK_TOOLS_KEY``) each other known tool is granted, under a deny too. A
     placeholder that installs nothing (:func:`mcp_entry_installs_server`): nothing changes.
     Any other: the grants the spec holds stay, and a missing bare ``@server`` is added.
     """
@@ -1741,6 +1743,7 @@ def sync_shared_server_refs(
     _shared_not_auto: list[str] = []
     _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
+    _asked = asked_by_mount(kirocrew_mcp, _mounted_alias_by_source, mount_only)
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
     # into the kiro global ONLY, so a same-named dashboard-store entry legitimately
@@ -1898,8 +1901,7 @@ def sync_shared_server_refs(
             # through the gate, which applies the per-tool rule with the real
             # arguments. Without this the ceiling was un-enforceable for every
             # user-installed MCP server on the primary agent — the same bypass
-            # that was closed for app agents, at the second of the two places
-            # that write such a list. One predicate serves both.
+            # that was closed for app agents. One predicate serves both writers.
             may_auto_approve = auto_approve._may_auto_approve(ref) and not any(
                 _grant_ref_is_in_alias_family(ref, base) for base in _disabled_grant_families
             )
@@ -1940,18 +1942,20 @@ def sync_shared_server_refs(
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
                 # Withheld by the operator's deny alone: its other tools keep the
-                # grant they would have had. A mount-only server never had one.
+                # grant they would have had. A mount-only one had none, but for an Ask list.
                 if (
                     mcp_entry_installs_server(spec)
-                    and name not in mount_only
-                    and alias not in mount_only
+                    and (alias in _asked or (name not in mount_only and alias not in mount_only))
                     and not any(
                         _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
                     )
                 ):
                     _stand_in_refs.append(ref)
     # After every scope's strip, so a later placeholder cannot remove them again.
-    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
+    _split = [ref[1:] for ref in _shared_mount_only if ref[1:] in _asked]
+    _shared_stand_ins = add_sibling_grants(
+        config, _stand_in_refs, auto_approve._may_auto_approve, split=_split, asked=_asked
+    )
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1982,8 +1986,8 @@ def sync_shared_server_refs(
             outcome="ok",
             source="install_agent",
             resources=(
-                f"{', '.join(_shared_mount_only)} mounted without auto-approve "
-                f"(mount-only addition from a change card); calls go through the approval gate"
+                f"{', '.join(_shared_mount_only)} mounted without the whole-server grant "
+                f"(mount-only, or a tool set to Ask); a tool with no grant of its own asks"
             ),
         )
     if _shared_removed:

@@ -141,7 +141,8 @@ BAD_TIMES = {
 async def test_a_grant_time_int_cannot_take_refuses_a_bot_list_unavailable(
     client, app, grants, folders, monkeypatch, caplog, field, bad
 ) -> None:
-    """A record time ``int()`` refuses reads as an unreadable record: 503, one row."""
+    """An expiry ``int()`` refuses reads as an unreadable record: 503, one row. A start
+    is only shown, so one like that refuses nothing."""
     monkeypatch.setitem(SHAPES, f"bad_{field}_{bad}", lambda g: g.update({field: BAD_TIMES[bad]}))
     _audited(monkeypatch, client)
     _malform(monkeypatch, grants, app.grant_id, f"bad_{field}_{bad}")
@@ -149,7 +150,9 @@ async def test_a_grant_time_int_cannot_take_refuses_a_bot_list_unavailable(
     caplog.set_level(logging.DEBUG)
     answer = await client.get("/v1/models", headers=app.headers)
     text = await answer.text()
-    if field == "expires_at" and bad in ("too_big", "not_a_number", "none"):
+    if field == "created_at":
+        assert answer.status == 200
+    elif bad in ("too_big", "not_a_number", "none"):
         # The token check reads this one first, as for a missing expiry above.
         assert (answer.status, json.loads(text)["error"]["code"]) == (401, "invalid_token")
     else:

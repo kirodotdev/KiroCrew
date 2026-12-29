@@ -182,6 +182,7 @@ async def handle_list_apps(request: web.Request) -> web.Response:
     # module's own names would make the ``kiro_crew.apps.routes`` facade forward
     # names it does not own.
     from kiro_crew.apps import backend as _backend
+    from kiro_crew.apps import boot_start
 
     ceiling = _backend._RESTART_ON_EXIT_FAST_ATTEMPTS
     with _backend._lock:
@@ -204,6 +205,12 @@ async def handle_list_apps(request: web.Request) -> web.Response:
         # clearing the attempt counter, so gating on the persisted flag keeps the
         # "will keep retrying" banner off an app whose retry loop has stopped.
         exhausted = bool(app.get("enabled")) and _is_exhausted(app["name"], proc)
+        # Enabling a self-managed app starts no server.
+        has_own_server = bool(
+            app.get("enabled")
+            and app.get("resources", "gateway") == "gateway"
+            and app.get("manifest", {}).get("backend", {}).get("entryPoint")
+        )
         if proc:
             app["backend_status"] = {
                 # Both flags come from the tracking record rather than being asserted
@@ -226,13 +233,33 @@ async def handle_list_apps(request: web.Request) -> web.Response:
             app["backend_status"] = {
                 "restart_exhausted": {"attempts": ceiling},
             }
+        elif has_own_server:
+            # A start in flight and an adopted server have a record, so none runs here: the
+            # gateway has not come to its start yet (``starting`` below), the start failed or
+            # was refused, or an update has stopped it for the moment. An enable that has not
+            # begun its start reads the same: that is true at that moment, and the next read
+            # after the start takes it away.
+            app["backend_status"] = {"running": False}
+        if has_own_server and boot_start.is_starting(app["name"], backend=True):
+            # The gateway's own start of it is not over: it waits for its turn, spawns, or
+            # has not answered its first health check. A reader asks again until this is
+            # gone, and what the row says then is how the start ended.
+            app["backend_status"]["starting"] = True
         health = hook_health.get(app["name"])
         if health:
             if health.get("issues"):
                 health["issues"] = [_redact_warning(i) for i in health["issues"]]
             app["hooks"] = {"health_status": health}
+    from kiro_crew.apps.desktop_manifest import (
+        WINDOW_LEVEL_PARAM,
+        announced_window_level,
+        leave_out_newer_desktop,
+    )
     from kiro_crew.dashboard.conditional_get import conditional_json_response
 
+    # A desktop shell older than a row's window declaration refuses it whole.
+    level = announced_window_level(request.query.getall(WINDOW_LEVEL_PARAM, []))
+    leave_out_newer_desktop(apps, level)
     # The dashboard re-reads this list on every load, tab return and reconnect, and
     # each row carries its app's whole manifest: an unchanged list answers 304.
     return await conditional_json_response(request, json.dumps(apps).encode())

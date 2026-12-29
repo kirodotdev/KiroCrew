@@ -187,7 +187,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     expect(await screen.findByText('No enterprise policy in effect')).toBeInTheDocument()
     expect(
       screen.getByText(/No policy or host profile limits the host surface\./),
-    ).toBeInTheDocument()
+    ).toHaveTextContent(/A policy change shows up after the next restart\.$/)
     // No governed rows are rendered in standalone mode.
     expect(screen.queryByText('policy ∩ profile')).not.toBeInTheDocument()
   })

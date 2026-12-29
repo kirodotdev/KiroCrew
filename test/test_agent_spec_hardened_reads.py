@@ -1169,6 +1169,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The fork/publish endpoints share _load_template_specs, which forwards
     # its ``operation`` argument -- each caller still names itself.
     "kiro_crew/dashboard/agent_admin/template_lineage.py": [("forward:operation", "dashboard")],
+    "kiro_crew/dashboard/agent_spec_grants.py": [("tool_grants", "dashboard")],
     # The templates tab's read-only rule for a definition PATCH reads the spec
     # file the PATCH targets, so it labels itself as that PATCH; create re-reads
     # the SOURCE it copies inside the spec lock (the fork/publish shape).
@@ -1216,6 +1217,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The installed spec as an OAuth discovery trust anchor; any chat interface
     # can raise the banner that triggers it.
     "kiro_crew/mcp_oauth_discovery.py": [("mcp_oauth_discovery", "unknown")],
+    "kiro_crew/mcp_server_policy.py": [("mcp_server_policy", "hook")],
     "kiro_crew/member_essential_context.py": [
         ("forward:operation", "forward:source"),
         ("member_essentials", "context"),
@@ -1458,6 +1460,7 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/agent_materialization/conductor_agents.py": [
         ("conductor_spec_regeneration", "unknown"),
     ],
+    "kiro_crew/host_import_ledger.py": [("host_hook_seed", "unknown")],
     # The pre-spawn repairs of the knowledge, guest and lite specs compare Crew's own
     # spec against its template; a link at the name is screened before it is followed.
     # Each repair names its own operation.
@@ -1481,6 +1484,9 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("mcp_overlay_rewrite", "unknown"),
     ],
     "kiro_crew/mcp_gateway/rewriter.py": [("mcp_overlay_rewrite", "unknown")],
+    # The gateway-owned server's offer reads the same files for a spec that defines its
+    # name; a file that fails to read counts as defining it (``owned_targets``).
+    "kiro_crew/mcp_gateway/owned_targets.py": [("mcp_owned_target_names", "unknown")],
     # The value-free folder-use scan reads the same agent and crewmate files.
     "kiro_crew/mcp_gateway/folder_use.py": [("mcp_folder_facts", "unknown")],
     "kiro_crew/slack/handler_runtime/agent_names.py": [("slack_resolve_agent", "slack")],

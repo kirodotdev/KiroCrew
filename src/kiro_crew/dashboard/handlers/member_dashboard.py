@@ -1621,44 +1621,25 @@ def _nothing_to_serve(slug: str, package_slug: str) -> web.Response:
     )
 
 
-async def _serve_package(
-    request: web.Request,
+async def _load_package(
     slug: str,
     member: str,
     package_slug: str,
-    locale: str,
     *,
-    asked_for: bool = True,
-    pinned: instance.PinnedPackage | None = None,
-    teammate: bool = False,
-) -> web.Response:
-    """Serve the ``kind="dashboard"`` artifact *package_slug* as this crewmate's page.
+    asked_for: bool,
+    pinned: instance.PinnedPackage | None,
+) -> tuple[dict[str, Any], int] | web.Response:
+    """``(parsed package, applied version)`` for *package_slug*, or the refusal to return.
 
-    *pinned* is the page the crewmate's instance record put in force, read from the
-    gateway's snapshot (``instance.pinned_package``); ``None`` keeps the older rule for
-    a record written before packages could be pinned -- the newest version a person cut.
-
-    *asked_for* is whether a CALLER named this slug. False means it came from the
-    crewmate's own binding, and it changes one answer: a package with nothing to serve
-    renders the frame's empty state rather than a code, because nobody asked a question
-    for the code to answer. See :func:`_nothing_to_serve`.
-
-    THE BINDING IS CHECKED, not looked up. The tab names the package it is opening and
-    this asks whether that package is THIS crewmate's -- which is the question that
-    matters, and the one a scan of the artifact library would answer less directly. A
-    package bound elsewhere is refused rather than rendered, because a page carries the
-    binding's own fold values and rendering it here would show one crewmate's work
-    under another's name.
-
-    Arming the live page is part of serving it: the first paint and every later patch
-    come from one :class:`~kiro_crew.dashboard.handlers.member_dashboard_fields.LivePage`,
-    so the version the body carries is the one the first patch is checked against.
+    The page-in-force half of :func:`_serve_package`, factored out so the cron read door
+    (``agent_panel_read_door``) resolves a Bot's page by the very same kind, linked-source,
+    record-identity, parse and binding checks the tab does. It reads and checks; it arms
+    nothing.
     """
     from kiro_crew.artifact_store.dashboard_package import (
         DASHBOARD_KIND,
         binding_refusal,
         parse_package,
-        subscribed_fields,
     )
     from kiro_crew.artifacts import ArtifactError, get_default_store
 
@@ -1772,6 +1753,50 @@ async def _serve_package(
     refused = await _run(lambda: binding_refusal(package.get("bound_to"), crew=member))
     if refused:
         return _bad("dashboard_not_bound", refused, status=403)
+    return package, version
+
+
+async def _serve_package(
+    request: web.Request,
+    slug: str,
+    member: str,
+    package_slug: str,
+    locale: str,
+    *,
+    asked_for: bool = True,
+    pinned: instance.PinnedPackage | None = None,
+    teammate: bool = False,
+) -> web.Response:
+    """Serve the ``kind="dashboard"`` artifact *package_slug* as this crewmate's page.
+
+    *pinned* is the page the crewmate's instance record put in force, read from the
+    gateway's snapshot (``instance.pinned_package``); ``None`` keeps the older rule for
+    a record written before packages could be pinned -- the newest version a person cut.
+
+    *asked_for* is whether a CALLER named this slug. False means it came from the
+    crewmate's own binding, and it changes one answer: a package with nothing to serve
+    renders the frame's empty state rather than a code, because nobody asked a question
+    for the code to answer. See :func:`_nothing_to_serve`.
+
+    THE BINDING IS CHECKED, not looked up. The tab names the package it is opening and
+    this asks whether that package is THIS crewmate's -- which is the question that
+    matters, and the one a scan of the artifact library would answer less directly. A
+    package bound elsewhere is refused rather than rendered, because a page carries the
+    binding's own fold values and rendering it here would show one crewmate's work
+    under another's name.
+
+    Arming the live page is part of serving it: the first paint and every later patch
+    come from one :class:`~kiro_crew.dashboard.handlers.member_dashboard_fields.LivePage`,
+    so the version the body carries is the one the first patch is checked against.
+    """
+    from kiro_crew.artifact_store.dashboard_package import subscribed_fields
+
+    loaded_package = await _load_package(
+        slug, member, package_slug, asked_for=asked_for, pinned=pinned
+    )
+    if isinstance(loaded_package, web.Response):
+        return loaded_package
+    package, version = loaded_package
     state = request.app["state"]
     pages = _live_pages(request)
     # KEYED BY (crewmate, package), because one crewmate can have two packages open and

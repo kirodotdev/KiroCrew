@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -45,7 +44,7 @@ from kiro_crew.apps.crew_api_grant import (
     unattended_tools,
 )
 from kiro_crew.dashboard import local_authorization as la
-from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
+from kiro_crew.dashboard import local_authorization_damaged as damaged
 from kiro_crew.dashboard.local_authorization_audit import Change, write_audited
 from kiro_crew.sel import sel
 
@@ -86,6 +85,18 @@ def _live_of(state: Mapping[str, Any], app: str) -> list[tuple[str, dict[str, An
         for grant_id, grant in state["grants"].items()
         if la._live(grant) and grant.get("kind") == la.KIND_INSTALLED and grant.get("app") == app
     ]
+
+
+def _damaged_of(
+    state: Mapping[str, Any], app: str, install: str | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """*app*'s damaged grants, for a caller that revokes them; not one of *install*."""
+    ids = [
+        gid
+        for gid, row in damaged.apps(state).items()
+        if row["app"] == app and not same_install_digest(row.get("install"), install)
+    ]
+    return [(gid, g) for gid in ids if (g := damaged.to_revoke(state, gid)) is not None]
 
 
 def _change(operation: str, grant_id: str, app: str, done: str) -> Change:
@@ -152,12 +163,18 @@ def turn_on(
         live = _live_of(state, app)
         earned = earns_grant(terms.scopes)
         # A grant of an earlier install of this name is never this install's: a
-        # reinstall gets a new grant, whatever an uninstall could not revoke.
-        same = [(gid, g) for gid, g in live if same_install_digest(g.get("install"), terms.install)]
+        # reinstall gets a new grant, whatever an uninstall could not revoke. Nor is one
+        # the owner asked to revoke kept: this write revokes it.
+        same = [
+            (gid, g)
+            for gid, g in live
+            if same_install_digest(g.get("install"), terms.install) and not store.revoke_asked(gid)
+        ]
         keep = same[-1] if same and earned else None
         # Decided under the lock that also revokes, so a revoke cannot slip between.
         make = earned and create
         ended = [(gid, g) for gid, g in live if keep is None or gid != keep[0]]
+        ended += _damaged_of(state, app)
         for _gid, old in ended:
             la._revoke(old, now)
         if keep is None and not make:
@@ -187,7 +204,7 @@ def turn_on(
         else:
             grant_id, grant = keep
             operation = "update"
-            if (grant.get("pause") or {}).get("by") == la.PAUSED_BY_APP_OFF:
+            if damaged.shown_pause(grant).get("by") == la.PAUSED_BY_APP_OFF:
                 grant["status"] = la.ACTIVE
                 grant.pop("pause", None)
                 operation = "resume"
@@ -209,10 +226,8 @@ def turn_off(store: la.LocalAuthorization, app: str, *, caller: str) -> str | No
     live = _live_of(store._read(), app)
     if not live or live[-1][1]["status"] == la.PAUSED:
         return live[-1][0] if live else None
-    # A pause revokes nothing, but its write may drop an expired grant whose stream goes.
     # On the event loop it waits for no lock.
-    tidy = not la.on_event_loop()
-    with store._revocations(announce=False, tidy=tidy), la._unwaited_on_loop(la._LOCK):
+    with store._revocations(announce=False), la._unwaited_on_loop(la._LOCK):
         now = store._clock()
         state = store._load()
         live = _live_of(state, app)
@@ -248,10 +263,8 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
     # A change that drops nothing takes no lock of the record, so it waits for none.
     if not any(narrower(g) for _gid, g in _live_of(store._read(), app)):
         return
-    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``). The
-    # streams' lock is then held around all of it, so no step inside waits for it.
-    streams = la._unwaited_on_loop(RETENTION_LOCK) if la.on_event_loop() else nullcontext()
-    with streams, store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
+    # On the event loop a lock held elsewhere refuses the change (``la.RecordBusy``).
+    with store._revocations() as revoked, la._unwaited_on_loop(la._LOCK):
         now = store._clock()
         state = store._load()
         live = _live_of(state, app)
@@ -277,15 +290,14 @@ def narrow(store: la.LocalAuthorization, app: str, scopes: Iterable[str], *, cal
 
 
 def apps_with_grant(store: la.LocalAuthorization) -> list[str]:
-    """The Apps that have a live grant, active or paused."""
-    grants = store._read()["grants"].values()
-    return sorted(
-        {
-            str(g.get("app", ""))
-            for g in grants
-            if la._live(g) and g.get("kind") == la.KIND_INSTALLED
-        }
-    )
+    """The Apps that have a live grant, active or paused, or a damaged one."""
+    state = store._read()
+    names = {
+        str(g.get("app", ""))
+        for g in state["grants"].values()
+        if la._live(g) and g.get("kind") == la.KIND_INSTALLED
+    }
+    return sorted(names | {str(row["app"]) for row in damaged.apps(state).values()})
 
 
 def remove(
@@ -298,7 +310,8 @@ def remove(
 
     def ended(state: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         live = _live_of(state, app)
-        return [(gid, g) for gid, g in live if not same_install_digest(g.get("install"), install)]
+        gone = [(gid, g) for gid, g in live if not same_install_digest(g.get("install"), install)]
+        return gone + _damaged_of(state, app, install)
 
     if not ended(store._read()):
         return []
@@ -356,7 +369,7 @@ def access_token(
     now = store._clock()
     with la._LOCK:
         live = _live_of(store._load(), app)
-    if not live:
+    if not live or store.revoke_asked(live[-1][0]):
         raise NoInstalledGrant(NO_GRANT)
     grant_id, grant = live[-1]
     if presented_install is not None and not same_install_digest(

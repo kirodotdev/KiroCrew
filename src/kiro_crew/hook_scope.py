@@ -36,6 +36,8 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
 logger = logging.getLogger(__name__)
 
 #: A bot's ``member_id``: what ``scope_bot`` stores.
@@ -120,8 +122,10 @@ def normalize_folder(folder: str) -> str:
 def _inside(project: str, folder: str) -> bool:
     """Whether the resolved *project* is *folder* or under it. Reads no file system:
     :func:`scope_of` resolved the project and the store saved the folder resolved
-    (:func:`normalize_folder`), so this runs on the event loop."""
-    root = os.path.normpath(folder)
+    (:func:`normalize_folder`), so this runs on the event loop. Windows'
+    extended-length prefix is dropped from both sides, as ``realpath`` can return it."""
+    project = strip_extended_length_prefix(project)
+    root = os.path.normpath(strip_extended_length_prefix(folder))
     if _CASE_INSENSITIVE_FS:
         # macOS and Windows volumes are case-insensitive by default, and a realpath
         # keeps the spelling it was given, so "Work/Repo" and "work/repo" are one

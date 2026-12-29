@@ -222,7 +222,7 @@ class _Window:
         self.resolved: list[int] = []
         self.on_resolve: Callable[[int], None] = lambda call: None
         self.pressed: list[object] = []
-        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None])
+        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None], places=[(0,)])
 
         def window_responds(hwnd: int) -> bool:
             self.probed.append(hwnd)
@@ -387,7 +387,7 @@ _ENTRIES: "dict[str, Callable[[], Any]]" = {
         lambda: _entered(snapshot_windows.addressed_chain(_APP, _REC, _REQ))
     ),
     "point_hit_windows.hit": lambda: point_hit_windows.hit(
-        _APP, (10.0, 10.0), origin=(0.0, 0.0, 300.0, 200.0), text_limit=40
+        _APP, (10.0, 10.0), origin=(0.0, 0.0, 300.0, 200.0)
     ),
 }
 #: The one public entry that takes a window but runs only inside a lookup above, whose

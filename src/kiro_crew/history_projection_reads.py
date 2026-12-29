@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew import history_patience
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -29,6 +30,7 @@ from kiro_crew.history_metadata_line import (
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
     parse_metadata_line,
+    wait_out_hold,
 )
 from kiro_crew.history_projection_contract import (
     _HISTORY_LOGGER,
@@ -43,6 +45,7 @@ from kiro_crew.history_projection_contract import (
     _iter_splitlines,
     drop_persisted_tail_prefix,
 )
+from kiro_crew.history_tab_chains import TabChainReads
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -55,15 +58,11 @@ from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 if TYPE_CHECKING:
     from typing import Any
 
-    from kiro_crew.history import ConversationLog
     from kiro_crew.history_files import CacheIdentity
 
 
-class TranscriptReadProjection:
-    """Bounded transcript, metadata, and tab-chain read projections."""
-
-    def __init__(self, log: ConversationLog) -> None:
-        self._log = log
+class TranscriptReadProjection(TabChainReads):
+    """Bounded transcript and metadata read projections, over the tab chains."""
 
     def forget_page_index(self, path: Path) -> None:
         """Remove *path*'s persisted page index (see :mod:`kiro_crew.history_page_index`)."""
@@ -88,24 +87,24 @@ class TranscriptReadProjection:
         running turn (``is_steered_wake``): it opened no turn, and the projection
         drops the ``meta`` that marks it.
         """
-        if exclude_last_n == 0 and self._log._tail_reads:
-            tail = self._log._recent_via_tail(key, max_messages, roles)
+
+        def wanted(row: dict) -> bool:
+            asked = not roles or (row.get("role") in roles and not is_steered_wake(row))
+            return asked and not is_warm_task_brief_message(row)
+
+        if self._log._tail_reads:
+            skip, path = 0, self._log._path(key)
+            if exclude_last_n > 0:  # how many of the newest N rows the tail would answer
+                newest = self._log._read_tail_messages(path, exclude_last_n + max_messages, None)
+                skip = sum(map(wanted, newest[-exclude_last_n:]))
+            tail = self._log._recent_via_tail(key, max_messages + skip, roles)
             if tail is not None:
-                return tail
+                return tail[: max(0, len(tail) - skip)][-max_messages:]
         messages = self._log._read_messages(key)
         if exclude_last_n > 0:
             messages = messages[:-exclude_last_n]
-        messages = [message for message in messages if not is_warm_task_brief_message(message)]
-        if roles:
-            messages = [
-                message
-                for message in messages
-                if message.get("role") in roles and not is_steered_wake(message)
-            ]
-        return [
-            {"role": message.get("role"), "content": message.get("content", "")}
-            for message in messages[-max_messages:]
-        ]
+        kept = [row for row in messages if wanted(row)][-max_messages:]
+        return [{"role": row.get("role"), "content": row.get("content", "")} for row in kept]
 
     def recent_chained(
         self,
@@ -302,32 +301,6 @@ class TranscriptReadProjection:
         """
         return _ArchivedFileChangeScan(self._log._dir)
 
-    def _chain_keys(self, key: str) -> list[str]:
-        """Return the established chronological tab chain for *key* (never empty)."""
-        return self.chained_keys(key) or [key]
-
-    def chained_keys(self, key: str) -> list[str]:
-        """Every transcript key ``read_messages_chained(key)`` concatenates, in order.
-
-        EMPTY when the key carries no ``tab_id`` or the index knows no chain for
-        it: the chained read then serves ``_read_messages(key)``'s object itself
-        (on a cache hit the shared cached list, which callers treat as immutable
-        and the fork path relies on by identity), while any indexed chain -- a
-        single member included -- builds a fresh concatenation, exactly as
-        before. Exposed so a caller that must validate or lock EVERY file the
-        chained read touches (the derivation seam) can name them before reading;
-        such a caller reads an empty result as ``[key]``.
-        """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        if not tab_id:
-            return []
-        with self._log._lock:
-            if self._log._tab_id_index is None:
-                self._log._rebuild_tab_id_index()
-            index = self._log._tab_id_index or {}
-            return list(index.get(tab_id, []))
-
     def read_messages_chained(self, key: str) -> list[dict]:
         """Concatenate chronologically ordered files sharing the same tab id."""
         keys = self.chained_keys(key)
@@ -411,8 +384,11 @@ class TranscriptReadProjection:
 
     def _stream_file_rows(self, key: str) -> Iterator[dict]:
         """``_read_messages_locked``'s rows for one file, yielded as they are read."""
+        path = self._log._path(key)
         try:
-            handle = open(self._log._path(key), encoding="utf-8", errors="replace")
+            with history_patience.asked(path) as ask:
+                handle = open(path, encoding="utf-8", errors="replace")
+                ask.heard_from(handle)
         except FileNotFoundError:
             return
         with handle:
@@ -651,19 +627,8 @@ class TranscriptReadProjection:
         fork index path so a rendered row's index resolves to the same message
         everywhere.
         """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if not keys:
-            keys = [key]
         messages: list[dict] = []
-        for chained_key in keys:
+        for chained_key in self._chain_keys(key):
             _live, rotated, deduped = self.live_and_rotated(chained_key)
             messages.extend(rotated)
             messages.extend(deduped)
@@ -698,19 +663,8 @@ class TranscriptReadProjection:
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
         """All rotate-archived rows across *key*'s tab chain, chain order."""
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if not keys:
-            keys = [key]
         rows: list[dict] = []
-        for chained_key in keys:
+        for chained_key in self._chain_keys(key):
             rows.extend(self.read_rotated_messages(chained_key))
         return rows
 
@@ -725,16 +679,8 @@ class TranscriptReadProjection:
         answers True, which is slower but never wrong, and avoids a parse per
         segment.
         """
-        metadata = self._log.get_metadata(key)
-        tab_id = metadata.get("tab_id")
-        keys: list[str] = []
-        if tab_id:
-            with self._log._lock:
-                if self._log._tab_id_index is None:
-                    self._log._rebuild_tab_id_index()
-                index = self._log._tab_id_index or {}
-                keys = list(index.get(tab_id, []))
-        if len(keys) <= 1:
+        keys = self._chain_keys(key)
+        if len(keys) == 1:
             return False
         facade = _history_facade()
         adir = facade._archive_dir(self._log._dir)
@@ -883,7 +829,8 @@ class TranscriptReadProjection:
         resume_at = 0
         scanned_end = 0
         ends_on_newline = False
-        with open(path, "rb") as handle:
+        with history_patience.asked(path) as ask, open(path, "rb") as handle:
+            ask.heard_from(handle)
             remembered = self._log._page_index_base.get(key)
             base = None if remembered is None else self._handle_extends_base(handle, remembered)
             if base is None:
@@ -1182,62 +1129,6 @@ class TranscriptReadProjection:
                 return TranscriptPage(messages[start:end], total, start, start > 0, revision)
         raise TranscriptRevisionChanged("chained transcript changed during full-read fallback")
 
-    def _rebuild_tab_id_index(self) -> None:
-        """Rebuild the tab-id chain index while the owner lock is held."""
-        index: dict[str, list[str]] = {}
-        for path in sorted(self._log._dir.glob(_history_facade()._TAB_ID_INDEX_GLOB)):
-            key = _history_facade()._index_key_for_stem(path.stem)
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
-            cached = self._log._tab_id_by_key.get(key)
-            if cached is not None and cached[0] == stamp:
-                tab_id = cached[1]
-            else:
-                generation = self._log._tab_id_generation
-                try:
-                    # By stem, the spelling the listing caches under, so the listing
-                    # and this index share one read of the line.
-                    metadata, readable = self._log._read_metadata_status(path.stem)
-                except Exception:
-                    # A read that raises skips the key, as one reporting unreadable does below.
-                    continue
-                if not readable:
-                    continue
-                raw = metadata.get("tab_id")
-                tab_id = raw if isinstance(raw, str) else ""
-                if self._log._tab_id_generation == generation:
-                    self._log._tab_id_by_key[key] = (stamp, tab_id)
-            if tab_id:
-                index.setdefault(tab_id, []).append(key)
-        self._log._tab_id_index = index
-
-    def invalidate_tab_id_cache(self) -> None:
-        """Mark the owner tab-id index stale for the next chained read."""
-        with self._log._lock:
-            self._log._tab_id_index = None
-
-    def note_tab_id(self, key: str, tab_id: str | None) -> None:
-        """Update one already-warm tab-id chain entry when safe to do so."""
-        if not _history_facade().can_hold_tab_id_index_entry(key):
-            return
-        if not tab_id:
-            self._log.invalidate_tab_id_cache()
-            return
-        with self._log._lock:
-            index = self._log._tab_id_index
-            if index is None:
-                return
-            keys = index.get(tab_id)
-            if not keys:
-                self._log.invalidate_tab_id_cache()
-                return
-            chained = _history_facade()._index_key_for_stem(_history_facade().transcript_stem(key))
-            if chained not in keys:
-                keys.append(chained)
-
     def _read_messages(self, key: str) -> list[dict]:
         """Read all non-metadata rows through the owner's guarded message cache.
 
@@ -1310,9 +1201,10 @@ class TranscriptReadProjection:
                     return count_and_store(path, count_messages)
                 except FileNotFoundError:
                     return 0
-                except OSError:
+                except OSError as exc:
                     if attempt + 1 < attempts:
                         self._log._pause_for_transient_retry()
+                        wait_out_hold(path, exc)
                         continue
                     _HISTORY_LOGGER.warning(
                         "history: could not count messages for %s after %d attempts",
@@ -1372,19 +1264,27 @@ class TranscriptReadProjection:
                 # Replaced, not strict: a byte that is not UTF-8 costs only its
                 # row (U+FFFD inside a string, or a skipped malformed row), and
                 # the tail read, the count and the page index decode it the same.
-                with open(path, encoding="utf-8", errors="replace") as handle:
+                with (
+                    history_patience.asked(path) as ask,
+                    open(path, encoding="utf-8", errors="replace") as handle,
+                ):
+                    ask.heard_from(handle)
                     for line in _iter_splitlines(handle):
                         data = message_row(line)
                         if data is not None:
                             messages.append(data)
+            except history_patience.NoAnswer:
+                # Asking again at once would find the same silence.
+                raise
             except FileNotFoundError:
                 # A delete racing the read is a definitive empty answer, not a
                 # transient sharing failure worth retrying.
                 self._log._msg_cache.pop(key, None)
                 return []
-            except OSError:
+            except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 _HISTORY_LOGGER.warning(
                     "history: could not read messages for %s after %d attempts; "
@@ -1486,10 +1386,11 @@ class TranscriptReadProjection:
             last = growth == self._log._TAIL_MAX_GROWTHS - 1
             covered = size <= window or (last and whole_last)
             try:
-                with open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     if not covered:
                         handle.seek(size - window)
                         handle.readline()
+                    ask.heard_from(handle)
                     raw = handle.read().decode("utf-8", errors="replace")
             except OSError:
                 return []
@@ -1670,10 +1571,11 @@ class TranscriptReadProjection:
         newest_is_stop: bool | None = None
         for window in windows:
             try:
-                with open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     if size > window:
                         handle.seek(size - window)
                         handle.readline()
+                    ask.heard_from(handle)
                     tail = handle.read().decode("utf-8", errors="replace")
             except OSError:
                 return "", 0.0, False, False
@@ -1819,11 +1721,16 @@ class TranscriptReadProjection:
                     return cached[2], METADATA_LINE_READABLE
                 # Bytes, decoded below: a first line that is not UTF-8 is a
                 # damaged line no retry will ever read, not a read in flight.
-                with open(path, "rb") as handle:
+                with history_patience.asked(path), open(path, "rb") as handle:
                     raw_first = handle.readline()
+            except history_patience.NoAnswer:
+                # Somebody waits for this file already, and asking again at once would
+                # find the same silence.
+                return {}, METADATA_LINE_TRANSIENT
             except OSError as exc:
                 if attempt + 1 < attempts:
                     self._log._pause_for_transient_retry()
+                    wait_out_hold(path, exc)
                     continue
                 # Neither the key nor the traceback, whose text holds the file's name: a
                 # request can ask for any name before it is judged (`chat_names.usable`).

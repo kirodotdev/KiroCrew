@@ -54,6 +54,15 @@ opens from Search Everywhere and at `/apps`.
 - **Pin** and **Unpin**, in a Library tile's ⋯ menu, control whether an enabled app
   shows in the sidebar; the tile's caption says which. They do not disable anything.
 
+After Kiro Crew starts, an enabled app starts as soon as you open it or one of its
+scheduled jobs is due. The others follow in the background, a few at a time. With many
+apps that can take a minute or two, and an app you open meanwhile may say that it is still
+starting. If a program outside Kiro Crew calls an app, use one whose maker gave it a fixed
+port: those start first.
+
+When Kiro Crew ends or restarts, each app's backend ends too. On Windows so do the programs
+that backend started, unless the app's maker asked for them to go on.
+
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
 [Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
@@ -167,6 +176,33 @@ credential files, or whose data Kiro Crew hides itself (Meetings, AWS Control), 
 sealed this way. None of this is enforced on Windows, with `agent.sandbox` `off`, or for a
 macOS spawn delegated to kiro-cli's own sandbox.
 
+### Private package registries
+
+The steps that write an app's folder (a Node backend's `npm install` at start, the
+lifecycle scripts of an app installed from a checkout, and a pip install of a requirements
+file that has includes, constraints, local paths or direct URLs) do not read your
+user-level tool config: `~/.npmrc`, your user `pip.conf` (`~/.config/pip/pip.conf` or
+`~/.pip/pip.conf`), packages in your Python user site, or your global git config. An
+agent's sandboxed shell can write those files, and these steps run with write access to
+the app folder, so reading them would let the shell plant code there. Environment
+variables such as `NPM_CONFIG_REGISTRY` or `PIP_INDEX_URL` do not reach these steps
+either. On Windows they still read your user config.
+
+To install from a private registry, put the setting in the tool's global config, which
+these steps still read. For npm, use the npm Kiro Crew uses (nvm's first, then the one on
+your `PATH`), in a shell where `NPM_CONFIG_PREFIX` and `NPM_CONFIG_GLOBALCONFIG` (in
+either case) are unset, since these steps do not see them. Run each command below with an
+empty user config, so a `prefix` in your own `~/.npmrc` cannot send it to another file.
+`NPM_CONFIG_USERCONFIG=/dev/null npm config get globalconfig` prints the file. If the
+registry serves one scope, set it with `NPM_CONFIG_USERCONFIG=/dev/null npm config set
+@company:registry https://npm.example.com/ --location=global`; use plain `registry` only
+for an endpoint that also serves public packages. Each `npm config set` rewrites that file
+so every local account can read it, so keep auth tokens such as
+`//npm.example.com/:_authToken=...` out of it unless no other account can open the folder
+that holds it. For pip, put `index-url` in the global `pip.conf`:
+`/Library/Application Support/pip/pip.conf` on macOS, or `/etc/pip.conf` on Linux.
+`python3 -m pip config debug` lists every file pip reads.
+
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
 — a contributor document in the repository, and the source of truth for this section.
@@ -209,7 +245,7 @@ From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
 Files, Issue Radar, Ops Mission Control, Dev Fleet, Auto-Improvement and AWS Control no
 longer ship one. Mochi's desktop pet, chat panel and their
-windows, and Crew Companion's windows, are still drawn by the desktop app.
+windows are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro
@@ -228,9 +264,13 @@ kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
 kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another directory
+kirocrew app update my-app --approve-permissions         # allow what the new version adds without being asked
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+When a new version of an app can do more than the one you have, **Update** and **Sync** first
+list what is new and ask once. The command lists it too and waits for your answer.
 
 `app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
 approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in

@@ -146,7 +146,7 @@ async def list_questions(request: web.Request) -> web.Response:
     if chats is None:
         return _unavailable()
     rows = []
-    seen: dict[str, Any] = {}
+    seen = questions.Seen()
     for question in questions.gateway_question_index(state).questions():
         if question.state != wanted:
             continue

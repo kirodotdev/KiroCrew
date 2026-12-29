@@ -20,12 +20,11 @@ has to prove first that it can see one.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew import dashboard_frame
 
@@ -92,8 +91,7 @@ def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
     and it pushes onto ``__calls``, so the assertion is about what the PAGE observed
     rather than about the bootstrap's internals.
     """
-    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.skip("node is needed to execute the frame bootstrap")
+    require_node()
     program = "\n".join(
         (
             '"use strict";',

@@ -486,7 +486,12 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         where = f" in the {launch.folder!r} folder" if launch.folder else ""
         lines.append(f"  Chats:     may open chats for you with {', '.join(launch.agents)}{where}")
         modes = ", ".join(launch.memory_modes)
-        lines.append(f"             chat keys start with {launch.key_prefix!r}; memory: {modes}")
+        keys = f"chat keys start with {launch.key_prefix!r}"
+        if launch.own_key:
+            keys = (
+                f"the chat key is {launch.key_prefix[:-1]!r} or starts with {launch.key_prefix!r}"
+            )
+        lines.append(f"             {keys}; memory: {modes}")
     if perms.workerAutoApprove:
         lines.append("  Auto-approve: tool calls in its own background sessions (bounded)")
     if perms.reachableByUserSessions:

@@ -285,7 +285,8 @@ The two errors this guide exists because of:
   `goose configure`, or set `GOOSE_PROVIDER` and `GOOSE_MODEL` for a locally served
   model.
 - `Authentication required` — pi is not signed in. Run `pi` and complete `/login`, or
-  name a local model in `~/.pi/agent/models.json`.
+  name a local model in `~/.pi/agent/models.json`. Edit that file yourself: Kiro Crew
+  refuses an agent's file-edit tools on it.
 
 A harness that starts, handshakes and then hangs is usually a model that is slow rather
 than a harness that is stuck: raise `--timeout`. The failure message carries the

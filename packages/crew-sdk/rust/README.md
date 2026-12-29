@@ -7,16 +7,15 @@ to list a Kiro Crew's models, run turns on it and read its events.
 
 The Crew API is a preview, and so is this client. Names, fields and behaviour
 may change between releases without notice. The client covers the native-callable operations
-the gateway serves today. Once a maintainer has published it to crates.io, it
-is a pre-release there, which Cargo picks only when it is named exactly:
+the gateway serves today. It is a pre-release on crates.io, which Cargo picks
+only when it is named exactly:
 
 ```toml
 [dependencies]
-kiro-crew = "=1.0.0-preview.0"
+kiro-crew = "=1.0.0-preview.1"
 ```
 
-Until that version is on crates.io, or to use changes that are not released,
-depend on this repository instead:
+To use changes that are not released, depend on this repository instead:
 `kiro-crew = { git = "https://github.com/kirodotdev/KiroCrew" }`.
 
 Rust 1.85 or newer, on a tokio runtime.
@@ -48,6 +47,12 @@ operation's type from `types`, or an `Error`. `Error::Api` holds a
 `Retry-After`; the set of codes is open, so fall back on the status.
 
 Approvals are answered by the machine owner with `api::decide_owner_approval`.
+
+With the machine owner's credential, `api::create_chat_message` sends a message
+to an existing dashboard chat, `crew.stream_chat` follows its turn and
+`api::cancel_chat_turn` stops that turn by its `response_id`. The gateway can
+stop a turn when `features.chat_cancel` is `true` in the answer of
+`api::get_capabilities`.
 
 `Crew::builder().token_source(...)` takes a function that returns the current
 credential, for a token that expires. The credential is never logged or put in
@@ -84,7 +89,17 @@ async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Err
         ..Default::default()
     };
     loop {
-        let page = api::list_owner_questions(crew, &params).await?;
+        let page = match api::list_owner_questions(crew, &params).await {
+            // The question in `after` ended: start again.
+            Err(Error::Api(err))
+                if params.after.is_some() && err.code.as_deref() == Some("invalid_request") =>
+            {
+                found.clear();
+                params.after = None;
+                continue;
+            }
+            page => page?,
+        };
         params.after = page.data.last().map(|question| question.id.clone());
         found.extend(page.data);
         if !page.has_more {
@@ -117,7 +132,7 @@ loop {
 such as `q1`. A `form` takes `content` instead, and a `link` takes neither.
 `409 question_already_resolved` means the question has already ended. If the
 question in `after` ends between two pages, the next page is
-`400 invalid_request`: read again from the start.
+`400 invalid_request`, and the loop reads again from the start.
 
 While the client keeps reading, a question card can open with no dashboard open;
 when it stops, one can still open for up to 60 seconds, and an open one waits
