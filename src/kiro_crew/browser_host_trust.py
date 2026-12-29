@@ -329,7 +329,7 @@ def take_host_approval(live_key: str, op: str, args: dict[str, Any]) -> str | No
 
 
 _SCOPE_CHANGED_TEXT = (
-    "the page is no longer on {host}, the site this op was trusted for, so it did "
+    "the page is no longer on {host}, the site this op was approved for, so it did "
     "not run; take a snapshot to see where the page is, then repeat the op if it "
     "still fits (the user will be asked)"
 )
@@ -360,8 +360,11 @@ async def recheck(
         except Exception:  # noqa: BLE001 - an unreadable tab is not the trusted host
             tab = None
         now = page_host(tab.get("url")) if isinstance(tab, dict) else ""
-    if now == host:
-        return None
+    return None if now == host else scope_changed(host)
+
+
+def scope_changed(host: str) -> dict[str, Any]:
+    """The refusal of an op approved for *host* once its page is on another one."""
     return {
         "ok": False,
         "code": SCOPE_CHANGED_CODE,
@@ -386,6 +389,7 @@ __all__ = [
     "page_host",
     "page_url_for",
     "recheck",
+    "scope_changed",
     "site_grant_covers",
     "take_host_approval",
     "trust_key",

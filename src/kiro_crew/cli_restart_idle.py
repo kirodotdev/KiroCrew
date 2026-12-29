@@ -36,9 +36,10 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.loopback_http import deadline_expired
@@ -127,9 +128,9 @@ def _ask_gate(
     *commit*: an idle answer also pauses and fences admission for the restart
     that follows. *release* reopens it when that restart did not happen.
     """
-    url = f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle"
+    url = f"http://{loopback_url_host(port)}:{port}/api/restart/when-idle"
     headers = {"Content-Type": "application/json"}
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if secret:
         headers["X-Internal-Secret"] = secret
     flags = {

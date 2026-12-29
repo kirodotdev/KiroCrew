@@ -68,7 +68,8 @@ class Job:
     session_id: str
     task_id: str
     engine_pid: int
-    started: float  # epoch seconds, KAS's start of the job
+    started: float  # epoch seconds, ``background_job_relief.job_start``
+    asked: float | None = None  # when a person asked to move it (``relief.move_asked``)
 
 
 @dataclass(frozen=True)
@@ -329,6 +330,7 @@ class SwapWatch:
             owner = relief.match_groups(
                 [job.started for job in owned],
                 [started for _pgids, started, _mb in groups],
+                asked=[job.asked for job in owned],
                 leftovers=False,
             )
             held: dict[int, tuple[int, list[int]]] = {}
@@ -362,9 +364,9 @@ def _stoppable_jobs(state: Any) -> list[Job]:
         if pid <= 1:
             continue
         for task in running:
-            started = relief.job_start(task)  # unknown for a job moved by hand
+            started = relief.job_start(task)
             if started is not None:
-                jobs.append(Job(session_id, task.id, pid, started))
+                jobs.append(Job(session_id, task.id, pid, started, relief.move_asked(task)))
     return jobs
 
 
