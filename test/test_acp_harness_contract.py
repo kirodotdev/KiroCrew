@@ -938,7 +938,7 @@ def test_kas_host_answered_methods_track_the_membership_set(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kas_answers_the_token_callback_from_the_vault(monkeypatch):
-    async def _answer(*, bundle=False):
+    async def _answer(*, bundle=False, rejected_digest=None):
         return {"expiresAt": "pinned"}
 
     monkeypatch.setattr(kas_mod, "answer_get_access_token", _answer)
@@ -960,7 +960,7 @@ def test_the_reader_loop_answers_through_the_harness_that_claimed_the_method():
     assert "self._answer_host_request(msg.id, msg.method" in reader
 
     answerer = _inspect.getsource(AcpRuntime._answer_host_request)
-    assert "self._harness.answer_request(method)" in answerer
+    assert "self._harness.answer_request(method, " in answerer
 
 
 @pytest.mark.asyncio

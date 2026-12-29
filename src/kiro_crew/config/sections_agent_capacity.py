@@ -13,6 +13,13 @@ from __future__ import annotations
 from kiro_crew.config.fields import _meta
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
 
+# ``agent.subagent_max_depth``: the deepest sub-agent a spawn may create (a root
+# session's child is depth 1). The default is the cap that was fixed before the key
+# existed; a stored value outside [MIN, MAX] is refused at load, never clamped.
+DEFAULT_SUBAGENT_MAX_DEPTH = 4
+SUBAGENT_MAX_DEPTH_MIN = 1
+SUBAGENT_MAX_DEPTH_MAX = 10
+
 #: Field metadata by ``AgentConfig`` field name, in the class's order.
 CAPACITY_META: dict[str, dict] = {
     "session_sharing": _meta(
@@ -444,6 +451,16 @@ CAPACITY_META: dict[str, dict] = {
         f"Wall-clock deadline per subagent; 0 is none. Under {_SUBAGENT_TIMEOUT_MIN}s is raised.",
     ),
     "subagent_max_credits": _meta("SubAgent Max Credits", "Credit budget per subagent; 0 is off."),
+    "subagent_max_depth": _meta(
+        "SubAgent Max Depth",
+        "How deep sub-agents may nest: a chat's own sub-agent is depth 1, its "
+        "sub-agent depth 2. A spawn whose child would sit deeper is refused. "
+        f"Accepted range {SUBAGENT_MAX_DEPTH_MIN}-{SUBAGENT_MAX_DEPTH_MAX}; a value "
+        "outside it is refused at load with a warning and the default applies. The "
+        "concurrency cap and the memory floor still apply at every depth.",
+        min=SUBAGENT_MAX_DEPTH_MIN,
+        max=SUBAGENT_MAX_DEPTH_MAX,
+    ),
     "subagent_stall_idle_secs": _meta(
         "SubAgent Stall Idle (seconds)",
         "Seconds with no stream activity before a running subagent is surfaced "

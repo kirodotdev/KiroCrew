@@ -632,7 +632,11 @@ async def apply_approval_mode(
             safety_override().deactivate("dashboard")
             return True
 
-        if not await asyncio.to_thread(_deactivate_if_still):
+        from kiro_crew.dashboard.background_grant_end import ends_wait_for_pick
+
+        with ends_wait_for_pick(mode):
+            ended_yolo = await asyncio.to_thread(_deactivate_if_still)
+        if not ended_yolo:
             return web.json_response(
                 {
                     "ok": False,
@@ -1149,6 +1153,7 @@ def _sweep_pending_approvals(
         return
     from kiro_crew import web_ask_rule
     from kiro_crew.aws_vend.state import note_answered_by
+    from kiro_crew.dashboard.background_grant_end import note_denied_call
     from kiro_crew.dashboard.deny_override import (
         DENY_OVERRIDE_KEY_SHOWN_AS,
         DENY_OVERRIDE_META_KEY,
@@ -1188,7 +1193,7 @@ def _sweep_pending_approvals(
             if _is_deny_override_card(slot, aid) and (
                 stop_of is None
                 or deny_scope.applies_in(
-                    override_card_stop(
+                    _stop := override_card_stop(
                         stop_of,
                         fut,
                         _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
@@ -1203,7 +1208,11 @@ def _sweep_pending_approvals(
                 # was not read: the card stays open for a person.
                 continue
             _swept = True
-            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+            if _is_deny_override_card(slot, aid):
+                answer = DENY_OVERRIDE_ONCE
+                _call = _get_pattern_from_pending(slot, aid, "tool_call_id")
+                _rule = _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY)
+                note_denied_call(slot, _call, _rule, _stop)
         elif (
             mode == "trust"
             and aid not in _elicitations

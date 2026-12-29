@@ -640,8 +640,52 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
 
   it('a sub-agent\'s spawn is titled by its task and says why it asks', () => {
     mount(approvalOf({ approvalLabel: '[agent] spawn_run(Sort the photos (2019))', approvalSpawnReason: 'This crew runs on another machine.' }))
-    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Sort the photos (2019)')
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Sort the photos (2019)?')
     expect(screen.getByTestId('desktop-agent-approval-spawn')).toHaveTextContent('This crew runs on another machine.')
+  })
+})
+
+describe('DesktopAgentApproval: a helper', () => {
+  const spawn = (tool: string) => approvalOf({ pendingApproval: { role: 'permission', content: '', meta: { approval_id: 'spawn:a1' } }, approvalLabel: `[subagent] ${tool}` })
+  const input = () => screen.queryByTestId('desktop-agent-approval-details')
+
+  it('is asked for in one plain sentence, with no Details when that says it all', () => {
+    mount(spawn('spawn_run(Tidy the notes)'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Tidy the notes?')
+    expect(input()).toBeNull()
+  })
+
+  it('a longer task is cut in the sentence, and all that came of it is behind Details', () => {
+    const task = 'Use the computer_get_state tool to look at Notes, then close the second windo … [+212 characters not shown]'
+    mount(spawn(`spawn_run(${task})`))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Use the computer_get_state tool to look at Notes, then close the second windo…?')
+    expect(input()).not.toHaveAttribute('open')
+    expect(input()?.querySelector('code')?.textContent).toBe(task)
+  })
+
+  it('the notice of what was left out is never the task, nor is the like of it in a task that came whole', () => {
+    // The gateway's preview dropped a long address, all it had room for.
+    const shown = mount(spawn('spawn_run(… [+212 characters not shown])'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: …?')
+    expect(input()?.querySelector('code')?.textContent).toBe('… [+212 characters not shown]')
+    shown.unmount()
+    for (const task of ['Search for … [+ in the notes, then delete it', 'Delete … [+3 characters not shown]']) {
+      const whole = mount(spawn(`spawn_run(${task})`))
+      expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe(`Start a helper: ${task}?`)
+      expect(input()).toBeNull()
+      whole.unmount()
+    }
+  })
+
+  it('a task on several lines reads on one, and as it came behind Details', () => {
+    mount(spawn('spawn_run(Tidy the notes\n\n- the old ones)'))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Tidy the notes - the old ones?')
+    expect(input()?.textContent).toContain('- the old ones')
+  })
+
+  it('a command that only names spawn_run is no helper', () => {
+    mount(approvalOf({ approvalLabel: 'echo spawn_run(x)' }))
+    expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('echo spawn_run(x)')
   })
 })
 

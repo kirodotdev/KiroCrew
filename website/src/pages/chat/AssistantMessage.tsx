@@ -992,7 +992,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
          cascades into Pierre re-initializing every diff row on each parent
          render (the "file chips flash while typing" defect). The prop types
          are directly compatible: extra optional params are ignored. */
-      <FileChangeChips fileChanges={fileChanges} omittedFiles={fileChangesOmittedFiles} onOpenDiff={onOpenDiff} onFileOpen={onFileOpen} style={fileChipStyle} artifactPaths={artifactPaths} disclosureKey={messageTs ? `fcc-${messageTs}` : undefined} />
+      <FileChangeChips fileChanges={fileChanges} omittedFiles={fileChangesOmittedFiles} onOpenDiff={onOpenDiff} onFileOpen={onFileOpen} style={fileChipStyle} artifactPaths={artifactPaths} disclosureKey={messageTs ? `fcc-${messageTs}` : undefined} slotKey={grillSlot} />
     )}
     {/* The files this reply offers with an open-file marker, as one-click chips.
         End of turn like the file chips above, and handed the SAME `onFileOpen`

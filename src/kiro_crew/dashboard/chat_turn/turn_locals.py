@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kiro_crew.repeat_loop import RepeatLoopTracker
     from kiro_crew.security import StreamRedactor
     from kiro_crew.shared_crew.turn_sender import Senders
+    from kiro_crew.shell_parse_hint import ShellParseHint
     from kiro_crew.start_priority import StartPriority
 
 
@@ -149,6 +150,8 @@ class _ChatTurn:
     # The one its cards' late answers are for (``approval_opener.opener_of``), empty until asked.
     _approval_opener: "str"
     _outside_text: "bool"
+    # A listed channel sender's own turn, or a wake-up it set (``_run_chat``'s ``_listed_sender``).
+    _listed_sender: "bool"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -376,6 +379,9 @@ class _ChatTurn:
     _queued_own_recovery: "bool"
     # The turn is a capped ``/v1/responses`` request's own (``turn_credit_cap.counts``).
     _counts_to_cap: "bool"
+    # The row ``turn_marker.land_turn_end`` marked as this turn's end, until the
+    # turn queues its own continuation.
+    _landed_end_row: "dict[str, Any] | None"
     _recovering_provider_artifact: "bool"
     # Another sender's words were put in front of this turn's prompt (a history
     # replay, a stopped turn's request, an interrupted request, queued notes or merge
@@ -400,6 +406,8 @@ class _ChatTurn:
     # its text and the slot's raw copy, until a model writes text after the hop.
     _refused_segment: "tuple[str, str | None, Any, dict[str, str]] | None"
     _repeat_loop: "RepeatLoopTracker"
+    # The once-per-turn hint for a shell command KAS could not parse (shell_parse_hint).
+    _shell_parse_hint: "ShellParseHint"
     _replay_accepted_this_turn: "bool"
     _replay_admitted_incarnation: "object"
     _replay_pending: "bool"
@@ -612,6 +620,7 @@ class _ChatTurn:
         _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
+        _listed_sender: "bool" = False,
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -675,6 +684,7 @@ class _ChatTurn:
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text
+        self._listed_sender = _listed_sender
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed
@@ -706,6 +716,9 @@ class _ChatTurn:
         self._refused_segment = None
         self._queued_entries = _queued_entries
         self._carries_others_words = False
+        # Read when the turn settles, also after a failure before the entry bound them.
+        self._current_replay_message = _current_message
+        self._interrupted_turn_preamble = ""
         self._desktop_run_told = ()
         self._desktop_began = None
         self._router_marker = _router_marker

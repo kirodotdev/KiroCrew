@@ -235,6 +235,9 @@ describe('a step of another tool', () => {
     const call = (id: string) => tool('Running: tail app.log', { tool_call_id: id, is_shell: true, done: true, output: 'Error: from the log' })
     const log: ToolActivity[] = [{ type: 'tool', text: 'shell', tool_call_id: 'a', ts: 0, output: 'Error: from the log' }, { type: 'tool', text: 'shell', tool_call_id: 'b', ts: 0, rejected: true }]
     expect(desktopAgentFeed([user('go'), call('a'), call('b')], log).steps.map(s => s.failed)).toEqual([false, true])
+    // What its row says of it is no text: `failed` would also say how the run ended.
+    const [read] = desktopAgentFeed([user('go'), tool('Reading', { kind: 'read', done: true, tool_failed: true })]).steps
+    expect([read.error, read.failed]).toEqual([true, false])
   })
 })
 
@@ -319,6 +322,10 @@ describe('stepRows', () => {
   it('folds only steps next to each other', () => {
     const rows = stepRows([step('a'), step('b'), step('c', { app: 'Safari' }), step('d'), step('e')])
     expect(rows.map(row => [row.id, row.app, row.count])).toEqual([['a', 'Notes', 2], ['c', 'Safari', 1], ['d', 'Notes', 2]])
+  })
+
+  it('folds two steps with a cross, whichever of the two reasons gave it', () => {
+    expect(stepRows([step('a', { failed: true }), step('b', { error: true }), step('c')]).map(row => [row.id, row.count])).toEqual([['a', 2], ['c', 1]])
   })
 
   it('keeps a step still out as its own row until it returns', () => {

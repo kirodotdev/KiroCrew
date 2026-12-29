@@ -137,7 +137,11 @@ and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
 The explicit **Check now** action is the opt-in liveness check and does not change the
-badge's polling contract. Owner-only `POST /api/connections/test` starts a
+badge's polling contract. On a card that uses an access token it runs the gateway's own
+check of that one server (`POST /api/mcp/probe/{name}`), the same as **Retry**: Kiro Crew
+holds the token, and kiro-cli, which may not be installed, is not asked. A refused token
+then shows as **Sign in needed** at once. An answer with no
+tools shows the no-tools warning, as below. For every other card, owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
 `tools/list`; native `/tools` then identifies which of that provider's tools the
@@ -518,9 +522,10 @@ When the check fails and the fresh mint then gets no challenge, the mint ends
 `grantPresent` from the artifact stat, and beside the tokenless probe's
 `needs_auth` that would fold to Connected. So the Connections page remembers
 the slug for the visit and treats that grant as unconfirmed: the card shows
-`not-verified` with its Connect button and the `grant_unproven_help` fact (the
-saved sign-in no longer works) in place of the indeterminate hedge, under the
-`mint_failure_grant_unproven` reason line. The attempt's chat-banner fence stays
+`not-verified`, its status word is `signin` (`connectionsPageView.idleWord`), and the
+`mint_failure_grant_unproven` reason line shows; once that line is gone the
+`sign_in_stopped` fact (the saved sign-in no longer works) stands in place of the
+indeterminate hedge. The attempt's chat-banner fence stays
 too: a banner from before the attempt cannot say Connected or Waiting, unless it
 completes only after the failure (a new consent in chat). Only proof ends the
 fence, in one of three ways: this tab's own later mint reports `granted` without
@@ -535,7 +540,7 @@ itself has no read number and proves nothing. The number is kept beside the
 answer the query hands back, through the status query's own structural-sharing
 function, since that object is often not the one the fetch returned. When the fence ends this way the
 card reads as if there had been no fence (no forced `not-verified`, no
-`grant_unproven_help` line, no grant hedge), and the attempt's failure line goes
+`sign_in_stopped` line, no grant hedge), and the attempt's failure line goes
 too while it is still the card's line. An answer that only stops reporting
 `mintFailure` is no proof: a Cancel of a later Connect, an OAuth app change or a
 gateway restart removes the failed row while the disproved files stay on disk.
@@ -759,9 +764,37 @@ tokens the engine could not refresh (the report table above); one whose sign-in 
 (`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign in needed and
 offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
 the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
-with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
+with HTTP 401 (Error). The provider's card under Settings → Connections reads the same record: a refused Crew-held
+grant is Needs attention with Reconnect, never Connected (`connectionStateFor`), whether the
+proxy or an app's Connection call found it refused. Recording a refusal
+(`connect_card_raise.mark_dead_grant`), and a renewal, sign-in or Disconnect that ends one
+(`settle_dead_grant`), pushes the `mcp_servers` refresh, so an open page shows it without a
+reload; a repeated refusal of the same grant pushes none. Only the revision the refused request carried is marked, so a
 grant the owner stored while that request was in flight never reads as refused, unless the
-provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
+provider's token endpoint rejected that newer grant's refresh token on the retry.
+
+**A renewal ends without its caller.** `crew_oauth.usable_grant` is the one renewal path, for
+chat's proxy and for app calls. A caller may leave while it waits for the lock, and then no
+renewal starts. Once one runs it is its own task (`renewal_tasks.run_to_end`): it holds the
+lock through the vault write and marks or clears the card itself, because the provider spends
+a single-use refresh token when it answers. `disconnect` runs the same way, and it too writes a
+missing grant id before it renews or revokes, so a reader that writes one meanwhile cannot move
+the revision it works from: the pair it revokes is the live one. The gateway's exit closes admission
+as its graceful stop starts (`close_renewals`) and waits for what is running beside that stop
+(`drain_renewals`), at most 9 seconds from its start; a planned
+restart waits at most as long, once, just before it replaces the process
+(`pre_exec_stops.drain_queued_writes`). Both close admission before they look at what is
+running: a renewal or a Disconnect that comes later is refused before it asks the provider
+(`gateway_restarting`: an app reads `connection_unreachable`, chat reads that Kiro Crew
+is stopping or restarting), and
+`pre_exec_stops.restart_called_off` opens admission again when the restart does not happen,
+unless an exit closed it too. `needs_auth` means the grant is absent or refused, or the client
+registration it was issued to is gone, nothing else: `grant_unreadable` is a vault or an entry
+that did not open, `renewal_failed` a failed vault write, and a token endpoint's 5xx, 407, 408
+or 429 keeps its status as the code (`token_error`), whatever error its body names. The proxy
+tells the harness to try again for each of these.
+
+A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs
@@ -1410,7 +1443,8 @@ agent session, so a runtime-custody provider still tops out at `GRANT_HELD` and
 stops before `tools/list`. That verdict continues to mean only that a grant
 artifact exists and the live endpoint still issues a valid challenge.
 
-The Connections card's owner-only `POST /api/connections/test` closes the
+The Connections card's owner-only `POST /api/connections/test` (a card that uses an
+access token checks through `POST /api/mcp/probe/{name}` instead) closes the
 listing gap through the runtime instead of widening this harness. It starts a
 promptless kiro-cli ACP session under the real `kirocrew` agent and executes two
 native commands, with no model turn:
@@ -1626,8 +1660,9 @@ left out of the checks after repeated failures reads **Can't connect**. **Reconn
 clears those failures, checks again and keeps the token; saving a token does the same.
 The gateway does not share it (`mcp_server_token_not_shared`), so the panel has no switch
 for Kiro CLI and IDE.
-The page where it is ended is the provider's token page (`tokenRevokePage` in
-`providerForms.json`), not the page for authorized apps. **Disconnect** is one call,
+The pages where it is ended are the provider's own token lists (`tokenListPages` in
+`providerForms.json`, one page per kind of token, since the page cannot tell which kind
+was saved), not the page for authorized apps. **Disconnect** is one call,
 which removes the token with the entry.
 
 **Keys come before the first sign-in.** **Connect** on a pre-registered provider waits

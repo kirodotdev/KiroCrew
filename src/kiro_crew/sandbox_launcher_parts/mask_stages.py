@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         _register_stand_in,
         _retire_stage_or_die,
         _ssh_config_words,
+        _stage_dir_is_ours,
         _stage_mkdtemp,
         _stand_in_identity,
         _stand_in_mkdtemp,
@@ -1316,12 +1317,24 @@ def _open_unreadable_stand_in(launch, what):
     an O_TMPFILE inode.
     """
     if not launch.nondumpable:
+        sys.stderr.write(
+            "sandbox: WARNING -- could not make the launcher non-dumpable "
+            "(prctl PR_SET_DUMPABLE refused or missing), so there is no private stage "
+            "for the unreadable mask over %s; that mask reads as empty instead.\n" % what
+        )
         return None
     _stage = _stage_mkdtemp(launch)
-    # Read after the create: a retry moves the stand-in root, and the stage is compared
-    # with the root it was actually made in.
-    _parent = launch.tmpfs_src or tempfile.gettempdir()
+    # The directory the stage was actually made in: a system temp directory, the stand-in
+    # root, or another root a create there moved to.
+    _parent = os.path.dirname(_stage)
     _pin = os.open(_stage, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+    if not _stage_dir_is_ours(launch, _pin):
+        os.close(_pin)
+        sys.exit(
+            "sandbox: BLOCKED -- the private stage for the unreadable mask "
+            "over %s was replaced before it could be used. Lower "
+            "agent.sandbox to run without this control deliberately." % what
+        )
     try:
         _err = _mount_private_tmpfs(launch, ("/proc/self/fd/%d" % _pin).encode())
     finally:

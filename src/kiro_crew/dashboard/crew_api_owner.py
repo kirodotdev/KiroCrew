@@ -26,9 +26,8 @@ contract:
   "request_id"}}`` in place of the dashboard's flat ``{"error": "...", "code": "..."}``.
 
 The error body, request id and version header come from :mod:`crew_api_errors`, which
-token auth also uses for a ``/v1/crew/`` refusal. A refusal another middleware answers (the
-Bot prune gate) never reaches the route, so it keeps the dashboard's own shape, except on
-the routes ``crew_api_errors.answers_refusals_in_contract_shape`` names.
+token auth, the LTS gate and the Bot prune gate also use: their refusals never reach the
+route.
 """
 
 from __future__ import annotations

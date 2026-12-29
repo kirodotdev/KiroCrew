@@ -24,6 +24,7 @@ import re
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
+from kiro_crew import history_line_writes, history_turn_state
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import display_verdicts
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
+file_identity = history_line_writes.file_identity
 
 # ``omitted_reason`` of a file-change entry whose before/after copies the
 # transcript bound dropped. The dashboard card reads it to say why the row has no
@@ -1347,15 +1349,6 @@ def first_file_change_row(window: list[dict]) -> int:
     return next((i for i, m in enumerate(written) if _is_file_change_row(m)), len(written))
 
 
-def file_identity(path: Path) -> tuple[int, int, int, int] | None:
-    """``(st_ino, st_dev, st_mtime_ns, st_size)`` of *path*, or None when it cannot be read."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (st.st_ino, st.st_dev, st.st_mtime_ns, st.st_size)
-
-
 def appendable_tail(
     slot: _ChatSlot,
     path: Path,
@@ -1373,7 +1366,7 @@ def appendable_tail(
     ``slot._append_basis`` records what the last committed save left on disk: the file's
     identity, ``disk_older``, the metadata line and the window's digests. When the file is
     still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
-    unchanged, and every window row that save wrote is still here unchanged
+    unchanged (``same_line``), and every window row that save wrote is still here unchanged
     -- a trim at the window cap only moves rows without file changes into the prefix -- the
     file already holds this save's full payload minus the new rows. Only those are built and
     serialized, and the file is not read. Rows no save writes are left out: a trim counts
@@ -1383,6 +1376,8 @@ def appendable_tail(
     if basis is None or rewrite or retired_rows is not None:
         return None
     where, identity, older, meta, saved, first_file_change = basis
+    if where == str(path) and (now_there := history_line_writes.since(path, identity)):
+        identity, meta = now_there  # only the line changed, and this process changed it
     trimmed = disk_older - older
     # By the digest, not the row again: the event loop may change a row meanwhile.
     held = [d for d in saved if of_written_row(d)]
@@ -1391,7 +1386,7 @@ def appendable_tail(
     same = [d for _m, d in now[: max(kept, 0)]]
     if (
         where != str(path)
-        or meta != meta_str
+        or not history_turn_state.same_line(meta, meta_str)
         or not 0 <= trimmed <= first_file_change
         or kept < 0
         or same != held[trimmed:]
@@ -1399,6 +1394,10 @@ def appendable_tail(
         or file_identity(path) != identity
     ):
         return None
+    if (identity, meta) != (basis[1], basis[3]):
+        # The new line's length may have moved the older rows the cache places.
+        slot._append_basis = (where, identity, older, meta, saved, first_file_change)
+        slot._frozen_prefix_cache = None
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     attachments = (path.parent, path.stem)
@@ -1419,7 +1418,9 @@ def append_tail(path: Path, lines: list[str]) -> None:
 
     Only after :func:`appendable_tail` proved the file is the one the last save
     wrote, so its tail is that save's newline and needs no read. A failed write
-    is truncated back, leaving the file as it was.
+    is truncated back, leaving the file as it was. With no lines the file is still
+    synced: a lease renewal may have put it in place unsynced, and the save is
+    about to report that its rows are stored.
     """
     from kiro_crew.atomic_write import append_line
     from kiro_crew.transcript_count import stamp_before_append, store_count
@@ -1430,6 +1431,9 @@ def append_tail(path: Path, lines: list[str]) -> None:
         append_line(path, "".join(lines)[:-1], fsync=True, check_tail=False)
         if before is not None:
             store_count(path, before[2] + _message_rows(lines))
+    else:
+        with open(path, "r+b") as handle:  # Windows syncs only a writable handle
+            os.fsync(handle.fileno())
 
 
 def compose_payload(

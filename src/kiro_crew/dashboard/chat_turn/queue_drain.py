@@ -506,19 +506,28 @@ def _mark_turn_end(slot: _ChatSlot) -> None:
     The newest row that stays takes the same mark (``meta.turn_end``, read by the page's live cards
     in ``endsRunTurn``). No row of the turn's own can say it: one of any kind, an error
     too, may be written while a turn goes on, and a reply's footer is also written on a
-    turn whose own recovery then takes it up again.
+    turn whose own recovery then takes it up again. A turn that landed has the mark
+    already (``turn_marker.land_turn_end``). A turn whose in-flight marker is kept did
+    not end: the process is going away, and the next start says it was cut.
     """
     slot.push_wire_frame(TURN_END_WIRE_CLS, "")
-    row = _turn_end_row(slot)
-    meta = row.get("meta") if row is not None else None
-    meta = meta if isinstance(meta, dict) else {}
-    if row is None:
+    if slot._turn_in_flight_generation > 0 or _stamp_turn_end(slot) is None:
         return
+    if slot._queue:
+        _tell_turn_end(slot)
+
+
+def _stamp_turn_end(slot: _ChatSlot) -> "dict | None":
+    """Put the mark on the newest row that stays, and return that row."""
+    row = _turn_end_row(slot)
+    if row is None:
+        return None
+    meta = row.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
     if not meta.get("turn_end"):
         row["meta"] = {**meta, "turn_end": True}
         slot._dirty = True
-    if slot._queue:
-        _tell_turn_end(slot)
+    return row
 
 
 def _tell_turn_end(slot: _ChatSlot) -> None:
@@ -528,15 +537,18 @@ def _tell_turn_end(slot: _ChatSlot) -> None:
     hands the slot on with no ``chat_done``. A repeated patch changes nothing.
     """
     row = _turn_end_row(slot)
-    if row is None or not (row.get("meta") or {}).get("turn_end"):
-        return
+    if row is not None and (row.get("meta") or {}).get("turn_end"):
+        _patch_turn_end(slot, row, True)
+
+
+def _patch_turn_end(slot: _ChatSlot, row: dict, ended: bool) -> None:
     mid = row["meta"].get("mid") or ""
     patch = {"slot": slot.key, "ts": str(row.get("ts") or ""), "mid": mid}
     state = getattr(getattr(slot, "_on_message", None), "__self__", None)
     if state is None or not (patch["ts"] or patch["mid"]):
         return
     try:
-        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": True}})
+        state.broadcast_ws("chat_message_update", {**patch, "meta": {"turn_end": ended}})
     except Exception:
         # The stored row holds it; an open page reads it with its next refresh.
         logger.debug("a turn's end was not sent for slot %s", slot.key, exc_info=True)
@@ -579,6 +591,10 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 #: turn it repeats. Not :data:`RESTORED_QUEUE_KEY`, which holds an entry as an
 #: unsent card. Never persisted: a kinded entry is not durable.
 _RESTORED_RETRY_KEY = "_restored_retry"
+
+#: Process-local key on a synthetic-recovery queue entry that a background job's wake Kiro
+#: Crew started queued for itself: the retry runs with ``_job_wake`` too. Never persisted.
+_JOB_WAKE_RETRY_KEY = "_job_wake_retry"
 
 
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
@@ -1880,6 +1896,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:
             _run_kwargs["_replays_completion"] = True
+        if len(consumed) == 1 and consumed[0].get(_JOB_WAKE_RETRY_KEY) is True:
+            _run_kwargs["_job_wake"] = True
         if len(consumed) == 1 and isinstance(consumed[0].get(RECOVERY_SENDER_KEY), str):
             _run_kwargs["_recovery_sender"] = consumed[0][RECOVERY_SENDER_KEY]
     # Read only while the entry is still the recovery or the wake: a person's edit
@@ -1912,6 +1930,7 @@ async def _start_next_queued_turn(
     from kiro_crew.shared_crew.turn_gate import (
         independent_turn,
         initiated_by,
+        note_turn_opener,
         queued_initiator,
         queued_work,
     )
@@ -1945,6 +1964,7 @@ async def _start_next_queued_turn(
     lineage = slot._turn_lineage_generation()
     own_retry = _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id)
     slot.task = task
+    note_turn_opener(slot, _run_kwargs)
     if own_retry:
         slot._turn_lineage = (slot._turn_generation, lineage)
     if _run_kwargs.get("_turn_start_background"):

@@ -162,6 +162,8 @@ class _FakeRemote(BaseHTTPRequestHandler):
     seen: list[dict]
     sse = False
     tool_result: dict | None = None
+    #: When set, a ``tools/call`` is answered 200 with this JSON-RPC ``error``.
+    tool_error: dict | None = None
     #: The id each ``initialize`` hands out, and the ids the server does not know
     #: (it restarted): a request carrying one is answered 404.
     session_id = "sess-1"
@@ -275,13 +277,18 @@ class _FakeRemote(BaseHTTPRequestHandler):
             if body["method"] == "initialize"
             else self.tool_result or {"text": "authorized"}
         )
-        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result}).encode()
+        answer: dict = {"result": result}
+        if self.tool_error is not None and body["method"] == "tools/call":
+            answer = {"error": self.tool_error}
+        payload = json.dumps({"jsonrpc": "2.0", "id": body["id"], **answer}).encode()
         response_session_id = self.headers.get("Mcp-Session-Id")
         if response_session_id is None and not (
             self.renewal_without_session_id and bool(self.forgotten)
         ):
             response_session_id = self.session_id
         response_headers = {"Mcp_Session_Id": response_session_id} if response_session_id else {}
+        # What the Connection proxy adds to an answer it relayed from the provider.
+        response_headers["X_Crew_Proxy_Provider"] = "1"
         if self.sse:
             self._reply(
                 200,
@@ -1075,6 +1082,9 @@ class TestLegacySse:
         reply = _lines(out)[1]
         assert reply["id"] == 2 and "error" in reply, "the provider's answer, not a resent call's"
         assert "HTTP 404 from the provider" in reply["error"]["message"]
+        assert reply["error"]["message"].endswith(
+            "; a new session was started, so calling again can work"
+        ), "the engine is told the next call meets a live session"
         bridge.send(_msg(id=3, method="tools/call", params={}))
         assert _lines(out)[2]["result"] == {
             "text": "authorized"
@@ -1092,6 +1102,70 @@ class TestLegacySse:
         ]
         assert CANARY not in out.getvalue().decode() + err.getvalue()
         assert "sess-" not in out.getvalue().decode() + err.getvalue()
+
+    def test_the_connection_bridge_marks_a_failed_tool_result_as_the_providers(self, remote):
+        handler, base = remote
+        failed = {"content": [{"type": "text", "text": "no answer"}], "isError": True}
+        handler.tool_result = failed
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        result = _lines(out)[0]["result"]
+        assert result["isError"] is True
+        assert result["content"][0] == failed["content"][0], "the provider's text is kept"
+        assert result["content"][1] == {
+            "type": "text",
+            "text": "(This error came from the MCP server 'vendor', not from Kiro Crew.)",
+        }
+        assert len(result["content"]) == 2
+
+    def test_the_connection_bridge_marks_a_provider_json_rpc_error(self, remote):
+        handler, base = remote
+        handler.tool_error = {"code": -32603, "message": "no answer"}
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        assert _lines(out)[0]["error"] == {
+            "code": -32603,
+            "message": "no answer (This error came from the MCP server 'vendor', not from Kiro Crew.)",
+        }
+
+    def test_a_failed_result_with_only_structured_content_keeps_its_payload(self, remote):
+        handler, base = remote
+        handler.tool_result = {"content": [], "structuredContent": {"why": "x"}, "isError": True}
+        out = io.BytesIO()
+        bridge = ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        )
+        bridge.send(_msg(id=1, method="tools/call", params={}))
+        texts = [block["text"] for block in _lines(out)[0]["result"]["content"]]
+        assert texts[0] == '{"why":"x"}'
+        assert texts[1].startswith("(This error came from the MCP server 'vendor'")
+
+    def test_a_successful_result_and_the_header_bridge_are_left_as_sent(self, remote):
+        handler, base = remote
+        out = io.BytesIO()
+        ConnectionBridge(
+            base + "/mcp", {"Authorization": CANARY}, server="vendor", out=out, err=io.StringIO()
+        ).send(_msg(id=1, method="tools/call", params={}))
+        assert _lines(out)[0]["result"] == {"text": "authorized"}
+        handler.tool_result = {"content": [{"type": "text", "text": "no"}], "isError": True}
+        bridge, plain, _err = _bridge(base + "/mcp")
+        bridge.send(_msg(id=2, method="tools/call", params={}))
+        assert _lines(plain)[0]["result"] == handler.tool_result
+
+    @pytest.mark.parametrize("headers", [{}, {"X-Crew-Proxy-Refusal": "x"}, None])
+    def test_an_answer_not_marked_as_relayed_is_not_called_the_providers(self, headers):
+        # The proxy's own refusal, and any answer from a gateway that does not mark.
+        out = io.BytesIO()
+        bridge = ConnectionBridge("http://x/", {}, server="vendor", out=out, err=io.StringIO())
+        own = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "kirocrew: no"}}
+        bridge._relay_body(json.dumps(own).encode(), headers)
+        assert _lines(out)[0] == own
 
 
 @pytest.mark.parametrize(

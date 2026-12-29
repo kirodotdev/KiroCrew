@@ -195,6 +195,12 @@ PAGE_ELSEWHERE_NOTE = (
     'did not work. Click in the page with click_method "sky_click"; typing works'
 )
 
+#: Follows an app that has windows on another desktop which it does not hand out from this one.
+MORE_AWAY_NOTE = " ({count} more window(s) on another desktop, with a name once the user is there)"
+
+#: Follows an app that has more windows than are read of one, or did not list them all.
+WINDOWS_CUT_NOTE = " (not all of its windows could be looked at, so some may have no name here)"
+
 
 def where_mark(app: AppRef) -> str:
     """What says that the person does not see *app*'s window, or ``""``."""
@@ -211,11 +217,16 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     if not apps:
         return policy.redact_result(NO_APPS_NOTE)
     kind = "open" if any(where_mark(app) for app in apps) else "on-screen"
-    lines = [f"{len(apps)} application(s) with {kind} windows:"]
+    count = sum(1 for app in apps if not app.named)
+    lines = [f"{count} application(s) with {kind} windows:"]
     texts = credential_fields.clean_rows(
-        [(app.name, app.bundle_id, app.window_title) for app in apps]
+        [(app.named or app.name, app.bundle_id, app.window_title) for app in apps]
     )
     for app, (name, bundle_id, title) in zip(apps, texts):
+        if app.named:
+            # Never clipped: the end of the name says which window it is.
+            lines.append(f'  - app="{name}": "{_clip(title, _APP_FIELD_LIMIT)}"{where_mark(app)}')
+            continue
         app = replace(app, name=name, bundle_id=bundle_id, window_title=title)
         # Flattened for the same reason as the tree header: the name, bundle id and
         # window title all come from the target process and are one-per-line here,
@@ -227,7 +238,12 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
             line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
-        lines.append(line + where_mark(app))
+        line += where_mark(app)
+        if app.more_away:
+            line += MORE_AWAY_NOTE.format(count=app.more_away)
+        if app.windows_cut:
+            line += WINDOWS_CUT_NOTE
+        lines.append(line)
     ends = list(itertools.accumulate(reply_length(line) + 1 for line in lines))
     keep = len(apps)
     while True:

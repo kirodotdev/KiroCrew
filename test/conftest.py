@@ -389,12 +389,14 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_agent_copy_notifier,
     _forget_app_auto_update_state,
     _forget_app_start,
+    _forget_connection_call_state,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
     _forget_hook_reconciler_stop,
     _forget_host_exec_grant_cards,
     _forget_open_tree_swap_trees,
     _forget_parsed_app_declarations,
+    _reopen_sign_in_renewals,
 )
 from conftest_resets_artifacts import _forget_artifact_creation_marks  # noqa: E402,F401
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
@@ -473,12 +475,14 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
+    _forget_context_cap_idle_checks,
     _forget_dashboard_plain_caches,
     _forget_followed_crew_boards,
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
     _forget_seen_notifications_file,
+    _forget_workers_a_person_ended,
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
@@ -489,6 +493,7 @@ from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound fo
     _forget_logged_left_out_templates,
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
+from conftest_resets_data_home_saving import _data_home_saving  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_failures,
     _forget_decision_model_offers,
@@ -607,7 +612,9 @@ from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pyte
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
+from conftest_resets_patrol_shadow import _no_patrol_shadow_left_running  # noqa: E402,F401
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_pid_age import _fresh_pid_age_unknown_warning  # noqa: E402,F401
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_detached_pod_children,
     _reset_pod_host_lend_cache,
@@ -1103,6 +1110,7 @@ def pytest_configure(config: pytest.Config) -> None:
 # was recorded or a worker finished while still assigned work, so a
 # non-xdist internal error is reported exactly as before.
 
+from conftest_xdist_abandoned import _format_abandoned_run_report  # noqa: E402,F401
 from conftest_xdist_clean_finish import format_clean_finish_report  # noqa: E402
 
 _crashed_workers: list[tuple[str, str]] = []  # (worker id, error text)
@@ -1126,50 +1134,6 @@ def pytest_testnodedown(node, error) -> None:
 def pytest_handlecrashitem(crashitem, report, sched) -> None:
     """Record the test a crashed worker was running -- the timeout victim."""
     _crash_victims.append(str(crashitem))
-
-
-def _format_abandoned_run_report(crashes: list[tuple[str, str]], victims: list[str]) -> str:
-    """Build the terminal report for a run abandoned after worker crashes.
-
-    Wording is deliberately non-causal: worker replacement is routine here
-    (``--max-worker-restart=2`` exists because workers die under memory
-    pressure), so a later INTERNALERROR is not necessarily caused by the
-    recorded crashes. The block replays what was RECORDED earlier in this
-    run and leaves attribution to the reader.
-    """
-    lines = [
-        "",
-        "=" * 72,
-        f"xdist run ABANDONED: INTERNALERROR after {len(crashes)} crashed-worker "
-        f"replacement{'s' if len(crashes) != 1 else ''}",
-        "=" * 72,
-        "pytest hit an INTERNALERROR after replacing crashed workers, so the",
-        "normal 'short test summary info' section was never written. The worker",
-        "crashes recorded earlier in this run are replayed here so this red",
-        "stays diagnosable:",
-        "",
-        "Crashed workers:",
-    ]
-    for worker_id, error in crashes:
-        # The error is commonly a remote traceback: its FIRST line is the
-        # constant "Traceback (most recent call last):", so the last
-        # non-empty line (the exception itself) is the informative one.
-        stripped = [ln for ln in error.strip().splitlines() if ln.strip()]
-        summary = stripped[-1].strip() if stripped else error
-        lines.append(f"    {worker_id}: {summary}")
-    if victims:
-        lines.append("")
-        lines.append("Tests running when their worker died (recorded earlier in this run):")
-        for victim in victims:
-            lines.append(f"    {victim}")
-    else:
-        lines.append("")
-        lines.append("No in-flight test was recorded for the crashed workers.")
-    lines.append("")
-    lines.append("The run still fails (INTERNALERROR, non-zero exit); this block only")
-    lines.append("preserves the report that the crash would otherwise erase.")
-    lines.append("=" * 72)
-    return "\n".join(lines)
 
 
 def pytest_internalerror(excrepr, excinfo) -> None:

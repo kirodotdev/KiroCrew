@@ -498,9 +498,13 @@ def _kas_signed_out_notice(text: str) -> dict[str, object]:
 
     Empty for any other sentence: that row keeps its English.
     """
-    from kiro_crew.agent_sdk.host_auth import kas_signed_out_route
+    from kiro_crew.agent_sdk.host_auth import kas_config_unread_note, kas_signed_out_route
     from kiro_crew.dashboard import gateway_notice as gn
 
+    if kas_config_unread_note(quoted=True) in text:
+        # The translated copy drops the text after the sentence, and here that text
+        # is the cause: signing in is not what fixes the row.
+        return {}
     route = kas_signed_out_route(text)
     if route is None:
         return {}

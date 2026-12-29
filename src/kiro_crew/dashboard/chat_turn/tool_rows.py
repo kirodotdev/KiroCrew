@@ -328,6 +328,33 @@ def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozens
             logger.debug("read mark withdrawal broadcast failed", exc_info=True)
 
 
+def _mark_call_failed(
+    state: Any, slot: Any, tcid: str, keep_mids: frozenset[str], before: frozenset[str]
+) -> None:
+    """Mark the tool rows of call *tcid* as not having done what was asked, stored and live.
+
+    ``meta.done`` says only that the call returned, and its output is content nobody can tell
+    an error by. Each row is patched by its own ``ts``, so the mark holds whichever frame
+    closes the call, and reaches the drawn ``Tool:`` row and its ``Approved:`` sibling alike.
+    A row of another call that holds the same id keeps none: one another session appended
+    (*keep_mids*), and one the turn started with (*before*).
+    """
+    for row in slot.messages:
+        meta = row.get("meta") if row.get("role") == "tool" else None
+        if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        ts = str(row.get("ts") or "")
+        if row_mid(row) in keep_mids or ts in before or meta.get("tool_failed"):
+            continue
+        meta["tool_failed"] = True
+        try:
+            patch = {"slot": slot.key, "ts": ts, "meta": {"tool_failed": True}}
+            state.broadcast_ws("chat_message_update", patch)
+        except Exception:
+            # The stored row has it; a client reads it with its next fetch of the chat.
+            logger.debug("failed call broadcast failed", exc_info=True)
+
+
 def _refine_approved_call_row(
     state: Any,
     slot: Any,

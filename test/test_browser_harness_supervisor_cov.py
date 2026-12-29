@@ -24,10 +24,19 @@ from typing import Any
 import pytest
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
+from kiro_crew import platform_compat
 from kiro_crew.browser_harness import HARNESS_VERSION, chromium, credentials, discover, supervisor
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import async_wait_until, await_until, finished, until_parked
+
+
+@pytest.fixture(autouse=True)
+def _display_sockets_exist(_floor_monkeypatch) -> None:
+    """The fake display names here stand for live displays; their sockets are tested apart."""
+    for name in ("_x11_display_is_live", "_wayland_display_is_live"):
+        _floor_monkeypatch.setattr(platform_compat, name, lambda *_: True)
+
 
 try:
     from kiro_crew.browser_harness import user_browser_proof

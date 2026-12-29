@@ -121,8 +121,9 @@ def _model_pin_error(key: str, value: object) -> str | None:
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
         if not isinstance(leaf, str):
             continue
-        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+        # Deferred: the Settings rule table loads more than other keys need. It sits
+        # outside the dashboard handlers package, so this does not load that package.
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         spec = _EDITABLE_CONFIG[pin]
         if len(leaf) > spec["max_len"]:
@@ -245,8 +246,9 @@ def _value_error(parts: list[str], value: object) -> str | None:
 
         floor = 0 if key == "memory.history_max_days" else HISTORY_IDLE_HOURS_MIN
         return f"must be {floor} or more" if value < floor else None
-    # Deferred: it loads the whole dashboard handlers package, which only a number pays for.
-    from kiro_crew.dashboard.handlers.core import _editable_config_spec
+    # Deferred: the Settings rule table loads more than a text write needs. It sits
+    # outside the dashboard handlers package, so this does not load that package.
+    from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
     spec = _editable_config_spec(key)
     if spec is None or spec["type"] not in ("int", "float") or spec.get("clamp_fn"):

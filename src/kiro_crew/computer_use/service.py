@@ -327,6 +327,11 @@ class ComputerUseService:
         result = self.backend.app_windows(app)
         return result.apps if result.ok else None
 
+    def window_names(self, app: AppRef) -> "dict[int, str]":
+        """What names each window of *app* in ``app``, by window id, as in the list."""
+        windows = self.backend.with_windows((replace(app, named=""),))
+        return {ref.window_id: ref.named for ref in windows if ref.named}
+
     def blocking_window(self, app: AppRef) -> "AppRef | None":
         """The dialog holding *app*'s input from the backend, or ``None`` if none or unknown."""
         result = self.backend.blocking_window(app)
@@ -365,17 +370,20 @@ class ComputerUseService:
         has exactly one failure shape to render regardless of whether the driver
         returned ``ok=False`` or the platform has no driver at all.
         """
-        return self.list_apps_noted()[0]
+        result = self.backend.list_apps()
+        self._require_ok(result)
+        return result.apps
 
     def list_apps_noted(self) -> tuple[tuple[AppRef, ...], str]:
-        """:meth:`list_apps`, and the note the driver gave with it.
+        """:meth:`list_apps` for the tool: each app followed by its windows where it has
+        several (:meth:`ComputerUseBackend.with_windows`), and the note the driver gave.
 
         The note says the listing could not read every app in full, so an app it
         leaves out may still be open; it is empty otherwise.
         """
         result = self.backend.list_apps()
         self._require_ok(result)
-        return result.apps, result.text
+        return self.backend.with_windows(result.apps), result.text
 
     def resolve_app(self, query: str) -> AppRef:
         """Resolve *query* (display name or bundle id) to one application."""

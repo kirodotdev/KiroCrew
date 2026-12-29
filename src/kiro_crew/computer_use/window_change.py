@@ -41,7 +41,7 @@ Platform-free.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew.computer_use import policy
@@ -218,8 +218,26 @@ def with_named(
     The caller redacts *detail* with these lines, so they are not redacted here.
     """
     allowed = _allowed(cfg, verify_anchor)
+    if change.opened:
+        change = _with_names(svc, target, change)
     detail = with_opened(detail, change, allowed=allowed)
     return with_blocker(detail, change, blocker(svc, target, allowed=allowed))
+
+
+def _with_names(svc: "ComputerUseService", target: AppRef, change: WindowChange) -> WindowChange:
+    """*change* with the name that ``computer_list_apps`` would give each new window, if any."""
+    try:
+        names = svc.window_names(target)
+    except Exception:
+        logger.warning("computer-use window names could not be read", exc_info=True)
+        return change
+    return replace(
+        change,
+        opened=tuple(
+            (replace(ref, named=names.get(ref.window_id, "")), front)
+            for ref, front in change.opened
+        ),
+    )
 
 
 def _allowed(cfg: PolicyConfig, verify_anchor: "AnchorVerifier | None") -> Callable[[AppRef], bool]:
@@ -238,8 +256,9 @@ def _allowed(cfg: PolicyConfig, verify_anchor: "AnchorVerifier | None") -> Calla
 def _title(ref: AppRef) -> str:
     """The window's title in single quotes, clipped, or the untitled placeholder."""
     title = " ".join(ref.window_title.split())
+    named = f' (app="{ref.named}")' if ref.named else ""
     if not title:
-        return UNTITLED
+        return UNTITLED + named
     if len(title) > TITLE_LIMIT:
         title = title[: TITLE_LIMIT - 1] + "…"
-    return f"'{title}'"
+    return f"'{title}'{named}"

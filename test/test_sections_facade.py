@@ -31,6 +31,7 @@ _OWNERS = tuple(
         "limits",
         "tailnet",
         "shared_crew",
+        "dashboard_favorites",
         "dashboard",
         "dashboard_hosts",
         "slack",

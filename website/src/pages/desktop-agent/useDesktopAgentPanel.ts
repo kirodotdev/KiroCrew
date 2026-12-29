@@ -471,21 +471,24 @@ export function useDesktopAgentPanel() {
    *  on; a paused or stopped one stays as the State says. While the turn runs
    *  or a reply streams, the run is the State's; a send that is out keeps the
    *  panel live by itself (`live`). So is it while sub-agents of the run still
-   *  work, whichever says so first, the State or their own frames. */
-  const answered = readRun === 'running' && feed.reply !== '' && !feed.streaming && !turnRunning && !helpersRun && read?.run.helpers !== true
+   *  work, whichever says so first, the State or their own frames, and while a
+   *  card of the chat is open: the turn may have ended without its answer. */
+  const answered = readRun === 'running' && !pendingCard && feed.reply !== '' && !feed.streaming && !turnRunning && !helpersRun && read?.run.helpers !== true
   const state = useMemo<DesktopAgentState | null>(
     () => (answered && read ? { ...read, run: { ...read.run, state: 'idle', reason: 'done' } } : read),
     [answered, read],
   )
   const run = answered ? 'idle' : readRun
+  /** Only sub-agents of the run work: the chat's own turn is over. */
+  const helpersOnly = !sending && run === 'running' && !turnRunning && (helpersRun || read?.run.helpers === true)
   // A Stop is over once all it ends has ended: until then the gateway takes no request.
   const live = sending || run === 'running' || run === 'paused' || turnRunning || (run === 'stopped' && read?.run.helpers === true)
   if (controlFailed && !live) setControlFailed(false)
 
-  // A card the gateway no longer holds goes, before a frame shows it beside
-  // how the run ended. The person's Stop rejected the call it waited on, and a
-  // run whose turn ended waits on nothing. A paused run keeps its card, and so
-  // does a stop for Computer Use turned off, which leaves the turn waiting. A
+  // The person's Stop rejected the call a card waited on, so the card goes before a
+  // frame shows it beside how the run ended. Nothing else about the run says a card is
+  // over: a card outlives the turn that asked (`cardOutlivesTurn`), and one the gateway
+  // closed is settled by its own frame (`approval_resolved`). A
   // coordinator card waits on its registry, not on the run, and the settle
   // below never touches one; the panel stops showing it (`cardsEnded`).
   const reason = state?.run.reason ?? ''
@@ -493,13 +496,10 @@ export function useDesktopAgentPanel() {
   const cardsEnded = run === 'stopped' && reason !== REASON_COMPUTER_USE_OFF
   const cardId = pendingCard?.meta?.registry !== 'coordinator' && typeof pendingCard?.meta?.approval_id === 'string' ? pendingCard.meta.approval_id : ''
   useLayoutEffect(() => {
-    if (!slot || !cardId) return
-    if (cardsEnded) {
+    if (slot && cardId && cardsEnded) {
       dispatch(resolveNativeApprovalRows({ id: cardId, slot, decision: 'rejected' }))
-    } else if (run === 'idle' && !turnRunning) {
-      dispatch(resolveNativeApprovalRows({ id: cardId, slot, decision: 'stale' }))
     }
-  }, [slot, cardId, cardsEnded, run, turnRunning, dispatch])
+  }, [slot, cardId, cardsEnded, dispatch])
 
   const focusField = useCallback(() => {
     focusOwed.current = true
@@ -603,9 +603,13 @@ export function useDesktopAgentPanel() {
   const speaking = useAppSelector(s => s.chat.voicePlaying || s.chat.voicePreparing)
   const liveRef = useRef(live)
   liveRef.current = live
+  /** The field's next words are a request, also one that joins sub-agents at work, and no steer. */
+  const asks = !live || helpersOnly
+  const asksRef = useRef(asks)
+  asksRef.current = asks
   // The person is back in the panel from another app: what goes with their
   // request is read again, so what the field shows is of that app.
-  const refreshContext = useCallback(() => { if (!liveRef.current && !frontKnown.current) void summonNow() }, [summonNow])
+  const refreshContext = useCallback(() => { if (asksRef.current && !frontKnown.current) void summonNow() }, [summonNow])
   useEffect(() => {
     window.addEventListener('focus', refreshContext)
     return () => window.removeEventListener('focus', refreshContext)
@@ -615,6 +619,8 @@ export function useDesktopAgentPanel() {
   /** The menu bar item's face, as the page rules it (`orbRuling.ts`
    *  `trayFace`): sent with every state report. */
   const [tray, setTray] = useState<TrayFace>('rest')
+  /** The opened run, with the field or a card, is on screen, as the page rules it. */
+  const [runOpen, setRunOpen] = useState(false)
   const capturingRef = useRef(capturing)
   capturingRef.current = capturing
   const modeRef = useRef(mode)
@@ -1237,6 +1243,18 @@ export function useDesktopAgentPanel() {
     focusRequest()
   }, [focusRequest, summonNow])
 
+  // The shortcut's first press while only sub-agents of the run work
+  // (`askFirst`): it opens the run with its field, and the shell takes the next
+  // one as its stop. The press is input on the panel, as the click that activates
+  // it is, or the takeover check would pause the run for it.
+  const onOpenField = useCallback(() => {
+    api.noteDesktopAgentPanelInput().catch(() => {})
+    if (!asksRef.current || listeningRef.current) return
+    void summonNow()
+    setSummons(n => n + 1)
+    focusRequest()
+  }, [focusRequest, summonNow])
+
   // The panel's window hid, whatever hid it (the agent turned off, the gateway
   // no longer the app's, the panel's own hide, macOS): with nothing on screen
   // to end it, the listening ends as Stop listening ends it. With no session a
@@ -1248,6 +1266,7 @@ export function useDesktopAgentPanel() {
   // panel's window hidden.
   useEffect(() => bridge?.onShortcut(onShortcut), [bridge, onShortcut])
   useEffect(() => bridge?.onSummon?.(onSummon), [bridge, onSummon])
+  useEffect(() => bridge?.onOpenField?.(onOpenField), [bridge, onOpenField])
   useEffect(() => bridge?.onShellStop(stopLocally), [bridge, stopLocally])
   useEffect(() => bridge?.onPanelHidden?.(onPanelHidden), [bridge, onPanelHidden])
 
@@ -1257,8 +1276,8 @@ export function useDesktopAgentPanel() {
   // it in the shell's queue, so the shell ends on the panel's own state once
   // that send is over.
   useEffect(() => {
-    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray })).catch(() => false)
-  }, [bridge, live, sendsHeard, listening, tray])
+    void Promise.resolve(bridge?.reportState({ live: live || sendsHeard, listening, tray, ...(helpersOnly && !stopping && !listening && !runOpen ? { askFirst: true } : {}) })).catch(() => false)
+  }, [bridge, live, sendsHeard, listening, tray, helpersOnly, stopping, runOpen])
   // The panel can go while its page stays (its feature preview was turned off): no
   // control is left for a reply being read or a recording, so a start that still waits
   // for the microphone's answer, or for the microphone, records nothing (`wanted`).
@@ -1346,13 +1365,15 @@ export function useDesktopAgentPanel() {
     stopping,
     cardsOpen,
     summons,
-    context: live ? null : context,
+    context: asks ? context : null,
     leaveOut,
     noteContextSeen,
     forgetContext,
     refreshContext,
     tray,
     setTray,
+    runOpen,
+    setRunOpen,
     mode,
     toggleMode,
     fieldInView,

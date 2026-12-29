@@ -183,6 +183,8 @@ describe('RemoveMergedCrChips — bulk-remove merged-CR chips across the sidebar
     fireEvent.click(item())
     fireEvent.click(item())
     await waitFor(() => expect(screen.getByTestId('remove-merged-cr-chips-error')).toBeInTheDocument())
+    // The notice reads the translated line; the exception text stays out of it (#60983).
+    expect(screen.getByTestId('remove-merged-cr-chips-error')).not.toHaveTextContent('gateway offline')
     expect(unlinkMock).not.toHaveBeenCalled()
   })
 

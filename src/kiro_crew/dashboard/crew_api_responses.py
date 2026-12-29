@@ -1079,6 +1079,10 @@ def _start_nudge(
     Its prompt is the gateway's (``crew_api_structured_output.NUDGE``), marked as
     injected text, and the turn is charged to the caller as the first one was. Called
     while the request's handler still holds the session's turns.
+
+    It has a turn time limit of its own, as every continuation turn has, so a request can
+    run for two of them. Only the time left would end a second attempt that starts late
+    and answers today.
     """
     nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
     remote = crew_api_owner_remote.admitted(request) is not None
@@ -1296,7 +1300,7 @@ async def _run(
             # servers read its tool policy when the turn starts them.
             prompt = _with_instruction(prompt, structured.instruction(parsed.output_format))
             result = _ResultRun(
-                structured.attach(slot, parsed.output_format),
+                structured.attach(slot, parsed.output_format, grant or remote),
                 functools.partial(_start_nudge, request, state, slot, grant),
                 lambda: bool((store.live.get(response_id) or {}).get(STOP_ASKED)),
             )
@@ -1544,6 +1548,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _client_gone,
         _look_secs,
         _settled,
+        _stop_pressed,
         _stop_took_effect,
     )
 

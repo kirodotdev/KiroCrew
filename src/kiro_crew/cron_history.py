@@ -668,7 +668,9 @@ class CronHistoryStore:
     def _job_path(self, job_id: str) -> Path:
         path = (self._dir / f"{job_id}.jsonl").resolve()
         if path.parent != self._dir.resolve():
-            raise ValueError(f"Path traversal blocked: {job_id!r}")
+            from kiro_crew.invalid_name import InvalidNameError
+
+            raise InvalidNameError(f"Path traversal blocked: {job_id!r}")
         return path
 
     def _lock_path(self) -> Path:

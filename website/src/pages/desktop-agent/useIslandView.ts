@@ -157,14 +157,14 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   }
 
   // A summons is for input: the pill, whatever the mark was showing, or, while
-  // an ending is unread, the ended run opened with its field. It is taken in
+  // a run is live or an ending unread, that run opened with its field. It is taken in
   // the render it arrives in, so the face and its field are what that render
   // commits and a focus asked for with the summons lands on that field. The
   // ending is read once that run shows (above), which a card can hold off.
   const [summonsSeen, setSummonsSeen] = useState(summons)
   if (summonsSeen !== summons) {
     setSummonsSeen(summons)
-    setExpanded(!live && unread !== null)
+    setExpanded(live || unread !== null)
     if (unread === null) setEnding(null)
   }
 

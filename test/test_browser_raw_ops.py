@@ -19,6 +19,7 @@ from test_browser_harness_ops import FakeBrowser
 from kiro_crew import browser_host_trust
 from kiro_crew.apps import browser_sites
 from kiro_crew.browser_harness import helper_worker, op_classes, ops, raw_ops
+from kiro_crew.browser_harness.supervisor import HelperError
 from kiro_crew.browser_harness.url_gate import url_allowed
 from kiro_crew.mcp_tools import browser as browser_tool
 from kiro_crew.security import redaction_switch
@@ -82,6 +83,37 @@ def test_js_returns_the_value_on_the_current_tab(fake: RawBrowser, audits: list)
     assert out == {"ok": True, "result": "Example Domain"}
     assert _raw_calls(fake) == [("js", {"expression": "document.title", "target_id": None})]
     assert audits == [("js", "")]
+
+
+def test_an_approved_js_checks_the_page_in_the_script_itself(fake: RawBrowser) -> None:
+    seen: list[str] = []
+
+    def page(expression: str, target_id: Any) -> Any:
+        seen.append(expression)
+        head, script = expression.split(";", 1)
+        said = head.partition("throw")[2].strip('"')
+        if script == "moved":
+            raise HelperError(f"JavaScript evaluation failed at line 0: {said}; expression: {head}")
+        if script == "bad":
+            raise HelperError(f"JavaScript evaluation failed: no x; expression: {expression}")
+        return 1
+
+    fake.helpers["raw_js"] = page
+    ctx = fake.ctx()
+    ctx.approved_host = "shop.example:8443"
+    ok = run(ops.run_op("js", {"expression": "fine"}, ctx))
+    assert ok == {"ok": True, "result": "1"}
+    assert seen == [
+        'if(location.host!=="shop.example:8443"&&location.host!=="shop.example.:8443")'
+        'throw"kc-page-moved";fine'
+    ]
+    strict = run(raw_ops._js_on_host(ctx, "'use strict';x=1", "a.example"))
+    assert strict == 1 and seen[-1].startswith('"use strict";if(location.host!=="a.example"')
+    moved = run(ops.run_op("js", {"expression": "moved"}, ctx))
+    assert moved["code"] == browser_host_trust.SCOPE_CHANGED_CODE
+    # A script's own error reads as if the check were not there.
+    with pytest.raises(HelperError, match="failed: no x; expression: bad$"):
+        run(raw_ops.js(ctx, {"expression": "bad"}))
 
 
 def test_js_runs_on_another_tab_of_the_caller_only(fake: RawBrowser, audits: list) -> None:

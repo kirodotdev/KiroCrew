@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew._facade_bindings import own_methods
@@ -135,6 +136,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_deferred_approvals",
         "_late_answers",
+        "_card_answers_out",
         "_trust_held",
         "_trust_card_scoped",
         "_trust_owner_set",
@@ -276,6 +278,7 @@ class _ChatSlot:
         "_tool_stall_retries",
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
+        "_owed_cut_turn",
         "_transient_ladder_started",
         "_retry_wait_until",
         "_turn_retries",
@@ -396,6 +399,7 @@ class _ChatSlot:
         "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
+        "_turn_in_flight_anchor",
         "_restored_turn_marker",
         "_active_turn_session_key",
         "_active_turn_history_key",
@@ -427,6 +431,7 @@ class _ChatSlot:
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
+        "_yolo_creator",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
         "_wake_card_wrote",
@@ -435,6 +440,7 @@ class _ChatSlot:
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
+        "_turn_person_asked",
         "_run_automation_started",
         "_turn_owner_sent",
         "_turn_teammate_sent",
@@ -654,6 +660,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_turns.py.
     _turn_in_flight_generation: int
     _turn_in_flight_prompt: dict[str, Any] | None
+    _turn_in_flight_anchor: dict[str, str] | None
     # What a restore found in a marker that outlived its process, kept after the
     # marker itself is cleared (``slot_persistence.turn_marker``); None otherwise.
     _restored_turn_marker: dict[str, Any] | None
@@ -719,6 +726,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _deferred_approvals: dict[str, DeferredApproval]
     _late_answers: dict[str, LateAnswer]
+    _card_answers_out: int
     _trust_held: bool
     _trust_card_scoped: bool
     _trust_owner_set: bool
@@ -823,6 +831,7 @@ class _ChatSlot:
     _stale_recovery_exhausted_emitted: bool
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
+    _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
     _retry_wait_until: float
     _turn_retries: dict[str, int]
@@ -891,6 +900,8 @@ class _ChatSlot:
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
+    #: The chat whose agent created this one (``yolo_lineage``). Memory only.
+    _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
     _wake_card_wrote: bool
@@ -899,6 +910,7 @@ class _ChatSlot:
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
+    _turn_person_asked: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
@@ -1012,6 +1024,7 @@ class _ChatSlot:
         mode: str = "",
         memory_mode: str = "persistent",
         ephemeral: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         self.key = key
         self.title = title or key
@@ -1019,6 +1032,8 @@ class _ChatSlot:
         self._binding.agent, self._binding.workspace = agent, workspace
         # Not through the property: a model a tab is born with is not a choice (``model_set``).
         self._binding.model = model
+        # The same for the effort a tab is born with (a favorite's level).
+        self._binding.reasoning_effort = reasoning_effort
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)

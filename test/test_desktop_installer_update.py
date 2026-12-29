@@ -848,19 +848,14 @@ class TestBootHandOff:
         lines = ["Kiro Crew gateway is not running.", *([] if alive else [f"  {ended}"])]
         assert capsys.readouterr().out.splitlines() == [*lines, "  Start it with: kirocrew gateway"]
         if alive:
-            # A helper still waiting or installing: the next start hands off as before.
-            with pytest.raises(SystemExit):
-                asyncio.run(update_boot_apply.apply_armed_update_at_boot())
-            assert len(boot["handoffs"]) == 1
-            return
+            return  # A start made now: test_desktop_start_after_install.py.
         assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
         assert boot["handoffs"] == []
         assert update_next_start.read().pending_apply_error == ended
 
-    def test_a_helper_ended_while_its_installer_runs_is_handed_off_again(
+    def test_a_helper_ended_while_its_installer_runs_is_not_called_ended(
         self, boot, monkeypatch, capsys
     ):
-        """The installer may still be replacing files, so this start does not serve from them."""
         from kiro_crew import cli_server_status
 
         def refused(*_args, **_kwargs):
@@ -871,7 +866,7 @@ class TestBootHandOff:
             '{"version": "0.13.1", "phase": "started", "pid": 4242, "installer": 4343}',
             encoding="utf-8-sig",
         )
-        # The helper (4242) is gone; its installer (4343) and the next helper (777) run.
+        # The helper (4242) is gone; its installer (4343) runs.
         monkeypatch.setattr(platform_compat, "pid_exists", lambda pid: pid != 4242)
         monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
         with pytest.raises(SystemExit):
@@ -880,9 +875,6 @@ class TestBootHandOff:
             "Kiro Crew gateway is not running.",
             "  Start it with: kirocrew gateway",
         ]
-        with pytest.raises(SystemExit):
-            asyncio.run(update_boot_apply.apply_armed_update_at_boot())
-        assert len(boot["handoffs"]) == 1
 
     def test_a_helper_gone_at_the_check_leaves_no_record_to_end_a_later_arm(
         self, boot, monkeypatch
