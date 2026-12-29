@@ -51,7 +51,10 @@ it. Then act by status, and only on three of them, plus the rows the last bullet
   `action=verdict`. A worker cannot set `verdict` (its new
   `done` only clears a `fail`); that is the point of asking. A `git_commit` pass lists the files
   the commit changes and the untracked ones: that is your check of the commit,
-  so run no git of your own.
+  so run no git of your own. A result that differs from the item may be the
+  person's own wish: before you have it redone, read the worker's chat
+  (`session_read_message`). A row its `Rows the person typed` line names changes
+  the item: keep what it asked for, and tell the person the result as it now is.
   With many `done` items, call it with `settle=true` instead: it records each evaluator verdict itself, closes each
   `pass` `accepted` (`close_workers=true` also closes those workers' chats) and
   answers with counts and only the items that did not close. Not for a `done`
@@ -96,7 +99,9 @@ each open item's worker with `since` at the cursor you stored (none stored: no
 `since`, read the newest 10) and `limit: 10`;
 when the new lines drift from the item's title, acceptance or the goal,
 `session_send` a correction with `steer: true` and record it with
-`action=decide`. On track, say nothing. Past about 30 open items, read only the
+`action=decide`. On track, say nothing. Never correct what a row the person typed
+asked for, but when the person tells you to stop or change that worker, do it.
+Past about 30 open items, read only the
 workers a `summary=true` page lists as `stale`, `silent` or `steer`, at most 10
 a turn: the other workers' reports already say where they stand.
 
