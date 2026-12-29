@@ -9817,10 +9817,11 @@ a NUL or a lone surrogate names no launch rather than failing the read. A stored
 its literal spelling, and `/` and `\` remain distinct on every platform. A shell call whose model-written
 description reads `@server/tool` is not approved by it, and `hooks.confirm_tools`
 outranks it as it outranks `auto_approve_tools` (`test/test_gate_tiers.py`). The
-toggle lists and removes only entries of that list and what the default agent's own
-`allowedTools` grants the server (`agentAllows`; `docs/architecture/mcp.md`, "The tool
-lists show the grant a page add writes"); a hand-written
-`auto_approve_tools` entry is neither shown nor removed by it.
+toggle removes only entries of that list and what the managed default agent's own
+`allowedTools` grants the server; a tool that a hand-written `auto_approve_tools` pattern,
+another default template or an authored rule allows is shown as always allowed and is not
+changed by it (`agentAllows`, `askLocked`; `docs/architecture/mcp.md`, "The tool lists show
+the grant a page add writes").
 KAS's own `allow_always` persistence and
 `permissions.yaml` are never written. Pinned by `test/test_always_allow_tool.py`.
 
