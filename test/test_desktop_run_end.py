@@ -236,8 +236,13 @@ async def test_a_card_the_turn_went_on_without_is_work_of_the_run(desk, rounds) 
     desk.slot._card_answers_out = 1
     await _watched(desk)
     assert desk.hold.snapshot().turn_open
-    # Told, or a plain no that starts no turn. The yes that is kept for its hour is no work.
+    # In the queue, where a sign-in can hold it: the approved call still needs its run.
     desk.slot._card_answers_out = 0
+    desk.slot.queue_append("approved", kind=APPROVAL_ANSWERED_PROMPT_KIND)
+    await _watched(desk)
+    assert desk.hold.snapshot().turn_open
+    # Told, or a plain no that starts no turn. The yes that is kept for its hour is no work.
+    desk.slot._queue.clear()
     desk.slot._late_answers["call"] = object()  # type: ignore[assignment]
     await _over(desk)
 
