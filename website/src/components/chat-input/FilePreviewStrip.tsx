@@ -12,19 +12,21 @@ import { stagedImageSrc } from './annotationImage'
 
 /** A word bar along the bottom edge of a downscaled image tile, overlaid so
  *  the tile stays 64×64 like every other tile in the row. It sits clear of the
- *  number badge (top-left) and the corner ✕ (top-right). A long locale's word
+ *  number badge (top-left) and the corner ✕ (top-right); where the Annotate
+ *  pencil sits on its right end (`clearPencil`), the word keeps clear of that
+ *  corner. A long locale's word
  *  ellipsizes inside the 64px; the aria-label and the tooltip carry the full
  *  text. Hover (or focus, or a tap) shows the resize details through the
  *  shared `InstantTip`, portal-rendered so the tray's overflow-x-auto can't
  *  clip it. */
-function ResizeBadge({ resize }: { resize: ResizeInfo }) {
+function ResizeBadge({ resize, clearPencil = false }: { resize: ResizeInfo; clearPencil?: boolean }) {
   const { tip, tipHandlers, tipId } = useInstantTip({ openOnTap: true })
   return (
     <>
       <button
         type="button"
         aria-label={i18nT('components.chatInput.resized_to_fit_model_limits_2', { fromW: resize.fromW, fromH: resize.fromH, toW: resize.toW, toH: resize.toH })}
-        className="absolute inset-x-0 bottom-0 z-10 block px-1 py-px rounded-b-lg bg-black/60 text-white text-[10px] font-semibold leading-tight text-center truncate cursor-default"
+        className={`absolute inset-x-0 bottom-0 z-10 block ${clearPencil ? 'pl-1 pr-4' : 'px-1'} py-px rounded-b-lg bg-black/60 text-white text-[10px] font-semibold leading-tight text-center truncate cursor-default`}
         {...tipHandlers}
       >{i18nT('components.chatInput.resized')}</button>
       <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[calc(100vw-1rem)]">
@@ -133,7 +135,7 @@ export function FilePreviewStrip({ files, dirs = NO_DIRS, resizedInfo, onRemove,
             {/* The tile's ring, drawn over the picture: a light image otherwise
                 covers the inset ring and its edge reads larger than the cards. */}
             <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-border" />
-            {resize && <ResizeBadge resize={resize} />}
+            {resize && <ResizeBadge resize={resize} clearPencil={!!onAnnotate} />}
             {onRemove && <TileCornerButton label={removeLabel} onClick={() => onRemove(path)} />}
             {onAnnotate && <TileCornerButton label={annotateLabel} icon={PenLine} corner="bottom" onClick={() => onAnnotate(path)} />}
             </div>

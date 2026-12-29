@@ -44,6 +44,26 @@ describe('FilePreviewStrip annotate control', () => {
     expect(onAnnotate).toHaveBeenCalledWith(other)
   })
 
+  // L8: on a downscaled image the pencil (20px, 6px past the tile's right
+  // edge) sits over the last 14px of the "Resized" bar and hid its last
+  // letter. The bar keeps its word clear of that corner (16px of right
+  // padding) wherever the pencil is drawn; jsdom has no layout, so the
+  // padding class is the observable.
+  const RESIZE = { [IMG]: { fromW: 3000, fromH: 1875, toW: 1568, toH: 980 } }
+  const resizedBar = () => screen.getByRole('button', { name: /^Resized to fit model limits/ })
+
+  it('keeps the "Resized" word clear of the pencil on a downscaled image', () => {
+    render(<FilePreviewStrip files={[IMG]} resizedInfo={RESIZE} onAnnotate={() => {}} />)
+    expect(resizedBar().className.split(/\s+/)).toContain('pr-4')
+  })
+
+  it('leaves the "Resized" bar as it was on a surface without the pencil', () => {
+    render(<FilePreviewStrip files={[IMG]} resizedInfo={RESIZE} />)
+    const cls = resizedBar().className.split(/\s+/)
+    expect(cls).toContain('px-1')
+    expect(cls).not.toContain('pr-4')
+  })
+
   it('is visible at rest and carries the house focus ring, like the remove ✕', () => {
     render(<FilePreviewStrip files={[IMG]} onAnnotate={() => {}} />)
     const cls = screen.getByRole('button', { name: 'Annotate' }).className.split(/\s+/)
