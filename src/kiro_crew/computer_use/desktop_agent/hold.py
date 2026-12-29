@@ -33,7 +33,8 @@ counts (``RunState.stops``), so an ask that started before a stop landed does no
 the run going over it (``start_run(seen=...)``).
 
 **The takeover poll.** While the latch is ``running``, a daemon thread reads
-``CGEventSourceSecondsSinceLastEventType`` on the HID system state every
+``CGEventSourceSecondsSinceLastEventType`` on the HID system state and the combined
+session state (a person who controls the Mac over Screen Sharing shows only there) every
 :data:`POLL_INTERVAL_SECS`, once per type in :data:`TAKEOVER_EVENT_TYPES` (key down,
 the three mouse-button downs, scroll wheel). It never reads the any-event type, and
 mouse moves never pause. Every app the run has driven is watched, not only the latest

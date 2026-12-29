@@ -102,7 +102,7 @@ function PopoverPortal(props: React.ComponentProps<typeof PopoverPrimitive.Porta
 const PopoverContent = React.forwardRef<
   React.ComponentRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content> & { variant?: keyof typeof POPOVER_VARIANTS }
->(({ className, align = 'center', sideOffset = 4, variant = 'default', onOpenAutoFocus, onCloseAutoFocus, onFocusOutside, onInteractOutside, onEscapeKeyDown, ...props }, ref) => {
+>(({ className, align = 'center', sideOffset = 4, collisionPadding = 8, variant = 'default', onOpenAutoFocus, onCloseAutoFocus, onFocusOutside, onInteractOutside, onEscapeKeyDown, ...props }, ref) => {
   const held = React.useContext(ProbeHoldContext)
   // A popover can hold unsaved input and work in flight, so a Crew switch hides
   // it rather than closing it, and a key or click aimed at the Crew in front
@@ -115,6 +115,7 @@ const PopoverContent = React.forwardRef<
       ref={ref}
       align={align}
       sideOffset={sideOffset}
+      collisionPadding={collisionPadding}
       onOpenAutoFocus={heldGuard(held, onOpenAutoFocus)}
       onCloseAutoFocus={heldGuard(held, onCloseAutoFocus)}
       onFocusOutside={heldGuard(held, onFocusOutside)}
@@ -126,7 +127,7 @@ const PopoverContent = React.forwardRef<
         // finishes, and the still-mounted dismissable layer consumes the next
         // pointer-down — so an exit animation makes a re-click on the trigger a
         // no-op for the animation's whole duration.
-        'z-[9999] w-72 border border-border bg-bg-elevated text-text outline-hidden data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
+        'z-[9999] w-[min(18rem,calc(100vw-16px))] border border-border bg-bg-elevated text-text outline-hidden data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2',
         POPOVER_VARIANTS[variant],
         className
       )}

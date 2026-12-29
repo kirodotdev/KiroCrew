@@ -771,6 +771,7 @@ class ChannelHost:
         host_env: dict[str, dict[str, str]] | None = None,
         builtin: bool = False,
         bot_id_outside: Callable[[str], str] | None = None,
+        may_stop: Callable[[str, str, str], Awaitable[bool]] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -789,6 +790,9 @@ class ChannelHost:
 
         *bot_id_outside(bot_id)* names what outside the host signs in on WeCom *bot_id*
         now (the built-in WeCom channel), ``""`` for nothing: no server starts on it.
+
+        *may_stop(server, bot, conversation)* answers whether *stop* would act on a Stop
+        from there, for the one that takes a waiting message off the queue instead.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -796,6 +800,7 @@ class ChannelHost:
         self._cursor_stores: dict[str, CursorStore] = {}
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
+        self.may_stop = may_stop
         self._server = lambda spec: ServerProcess(
             spec,
             state_root,
@@ -923,6 +928,10 @@ class ChannelHost:
             # it started no turn.
             return DROPPED if taken is DROPPED else bool(taken)
 
+        async def may_stop(event: dict[str, Any]) -> bool:
+            conversation = str(event["data"].get("conversation_id") or "")
+            return self.may_stop is None or await self.may_stop(server.spec.name, bot, conversation)
+
         return EventsShim(
             server.spec.name,
             bot,
@@ -933,6 +942,7 @@ class ChannelHost:
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
             stops=server.spec.stops,
+            may_stop=may_stop,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

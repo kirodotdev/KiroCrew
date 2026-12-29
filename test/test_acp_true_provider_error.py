@@ -235,6 +235,26 @@ class TestProviderDetail:
         out = _format_acp_error({"code": -32603, "message": "Internal error", "data": ""})
         assert "Prompt error: {" in out
 
+    def test_an_internal_error_with_empty_data_says_what_to_do(self):
+        """The frame a turn ends with on Windows when a firewall rule blocks its connection."""
+        error = {"code": -32603, "message": "Internal error", "data": {}}
+        out = _format_acp_error(error)
+        assert out.startswith("The agent stopped this turn with an internal error")
+        assert "Send your message again" in out
+        assert "{" not in out
+        assert _is_transient_raw_error(error) is False
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": -32603, "message": "Internal error"},
+            {"code": -32603, "message": "Internal error", "data": {"field": 1}},
+            {"code": -32602, "message": "Invalid params", "data": {}},
+        ],
+    )
+    def test_a_frame_that_says_more_keeps_its_own_text(self, error):
+        assert "internal error and gave no reason" not in _format_acp_error(error)
+
 
 class TestMalformedRequestIsTerminalAndActionable:
     """A structural "Improperly formed request" rejection must become

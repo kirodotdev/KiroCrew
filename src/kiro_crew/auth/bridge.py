@@ -519,9 +519,15 @@ def describe_vault_identity() -> str | None:
     return f"{token.identity}/{token.provider}, {expiry}, {renew} -> {verdict}"
 
 
-async def handle_get_access_token(provider: KasAuthProvider) -> dict:
-    """Answer a ``_kiro/auth/getAccessToken`` acp-callback (empty request body)."""
-    return await provider.get_access_token_callback()
+async def handle_get_access_token(
+    provider: KasAuthProvider, *, rejected_access_token: str | None = None
+) -> dict:
+    """Answer a ``_kiro/auth/getAccessToken`` acp-callback.
+
+    *rejected_access_token*: a token the engine says the service refused; see
+    :meth:`KasAuthProvider.current`.
+    """
+    return await provider.get_access_token_callback(rejected_access_token=rejected_access_token)
 
 
 def as_iauthprovider(provider: KasAuthProvider) -> dict:

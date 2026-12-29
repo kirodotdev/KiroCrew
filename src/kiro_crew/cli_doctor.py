@@ -961,6 +961,8 @@ def _doctor(
         print("  config:      ❌ not found (run kirocrew setup)")
         issues.append("agent config")
 
+    agents._doctor_unusable_settings(issues)
+
     # Model pins across ALL specs, not just the default one. A pin kiro-cli
     # cannot serve kills every session and subagent using that agent seconds
     # after startup, and nothing else reports it before something spawns: the

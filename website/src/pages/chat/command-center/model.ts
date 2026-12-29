@@ -407,8 +407,10 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
       question: { slot: s.key, followUp: true, reply_ts: s.options_ts || '', questions: [{ question: '', options: labels.map(label => ({ label })) }] } })
   }
   for (const s of slots) {
-    const approval = s.pending_approval_info
-    if (s.pending_approval && approval?.request_id) {
+    const first = s.pending_approval ? s.pending_approval_info : null
+    // A session may wait on several requests: `more` holds those after the first.
+    for (const approval of first ? [first, ...(first.more ?? [])] : []) {
+      if (!approval.request_id) continue
       // An override card is answered only in its session, so it is listed as one with
       // no buttons, as the coordinator's is below.
       if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {

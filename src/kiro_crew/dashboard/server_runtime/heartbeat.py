@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         TreeHold,
         attribute_dump,
         boot_start,
+        cautious_boot,
         claim_dump_notification,
         data_home,
         describe,
@@ -387,6 +388,7 @@ def _dispatch_healthy_boot_marker(
         if after is not None:
             await asyncio.wait({after})
         if await boot_start.wait_until_all_started() and not shutdown_event.is_set():
+            cautious_boot.battery_started()
             await asyncio.to_thread(record_healthy_boot)
 
     task = asyncio.create_task(_record(), name="healthy-boot-marker")

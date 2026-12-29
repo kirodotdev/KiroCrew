@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { SquareTerminal, ShieldAlert } from 'lucide-react'
 import Modal from './Modal'
+import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
+import { shellForFenceLang } from '../utils/fenceShell'
 
 import { i18nT } from '../i18n/t'
 
@@ -14,7 +16,7 @@ import { i18nT } from '../i18n/t'
  * confirmation.
  */
 export default function RunInTerminalConfirm(
-  { open, command, workspaceLabel, usesDefaultDirectory = false, warnReason, willCopy, onConfirm, onCancel }: {
+  { open, command, workspaceLabel, usesDefaultDirectory = false, warnReason, willCopy, lang, onConfirm, onCancel }: {
     open: boolean
     /** The exact string that will be sent to the terminal (prompt chars already stripped). */
     command: string
@@ -31,12 +33,17 @@ export default function RunInTerminalConfirm(
      * Copy so the dialog does not promise an action it will not take.
      */
     willCopy?: boolean
+    /** The code block's language tag. The composer's `!` command has none. */
+    lang?: string
     onConfirm: () => void
     onCancel: () => void
   },
 ) {
   const lines = command.split('\n')
   const sensitive = !!warnReason
+  // The terminal runs on the gateway, and on Windows it opens PowerShell or cmd.
+  const onWindows = useGatewayPlatform() === 'windows'
+  const foreignShell = onWindows && !!shellForFenceLang(lang)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
   // Composer submission and the native code-block button can both open via Enter.
@@ -98,6 +105,12 @@ export default function RunInTerminalConfirm(
                 : i18nT('components.runInTerminalConfirm.body_single'))}
       </p>
       {workspaceLabel && <p className="text-[12px] text-muted mb-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{workspaceLabel}</p>}
+
+      {foreignShell && (
+        <p className="text-[12px] text-warn mb-2.5" data-testid="run-in-terminal-shell-note">
+          {i18nT('components.runInTerminalConfirm.written_for_linux_or_macos')}
+        </p>
+      )}
 
       {sensitive && (
         <div className="flex items-start gap-2 mb-2.5 px-2.5 py-2 rounded-md bg-warn/10 border border-warn/30">

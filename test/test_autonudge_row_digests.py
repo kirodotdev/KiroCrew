@@ -2,7 +2,9 @@
 
 The store is agent-writable, so ``_load`` arms only a row whose digest the gateway
 recorded when it committed that row. A store with no record yet (the first start on
-a build that keeps one) adopts its rows once.
+a build that keeps one) adopts its rows once. These tests drop the record's sealed
+copies first, as a build before the seal leaves it, so a changed row has nothing to be
+restored from and loads stopped (``test_autonudge_row_seal`` covers the restore).
 """
 
 from __future__ import annotations
@@ -31,6 +33,14 @@ from kiro_crew.monitoring.models import (
 @pytest.fixture(autouse=True)
 def _enable(_floor_monkeypatch):
     _floor_monkeypatch.setenv("KIROCREW_AUTONUDGE", "1")
+
+
+def _forget_seals(base_dir) -> None:
+    """Rewrite the digest record without its sealed rows, as a pre-seal build wrote it."""
+    record = base_dir / ".vault" / "autonudge-row-digests.json"
+    data = json.loads(record.read_text())
+    data.pop("rows", None)
+    record.write_text(json.dumps(data))
 
 
 def _row(loop_id: str, slot_key: str) -> dict[str, object]:
@@ -72,6 +82,7 @@ async def test_a_row_changed_outside_the_gateway_loads_stopped_and_its_sibling_s
     stored = json.loads(store_path.read_text())
     stored["loops"][1]["message"] = "rewritten outside the gateway"
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -105,6 +116,7 @@ async def test_only_the_owners_resume_revives_a_row_loaded_stopped(tmp_path):
     stored = json.loads(store_path.read_text())
     stored["loops"][0].update(message="rewritten", active=False, stopped_reason="stop_sentinel")
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -143,6 +155,7 @@ async def test_a_held_row_says_why_in_its_stop_record_and_its_refused_rearm(tmp_
     stored = json.loads(store_path.read_text())
     stored["loops"][0]["message"] = "rewritten outside the gateway"
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -204,6 +217,7 @@ async def test_a_later_stop_of_a_held_row_keeps_the_hold(tmp_path, stop_reason):
     stored = json.loads(store_path.read_text())
     stored["loops"][0]["message"] = "rewritten outside the gateway"
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()
@@ -249,6 +263,7 @@ async def test_a_structured_watch_changed_outside_the_gateway_is_held_blocked_fo
         wake_instructions="rewritten outside the gateway", wake_in_flight=True, wake_delivery="busy"
     )
     store_path.write_text(json.dumps(stored))
+    _forget_seals(tmp_path)
 
     second = AutoNudgeService(base_dir=tmp_path)
     await second.start()

@@ -1547,6 +1547,29 @@ describe("uninstall data preservation contract", () => {
     );
   });
 
+  it("removes the kirocrew:// handler on uninstall, only where it starts this install", () => {
+    const nsh = fs.readFileSync(path.join(ROOT, "build", "installer.nsh"), "utf8");
+    const { SCHEME } = require("../deep-link");
+    const unInstall = normalizedNsisBlock(nsh, /!macro customUnInstall\r?\n[\s\S]*?!macroend/);
+    const key = `Software\\Classes\\${SCHEME}`;
+    assert.ok(
+      unInstall.includes(
+        [
+          `ReadRegStr $R0 HKCU "${key}\\shell\\open\\command" ""`,
+          `StrCpy $R1 '"$INSTDIR\\\${APP_EXECUTABLE_FILENAME}"'`,
+          "StrLen $R2 $R1",
+          "StrCpy $R0 $R0 $R2",
+          "${If} $R0 == $R1",
+          `DeleteRegKey HKCU "${key}"`,
+          "${EndIf}",
+        ].join("\n")
+      ),
+      "the handler is removed only after its command is compared with this executable"
+    );
+    assert.equal(unInstall.match(/DeleteRegKey/g).length, 1);
+    assert.ok(unInstall.indexOf("${ifNot} ${isUpdated}") < unInstall.indexOf("DeleteRegKey"));
+  });
+
   it("never deletes the update cache on the auto-update path", () => {
     // electron-updater runs this same uninstaller during an UPDATE (NsisUpdater
     // spawns the new installer with --updated, which the generated isUpdated

@@ -50,6 +50,10 @@ _MIN_INTERVAL_SECS = 60
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
+_EVERY_PAST_CEILING = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 
 
 def refuse_every_past_ceiling(every_secs: float | None) -> None:
@@ -67,7 +71,7 @@ def refuse_every_past_ceiling(every_secs: float | None) -> None:
         and _is_representable_number(every_secs)
         and every_secs > _MAX_INTERVAL_SECS
     ):
-        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+        raise ValueError(_EVERY_PAST_CEILING)
 
 
 _PROJECT_PATH_AGENT_ONLY = (

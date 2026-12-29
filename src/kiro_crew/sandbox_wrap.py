@@ -74,6 +74,7 @@ from kiro_crew.sandbox_unavailable import (
     _allow_unsandboxed_exec,
     _classify_unavailable,
     _config_not_read,
+    _config_unread_cause,
     _first_party_no_backend_passthrough,
     _forward_for_effective_tier,
     _no_backend_guidance,
@@ -1482,8 +1483,10 @@ def wrap_argv(
                     refusal = (
                         "Sandbox backend unavailable and Kiro Crew could not read "
                         f"{config_file} (or config.local.json), so it refuses "
-                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). Make "
-                        "the file readable, valid JSON (the gateway log says why after "
+                        "unsandboxed execution (agent.sandbox_allow_unsandboxed_exec). "
+                    ) + (
+                        _config_unread_cause()
+                        or "Make the file readable, valid JSON (the gateway log says why after "
                         "'Failed to load config' or 'Config is not a JSON object'). "
                     )
                     if sys.platform == "win32":

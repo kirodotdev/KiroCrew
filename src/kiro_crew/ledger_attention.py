@@ -52,6 +52,8 @@ class Row:
     worker: str
     pr: int | None
     title: str
+    #: ``stopped_by=person`` or ``closed_by=person`` (:mod:`kiro_crew.worker_ended`).
+    ended_by_person: str = ""
 
 
 def rows(
@@ -78,7 +80,7 @@ def rows(
     *reporting* is ``ledger_wake.worker_loop_can_report``: a ``done`` whose worker
     loops only in its person-wait hold is not one either, as nothing reads the merge.
     """
-    from kiro_crew import work_ledger
+    from kiro_crew import work_ledger, worker_ended
     from kiro_crew.dashboard.handlers import work_ledger_board
 
     moment = now or datetime.now().astimezone()
@@ -118,6 +120,7 @@ def rows(
             case, since = STALE, work_ledger.quiet_since(item, wake=not is_held)
         else:
             continue
+        ended = worker_ended.by_person(item) if not is_running else None
         found.append(
             Row(
                 item_id=item.item_id,
@@ -127,6 +130,7 @@ def rows(
                 worker=_worker_state(is_running, is_closed, is_looping),
                 pr=item.pr,
                 title=item.title,
+                ended_by_person=ended.field if ended is not None else "",
             )
         )
     # Unreadable age sorts first: it cannot be shown to be young.
@@ -207,6 +211,11 @@ def render(found: list[Row], *, titles: bool) -> str:
         "on it or ask the user. Do it in this turn. This list comes back every turn "
         "until the item leaves it."
     )
+    if any(row.ended_by_person for row in found):
+        lines.append(
+            "A person ended the work of a row with by=person (ended_by_person in "
+            "work_ledger_read): ask that person before you send its work again."
+        )
     return "\n".join(lines)
 
 
@@ -255,6 +264,8 @@ def _line(row: Row, *, titles: bool) -> str:
     parts.append(f"{row.case} {_age_text(row.age_secs)}")
     parts.append(f"status={row.status}")
     parts.append(f"worker={row.worker}")
+    if row.ended_by_person:
+        parts.append(row.ended_by_person)
     if row.pr:
         parts.append(f"pr=#{row.pr}")
     return " ".join(parts)

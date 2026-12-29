@@ -19,6 +19,11 @@ Bot's and one mirrored to Slack included). It never reaches a cron's own session
 app's or channel-bound slot, and a turn a messaging channel opened or steered keeps
 asking.
 
+It also answers the chats that chat had its agent create, and theirs
+(``yolo_lineage``). Nothing is copied and nothing about the link is saved: a created
+chat with no grant of its own reads its creator's live one on every check, so an
+end, an expiry or a policy deny reaches it at once, and a restart drops the link.
+
 The state (per-chat available, and each live grant with its wall-clock expiry)
 is kept across every exit the user did not choose in the signed
 ``kept_grants.CHAT_YOLO_RECORD``; a stop the user chose clears it, as it clears
@@ -114,6 +119,12 @@ class _Store:
         #: Sessions whose grant ended since the stored session policies were last
         #: re-derived: their stored ``"auto"`` is stale (:func:`ended_unsynced`).
         self.unsynced: set[str] = set()
+        #: The session that created a chat, while that chat may take its creator's
+        #: grant (:func:`set_creator_reader`); with none installed, no chat does.
+        self.creator_of: Callable[[str], str | None] | None = None
+        #: ``{created session: the session whose grant answered it}``. Its stored
+        #: ``"auto"`` holds only while one still does (:func:`refuses_auto`).
+        self.borrowed: dict[str, str] = {}
         #: The policy verdict :func:`sweep` last saw.
         self.permits_seen = True
 
@@ -219,16 +230,16 @@ def scope() -> str:
 
 #: The code a YOLO pick gets while YOLO is off in Settings (:func:`pick_refused_off`).
 YOLO_OFF_CODE = "yolo_off"
-#: Slack's reply to ``/yolo on`` and ``!yolo on`` while YOLO is off in Settings.
+#: A chat app's reply to ``/yolo on`` (Slack's ``!yolo on`` too) while YOLO is off in Settings.
 YOLO_OFF_REPLY = "🔒 YOLO is off. Turn it on in the dashboard: Settings > Security."
 
 
 def pick_refused_off(current: str | None = None) -> bool:
-    """Whether a dashboard or Slack YOLO pick is refused: YOLO is off in Settings.
+    """Whether a dashboard or chat app YOLO pick is refused: YOLO is off in Settings.
 
     YOLO turns on only from Settings > Security, after its typed confirm. A pick
-    on the dashboard or in Slack while the scope is Off (a stale picker in a
-    second tab, an approval card's YOLO, Slack's ``/yolo on``) must not arm the
+    on the dashboard or in a chat app while the scope is Off (a stale picker in a
+    second tab, an approval card's YOLO, a chat app's ``/yolo on``) must not arm the
     gateway grant. A policy deny of ``yolo`` also reads as Off; it keeps its own
     refusal. *current* is a :func:`scope` the caller already read, so one
     decision covers both the refusal and the route the pick takes.
@@ -240,8 +251,8 @@ def settings_served() -> bool:
     """Whether this gateway serves Settings > Security, where YOLO turns on.
 
     The dashboard's boot installs the change callback (``set_change_callback``);
-    a ``--slack-only`` gateway has no Settings and never does, so there Slack's
-    ``/yolo on`` and ``!yolo on`` still arm the gateway grant.
+    a ``--slack-only`` gateway has no Settings and never does, so there a chat app's
+    ``/yolo on`` and Slack's ``!yolo on`` still arm the gateway grant.
     """
     return _store.on_change is not None
 
@@ -255,6 +266,18 @@ def audit_off_refusal(
     refusal into a grant. Does file I/O: call it off the event loop.
     """
     _audit_refusal(caller, operation, resource, source, "denied", YOLO_OFF_CODE)
+
+
+def chat_app_refusal(caller: str, source: str) -> str:
+    """The reply to a chat app's ``/yolo on`` that YOLO off in Settings refuses, else "".
+
+    What Telegram, Teams and Webex pass to ``messaging.commands.run_yolo_command``. The
+    refusal is on record. Does file I/O: call it off the event loop.
+    """
+    if not (settings_served() and pick_refused_off()):
+        return ""
+    audit_off_refusal(caller, f"{source}.yolo_mode", "yolo_on", source=source)
+    return YOLO_OFF_REPLY
 
 
 def audit_policy_refusal(
@@ -364,7 +387,7 @@ def _live_grant(session: str) -> ChatGrant | None:
     if deadline <= 0 or _now_for(grant) < deadline:
         return grant
     del _store.grants[session]
-    _store.unsynced.add(session)
+    _ended(session)
     _changed(off_thread=True)
     threading.Thread(
         target=_audit,
@@ -374,12 +397,76 @@ def _live_grant(session: str) -> ChatGrant | None:
     return None
 
 
+def _ended(session: str) -> None:
+    """*session*'s grant is gone: its stored ``"auto"``, and its borrowers', are stale. Lock held."""
+    _store.unsynced.add(session)
+    for borrower, source in list(_store.borrowed.items()):
+        if source == session or borrower == session:
+            del _store.borrowed[borrower]
+            _store.unsynced.add(borrower)
+
+
+def linked() -> None:
+    """A chat was linked to its creator: re-derive the stored policy if YOLO may answer it."""
+    if _store.available:
+        _notify()
+
+
+def unlinked(session: str) -> None:
+    """A mode picked in *session* is its own: its creator's grant stops answering it."""
+    with _store.lock:
+        took = _store.borrowed.pop(session, None) is not None
+        if took:
+            _store.unsynced.add(session)
+    if took:
+        _notify()
+
+
+def _covering_grant(session: str) -> ChatGrant | None:
+    """The grant answering *session*: its own, else its nearest creator's. Lock held.
+
+    The walk up stops at the first chat that may not take its creator's
+    (:func:`set_creator_reader`), so nothing below that chat takes it either.
+    """
+    grant = _live_grant(session)
+    reader = _store.creator_of
+    if grant is not None or reader is None:
+        return grant
+    child, seen = session, {session}
+    while True:
+        try:
+            creator = reader(child)
+        except Exception:  # an unreadable chat takes nothing (fail closed)
+            logger.debug("Could not read who created a chat", exc_info=True)
+            return None
+        if not creator or creator in seen:
+            return None
+        grant = _live_grant(creator)
+        if grant is not None:
+            _store.borrowed[session] = creator
+            return grant
+        seen.add(creator)
+        child = creator
+
+
+def borrows_from(session: str, creator: str) -> bool:
+    """Whether *session* takes its YOLO from *creator*'s own grant now."""
+    if not live(session):
+        return False
+    with _store.lock:
+        grant = _covering_grant(session)
+        return grant is not None and grant.session == creator != session
+
+
 def live(session: str) -> bool:
-    """Whether *session* holds a live per-chat YOLO. A memory read; safe on the loop."""
+    """Whether a live per-chat YOLO answers *session*: its own, or its creator's.
+
+    A memory read; safe on the loop.
+    """
     if not session or not _store.available or not _policy_permits():
         return False
     with _store.lock:
-        return _live_grant(session) is not None
+        return _covering_grant(session) is not None
 
 
 def any_live() -> bool:
@@ -394,7 +481,8 @@ def remaining_secs(session: str) -> int:
     """Seconds left on *session*'s grant: -1 until shutdown, 0 when it has none."""
     if not live(session):
         return 0
-    grant = _store.grants.get(session)
+    with _store.lock:
+        grant = _covering_grant(session)
     if grant is None:
         return 0
     deadline = _deadline(grant)
@@ -512,7 +600,7 @@ def end(
         grant = _store.grants.pop(session, None)
         armed = _store.armed
         if grant is not None:
-            _store.unsynced.add(session)
+            _ended(session)
             _changed()
     if grant is None:
         if not armed and session:
@@ -588,7 +676,7 @@ def _clear_all_locked() -> list[ChatGrant]:
     _store.offs += 1
     for grant in ended:
         _store.ends[grant.session] = _store.ends.get(grant.session, 0) + 1
-        _store.unsynced.add(grant.session)
+        _ended(grant.session)
     _store.grants.clear()
     return ended
 
@@ -657,7 +745,8 @@ def set_available(on: bool, *, reason: str = "settings", saved: Saved | None = N
     with _store.lock:
         ended = list(_store.grants.values())
         _store.offs += 1
-        _store.unsynced.update(g.session for g in ended)
+        for gone in ended:
+            _ended(gone.session)
         _store.grants.clear()
         armed = _store.armed
         changed = _store.available or bool(ended)
@@ -922,9 +1011,26 @@ def ended_unsynced(session: str) -> bool:
     """
     if not session:
         return False
-    live(session)
+    live_now = live(session)
     with _store.lock:
-        return session in _store.unsynced
+        if session in _store.unsynced:
+            return True
+        lapsed = session in _store.borrowed and not live_now
+    return lapsed and not _trust_writes_auto(session)
+
+
+def _trust_writes_auto(session: str) -> bool:
+    """Whether the chat's own Trust, permitted now, also writes *session*'s ``"auto"``."""
+    trust_of = _store.trust_of
+    if trust_of is None:
+        return False
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    try:
+        return bool(session_mode_permitted("trust") and trust_of(session))
+    except Exception:  # a reader that fails keeps the refusal (fail closed)
+        logger.debug("Could not read the chat's own Trust", exc_info=True)
+        return False
 
 
 def refuses_auto(session: str) -> bool:
@@ -945,24 +1051,15 @@ def refuses_auto(session: str) -> bool:
     with _store.lock:
         # Read before ``live``: a lapse it finds runs the change callback, whose
         # re-derive may clear ``unsynced`` before the check below.
-        held = session in _store.grants or session in _store.unsynced
+        held = any(session in kept for kept in (_store.grants, _store.unsynced, _store.borrowed))
         if live(session):
             return False
         refused = held or session in _store.grants or session in _store.unsynced
-        trust_of = _store.trust_of
-    if not refused or trust_of is None:
-        return refused
-    from kiro_crew.approval_mode_policy import session_mode_permitted
-
-    try:
-        return not (session_mode_permitted("trust") and trust_of(session))
-    except Exception:  # a reader that fails keeps the refusal (fail closed)
-        logger.debug("Could not read the chat's own Trust", exc_info=True)
-        return True
+    return refused and not _trust_writes_auto(session)
 
 
 def held(session: str) -> bool:
-    """:func:`live` without the policy check: *session*'s grant, live or masked.
+    """:func:`live` without the policy check: the grant answering *session*, live or masked.
 
     The stored-policy re-derive's read (``effective_mode.chat_yolo_reaches``): a
     ceiling install's mask is not a withdrawal, so the ``"auto"`` such a grant wrote
@@ -973,7 +1070,7 @@ def held(session: str) -> bool:
     if not session or not _store.available:
         return False
     with _store.lock:
-        return _live_grant(session) is not None
+        return _covering_grant(session) is not None
 
 
 def take_unsynced() -> set[str]:
@@ -1186,6 +1283,15 @@ async def watch() -> None:
 def set_change_callback(callback: Callable[[], None] | None) -> None:
     """Call *callback* after every change (the dashboard pushes its slot list)."""
     _store.on_change = callback
+
+
+def set_creator_reader(reader: Callable[[str], str | None] | None) -> None:
+    """Install *reader*: the session whose chat created this one, while it may take its grant.
+
+    ``yolo_lineage`` installs it with the first link. Called under the store lock,
+    so it reads memory only.
+    """
+    _store.creator_of = reader
 
 
 def set_trust_reader(reader: Callable[[str], bool] | None) -> None:

@@ -1615,6 +1615,9 @@ class AcpPromptStats:
     request_ids_dropped: int = 0
     # See ``TurnUsage.unbilled_answers``. PER-TURN.
     unbilled_answers: int = 0
+    # The model Claude Code's last answer came from, ``""`` when it gave no usable name and
+    # None when it said nothing of one (``parse_usage_model``). PER-TURN.
+    answered_by: str | None = None
 
     def carry_over(self) -> "AcpPromptStats":
         """Return fresh per-turn stats carrying this turn's context state.

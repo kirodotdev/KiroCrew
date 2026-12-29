@@ -265,7 +265,11 @@ def _build_context(state: DashboardState) -> str:
 
     # Cron jobs (what's scheduled)
     try:
-        cron_jobs = state.crons.list_jobs()
+        from kiro_crew.dashboard.stale_wake import is_stale_wake_job
+
+        # Not the gateway's own job, which no schedule list shows: a card about it
+        # names something the person never made.
+        cron_jobs = [j for j in state.crons.list_jobs() if not is_stale_wake_job(j)]
         if cron_jobs:
             cron_names = [f"- {j.name}" for j in cron_jobs[:5]]
             parts.append("## Active Cron Jobs\n" + "\n".join(cron_names))

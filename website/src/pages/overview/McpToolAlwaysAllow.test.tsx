@@ -34,9 +34,10 @@ vi.mock('../../api/client', () => ({
 
 vi.mock('../../i18n/t', async importOriginal => {
   const orig = await importOriginal<typeof import('../../i18n/t')>()
-  // A rule is named after its tool, so that one key keeps the name.
-  return { ...orig, i18nT: (key: string, opts?: { tool?: string }) =>
-    key === 'pages.mcpServers.tool_rule_for' ? `${key} ${opts?.tool}` : key }
+  // A rule is named after its tool and one reason after its source, one after its server, so those keys keep the names.
+  const named = ['pages.mcpServers.tool_rule_for', 'pages.overview.mcpTab.ask_refused_by_source', 'pages.overview.mcpTab.ask_refused_no_tool_list']
+  return { ...orig, i18nT: (key: string, opts?: { tool?: string; source?: string; server?: string }) =>
+    named.includes(key) ? `${key} ${opts?.tool ?? opts?.source ?? opts?.server}` : key }
 })
 
 import { McpOtherToolGrants, toolGrantRef } from './McpToolAlwaysAllow'
@@ -245,6 +246,7 @@ describe('the tool rules', () => {
     await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
     choose('lookup', 'ask')
     await waitFor(() => expect(optionOf('lookup', 'ask')).toBeDisabled())
+    expect(within(screen.getByRole('alert')).getByText(/ask_refused_allowed_elsewhere/)).toBeInTheDocument()
     expect(setGrant.mock.calls).toEqual([['@notes/lookup', false]])
     expect(onToggleTool).not.toHaveBeenCalled()
   })
@@ -363,17 +365,19 @@ describe('the tool rules', () => {
     expect(ruleOf('write_note')).toHaveValue('always')
   })
 
-  it('takes the saved grant of a tool another setting allows too, and says why a refused Ask failed', async () => {
+  it('takes the saved grant of a tool another setting allows too, and says that it still runs', async () => {
     let saved = [{ ref: '@notes/lookup' }]
-    grants.mockImplementation(async () => ({ grants: saved, server: 'notes', refusal: '', agentAllows: ['*'], askRefusal: 'allowed_elsewhere' }))
+    grants.mockImplementation(async () => ({ grants: saved, server: 'notes', refusal: '', agentAllows: ['*'], askLocked: ['*'], askLockedBy: ['other.json'], askRefusal: 'allowed_elsewhere' }))
     setGrant.mockImplementationOnce(async () => { throw new ApiError(409, 'no', JSON.stringify({ code: 'allowed_elsewhere' })) })
     setGrant.mockImplementation(async () => { saved = []; return grants() })
     wrap(<ToolList />)
     await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
     choose('lookup', 'ask')
-    await waitFor(() => expect(screen.getAllByText(/ask_refused_allowed_elsewhere/)).toHaveLength(2))
+    // The server refused, and its grant is still there to take.
+    expect(await screen.findByText(/ask_refused_allowed_elsewhere/)).toBeInTheDocument()
     choose('lookup', 'ask')
     await waitFor(() => expect(optionOf('lookup', 'ask')).toBeDisabled())
+    expect(within(screen.getByRole('alert')).getByText(/ask_refused_by_source other\.json/)).toBeInTheDocument()
     expect(ruleOf('lookup')).toHaveValue('always')
   })
 
@@ -383,6 +387,41 @@ describe('the tool rules', () => {
     await waitFor(() => expect(ruleOf('lookup')).toHaveValue('always'))
     expect(optionOf('lookup', 'ask')).toBeDisabled()
     expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent(/^pages\.overview\.mcpTab\.ask_refused_allowed_elsewhere$/)
+  })
+
+  it('offers no Ask for the tools another setting allows alone, marks them, and names that setting', async () => {
+    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: '', agentAllows: ['*'], askLocked: ['lookup'], askLockedBy: ['other.json'], askRefusal: '' })
+    wrap(<ToolList tools={['lookup', 'write_note']} />)
+    await waitFor(() => expect(ruleOf('write_note')).toHaveValue('always'))
+    expect(ruleOf('lookup')).toHaveValue('always')
+    expect(optionOf('lookup', 'ask')).toBeDisabled()
+    expect(optionOf('write_note', 'ask')).toBeEnabled()
+    expect(screen.getByTestId('mcp-always-allow-refusal')).toHaveTextContent(/ask_refused_by_source other\.json$/)
+    // The mark is outside the choice, so it shows before the choice is opened.
+    const marks = screen.getAllByTestId('mcp-tool-ask-locked')
+    expect(marks).toHaveLength(1)
+    expect(marks[0].closest('[data-tool]')).toHaveAttribute('data-tool', 'lookup')
+    expect(marks[0]).toHaveTextContent(/ask_locked$/)
+    expect(marks[0]).toHaveAttribute('title', expect.stringMatching(/other\.json$/))
+  })
+
+  it('says why neither Ask nor Always allow is on offer where different tools lack each', async () => {
+    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: 'asks_every_time', agentAllows: ['lookup'], askLocked: ['lookup'], askLockedBy: ['other.json'], askRefusal: '' })
+    wrap(<ToolList tools={['lookup', 'write_note']} />)
+    expect(await screen.findByTestId('mcp-always-allow-refusal')).toHaveTextContent(
+      /ask_refused_by_source other\.json pages\.overview\.mcpTab\.always_allow_refused_asks_every_time$/)
+    expect(screen.getByTestId('mcp-tool-ask-locked')).toHaveAttribute('title', expect.stringMatching(/other\.json$/))
+    expect(optionOf('write_note', 'always')).toBeDisabled()
+  })
+
+  it('says to reconnect when Ask was refused because no check has listed the tools', async () => {
+    grants.mockResolvedValue({ grants: [], server: 'notes', refusal: '', agentAllows: ['*'], askLocked: [], askRefusal: '' })
+    setGrant.mockRejectedValue(new ApiError(409, 'no', JSON.stringify({ code: 'no_tool_list' })))
+    wrap(<ToolList />)
+    await waitFor(() => expect(optionOf('lookup', 'ask')).toBeEnabled())
+    choose('lookup', 'ask')
+    expect(await screen.findByText(/ask_refused_no_tool_list notes$/)).toBeInTheDocument()
+    expect(ruleOf('lookup')).toHaveValue('always')
   })
 
   it('offers no Always allow, with the readable reason, when the server refuses', async () => {
