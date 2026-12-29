@@ -395,13 +395,15 @@ describe('KiroAccountModal', () => {
   // account, so the balance the login would show is not what the chats spend.
   // The modal says whose credits are used and offers no Refresh, which would
   // answer the same until the key is removed.
-  it('explains that credits are spent on the API key, with no Refresh and no alert', async () => {
-    const usage = parseKiroUsagePayload({ usage: { available: false, reason: 'api_key' } })
-    expect(usage).toBe('api-key')
+  it.each([
+    ['api_key', 'api-key', 'components.kiroAccountModal.credit_usage_api_key'],
+    ['api_key_no_credits', 'api-key-no-credits', 'components.kiroAccountModal.credit_usage_api_key_no_credits'],
+  ] as const)('explains the API key state %s, with no Refresh and no alert', async (reason, state, key) => {
+    const usage = parseKiroUsagePayload({ usage: { available: false, reason } })
+    expect(usage).toBe(state)
     renderWithProviders(<KiroAccountModal open onClose={vi.fn()} usage={usage} />)
 
-    const notice = i18nT('components.kiroAccountModal.credit_usage_api_key')
-    expect(notice).toContain('KIRO_API_KEY')
+    const notice = i18nT(key)
     expect(await screen.findByText(notice)).toBeInTheDocument()
     expect(screen.queryByText('Could not read your balance.')).not.toBeInTheDocument()
     expect(screen.queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()

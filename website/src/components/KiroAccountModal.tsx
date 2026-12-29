@@ -62,6 +62,7 @@ export type KiroAccountUsage =
   | 'signin-required'
   | 'signin-rejected'
   | 'api-key'
+  | 'api-key-no-credits'
   | 'no-limit'
   | 'config-unreadable'
 
@@ -769,7 +770,7 @@ export function CreditUsage({
   // user). That holds until the sign-in changes, so it is a configuration the
   // account is in, not a failure: the passive notice, and no Refresh, since
   // another read of the same sign-in answers the same.
-  if (usage === 'api-key') {
+  if (usage === 'api-key' || usage === 'api-key-no-credits') {
     // Same passive shape as the account-only notice, and for the same reason:
     // the key stays in place until the user removes it, so another read answers
     // the same and there is no failure to recover from. It must be said, though:
@@ -777,7 +778,9 @@ export function CreditUsage({
     return (
       <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated/40 p-3.5 text-[13px] text-muted">
         <Info className="lucide-inline shrink-0" aria-hidden="true" />{' '}
-        {i18nT('components.kiroAccountModal.credit_usage_api_key')}
+        {i18nT(usage === 'api-key'
+          ? 'components.kiroAccountModal.credit_usage_api_key'
+          : 'components.kiroAccountModal.credit_usage_api_key_no_credits')}
       </div>
     )
   }

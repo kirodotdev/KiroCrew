@@ -107,6 +107,11 @@ class Decision:
     # allow-mode miss on one spelling does not -- cannot recover it from the
     # label. Never set on a permit.
     explicit_deny: bool = False
+    # The bind type (``surface``, ``app``, ``task``) of the profile the query was
+    # judged against, stamped by ``governance_permits``; ``""`` when no bound profile
+    # was active or the caller resolved its own. It says WHERE a verdict came from,
+    # not what it is, so it is not part of equality.
+    bind: str = field(default="", compare=False)
 
 
 # A control that can answer "is this item permitted?" for ONE level.  Both
