@@ -307,9 +307,14 @@ def _rebuilt_since(stack_id: str, now: Optional[dict]) -> bool:
 
 
 def _keep_source_left(state: "DashboardState", jobs: Sequence[lj.LaunchJob]):
-    """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``)."""
+    """A callback that writes an undeleted archive's sentence on *jobs* (``source_left``).
+
+    A crew launched from a terminal has no job, so its sentence goes to the bell."""
 
     def keep(sentence: str) -> None:
+        if not jobs:
+            state.notify("update", "Source archive left in S3", sentence, channel="system.agent")
+            return
         store = getattr(state, "cloud_launch_store", None)
         if store is None:
             return

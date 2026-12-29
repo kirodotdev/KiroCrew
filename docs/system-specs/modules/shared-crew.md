@@ -921,8 +921,10 @@ handler asks for the owner once it reads that field. A remote crew's delete take
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
 mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
-secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
-relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+secret or its exchange, a webhook bearer, a built-in app's own credential mints, the
+routes that write a credential (connection mints, an MCP client secret, a cron job's
+secrets, the Kiro API key, the Tailscale credential and invites, the sign-in link
+status) and the relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
 outlive the teammate's access, or the gateway process, so one table holds a teammate on
 any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
 refuses a teammate on a `kiro_managed_env` job.
@@ -1384,6 +1386,10 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
 | No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
+
+A guest's open page learns of a revoke from the same refusal: once its WebSocket is
+closed, `useDashboardHealthProbe` reads `ssm_refused` from `/api/status` and reloads, so
+the guest sees the "You can't open this Crew" page and not the gateway-offline notice.
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
 request is the dashboard user `ssm:<invite id>` (never the owner subject), carries
