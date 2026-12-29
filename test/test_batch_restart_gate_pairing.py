@@ -28,10 +28,10 @@ from test_session_control_owner_dm import (
 )
 from test_slack_code_channel_dispatch_exemption import TEAM, _cfg, _channel, _owner_turn
 
-from kiro_crew import session_ledger
+from kiro_crew import remote_turn, session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.config import live as live_config_mod
-from kiro_crew.dashboard import create_rate_limit
+from kiro_crew.dashboard import card_send, create_rate_limit, crew_api_app_turn
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -103,13 +103,13 @@ def _with_batch(slot) -> str:
     return sk
 
 
-def _route(state, sk: str) -> tuple[int, str]:
+def _route(state, sk: str, claim: str = "") -> tuple[int, str]:
     app = web.Application()
     app["state"] = state
     req = make_mocked_request(
         "POST", "/api/work-ledger/dispatch", app=app, headers={"X-Session-Key": sk}
     )
-    req["internal_auth"] = True
+    req["internal_auth"], req["app"] = True, claim
     req.json = AsyncMock(return_value={"retry_unbound": True})  # type: ignore[method-assign]
     resp = asyncio.run(routes.api_work_dispatch_batch(req))
     return resp.status, str(json.loads(resp.text).get("code") or "")
@@ -135,6 +135,35 @@ def test_an_unrecognised_session_starts_nothing(tmp_path, monkeypatch, started) 
     slot = state.get_or_create_slot("chat-ghost", linked_session_key="subagent:gone")
     sk = _with_batch(slot)
     assert _pair(state, sk, started) == (False, False, "not recognised")
+
+
+@pytest.mark.parametrize("whose", ["a card's", "a remote credential's", "an app grant's", "own"])
+def test_a_turn_that_may_not_hand_work_on_starts_no_batch(
+    tmp_path, monkeypatch, started, whose
+) -> None:
+    """The route creates and seeds sessions, which main refuses these turns one by one."""
+    state = _state(tmp_path, monkeypatch)
+    remote = whose == "a remote credential's"
+    slot = state.get_or_create_slot(f"{remote_turn.SLOT_PREFIX}{'0a' * 16}" if remote else "chat-c")
+    sk = _with_batch(slot)
+    claim = crew_api_app_turn.GONE_GRANT_CLAIM if whose == "an app grant's" else ""
+    if whose == "a card's":
+        monkeypatch.setitem(card_send._running_card_turns, sk, 1)
+
+    status, code = _route(state, sk, claim)
+
+    if whose == "own":
+        assert (status, bool(started)) == (200, True)
+        return
+    assert (status, started) == (403, [])
+    assert (
+        code
+        == {
+            "a card's": "card_turn_delegation_refused",
+            "a remote credential's": remote_turn.CODE,
+            "an app grant's": "app_turn_delegation_refused",
+        }[whose]
+    )
 
 
 def test_a_restricted_session_starts_nothing(tmp_path, monkeypatch, started) -> None:

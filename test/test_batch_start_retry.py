@@ -279,7 +279,8 @@ def _retry_reply(monkeypatch, key: str = CONDUCTOR, retried: Any = None) -> dict
     monkeypatch.setattr(fabric, "retry_unbound_as", queue)
     monkeypatch.setattr(shared, "member_request_scope", AsyncMock(return_value=None))
     wl.ensure_conductor(key, goal="drive the fleet")
-    request = SimpleNamespace(app={"state": SimpleNamespace(_slots={})}, headers={})
+    app = {"state": SimpleNamespace(_slots={})}
+    request = SimpleNamespace(app=app, headers={}, get=lambda _key: None)
     return json.loads(asyncio.run(fabric.api_work_dispatch_batch(request)).text)
 
 

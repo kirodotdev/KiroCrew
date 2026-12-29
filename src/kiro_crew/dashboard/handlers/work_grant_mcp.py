@@ -388,18 +388,23 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
     """POST /api/work-ledger/grant-mcp: add servers to the worker an open item is bound to."""
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.agent import DerivedSpecStale
+    from kiro_crew.dashboard.card_send import card_turn_queue_refusal
 
-    key, refusal = await routes._caller_key(request, OPERATION)
-    if refusal is not None:
-        return refusal
-    assert key is not None
-    if routes._code_channel_caller(request):  # its replies are published fields only
-        return routes._refuse_403("code_channel", "a code channel's conductor cannot grant")
     # The caller as ``_caller_key`` authenticated it: the history key its MCP process
     # presents, which is the spelling its execution record is stored under. *key* is
     # that same identity folded for the ledger only (``session_ledger.ledger_key``
     # strips the dashboard prefix), so it can name a record file that does not exist.
     granter = request.headers.get("X-Session-Key", "")
+    key, refusal = await routes._caller_key(request, OPERATION)
+    if refusal is None:
+        # The notice starts a turn on an idle worker, so whom main refuses every such
+        # route (``card_send.is_delegation_route``) is refused here too.
+        refusal = card_turn_queue_refusal(request, granter, "grant-mcp")
+    if refusal is not None:
+        return refusal
+    assert key is not None
+    if routes._code_channel_caller(request):  # its replies are published fields only
+        return routes._refuse_403("code_channel", "a code channel's conductor cannot grant")
     body, bad = await routes._json_object(request)
     if bad is not None:
         return bad

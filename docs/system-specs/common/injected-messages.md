@@ -1226,7 +1226,9 @@ is the page's words behind a fixed tag:
   continue, retry, revive, run-queued, set-note, adopt, handoff and a queue move; workflow run, run_intent, saved-definition run, promote and rerun; every mutating
   task runner route except the stops and pause; cron create, update, run, enable and
   secret grants; sub-agent steer, retry and continue; nudge loop and monitor create, update and
-  fire or restart; a resource subscribe. A
+  fire or restart; a resource subscribe. With the Runtime Fabric on, `work_dispatch` with
+  `items` and `work_grant_mcp` are refused in their handlers with the same codes
+  (`card_send.card_turn_queue_refusal`), since both start turns on other sessions. A
   recovery retry of the turn keeps the mark (`meta.cardOrigin` on the requeued entry), and
   so do Resume, Continue and `session_retry` / `session_continue` of a thread whose newest
   user row is a card's, and Regenerate.

@@ -513,12 +513,17 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
     from kiro_crew.budget_report import forecast_reply
     from kiro_crew.dashboard import work_dispatch_batch as batch
     from kiro_crew.dashboard import yolo_lineage
+    from kiro_crew.dashboard.card_send import card_turn_queue_refusal
     from kiro_crew.dashboard.handlers._shared import member_request_scope
 
     # Read before any await: whose ask these chats are (``yolo_lineage``).
     caller = request.headers.get("X-Session-Key", "")
     asked = yolo_lineage.ask(request.app.get("state"), caller)
     key, refusal = await routes._caller_key(request, "work_dispatch_batch")
+    if refusal is None:
+        # A batch creates and seeds sessions, so whom main refuses those routes (a card's
+        # turn, a remote credential's, the session of an app's grant) is refused here too.
+        refusal = card_turn_queue_refusal(request, caller, "dispatch")
     if refusal is not None:
         return refusal
     assert key is not None

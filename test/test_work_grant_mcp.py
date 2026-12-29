@@ -203,6 +203,21 @@ async def test_a_code_channels_conductor_is_refused_before_anything_is_read(
     assert _granted(records) == () and delivered == []
 
 
+async def test_a_cards_turn_that_may_not_hand_work_on_grants_nothing(
+    records, delivered, monkeypatch
+):
+    """The notice starts a turn on an idle worker, as the routes main refuses such a turn do."""
+    from kiro_crew.dashboard import card_send
+
+    item_id = _open_item()
+    monkeypatch.setitem(card_send._running_card_turns, CONDUCTOR, 1)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["slack"]})
+
+    assert (status, body["code"]) == (403, "card_turn_delegation_refused")
+    assert _granted(records) == () and delivered == []
+
+
 async def test_a_closed_item_is_refused(records, delivered):
     item_id = _open_item()
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
