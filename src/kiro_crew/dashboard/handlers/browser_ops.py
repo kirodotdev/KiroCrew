@@ -137,6 +137,7 @@ from kiro_crew.browser_harness.supervisor import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
 from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
@@ -623,15 +624,6 @@ def _site_gate(sites: tuple[str, ...], own_origins: tuple[str, ...] = ()) -> Any
 
 #: The shared governance read check, kept under this name as the browser's patch seam.
 _read_permitted = read_permitted
-
-
-def _own_origins(caller: Any) -> tuple[str, ...]:
-    """The route request's live ``app["allowed_origins"]``, copied for the worker-thread gate.
-
-    A :class:`GatewayCaller` (an app's trusted in-gateway code) has none.
-    """
-    app = getattr(caller, "app", None)
-    return tuple((app.get("allowed_origins") if app is not None else None) or ())
 
 
 def session_app(request: web.Request, key: str) -> str:
@@ -1255,9 +1247,12 @@ class GatewayCaller:
 
     remote = ""
 
-    def __init__(self, user: str, path: str = "app.browser") -> None:
+    def __init__(self, user: str, path: str = "app.browser", *, http_app: Any = None) -> None:
         self._user = user
         self.path = path
+        #: The gateway's Application, when the caller knows it: read for the trusted
+        #: front's origins and nothing else (:func:`_own_origins`).
+        self.http_app = http_app
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._user if key == "user" else default

@@ -200,9 +200,19 @@ K_CG_EVENT_SOURCE_STATE_PRIVATE = -1
 # ``kCGEventSourceStateHIDSystemState``: the table Apple documents as the combined state
 # of the hardware event sources posting from the HID system. Read, never posted from: it
 # is where ``CGEventSourceButtonState`` sees a button the operator is holding, which the
-# private table above cannot see. Whether it also shows a press posted to the HID event
-# tap has not been measured (``macos_ffi.mouse_button_down``).
+# private table above cannot see. A press posted to the HID event tap shows in it too.
 K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
+# ``kCGEventSourceStateCombinedSessionState``: every event source of the login session.
+# Read, never posted from. The input of a person who controls this Mac over Screen Sharing
+# shows here and not in the HID table.
+K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION = 0
+#: The tables the person's input is read from, whichever way it reaches this Mac. Measured
+#: on macOS 26: an event posted to a pid or through SkyLight shows in neither, in front or
+#: behind, and one posted to the HID event tap shows in both, at the same moment.
+INPUT_SOURCE_STATES = (
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
+    K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION,
+)
 # kCGScrollEventUnitLine. The enum has exactly TWO members — ``Pixel`` (0) and
 # ``Line`` (1); there is no page unit, so a "page" of scrolling is expressed as a
 # line count in the delta, not by the unit. Named accurately here because the old
@@ -480,7 +490,7 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
     # The displays that are on, the main one first, for the desktop agent's drawings.
     (LIB_CG, "CGGetActiveDisplayList", c_int32, [c_uint32, POINTER(c_uint32), POINTER(c_uint32)]),
-    # Whether a mouse button is held, read from the HID system state. Read only.
+    # Whether a mouse button is held, read from INPUT_SOURCE_STATES. Read only.
     (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
     (LIB_CG, "CGEventSourceCreate", c_void_p, [c_int32]),

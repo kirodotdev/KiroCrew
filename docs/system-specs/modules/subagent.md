@@ -6090,7 +6090,10 @@ because continuing them would run work twice: one whose parent chat the same
 record resumes (that chat's resumed turn repeats the `spawn_sub_agents` call that
 never returned), and one with a live child of its own (the child is not kept across
 the restart, and the run's conversation cannot find it). A stop that finds no run
-leaves an earlier record alone. `close_all()` cuts a run on its own process;
+leaves an earlier record alone. A run that still waits for its start approval is in no
+record and no folder: the stop ends it (`subagent_manager/start_cards.py`) and tells its
+chat (learn-cron-dashboard, "A stop of the gateway closes the open cards").
+`close_all()` cuts a run on its own process;
 a run on its parent's shared runtime, whose kill its tenancy refuses, is cut by
 `cancel_all()`. The shutdown runs the two together, and an in-process restart runs
 `cancel_all()` once its sessions are closed (see

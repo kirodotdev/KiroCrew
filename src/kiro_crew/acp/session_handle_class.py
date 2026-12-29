@@ -623,6 +623,10 @@ class AcpSessionHandle:
         # never resolves, so the ``session/prompt`` request goes unanswered, which
         # leaves this armed for ``_settle_codex_compaction`` at the turn's terminal.
         self._codex_compaction_pending: bool | str = False
+        # codex-acp's bare ``Codex turn failed.`` answer to this turn, as plain
+        # text, set just before the dispatch loop raises it: the turn's own
+        # held error text, when there is one, names the cause instead.
+        self._codex_bare_failure: dict[str, Any] | None = None
         # Native ``compaction_update`` lifecycle per id: duplicate terminals and
         # late starts are dropped against it. Lives as long as the handle.
         self._native_compaction_states = NativeCompactionStates()

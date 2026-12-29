@@ -81,30 +81,39 @@ def note(store: BackgroundTaskStore, found: str | None, move: Move) -> None:
         store.hand_moved.popitem(last=False)
 
 
-def asking(store: BackgroundTaskStore, call_id: Any) -> None:
+def asking(store: BackgroundTaskStore, call_id: Any) -> Move | None:
     """Record that KAS is asked to move *call_id*, before the ask: its job's first frame
-    may come before the answer."""
+    may come before the answer. The move goes back to :func:`answered` with the answer."""
     from kiro_crew.agent_sdk.background_tasks import plain_id
 
     found = plain_id(call_id)
+    if found is None:
+        return None
     if found not in store.hand_moved:  # an ask with no answer may have moved it already
-        note(store, found, Move(store.calls_running.get(found or ""), time.time()))
+        note(store, found, Move(store.calls_running.get(found), time.time()))
+    return store.hand_moved[found]
 
 
-def answered(store: BackgroundTaskStore, call_id: Any, answer: Any, *, refused: bool) -> None:
+def answered(
+    store: BackgroundTaskStore, call_id: Any, move: Move | None, answer: Any, *, refused: bool
+) -> None:
     """Record KAS's *answer* to the move of *call_id*, or that it *refused* the ask.
 
-    The job of a ``moved`` answer is recorded. A call KAS did not move is forgotten; one
-    whose answer is unknown (no answer in time, a lost connection) stays recorded.
+    *move* is what :func:`asking` gave for this ask. The button and a steer may both ask
+    for one call, and the ask KAS did not act on may be answered first, so a ``moved``
+    answer records its own ask's move under the call and its job. A call KAS did not move
+    is forgotten; one whose answer is unknown (no answer in time, a lost connection) stays
+    recorded.
     """
     from kiro_crew.agent_sdk.background_tasks import plain_id
 
-    call = plain_id(call_id) or ""
+    call = plain_id(call_id)
     outcome = answer.get("outcome") if isinstance(answer, dict) else None
-    if outcome == "moved" and (move := store.hand_moved.get(call)):
+    if outcome == "moved" and move is not None:
+        note(store, call, move)
         note(store, plain_id(answer.get("jobId")), move)
     elif refused or outcome in NOT_MOVED:
-        store.hand_moved.pop(call, None)
+        store.hand_moved.pop(call or "", None)
 
 
 def move_of(store: BackgroundTaskStore, task: BackgroundTask) -> Move | None:

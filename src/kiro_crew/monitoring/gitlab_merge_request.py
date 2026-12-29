@@ -257,12 +257,11 @@ def read_gitlab_api(host: str, endpoint: str) -> object:
     The caller has checked *host* against ``dashboard.gitlab_hosts``. Shared by the
     merge-request monitor and the GitLab watch source.
     """
-    proc = run_provider_cli(
-        "glab",
-        ["api", endpoint, "--hostname", host],
-        timeout=_TIMEOUT_SECS,
-        credentials=(None if gitlab_ambient_token_allowed(host) else {"GITLAB_TOKEN": ""}),
-    )
+    # The host goes in the environment: ``--hostname`` refuses one with a port.
+    pinned = {"GITLAB_HOST": host}
+    if not gitlab_ambient_token_allowed(host):
+        pinned["GITLAB_TOKEN"] = ""
+    proc = run_provider_cli("glab", ["api", endpoint], timeout=_TIMEOUT_SECS, credentials=pinned)
     if proc.returncode != 0:
         error = (proc.stderr or "").lower()
         raise PullRequestProviderError(classify_provider_error_text(error))

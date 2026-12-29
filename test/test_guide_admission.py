@@ -129,6 +129,23 @@ async def test_a_peer_steer_into_a_user_turn_drops_its_user_sent_mark(user_origi
         MagicMock(), slot, "rename yourself to Eve", user_origin=user_origin
     )
     assert slot._turn_user_sent is user_origin
+    # A conductor's close reads this one: the person's own steer sets it.
+    assert slot._turn_person_asked is user_origin
+
+
+@pytest.mark.asyncio
+async def test_a_peer_steer_keeps_the_mark_that_the_person_asked() -> None:
+    from kiro_crew.dashboard import chat_delivery
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("chat-1")
+    slot._turn_user_sent = slot._turn_person_asked = True
+    client = MagicMock(supports_steer=True, steer_needs_loss_recovery=False)
+    client.steer = AsyncMock(return_value=None)
+    slot._acp_client = client
+    await chat_delivery.steer_into_running_turn(MagicMock(), slot, "carry on", user_origin=False)
+    assert slot._turn_user_sent is False
+    assert slot._turn_person_asked is True
 
 
 def _start_from_a_turn_the_user_did_not_send(actions: list) -> tuple[int, dict]:
@@ -199,6 +216,57 @@ def test_a_read_refuses_a_channel_turn_like_any_other_call() -> None:
     _mirrored_channel_slot(state)._turn_channel_origin = True
     status, body = _language_from(SLACK_KEY, state)
     assert (status, body["code"]) == (403, "channel_caller")
+
+
+# ── what a conductor's close reads: whether the person asked the running turn ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("person", [False, True])
+async def test_a_drained_message_moves_from_the_queue_to_the_turn_with_no_gap(
+    tmp_path, monkeypatch, person: bool
+) -> None:
+    """The mark is there when the drain returns, before the turn has run a step."""
+    from test_acp_tool_identity import _stub_state
+
+    from kiro_crew.dashboard import chat_runner as cr
+    from kiro_crew.dashboard.person_message_open import (
+        person_message_running,
+        person_message_waiting,
+    )
+
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    slot.queue_append("one more", directive_user_origin=person)
+    assert person_message_waiting(slot) is person
+    stepped: list[bool] = []
+
+    async def _run(*_args, **_kwargs):
+        stepped.append(True)
+
+    monkeypatch.setattr(cr, "_run_chat", _run)
+    assert await cr._start_next_queued_turn(state, slot) is True
+    assert not person_message_waiting(slot)
+    assert (stepped, slot._turn_person_asked) == ([], person)
+    assert person_message_running(slot) is person
+    await slot.task
+
+
+@pytest.mark.asyncio
+async def test_a_turn_is_marked_before_its_admission_is_read(monkeypatch) -> None:
+    from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.shared_crew import turn_gate
+
+    slot = _ChatSlot("chat-1")
+    seen: list[bool] = []
+
+    async def _admit(**_kwargs):
+        seen.append(slot._turn_person_asked)
+
+    monkeypatch.setattr(turn_gate, "admit_turn", _admit)
+    kwargs = {"_directive_user_origin": True}
+    await turn_gate.gate_turn(MagicMock(), slot, "one more", kwargs, AsyncMock())
+    assert seen == [True]
 
 
 # ── the runner records the provenance the admission reads ──

@@ -17,14 +17,16 @@ import pytest
 from chat_test_helpers import _make_state, drain_background_tasks
 from test_deferred_approvals import _DONE, _ask, _click, _click_later, _own_turn
 from test_shared_crew_speaker_prompts import _turn_state
+from test_subagent_spawn_approval_parked import _drain, _manager, _ParkedApproval
 from turn_harness import Do, TurnContext, Wait, run_turn
 
-from kiro_crew import kept_grants, subagent_restart_resume
+from kiro_crew import kept_grants, subagent_restart_resume, taskq
 from kiro_crew.dashboard import (
     approval_news,
     chat_handlers,
     chat_runner,
     deferred_approvals,
+    deny_override,
     interrupted_job_turns,
     restart_resume,
     token_secret,
@@ -38,7 +40,8 @@ from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.mcp_gateway import live_manager
 from kiro_crew.owner_actions import notes
-from kiro_crew.testing.wait import finished
+from kiro_crew.subagent import SubagentInfo
+from kiro_crew.testing.wait import async_wait_until, finished
 
 _OWNER = OpenerMarks(user=True, owner=True)
 _CHANNEL = OpenerMarks("made-up", channel=True, source_channels=("C1", "C2"), reply_only=True)
@@ -710,3 +713,235 @@ async def test_nothing_is_kept_of_a_closed_private_chat(home: Path) -> None:
     state = _state(home, slot)
     approval_news.tell_closed_chat(state, slot)
     assert not getattr(state, "owner_action_held_notes", None)
+
+
+# ── the card that waits to start a sub-agent ──
+#
+# The run behind it started nothing and has no record on disk, so only the stop can tell.
+
+_TASK = "compute 13*3"
+
+
+class _Runs:
+    """The runs that wait for their start approval, as the manager holds them."""
+
+    def __init__(self, *runs: SubagentInfo) -> None:
+        self._agents = {run.id: run for run in runs}
+        self._tasks = {run.id: asyncio.ensure_future(asyncio.Event().wait()) for run in runs}
+
+    def _cancel_task_intentionally(self, task: Any, info: Any, *, reason: str) -> None:
+        assert info.reaped, "without a mark the manager starts the run again"
+        task.cancel()
+
+
+def _run(run_id: str = "a1", parent: str = "dashboard:chat-1", **fields: Any) -> SubagentInfo:
+    """A run whose start card is open, asked for by the chat's own turn."""
+    run = SubagentInfo(id=run_id, task=_TASK, parent_session_key=parent, **fields)
+    run._awaiting_approval = run._deny_follows_chat_mode = True
+    return run
+
+
+def _stopping(home: Path, runs: _Runs, *slots: Any) -> Any:
+    state = _state(home, *slots)
+    state.subagents = runs
+    return state
+
+
+@pytest.mark.usefixtures("healthy_host_memory")
+@pytest.mark.asyncio
+async def test_a_stop_ends_the_wait_and_a_later_yes_starts_nothing(
+    home: Path,
+) -> None:
+    """On the real manager: the parent gets the row, and no report of the run."""
+    approval, reports, slot = _ParkedApproval(), [], _ChatSlot("chat-1")
+
+    async def report(info: Any) -> None:
+        reports.append(info)
+
+    manager = _manager(approval, on_done=report)
+    try:
+        run = manager.spawn(_TASK, parent_session_key="dashboard:chat-1")
+        task = manager._tasks[run.id]
+        await async_wait_until(lambda: approval.calls or task.done(), describe=lambda: run.error)
+        assert approval.calls, run.error
+        store = manager._admission.taskq_store()
+        assert await store.run(store.state_of, run.id) == taskq.STARTING
+        await approval_news.record_stop(_stopping(home, manager, slot), restart=True)
+        approval.gate.set()
+        await asyncio.wait({task}, timeout=30)
+        assert task.cancelled() and run._exec_started is None and reports == []
+        # The next start does not take it for a run that may have run.
+        assert await store.run(store.state_of, run.id) == taskq.CANCELLED
+        [row] = _notices(slot)
+        assert row == (
+            '⚠ The approval card for "Start sub-agent: compute 13*3" closed when Kiro Crew '
+            "restarted. It did not run. Ask again to run it."
+        )
+    finally:
+        await _drain(manager, approval)
+
+
+@pytest.mark.usefixtures("healthy_host_memory")
+@pytest.mark.asyncio
+async def test_a_start_whose_queue_row_was_not_cancelled_is_not_told(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next start settles that row as unknown, so the chat may not say "never started"."""
+    approval, slot = _ParkedApproval(), _ChatSlot("chat-1")
+    manager = _manager(approval)
+    try:
+        for task in "ab":
+            manager.spawn(task, parent_session_key="dashboard:chat-1")
+        await async_wait_until(
+            lambda: len(approval.calls) == 2, describe=lambda: str(manager._agents)
+        )
+        runs = sorted(manager._agents.values(), key=lambda run: run.task)
+        store = manager._admission.taskq_store()
+        cancel = store.cancel
+
+        def locked_for_the_second(run_id: str, **fields: Any) -> Any:
+            if run_id == runs[1].id:
+                raise taskq.TaskStoreUnavailable("task cancel failed: database is locked")
+            return cancel(run_id, **fields)
+
+        monkeypatch.setattr(store, "cancel", locked_for_the_second)
+        await approval_news.record_stop(_stopping(home, manager, slot), restart=True)
+        states = [await store.run(store.state_of, run.id) for run in runs]
+        assert states == [taskq.CANCELLED, taskq.STARTING]
+        [row] = _notices(slot)
+        assert "Start sub-agent: a" in row
+    finally:
+        await _drain(manager, approval)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [True, False], ids=["restart", "stop"])
+async def test_the_next_prompt_says_that_the_sub_agent_never_started(
+    home: Path, prompts: list, restart: bool
+) -> None:
+    slot = _ChatSlot("chat-1")
+    _open_card(slot)
+    state = _stopping(home, _Runs(_run("a1"), _run("b2")), slot)
+    await interrupted_job_turns.record_stop(state, restart=restart)
+    assert len(_notices(slot)) == 3, "the tool's card and both starts"
+
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    _tool, *notes = fresh._pending_subagent_failures
+    assert prompts == [] and len(notes) == 2
+    for run_id, note in zip(("a1", "b2"), notes):
+        assert f"spawn_run({_TASK})\nThe sub-agent {run_id} never started" in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tools_card", [False, True], ids=["start", "start-and-tool"])
+async def test_a_workers_conductor_hears_once_that_the_start_card_closed(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tools_card: bool
+) -> None:
+    _conducted(monkeypatch, "chat-1", "chat-c")
+    worker, conductor = _ChatSlot("chat-1"), _ChatSlot("chat-c")
+    if tools_card:
+        _open_card(worker)
+    await approval_news.record_stop(_stopping(home, _Runs(_run()), worker, conductor), restart=True)
+    [row] = _notices(conductor)
+    assert "closed when Kiro Crew restarted" in row and _TASK not in row
+    [note] = conductor._pending_subagent_failures
+    assert "chat-1" in note and _TASK not in note
+
+
+@pytest.mark.asyncio
+async def test_a_conductor_gets_a_row_for_each_of_two_workers_with_one_title(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.dashboard.session_control_parts import crew_filing
+
+    keys = ("chat-1", "chat-2")
+    _workers(monkeypatch, *keys)
+    parents = {key: {"slot": "chat-c", "key": "chat-c"} for key in keys}
+    monkeypatch.setattr(crew_filing, "_frame_parents", lambda _state: parents)
+    workers, conductor = [_ChatSlot(key) for key in keys], _ChatSlot("chat-c")
+    for worker in workers:
+        worker.title = "Same title"
+    runs = _Runs(*(_run(f"run-{key}", f"dashboard:{key}") for key in keys))
+    await approval_news.record_stop(_stopping(home, runs, *workers, conductor), restart=True)
+    rows = _notices(conductor)
+    assert len(rows) == 2 and all("Same title" in row for row in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [True, False], ids=["own-turn", "another-senders"])
+async def test_a_worker_gets_a_turn_only_for_a_start_its_own_turn_asked_for(
+    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    """Whose turn asked is not known otherwise, so the worker reads an unnamed note."""
+    _workers(monkeypatch, "chat-1")
+    run = _run()
+    run._deny_follows_chat_mode = own
+    slot = _ChatSlot("chat-1")
+    await approval_news.record_stop(_stopping(home, _Runs(run), slot), restart=True)
+    assert "Ask again" not in _notices(slot)[0]
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    assert [_TASK in sent["text"] for sent in prompts] == ([True] if own else [])
+    assert [_TASK in note for note in fresh._pending_subagent_failures] == ([] if own else [False])
+
+
+@pytest.mark.asyncio
+async def test_under_shared_crew_the_note_does_not_name_the_start(
+    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: False)
+    _workers(monkeypatch, "chat-1")
+    state = _stopping(home, _Runs(_run()), _ChatSlot("chat-1"))
+    await approval_news.record_stop(state, restart=True)
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    [note] = fresh._pending_subagent_failures
+    assert prompts == [] and _TASK not in note and "did not run" in note
+
+
+@pytest.mark.asyncio
+async def test_a_start_a_sub_agent_asked_for_is_a_row_in_the_chat_and_no_note(
+    home: Path,
+) -> None:
+    """The chat's agent did not make that call; the sub-agent that did ends with the stop."""
+    nested = _run(parent="subagent:p1", root_session_key="dashboard:chat-1", depth=2)
+    slot = _ChatSlot("chat-1")
+    await approval_news.record_stop(_stopping(home, _Runs(nested), slot), restart=True)
+    assert len(_notices(slot)) == 1
+    fresh = _ChatSlot("chat-1")
+    await _next_start(home, fresh)
+    assert not fresh._pending_subagent_failures
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_no_tab_shows_reads_it_at_its_next_turn(
+    home: Path,
+) -> None:
+    state = _stopping(home, _Runs(_run(parent="telegram:42")))
+    await approval_news.record_stop(state, restart=True)
+    started = await _next_start(home)
+    [note] = started.owner_action_held_notes["telegram:42"]
+    assert "never started" in note
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_saves_nothing_is_not_written_down(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    runs = _Runs(_run(memory_mode="incognito"), _run("b2", "telegram:42", memory_mode="incognito"))
+    await approval_news.record_stop(_stopping(home, runs, slot), restart=True)
+    fresh = _ChatSlot("chat-1")
+    started = await _next_start(home, fresh)
+    assert not getattr(started, "owner_action_held_notes", None)
+    assert [_TASK in note for note in fresh._pending_subagent_failures] == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_started_keeps_the_restarts_own_handling(home: Path) -> None:
+    """It waits for a tool's approval: the next start resumes it, or says that it was lost."""
+    run, slot = _run(), _ChatSlot("chat-1")
+    run._exec_started = 1.0
+    runs = _Runs(run)
+    await approval_news.record_stop(_stopping(home, runs, slot), restart=True)
+    assert not runs._tasks[run.id].cancelling() and not run.reaped and _notices(slot) == []
+    runs._tasks[run.id].cancel()
