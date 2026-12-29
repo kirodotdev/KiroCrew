@@ -94,13 +94,13 @@ _WAKE_LOST_NOTICE = (
 )
 _WAKE_NOTICE = (
     "⚠ Background jobs in this chat started {cap} turns in the last hour, the most "
-    "Kiro Crew allows. Until {until} a job that ends does not start a turn here; "
+    "Kiro Crew allows. For the next {minutes} min a job that ends does not start a turn here; "
     "ask the agent for its result when you need it."
 )
 _GATEWAY_WAKE_NOTICE = (
     "⚠ Background jobs on this computer started {cap} turns in the last hour, the most "
-    "Kiro Crew allows across all chats. Until {until} a job that ends does not start a "
-    "turn here; ask the agent for its result when you need it."
+    "Kiro Crew allows across all chats. For the next {minutes} min a job that ends does "
+    "not start a turn here; ask the agent for its result when you need it."
 )
 
 
@@ -1497,7 +1497,7 @@ def wake_allowed(state: Any, slot_key: str) -> bool:
     until_iso = _now_iso(ends - time.monotonic())
     reg["paused_until"][slot_key] = (ends, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
-    _notice(state, slot_key, notice.format(cap=cap, until=until_iso))
+    _notice(state, slot_key, notice.format(cap=cap, minutes=stop_notices.minutes_left(ends)))
     return False
 
 

@@ -11,6 +11,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from slack_handler_helpers import _clean_approval_state  # noqa: F401
@@ -119,7 +120,7 @@ class _Provider:
             if i == 1 and self.gate is not None:
                 await self.gate.wait()
             yield event
-        yield LLMEvent(kind="complete", stop_reason="end_turn")
+        yield LLMEvent(kind="complete", stop_reason="cancelled" if self.cancelled else "end_turn")
 
     #: Reads ``withdraw_if`` right before it writes, as the ACP transport does.
     approval_withdrawable = True
@@ -575,7 +576,6 @@ async def test_an_inline_wake_settles_its_attempt_before_the_typed_prompt(wake):
 
 def test_the_slack_transport_gate_refuses_a_taken_over_wakes_asks(monkeypatch):
     import importlib
-    from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew.slack import transport_dispatch
 
@@ -684,7 +684,8 @@ def test_an_ended_pauses_owed_cap_notice_is_forgotten():
 
 
 @pytest.mark.asyncio
-async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake):
+async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wake, monkeypatch):
+    monkeypatch.setattr(dash_bt.stop_notices, "_tell", told := AsyncMock())  # to the model
     provider = _Provider([LLMEvent(kind="text_chunk", text="never shown")])
     w = wake.start(provider)
     w.count_on(cap=1, spent=1)
@@ -694,12 +695,12 @@ async def test_a_cap_notice_a_stop_held_back_is_told_by_the_next_capped_wake(wak
     w.sessions.stops += 1  # Stop on the first over-cap wake
     w.sessions.permit.release()
     await fired
-    assert "the most Kiro Crew allows" not in _thread_text(w.slack)
+    assert "the most Kiro Crew allows" not in _thread_text(w.slack) and not told.await_count
     provider = _Provider([LLMEvent(kind="text_chunk", text="also never shown")])
     w.sessions.provider = provider
     assert wake_turns.watch(provider, **_watch_kwargs(w.slack, w.sessions, w.log)) is True
     await w.fire()
-    assert _thread_text(w.slack).count("the most Kiro Crew allows") == 1
+    assert _thread_text(w.slack).count("the most Kiro Crew allows") == 1 == told.await_count
 
 
 @pytest.mark.asyncio
@@ -924,6 +925,7 @@ async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, mon
         await expire(key)
 
     monkeypatch.setattr(wake_turns, "_expire_options", _expire)
+    monkeypatch.setattr(dash_bt.stop_notices, "_tell", told := AsyncMock())  # to the model
     await w.fire()
     for _ in range(2):
         w.sessions.provider = provider = _Provider([LLMEvent(kind="text_chunk", text="late")])
@@ -934,6 +936,7 @@ async def test_past_a_cap_a_wake_is_cancelled_and_the_thread_told_once(wake, mon
     assert "first" in text and "late" not in text
     assert text.count("the most Kiro Crew allows") == 1
     assert ("across all chats" in text) is (cap != "thread")
+    told.assert_awaited_once()
 
 
 def test_a_pinned_answer_or_a_linked_key_registers_no_watch(monkeypatch):
@@ -1422,7 +1425,6 @@ async def test_a_wake_spends_the_threads_last_options_buttons(wake, monkeypatch)
 def test_a_code_channel_top_level_turn_starts_no_wake_runner(monkeypatch, code_channel):
     import importlib
     from types import SimpleNamespace
-    from unittest.mock import AsyncMock, MagicMock
 
     from kiro_crew.slack import transport_dispatch
 
