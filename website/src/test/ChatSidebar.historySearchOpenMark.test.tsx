@@ -379,7 +379,7 @@ describe('ChatSidebar – an Older Sessions search hit that a tab here has open 
   })
 })
 
-describe('ChatSidebar – the closed session a click is opening', () => {
+describe('ChatSidebar – the closed session a Resume is opening', () => {
   beforeEach(() => {
     sessionsSearchMock.mockReset()
     resumeChatSlotMock.mockReset()
@@ -397,7 +397,8 @@ describe('ChatSidebar – the closed session a click is opening', () => {
     expect(leftOnly).toHaveLength(1)
     expect(picked).not.toHaveClass('list-selected')
 
-    pressMouse(picked)
+    // A row click only previews, so the open goes through the row's Resume control.
+    resumeRow('Placeholder older session')
     await waitFor(() => expect(marked()).toEqual(['Placeholder older session']))
     expect(historyRow('Placeholder older session')).toHaveClass('list-selected')
 
