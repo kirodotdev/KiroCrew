@@ -728,7 +728,7 @@ class ChatWakes:
         ]
 
     async def schedule(
-        self, chat: Conversation, text: str, when: dict[str, Any], *, follows: bool
+        self, chat: Conversation, text: str, when: dict[str, Any], *, follows: wake_rights.Follows
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with

@@ -132,6 +132,91 @@ def test_a_schedule_signature_covers_its_text_and_time(key: None) -> None:
     assert not wake_rights.grant_follows(no, CHAT.inbox, "wake a", ["check", rule])
 
 
+def test_a_listed_senders_grant_is_a_yes_of_its_own(key: None) -> None:
+    """The answer of a listed channel sender's turn reads back as that, never as the chat's
+    mode, and no edit of the stored header makes it one."""
+    listed = wake_rights.sign_grant(CHAT.inbox, "wake a", ["check"], follows=wake_rights.LISTED)
+    read = wake_rights.grant_follows
+    assert read(listed, CHAT.inbox, "wake a", ["check"]) == wake_rights.LISTED
+    assert read(listed, CHAT.inbox, "wake a", ["other"]) is False
+    assert read(listed.replace(":2:", ":1:"), CHAT.inbox, "wake a", ["check"]) is False
+    no = wake_rights.sign_grant(CHAT.inbox, "wake a", ["check"], follows=False)
+    assert read(no.replace(":0:", ":2:"), CHAT.inbox, "wake a", ["check"]) is False
+
+
+def test_a_listed_senders_wake_never_runs_in_the_chats_mode(key: None) -> None:
+    event = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+    )
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is True
+    # What a build that does not know the grade reads: signed here, and a no.
+    assert wake_rights.event_follows(CHAT.inbox, event) is False
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, event) is False
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda e: e["data"].update(text="other"),
+        lambda e: e["data"].update(payload="added later"),
+        lambda e: e["data"].update(own=False),
+        lambda e: e["data"].update(listed=True),
+        lambda e: e["data"].update(listed=""),
+        lambda e: e["data"].update(listed=e["data"]["mac"]),
+        lambda e: e["data"].pop("listed"),
+        lambda e: e.update(id="sch_j_120"),
+    ],
+)
+def test_a_changed_listed_wake_gives_no_right(key: None, change: Any) -> None:
+    event = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+    )
+    change(event)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, event) is False
+
+
+@pytest.mark.parametrize("follows", [True, False])
+def test_a_wake_no_listed_sender_set_never_reads_as_one(key: None, follows: bool) -> None:
+    event = wake_rights.wake_event(CHAT.inbox, "sch_j_60", 60.0, "check", follows=follows)
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+    # Another event's signature does not carry over.
+    other = wake_rights.wake_event(
+        CHAT.inbox, "sch_j_120", 60.0, "check", follows=wake_rights.LISTED
+    )
+    event["data"]["listed"] = other["data"]["listed"]
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
+def test_a_listed_right_needs_the_setters_own_text(key: None) -> None:
+    """A server's text gives no right, whoever subscribed."""
+    event = wake_rights.signed_event(
+        CHAT.inbox, "evt_s_1", 60.0, "server text", follows=wake_rights.LISTED, kind=MATCH
+    )
+    assert wake_rights.runs_as_listed(CHAT.inbox, event) is False
+
+
+@pytest.mark.asyncio
+async def test_a_listed_senders_schedule_reaches_the_chat_as_listed(
+    key: None, home: Path, chat: Chat
+) -> None:
+    """From the stored job to the turn: not the chat's own, and not untrusted."""
+    wakes = await _wakes()
+    try:
+        await wakes.send(
+            CHAT,
+            wake_rights.wake_event(
+                CHAT.inbox, "sch_j_60", 60.0, "check", follows=wake_rights.LISTED
+            ),
+        )
+        await async_wait_until(lambda: len(chat.taken) == 1)
+        taken = chat.taken[0]
+        assert (taken["crew"], taken["listed"], taken["signed"]) == (False, True, True)
+        assert "untrusted" not in taken["own_text"]
+    finally:
+        await wakes.stop()
+
+
 def test_a_match_event_is_signed_and_its_type_is_covered(key: None) -> None:
     event = wake_rights.signed_event(
         CHAT.inbox, "evt_s_1", 60.0, "pr changed", follows=True, kind=MATCH

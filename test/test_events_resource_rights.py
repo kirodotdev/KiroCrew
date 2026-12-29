@@ -34,7 +34,7 @@ def _row(grant: str) -> dict[str, Any]:
     }
 
 
-def _grant(*, follows: bool, instruction: str = "look again") -> str:
+def _grant(*, follows: wake_rights.Follows, instruction: str = "look again") -> str:
     said = sink._said("files", "rs1", "file:///a", instruction)
     return wake_rights.sign_grant(CHAT.inbox, "rs1", said, follows=follows)
 
@@ -105,7 +105,9 @@ async def test_the_chat_inbox_sends_only_to_a_conversation_and_waits_for_the_wak
         inbox.send(address=CHAT.inbox, event={})
 
 
-def _turn(*, key: str = "x", follows: bool = True) -> tuple[Any, Any, bool]:
+def _turn(
+    *, key: str = "x", follows: wake_rights.Follows = True
+) -> tuple[Any, Any, wake_rights.Follows]:
     """A running turn of the tab *key*: its slot, its task and the setter's right."""
     from types import SimpleNamespace
 
@@ -368,3 +370,31 @@ async def test_a_call_while_two_tabs_of_the_session_run_is_refused(
     found = sink.calling_turn(alone, "dashboard:x")
     assert found is not None and found[0].key == "x" and found[2] is True
     assert sink.calling_turn(SimpleNamespace(_slots={}), "dashboard:x") is None
+
+
+@pytest.mark.asyncio
+async def test_a_listed_senders_subscribe_signs_that_right_and_no_more(
+    _saved: list[tuple[str, dict]],
+) -> None:
+    """A listed channel sender's turn passes on what it takes itself, not the chat's mode."""
+    instruction = "the one the turn asked for"
+    sign, _refused = await sink.bind_for_call(
+        _state(),
+        _turn(follows=wake_rights.LISTED),
+        "dashboard:x",
+        "files",
+        "file:///a",
+        instruction,
+    )
+    assert sign is not None
+    _to, grant = await sign("rs1")
+    said = sink._said("files", "rs1", "file:///a", instruction)
+    assert wake_rights.grant_follows(grant, CHAT.inbox, "rs1", said) == wake_rights.LISTED
+
+
+def test_a_listed_senders_uri_only_wake_is_a_listed_one() -> None:
+    uri_only = _event(_row(_grant(follows=wake_rights.LISTED)), server_text=False)
+    assert wake_rights.runs_as_listed(CHAT.inbox, uri_only) is True
+    assert wake_rights.runs_in_chat_mode(CHAT.inbox, uri_only) is False
+    servers = _event(_row(_grant(follows=wake_rights.LISTED)), server_text=True)
+    assert wake_rights.runs_as_listed(CHAT.inbox, servers) is False

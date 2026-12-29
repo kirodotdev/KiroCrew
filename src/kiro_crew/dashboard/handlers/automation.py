@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.member_memory_auth import session_key_is_attested
 
 if TYPE_CHECKING:
+    from kiro_crew.channel_host.wake_rights import Follows
     from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,11 @@ def _line(row: dict[str, Any]) -> str:
 
 
 async def _answer(
-    wakes: ChatWakes, chat: Conversation | None, follows: bool, op: object, args: dict[str, Any]
+    wakes: ChatWakes,
+    chat: Conversation | None,
+    follows: Follows,
+    op: object,
+    args: dict[str, Any],
 ) -> str:
     """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
     call was checked."""
@@ -250,12 +255,12 @@ async def api_automation(request: web.Request) -> web.Response:
     args: dict[str, Any] = given if isinstance(given, dict) else {}
     if op == "schedule":
         # The open call is matched on the same copy that is acted on below.
-        follows = (
-            follows
-            and wakes is not None
+        if follows and not (
+            wakes is not None
             and body.get("tool") == "schedule"
             and await _is_its_call(state, session_key, "schedule", args)
-        )
+        ):
+            follows = False
     chat = None
     if slot is not None and wakes is not None:
         chat = await _conversation(state, slot, op)
@@ -285,9 +290,10 @@ async def api_automation(request: web.Request) -> web.Response:
 
                 text = await answer(state, session_key, chat, call, binding=binding_of(slot))
             else:
-                text = await _answer(
-                    wakes, chat, follows and wake_rights.setter_follows(slot), op, args
-                )
+                # Text of someone else may have entered the turn meanwhile: no more than both.
+                if wake_rights.setter_follows(slot) != follows:
+                    follows = False
+                text = await _answer(wakes, chat, follows, op, args)
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

@@ -109,6 +109,7 @@ async def _receive(
     row_meta: dict[str, Any] | None = None,
     signed: bool = False,
     crew: bool = False,
+    listed: bool = False,
     tab: str = "",
     is_for: Callable[[Any], bool] | None = None,
     turn_ids: tuple[str, ...] = (),
@@ -119,14 +120,19 @@ async def _receive(
     *audited* keeps this inbox's last audited policy answer between messages. *own_text*
     is the line of a wake, and *row_meta* what its row says of it; with *signed* the chat set it itself, so no outside server's
     policy is asked.
-    *crew* starts its turn as the chat's own background turn, else it is untrusted. *tab*
+    *crew* starts its turn as the chat's own background turn, and *listed* as the turn of the
+    listed channel sender whose turn set the wake (``wake_rights.LISTED``); else it is
+    untrusted. *tab*
     is the one tab that may take it, whatever its session is, while *is_for* says yes to it.
     """
     from kiro_crew import crew_pause
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
     from kiro_crew.channel_host.deliver import _resolve_slot, _resolve_tab, deliver_to_session
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.safety_override import safety_override
 
+    # Under ``gateway --approval yolo`` a listed sender's own turn is untrusted as well.
+    listed = listed and safety_override().is_cli_launch is not True
     # Off the loop: an over-long event is redacted whole.
     text = (
         own_text if own_text is not None else await asyncio.to_thread(_message_text, name, message)
@@ -166,12 +172,12 @@ async def _receive(
                 _slot_bound_as(taker, session_key, binding)
                 and (is_for is None or is_for(taker))
                 and _turns_admitted(state)
-                # A turn of the crew's own follows the grant, so it need not wait for its end.
-                and (crew or not _grant_holds(orch, taker))
+                # A turn that follows the grant need not wait for its end.
+                and (crew or listed or not _grant_holds(orch, taker))
                 and (admit_also is None or admit_also(taker))
             ),
             delivery_id=message.delivery_id,
-            trusted=crew,
+            trusted=crew or listed,
             crew=crew,
             tab=tab,
             turn_ids=turn_ids,
@@ -189,7 +195,7 @@ async def _receive(
         return NotNow("the session is paused")
     if slot.running:
         return NotNow("the session runs a turn")
-    if not crew and _grant_holds(orch, slot):
+    if not (crew or listed) and _grant_holds(orch, slot):
         return NotNow("Trust or YOLO is on in this session while Kiro Workflows can run")
     return NotNow("the session cannot start a turn yet")
 
