@@ -1500,21 +1500,17 @@ def _render_contract(
     if _engine.sub_agents_sentence(agent_prompt):
         if engine_subagents():
             agent_prompt = _engine.with_engine_sentence(agent_prompt)
-    # A KAS session whose start stated background jobs on: its long calls move to
-    # jobs, so the process-lifetime rule and the ``wait`` advice change, worded for a
-    # run that waits for its own jobs or for a chat.
+    # A KAS session whose start stated background jobs on, whatever its agent: it is
+    # told how to start a job and how one ends, worded for a run that waits for its own
+    # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports.
     jobs = background_jobs()
-    if jobs and _sections.names_background_jobs_rules(agent_prompt):
+    if jobs:
         from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
+        from kiro_crew.agent_sdk.background_tasks import chat_kind
 
         agent_prompt = _sections.background_jobs_section(
             agent_prompt, run=jobs == CONTRACT_JOBS_RUN
         )
-    # A worker or conductor with jobs on: how a job it starts meets its reports.
-    # A custom agent with no prompt of its own gets the rule alone.
-    if jobs:
-        from kiro_crew.agent_sdk.background_tasks import chat_kind
-
         role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
         if role_rule:
             agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule

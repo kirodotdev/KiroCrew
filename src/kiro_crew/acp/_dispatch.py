@@ -101,6 +101,7 @@ from kiro_crew.metrics.tool_calls import (  # noqa: F401
     note_tool_call_started,
     record_tool_call_finished,
 )
+from kiro_crew.model_registry import ADVERTISED_MODEL_ID_MAX_CHARS
 from kiro_crew.platform.guest_paths import GuestPathParams  # noqa: F401
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL  # noqa: F401
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS  # noqa: F401
@@ -860,6 +861,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_result_text,
         _measure_tool_output,
         _omitted_marker,
+        _output_parts,
         _rendered_key_names,
         _rendered_shape_type,
         _scrub_binary_fields,
@@ -993,6 +995,23 @@ def parse_usage_cost(update: dict[str, Any]) -> float | None:
     if amount is None or amount < 0:
         return None
     return float(amount)
+
+
+def parse_usage_model(update: dict[str, Any]) -> str | None:
+    """The model a ``usage_update``'s figures belong to: ``None`` when it says nothing of one,
+    ``""`` when what it says is no usable name, so a name read before it does not stand.
+
+    claude-agent-acp puts the model service's own ``message.model`` of the main
+    conversation's last answer in ``_meta["_claude/model"]``. No other harness sends it.
+    An over-long one is refused, not cut: a cut id names a different model, or none.
+    """
+    meta = update.get("_meta") if isinstance(update, dict) else None
+    if not isinstance(meta, dict) or "_claude/model" not in meta:
+        return None
+    model = meta["_claude/model"]
+    if not isinstance(model, str) or len(model) > ADVERTISED_MODEL_ID_MAX_CHARS:
+        return ""
+    return model.strip()
 
 
 def parse_prompt_token_usage(result: Any) -> tuple[int, int, int, int] | None:

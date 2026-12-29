@@ -68,6 +68,7 @@ describe('the lines of a watch card', () => {
 
   it.each([
     ['auth', 'It needs your sign-in or permission'],
+    ['setup', 'A program it needs is missing or cannot run'],
     ['target_unavailable', 'Its chat, Bot or agent is gone'],
     ['not_found', 'What it checks was not found'],
     ['invalid', 'Its settings do not work'],

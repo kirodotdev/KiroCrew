@@ -23,6 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state, store_unlistable
 from jsonschema import Draft202012Validator
+from redaction_structured_cases import github_classic
 
 from kiro_crew import crew_mode, history_projection_reads, history_search_listing, members
 from kiro_crew.config.loader import config_dir
@@ -51,6 +52,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.chat_persistence import restore_open_slots
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT
 from kiro_crew.shared_crew.contracts import (
     SESSION_ATTRIBUTION_META_KEY,
     AttributionAvailability,
@@ -127,8 +129,8 @@ async def _closed_ids(state) -> tuple[int, Any]:
     """The closed chats an id can name, in the shape of a list answer, and whether every
     saved chat could be read."""
     ctx = await asyncio.to_thread(crew_api_chats._Context, None, OWNER)
-    found, complete = await crew_api_closed_chats.closed_chats(state, ctx)
-    return 200, {"data": [{"id": chat.id} for chat in found], "complete": complete}
+    found, unread = await crew_api_closed_chats.closed_chats(state, ctx)
+    return 200, {"data": [{"id": chat.id} for chat in found], "complete": unread == frozenset()}
 
 
 async def _do(state, *calls: tuple[str, str], user: str = OWNER) -> list[tuple[int, Any]]:
@@ -1323,26 +1325,30 @@ def _files(state) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in state.conversation_log._dir.glob("*.jsonl")}
 
 
-def _damage(state, key: str) -> None:
-    """Replace the metadata line of *key* with one that is not JSON."""
+def _damage(state, key: str, line: bytes = b'{"_type": "metadata", "app": "x') -> None:
+    """Replace the metadata line of *key* with *line*, which cannot be read."""
     path = state.conversation_log._path(key)
     rows = path.read_bytes().split(b"\n", 1)
-    path.write_bytes(b'{"_type": "metadata", "app": "x\n' + rows[1])
+    path.write_bytes(line + b"\n" + rows[1])
 
 
 def _fail_reads(state, monkeypatch, fails) -> None:
     """A metadata read is unreadable when *fails* says so, asked with the key it names and
     how many reads named it before. The lookup and the route's own checks name the file's
     stem, the dashboard's reopen the history key."""
-    log = state.conversation_log
-    real, seen = log.get_metadata_status, Counter()
+    log, seen = state.conversation_log, Counter()
 
-    def _read(key):
-        before = seen[key]
-        seen[key] += 1
-        return ({}, False) if fails(key, before) else real(key)
+    def _wrap(real, failed):
+        def _read(*args):
+            before = seen[args[-1]]
+            seen[args[-1]] += 1
+            return failed if fails(args[-1], before) else real(*args)
 
-    monkeypatch.setattr(log, "get_metadata_status", _read)
+        return _read
+
+    monkeypatch.setattr(log, "get_metadata_status", _wrap(log.get_metadata_status, ({}, False)))
+    lookup = _wrap(crew_api_closed_chats._read_line, ({}, METADATA_LINE_TRANSIENT))
+    monkeypatch.setattr(crew_api_closed_chats, "_read_line", lookup)
 
 
 async def _unchanged(state, *calls: tuple[str, str]) -> list[tuple[int, Any]]:
@@ -1408,17 +1414,115 @@ async def test_an_unknown_id_is_a_503_when_only_the_line_read_fails(
 @pytest.mark.asyncio
 @_BOTH
 @pytest.mark.parametrize(
-    "key", ["dashboard:chat-2-1", "cron:0a1b2c3d:4e5f6a7b"], ids=["chat", "stateless-cron-run"]
+    "line", [b'{"_type": "metadata", "app": "x', b"\xff\xfe"], ids=["json", "utf8"]
 )
-async def test_a_damaged_line_makes_an_unknown_id_a_503(state, key, call) -> None:
-    """Also one the Older sessions rule would leave out by its name alone."""
+async def test_a_damaged_line_makes_only_its_own_id_a_503(state, line, call) -> None:
+    """The file's name says which chat it is, so no other id can be that chat's."""
     await asyncio.to_thread(_saved, state, _KEY, **_MARK)
-    damaged = await asyncio.to_thread(_saved, state, key, **_MARK)
-    _damage(state, key)
+    damaged = await asyncio.to_thread(_saved, state, "dashboard:chat-2-1", **_MARK)
+    _damage(state, "dashboard:chat-2-1", line)
 
     answers = await _unchanged(state, call(damaged), call(_NOBODY))
 
+    assert [_refusal(answer) for answer in answers] == [_UNAVAILABLE, (404, "not_found")]
+
+
+@pytest.mark.asyncio
+@_BOTH
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "cron_0a1b2c3d_4e5f6a7b",
+        "cron_0a1b2c3d",
+        "dashboard_cron-0a1b2c3d",
+        "dashboard_dashboard_chat-2-1",
+        "dashboard_caf\u00e9",
+        "slack_1785370133.085469",
+        "notes",
+    ],
+)
+async def test_a_damaged_line_under_a_name_that_is_not_certain_makes_every_unknown_id_a_503(
+    state, stem, call
+) -> None:
+    """Also one the Older sessions rule would leave out by its name alone."""
+    await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    (state.conversation_log._dir / f"{stem}.jsonl").write_bytes(b"{torn\n")
+
+    answers = await _unchanged(state, call(_id("dashboard:chat-2-1")), call(_NOBODY))
+
     assert [_refusal(answer) for answer in answers] == [_UNAVAILABLE] * 2
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_a_damaged_line_does_not_make_up_for_a_file_that_cannot_be_opened(
+    state, monkeypatch, call
+) -> None:
+    await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    await asyncio.to_thread(_saved, state, "dashboard:chat-2-1", **_MARK)
+    _damage(state, "dashboard:chat-2-1")
+    _fail_reads(state, monkeypatch, lambda key, _before: key == _STEM)
+
+    (answer,) = await _unchanged(state, call(_NOBODY))
+
+    assert _refusal(answer) == _UNAVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_the_log_tells_of_a_damaged_file_once_without_its_name_or_content(
+    state, caplog
+) -> None:
+    """A name from before the check on chat names can hold a token."""
+    token = github_classic(seed=58)
+    path = state.conversation_log._dir / f"dashboard_{token}.jsonl"
+    path.write_bytes(b'{"title": "words of the owner\n')
+
+    await _do(state, _close(_NOBODY), _reopen(_NOBODY))
+
+    told = [r for r in caplog.records if f"file number {path.stat().st_ino} " in r.getMessage()]
+    assert [r.levelname for r in told] == ["WARNING"]
+    assert token not in caplog.text and "words of the owner" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_log_stops_at_a_bound_and_says_once_that_there_may_be_more(
+    state, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(crew_api_closed_chats, "MAX_DAMAGED_TOLD", 2)
+    keys = [f"dashboard:chat-{n}-1" for n in range(2, 6)]
+    for key in keys:
+        await asyncio.to_thread(_saved, state, key, **_MARK)
+        _damage(state, key)
+
+    answers = await _do(state, *(_close(_id(key)) for key in keys), _close(_NOBODY))
+
+    assert [status for status, _body in answers] == [503] * 4 + [404]
+    assert len(state.conversation_log._damaged_told) == 2
+    assert caplog.text.count("file number") == 2
+    assert caplog.text.count("There may be more damaged chat files") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_reads_a_damaged_line_once(state, monkeypatch) -> None:
+    """Such a line can be as long as the whole file."""
+    chat = await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    path = state.conversation_log._path(_KEY)
+    good = path.read_bytes()
+    _damage(state, _KEY)
+    reads: Counter = Counter()
+    real = state.conversation_log._read_metadata_state
+
+    def _count(key):
+        reads[key] += 1
+        return real(key)
+
+    monkeypatch.setattr(state.conversation_log, "_read_metadata_state", _count)
+    (answer,) = await _do(state, _close(chat))
+    assert _refusal(answer) == _UNAVAILABLE and reads == {_STEM: 1}
+
+    path.write_bytes(good)
+    ((status, body),) = await _do(state, _close(chat))
+    assert (status, body["already_closed"]) == (200, True)
 
 
 @pytest.mark.asyncio

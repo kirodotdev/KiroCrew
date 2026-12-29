@@ -544,8 +544,7 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
     rewriting such a file moves every following byte and the structure is destroyed; the
     operator restores a file that is no longer a valid archive.
 
-    Gated on `hits` rather than on NUL alone, because the hazard lives only on the branch
-    that WRITES. A NUL-bearing file with no credential in it is never rewritten, so it is
+    The NUL check guards every rewrite, including a structural config edit. An unchanged file is
     handed over byte-for-byte and refusing it would cost an upload for a corruption that
     cannot occur. What is refused is the pair: content this pass would have to rewrite,
     in a file it cannot rewrite safely.
@@ -566,7 +565,8 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
     covers PDF's cross-reference offsets (keyed on the mechanism rather than on `%PDF-`), and
     `Content-Length` covers WARC, HTTP archives, MIME multipart and mbox in one rule. That is
     a list of ways to declare an extent rather than a list of file types, which is what makes
-    it stop growing per format.
+    it stop growing per format. It applies to replaced credentials only: leaving the saved
+    favorites out of an app's copy of the config re-serializes JSON, which has no extents.
 
     Residual, stated rather than implied: a container that declares extents in some other
     spelling is still rewritten. The cost of the rule is also real and accepted -- an HTTP
@@ -618,16 +618,25 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
     # another character of any wide one that has it.
     if "\x00" in original and _carries_wide_encoded_credential(raw):
         return False
-    cleaned, hits = _scrub(original)
-    if hits:
+    to_scan, omitted = original, 0
+    if _FOR_APP.get() and rel in {"config.json", "config.local.json"}:
+        from kiro_crew.apps.app_redaction import snapshot_config_for_app
+
+        try:
+            to_scan, omitted = snapshot_config_for_app(original)
+        except (ValueError, RecursionError):
+            return False
+    cleaned, hits = _scrub(to_scan)
+    if hits or omitted:
         if "\x00" in original:
             # Kept as well as the pre-scan above: that one answers "can this file hide a
             # credential from the scan", this one answers "can this file be rewritten at all".
             return False
-        if _declares_its_own_extents(original):
+        # Dropping a JSON field preserves the contents of every retained string.
+        if hits and _declares_its_own_extents(to_scan):
             return False
         path.write_text(cleaned, encoding="utf-8")
-        report.replacements[rel] = report.replacements.get(rel, 0) + hits
+        report.replacements[rel] = report.replacements.get(rel, 0) + hits + omitted
     return True
 
 

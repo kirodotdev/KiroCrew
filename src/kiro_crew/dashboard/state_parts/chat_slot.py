@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew._facade_bindings import own_methods
@@ -276,6 +277,7 @@ class _ChatSlot:
         "_tool_stall_retries",
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
+        "_owed_cut_turn",
         "_transient_ladder_started",
         "_retry_wait_until",
         "_turn_retries",
@@ -428,6 +430,7 @@ class _ChatSlot:
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
+        "_yolo_creator",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
         "_wake_card_wrote",
@@ -825,6 +828,7 @@ class _ChatSlot:
     _stale_recovery_exhausted_emitted: bool
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
+    _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
     _retry_wait_until: float
     _turn_retries: dict[str, int]
@@ -893,6 +897,8 @@ class _ChatSlot:
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
+    #: The chat whose agent created this one (``yolo_lineage``). Memory only.
+    _yolo_creator: "weakref.ref[Any] | None"
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool
     _wake_card_wrote: bool
@@ -1014,6 +1020,7 @@ class _ChatSlot:
         mode: str = "",
         memory_mode: str = "persistent",
         ephemeral: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         self.key = key
         self.title = title or key
@@ -1021,6 +1028,8 @@ class _ChatSlot:
         self._binding.agent, self._binding.workspace = agent, workspace
         # Not through the property: a model a tab is born with is not a choice (``model_set``).
         self._binding.model = model
+        # The same for the effort a tab is born with (a favorite's level).
+        self._binding.reasoning_effort = reasoning_effort
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)

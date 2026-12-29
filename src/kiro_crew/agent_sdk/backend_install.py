@@ -194,6 +194,10 @@ class BackendInstallState:
     ``install_tool_missing`` is non-empty only on a ``MISSING`` verdict whose
     ``install_command`` needs a tool this host lacks (goose's needs ``bzip2``): the
     card says to install that tool first.
+
+    ``required_version`` is non-empty only on an ``INSTALLED`` verdict whose release
+    could not be read while the session start accepts only one (OpenCode's ``1.x``,
+    for an install without npm): the card names it in place of "ready to use".
     """
 
     backend: str
@@ -206,6 +210,7 @@ class BackendInstallState:
     install_instructions: str = ""
     present_components: Tuple[str, ...] = ()
     install_tool_missing: str = ""
+    required_version: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -387,6 +392,9 @@ def _probe_self_served(backend: str) -> BackendInstallState:
             policy_id,
             INSTALLED,
             restart_required=acp_driver.self_served_cached_negative(backend),
+            required_version=(
+                acp_driver.self_served_verified_release(backend) if found is None else ""
+            ),
         )
     return BackendInstallState(
         backend,

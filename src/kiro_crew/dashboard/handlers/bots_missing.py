@@ -75,13 +75,8 @@ def _snapshot() -> dict[str, Any]:
 
     kept = bots_missing.kept_version(loss.version)
     current = config_put_back.in_effect()
-    # Asked over the kept copy: it is what an undo would replace.
-    refused = current is not None and kept and content_refusal(current, kept[0].path)
-    if refused and kept and not kept[0].path.exists():
-        # A save renamed it since it was found: asked again over its new name.
-        kept = bots_missing.kept_version(loss.version)
-        refused = current is not None and kept and content_refusal(current, kept[0].path)
-    undoable = current is not None and not refused
+    # Asked over what the kept copy holds: it is what an undo would replace.
+    undoable = current is not None and not (kept and content_refusal(current, kept[1]))
     version = config_put_back.shown(current or {})
     return {
         "loss": {

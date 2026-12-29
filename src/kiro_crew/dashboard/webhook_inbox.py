@@ -21,7 +21,8 @@ the sandbox hides with the tokens; each chat is its own account with one inbox, 
 messages keep their order. ``portable_events.worker.dispatch_one`` settles the head
 (:meth:`WebhookInbox._receive`): one already in the chat is acked once its row is on disk;
 one that was dropped, that a closed chat put in the bell, or whose connection ended, is
-acked and never runs; otherwise it goes into the chat as the chat's one webhook card, or
+acked and never runs; one whose chat is closed is put in the bell here
+(``slot_close_handoff.tell_closed_chat``) and acked; otherwise it goes into the chat as the chat's one webhook card, or
 a turn. A check that may pass later raises, so the row is retried and then parked: kept,
 never run. A gateway start removes the rows of chats with nothing left waiting.
 """
@@ -181,6 +182,14 @@ def _swept(state: Any, slot: Any) -> bool:
         or state.get_slot(slot.key) is not slot
         or _gateway_shutdown_requested(state)
     )
+
+
+async def _row_saved(state: DashboardState, key: str, delivery_id: str) -> bool:
+    """Whether the saved chat *key* holds the row of *delivery_id*. Raises ``OSError`` when
+    its file cannot be read this time, which is no failed delivery."""
+    from kiro_crew.channel_host.deliver import _row_on_disk
+
+    return await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id)
 
 
 class _Retry(Exception):
@@ -373,9 +382,13 @@ class WebhookInbox:
 
     async def _receive(self, slot_key: str, message: Message) -> NotNow | None:
         """Settle one head; None once it is done with (see the module docstring)."""
-        from kiro_crew.channel_host.deliver import _holds_delivery, _row_on_disk
+        from kiro_crew.channel_host.deliver import _holds_delivery
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
-        from kiro_crew.dashboard.slot_close_handoff import bell_holds, close_at_work
+        from kiro_crew.dashboard.slot_close_handoff import (
+            bell_holds,
+            close_at_work,
+            tell_closed_chat,
+        )
 
         event = message.event
         data, delivery_id = event["data"], event["id"]
@@ -434,21 +447,49 @@ class WebhookInbox:
         if app and (refusal := await asyncio.to_thread(delivery._app_refusal, app, target)):
             raise _Retry(refusal)
         slot, refusal = await delivery._load_chat(state, slot_key)
-        if slot is None:
-            if refusal == delivery.NOT_NOW:
-                return NotNow(delivery.REASONS[refusal])
-            raise _Retry(refusal)
-        if app and target.get("kind") == delivery.TARGET_CHAT and slot._app != app:
-            raise _Retry(delivery.CHAT_UNAVAILABLE)
-        if data.get("history") and _history_key(slot) != data["history"]:
+        if slot is None and refusal == delivery.NOT_NOW:
+            return NotNow(delivery.REASONS[refusal])
+        history = str(data.get("history") or "")
+        if (
+            slot is None
+            or (app and target.get("kind") == delivery.TARGET_CHAT and slot._app != app)
             # Another chat has the key now: the message is not for it.
-            raise _Retry(delivery.CHAT_UNAVAILABLE)
+            or (history and _history_key(slot) != history)
+        ):
+            held = state.get_slot(slot_key)
+            if close_at_work(slot_key) or (held is not None and held.is_closing):
+                # The close is not over: it can still fail and leave the chat open.
+                self._waiting.add(slot_key)
+                return NotNow("its chat is closing")
+            try:
+                # The chat took it before it closed.
+                if history and await _row_saved(state, history, delivery_id):
+                    return None
+            except OSError:
+                return NotNow("the chat's file cannot be read")
+            told = await tell_closed_chat(
+                state,
+                slot_key,
+                history,
+                delivery_id=delivery_id,
+                text=_text(data),
+                label=str(data.get("label") or ""),
+            )
+            if told is None:
+                raise _Retry(refusal or delivery.CHAT_UNAVAILABLE)
+            if not told:
+                return NotNow("the bell or the chat's file cannot be used")
+            logger.info("webhook inbox: %s is in the bell: its chat is closed", delivery_id)
+            return None
         if _holds_delivery(slot.messages, delivery_id):
             # The load put its row back from the turn-in-flight marker.
             return None if await _flushed(state, slot) else NotNow("its row is not saved yet")
         key = slot_history_key(slot)
-        if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
-            return None
+        try:
+            if await _row_saved(state, key, delivery_id):
+                return None
+        except OSError:
+            return NotNow("the chat's file cannot be read")
         admitted = delivery.Admitted(
             slot,
             str(data.get("label") or ""),

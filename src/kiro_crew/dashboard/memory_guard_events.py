@@ -71,8 +71,16 @@ def wire_memory_guard(self: DashboardState) -> None:
         task.add_done_callback(tasks.discard)
 
     async def _notify_channel(key: str, message: str) -> None:
+        from kiro_crew.dashboard.background_thread_stop import thread_ready
+
         try:
-            await deliver_channel_text(self, key, message, tool_name="chat.memory_guard_notice")
+            await deliver_channel_text(
+                self,
+                key,
+                message,
+                tool_name="chat.memory_guard_notice",
+                ready=thread_ready(self, key),
+            )
         except Exception:
             logger.exception("Failed to deliver memory-guard notice to channel chat %s", key)
 
@@ -121,5 +129,15 @@ def wire_memory_guard(self: DashboardState) -> None:
 
         return bound_item(session_ledger.ledger_key(dashboard_slot_key(key) or key))
 
+    def _chat(key: str) -> str:
+        from kiro_crew.dashboard.background_stop_notices import chat_key  # it imports this module
+
+        try:
+            return chat_key(self, key)
+        except Exception:  # noqa: BLE001 -- the guard's pass goes on, and its stop is logged
+            logger.warning("Memory guard: no chat could be looked up for %s", key, exc_info=True)
+            return ""
+
     sessions.on_memory_guard_stop = _on_memory_guard_stop
     sessions.memory_guard_binding = _binding
+    sessions.memory_guard_chat = _chat

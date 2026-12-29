@@ -176,16 +176,19 @@ class Handed(NamedTuple):
     silent: bool
 
 
-def by_accessibility(app: AppRef, titles: "dict[int, str]", cfg: PolicyConfig) -> Handed:
+def by_accessibility(
+    app: AppRef, titles: "dict[int, str]", cfg: PolicyConfig, far: "Collection[int]" = ()
+) -> Handed:
     """The windows of *app* that it hands out, of those in *titles*, which has the title that
-    the window list gives each. BLOCKING, so only for an app the target policy allows."""
+    the window list gives each. Those of the ids *far*, on another Space, are looked for when the
+    app does not hand them out. BLOCKING, so only for an app the target policy allows."""
     usable: dict[int, AppRef] = {}
     refused: dict[int, str] = {}
     unread: dict[int, str] = {}
     with (
         macos_ffi.ax_read_scope() as scope,
         macos_ffi.ax_application(app.pid) as app_elem,
-        closing(other_space_macos.handed_windows(app_elem)) as windows,
+        closing(other_space_macos.handed_windows(app_elem, far)) as windows,
     ):
         hidden = macos_ffi.ax_bool_opt(app_elem, _AX_HIDDEN) is True
         for window in windows:
@@ -329,7 +332,8 @@ def show_now(app: AppRef) -> None:
 def _target(app: AppRef) -> "Iterator[tuple[Any, Any]]":
     """The app's element and the one of its window, or ``None`` for one not handed out."""
     with macos_ffi.ax_application(app.pid) as app_elem:
-        with closing(other_space_macos.handed_windows(app_elem)) as windows:
+        also = (app.window_id,)
+        with closing(other_space_macos.handed_windows(app_elem, also)) as windows:
             yield app_elem, next(
                 (w for w in windows if macos_ffi.ax_window_id(w) == app.window_id), None
             )
