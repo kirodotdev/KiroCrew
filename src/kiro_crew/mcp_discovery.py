@@ -1126,6 +1126,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HEADERS_NOT_A_MAP_ERROR,
         _MAX_CHALLENGE_LEN,
         _MAX_REDIRECT_TARGET_LEN,
+        _PROBE_OWN_HEADERS,
         _expand_header_placeholders,
         _header_reference_unresolved,
         _hold_answer,
@@ -1141,6 +1142,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _redirect_error,
         _refused_reply,
         _runtime_grant_present,
+        _sent_a_key,
         _take_tools,
         advertises_protected_resource,
     )
