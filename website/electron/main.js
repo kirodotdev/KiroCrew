@@ -72,7 +72,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch } = require("./relaunch-intent");
+const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -353,6 +353,8 @@ let isQuitting = false;
 // reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
+// First, so that the relaunch noted below is this one.
+if (process.platform === "linux" && resolveLinuxInstall().kind === "package") relaunchAsChild(app);
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);

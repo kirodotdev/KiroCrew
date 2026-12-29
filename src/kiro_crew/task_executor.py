@@ -94,6 +94,7 @@ from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
+from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
 from kiro_crew.task_models import (
     MAX_RECOVERIES,
     MAX_RETRIES,
@@ -123,7 +124,9 @@ from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
+    from kiro_crew.context import ContextBuilder
     from kiro_crew.name_grant import Refusal as NameRefusal
+    from kiro_crew.session import SessionManager
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
@@ -168,10 +171,6 @@ async def _recovery_delay(secs: float) -> None:
     if secs > 0:
         await asyncio.sleep(secs)
 
-
-if TYPE_CHECKING:
-    from kiro_crew.context import ContextBuilder
-    from kiro_crew.session import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -1613,6 +1612,7 @@ async def check_context(session_key: str, sessions: "SessionManager") -> None:
 
 
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_TASK)
+@retried_when_throttled
 async def self_review(
     run: Project,
     task: Task,
@@ -1623,6 +1623,7 @@ async def self_review(
     ctx: "ContextBuilder | None" = None,
     commit_failed: bool = False,
     need_verdict: bool = False,
+    retry_left: bool = False,
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
@@ -1658,9 +1659,7 @@ async def self_review(
             agent=agent or None,
             cwd=str(run.work_dir) if run.work_dir else None,
         )
-        # Wall clock for the review turn (see execute_task): the acp provider
-        # reports no duration, so this local measurement is the fallback. Bracket
-        # ONLY the model stream, not open_task_session / diff fetch / prompt build.
+        # Wall clock of the model stream ONLY (see execute_task).
         _review_t0 = _time.monotonic()
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
@@ -1676,10 +1675,10 @@ async def self_review(
                 on_event=person_only_directive_refuser(review_key, []),
                 spec_hooks=SessionSpecGate(client, review_key),
                 parse=read_review_verdict,
+                retry_transient=False,  # retried_when_throttled asks again
             )
         except AcpTimeoutError as exc:
-            # A review cut before it finished gives no verdict, but it was billed:
-            # raised once its usage row is written.
+            # No verdict, but it was billed: raised once its usage row is written.
             unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
@@ -1740,7 +1739,9 @@ async def self_review(
         task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
         logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
         return False
-    except Exception:
+    except Exception as exc:
+        if retry_left and passes_with_time(exc):
+            raise
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
         return False

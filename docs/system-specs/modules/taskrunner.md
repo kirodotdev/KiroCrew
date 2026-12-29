@@ -72,7 +72,7 @@ allow/deny rules, application permissions and owner-only aggregate controls rema
 independent. Cancellation resolves a canonical task ID once and operates on that
 same task. Member scope itself is not a confidentiality permission.
 
-The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 6 focused helper modules under `src/kiro_crew/`:
+The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 7 focused helper modules under `src/kiro_crew/`:
 
 ```
 taskrunner.py        (orchestrator: the TaskRunner class)
@@ -81,6 +81,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_prompt.py (the step prompt)
 ├── task_executor.py (task execution + retries + tests + self-review)
+├── task_model_retry.py (asks the planner or reviewer again after a throttle)
 ├── task_review_verdict.py (how a self-review reply's verdict is read)
 ├── task_test_program.py (the test command's pre-spawn check)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
@@ -94,6 +95,8 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_prompt.py` | `build_task_prompt()`, `task_trigger_text()` | What a step is told; `task_executor` re-exports both |
 | `task_executor.py` | `execute_task()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_model_retry.py` | `retried_when_throttled()` | Asks the planner or the reviewer again, on a fresh session, after a throttle or another transient backend error |
 | `task_review_verdict.py` | `read_review_verdict()`, `no_diff_review_prompt()`, `rejected_step_hint()` | Reads the verdict of a self-review reply, asks for one when there is no diff, and tells a rejected step's re-run what is already done (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()` | The test command's pre-spawn check (the work directory; on POSIX also the program) |
 | `windows_programs.py` | `windows_batch_argv()` | The test command's Windows batch-file lookup (see Test verification), shared with `kirocrew config edit`'s editor |
@@ -415,7 +418,10 @@ Every `decompose_yaml` audit event carries the run's provenance — `source` and
 `spec_name` in its metadata, and the source as its caller identity (`dashboard` for
 unsourced runs), so a denial is attributed to the surface that started the run.
 
-An LLM decomposition that fails returns an empty plan (`run()`: `Failed to decompose spec
+A planning turn, a replan's included, that ends on a throttle or another transient
+backend error is asked again on a fresh session, up to `TRANSIENT_RETRIES` times
+(`task_model_retry.retried_when_throttled`). `plan()`'s own 180 s limit covers the waits.
+An LLM decomposition that fails for good returns an empty plan (`run()`: `Failed to decompose spec
 into tasks`; `plan()`: `Could not generate a plan. Try rephrasing.`; a replan: `Re-plan
 failed after task N`). A sandbox refusal (`SandboxUnavailableError` or
 `SandboxCeilingUnsealable` from a run's decompose) gives the same failure, through
@@ -1464,6 +1470,7 @@ Review by the run's own agent in a separate session (`taskrunner:{task_id}:revie
 - Redacts the reviewer's `issue` (`platform.redact_via_context`, so a companion's credential policy applies) before it reaches `task.error`, the log or the run's blockers, because it can quote a secret from the diff
 - Separate session = no bias from having written the code
 - The generic review prompt (`task_review_verdict.no_diff_review_prompt`) is used only for a non-git run, or for a git step whose commit failed or that provably changed nothing (one that only reads, or only runs a command). It carries the step's description and says that a step which only runs a command, or acts outside the work folder, can leave no file and is not rejected for that
+- A review that ends on a throttle or another transient backend error is asked again on a fresh session, up to `TRANSIENT_RETRIES` times on the same waits as an interactive turn (`task_model_retry.retried_when_throttled`), with `stream_and_collect`'s own retry off so that the two do not multiply; only the last try's error counts below
 - **Fails closed.** A review that raises (one whose turn was cut at `max_tokens` or `max_turn_requests` included; its usage row is still written), a verdict whose `ok` cannot be read, no verdict at all on a step that changed nothing, or a git run whose step has no diff to show (unless its commit failed or it provably changed nothing), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
 - Only a rejection (`{"ok": false}`, or an `ok` read as one) → revert commit → set `resume_hint`, which says whether the change was undone (see Step Prompt Context) → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
