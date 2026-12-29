@@ -238,6 +238,9 @@ export interface StatusData {
   /** HTTP reply only: whether this account owns the data home's key entries,
    *  and the gateway's repair line when it does not. Absent on an older gateway. */
   data_home_access?: { ok: boolean; home: string; foreign: string[]; owner: string; help_url: string }
+  /** Why new messages are not being saved (the persistence watchdog's confirmed
+   *  failure), or null while saving works. Absent on an older gateway. */
+  data_home_not_saving?: 'disk_full' | 'quota' | 'read_only' | null
   /** Auto-approve modes forbidden by the `approval_modes` policy scope. Today the
    * scope governs `yolo` only, so this is `['yolo']` or empty; `normal`, `trust`
    * and `trust_reads` are non-deniable and never appear. The approval-mode picker

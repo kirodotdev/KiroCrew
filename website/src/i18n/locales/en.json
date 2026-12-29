@@ -787,6 +787,13 @@
       "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, so {{productName}} can't read them.",
       "unusable": "Some {{productName}} files in {{home}} can't be used by this account, so {{productName}} can't read them."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disk full: new messages are not being saved",
+      "title_quota": "Disk quota reached: new messages are not being saved",
+      "title_read_only": "Data folder is read-only: new messages are not being saved",
+      "message_free_space": "Free space on the disk that holds the {{productName}} data folder. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops.",
+      "message_read_only": "Make the disk that holds the {{productName}} data folder writable again. Keep {{productName}} running until this goes away: unsaved messages are lost if it stops."
+    },
     "crewWakeSection": {
       "cancel_new_schedule": "Cancel new schedule",
       "could_not_load_this_crew_s_schedules_so_what_wak": "Could not load this agent's schedules, so what wakes it is unknown.",
