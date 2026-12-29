@@ -23,13 +23,15 @@ function drop(held: { current: string | null }) {
 }
 
 /**
- * Settings > Kiro account: change the Kiro profile of the stored company
- * sign-in without signing in again. The button asks the gateway to list the
+ * Settings > Kiro account, and with *auto* a chat whose profile was deleted:
+ * change the Kiro profile of the stored company sign-in without signing in
+ * again. The button asks the gateway to list the
  * sign-in's profiles; the dialog then shows the sign-in's own profile step
  * (`KasProfileChoice`), and the pick is stored by the same poll a sign-in uses.
  * Closing the dialog, or leaving the page, drops the choice the gateway holds.
+ * *auto* shows no button: the dialog opens by itself, once.
  */
-export function KiroProfileChange({ disabled }: { disabled: boolean }) {
+export function KiroProfileChange({ disabled = false, auto = false }: { disabled?: boolean; auto?: boolean }) {
   const queryClient = useQueryClient()
   const resetSignInCaches = useSignInCacheReset()
   // The choice the gateway is holding for this card, until it is stored or dropped.
@@ -50,6 +52,13 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
       if (gone.current) drop(held)
     },
   })
+  const { mutate: beginNow } = begin
+  const asked = useRef(false)
+  useEffect(() => {
+    if (!auto || asked.current) return
+    asked.current = true
+    beginNow()
+  }, [auto, beginNow])
   const pick = useMutation({
     mutationFn: ({ loginId, arn }: { loginId: string; arn: string }) => api.kasLoginPoll(loginId, arn),
     onSuccess: (result, { loginId }) => {
@@ -111,6 +120,9 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
   } else if (choice) {
     // Only the profile in use is listed: nothing to pick, so no switch cost and no Change profile.
     const onlyCurrent = choice.profiles.length === 1 && choice.profiles[0].arn === choice.current
+    // Opened by itself: say why, unless the profile turns out to be there.
+    const deleted = auto && !choice.profiles.some(profile => profile.arn === choice.current)
+    const effect = deleted ? 'pages.developer.kiroSignInCard.change_profile_effect_gone' : 'pages.developer.kiroSignInCard.change_profile_effect'
     body = (
       <KasProfileChoice
         profiles={choice.profiles}
@@ -121,7 +133,7 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
         askAgent={false}
         cancelLabel={i18nT(onlyCurrent ? 'app.close' : 'components.confirmDialog.cancel')}
         continueLabel={i18nT('pages.developer.kiroSignInCard.change_profile_continue')}
-        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : 'pages.developer.kiroSignInCard.change_profile_effect')}
+        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : effect)}
         canContinue={!onlyCurrent}
         onContinue={arn => pick.mutate({ loginId: choice.login_id, arn })}
         onCancel={close}
@@ -130,20 +142,22 @@ export function KiroProfileChange({ disabled }: { disabled: boolean }) {
   }
   return (
     <>
-      <Btn
-        type="button"
-        disabled={disabled || begin.isPending}
-        onClick={() => begin.mutate()}
-        className={`mt-1 ${SIGN_IN_TEXT_BUTTON}`}
-        data-testid="kiro-profile-change"
-      >
-        {begin.isPending ? (
-          <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
-        ) : (
-          <ArrowLeftRight className="lucide-inline" aria-hidden="true" />
-        )}
-        {i18nT('pages.developer.kiroSignInCard.change_profile')}
-      </Btn>
+      {!auto && (
+        <Btn
+          type="button"
+          disabled={disabled || begin.isPending}
+          onClick={() => begin.mutate()}
+          className={`mt-1 ${SIGN_IN_TEXT_BUTTON}`}
+          data-testid="kiro-profile-change"
+        >
+          {begin.isPending ? (
+            <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
+          ) : (
+            <ArrowLeftRight className="lucide-inline" aria-hidden="true" />
+          )}
+          {i18nT('pages.developer.kiroSignInCard.change_profile')}
+        </Btn>
+      )}
       <Dialog open={body !== null} onOpenChange={open => { if (!open) close() }}>
         <DialogContent maxWidth={440} data-testid="kiro-profile-change-dialog">
           <DialogHeader>

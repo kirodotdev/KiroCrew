@@ -183,8 +183,10 @@ async def _deliver_cron_agent_result(
         # Delivered nowhere, but the next run's changed-result check above reads
         # this hash. No post time goes with it: should the job stop being silent,
         # a repeat of this unposted result is posted as a reminder, never held back.
-        job.last_posted_hash = rh
-        job.last_posted_at = 0.0
+        # An early run of a one-time job leaves no hash (_record_cron_delivery).
+        if not job.run_before_due:
+            job.last_posted_hash = rh
+            job.last_posted_at = 0.0
         return result_text
 
     # A crewmate reads its own scheduled turn's report and decides what to tell

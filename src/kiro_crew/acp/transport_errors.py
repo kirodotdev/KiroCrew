@@ -305,6 +305,8 @@ class AcpError(Exception):
         # Set by ``acp.kas_refused_sign_in``: Kiro refused the prompt while Crew's sign-in
         # is valid, so no sign-in fixes it and none of the sign-in tags above is set.
         self.signed_in_refused: bool = False
+        # Set with it when the chosen Kiro profile was deleted.
+        self.kiro_profile_gone: bool = False
         # Set from the raw frame when the backend holds no session under the id it
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.

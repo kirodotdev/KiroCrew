@@ -200,6 +200,9 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 # Fixed text; no args.
 GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
 GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+# The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
+# chooser of Settings > Kiro account over the row. Fixed text; no args.
+GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
 
 # A Kiro sign-in that could not be renewed now and was not refused. Its English is
 # ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.

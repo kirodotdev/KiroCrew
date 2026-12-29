@@ -621,6 +621,10 @@ class SessionMap:
         self._flush_task: asyncio.Task[None] | None = None
         self._snapshot_seq = 0
         self._written_seq = 0
+        # The newest ticket whose bytes were synced; behind _written_seq after an inline write.
+        self._synced_seq = 0
+        # The ticket of the last write made under _MAP_LOCK, which skips the disk sync.
+        self._inline_seq = 0
         self._io_lock = threading.Lock()
         # Set by ``_load`` when the file exists but could not be read; while set
         # ``_write_payload`` raises, so the unread map on disk is never replaced.
