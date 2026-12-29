@@ -115,19 +115,24 @@ def registered_tts_names() -> Tuple[str, ...]:
     return _names(_read("tts_providers", ()))
 
 
+#: Core's own duplex voice provider (``duplex_nova.NAME``), which no edition may replace.
+DUPLEX_BUILTIN = "amazon-nova-sonic"
 #: The edition's duplex voice providers as the full bootstrap installed them, for the life of the
 #: process: an edition can not change without a restart. Core has none.
 _duplex: "Tuple[DuplexProvider, ...]" = ()
 
 
 def duplex_providers() -> "Tuple[DuplexProvider, ...]":
-    """The edition's duplex voice providers, in registration order, as they were at boot."""
-    return _duplex
+    """Core's own duplex voice provider, then the edition's as they were at boot."""
+    # Imported here: the config loader imports this module in every process.
+    from kiro_crew.duplex_nova import PROVIDER
+
+    return (PROVIDER, *_duplex)
 
 
 def duplex_provider(name: str) -> "Optional[DuplexProvider]":
-    """The edition's duplex voice provider called *name*, or ``None``."""
-    return next((p for p in _duplex if p.name == name), None)
+    """The duplex voice provider called *name*, or ``None``."""
+    return next((p for p in duplex_providers() if p.name == name), None)
 
 
 def _default(fn_name: str) -> Optional[str]:
@@ -203,7 +208,9 @@ def _checked_duplex(registry: Any) -> "Tuple[DuplexProvider, ...]":
     # Optional, so a registry built before it has none.
     offer = getattr(registry, "duplex_providers", None)
     duplex = tuple(offer() or ()) if callable(offer) else ()
-    _checked_names(duplex, "duplex voice", frozenset({"off"}), "means no provider")
+    _checked_names(
+        duplex, "duplex voice", frozenset({"off", DUPLEX_BUILTIN}), "is core's own or no provider"
+    )
     for provider in duplex:
         # Refused, not cut: the end of the sentence may be the part that says what is kept.
         said = _text(getattr(provider, "description", None), MAX_DESCRIPTION_CHARS + 1)

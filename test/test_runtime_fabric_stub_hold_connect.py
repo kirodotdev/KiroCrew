@@ -32,11 +32,17 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(stub, "_reconnect_now", lambda: 0.0)
     monkeypatch.setattr(stub, "_safe_close", close)
 
-    async def run(answers: list[Any], outcomes: tuple[Any, ...] = (), poolable: bool = True) -> Any:
+    async def run(
+        answers: list[Any],
+        outcomes: tuple[Any, ...] = (),
+        poolable: bool = True,
+        launches: Any = None,
+    ) -> Any:
         said, verdicts = iter(answers), iter(outcomes)
 
         async def handshake(path: str, payload: dict[str, Any]) -> Any:
             answer = next(said)
+            sent.append(payload.get("env"))
             if isinstance(answer, Exception):
                 raise answer
             name = f"writer-{payload['stub_uuid']}"
@@ -48,10 +54,18 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(stub, "handshake", handshake)
         monkeypatch.setattr(stub, "_ensure_backend_admitted", admitted)
         hold = stub_connect_fabric.hold_connect(
-            "sock", {}, asyncio.Event(), poolable=poolable, server="notes", pool_label="notes"
+            "sock",
+            {"env": "at the start"},
+            asyncio.Event(),
+            poolable=poolable,
+            server="notes",
+            pool_label="notes",
+            read_launch=launches,
         )
         return await finished(hold, "the held connect"), closed
 
+    sent: list[Any] = []
+    run.sent = sent  # type: ignore[attr-defined]
     return run
 
 
@@ -78,6 +92,23 @@ async def test_an_outage_and_a_connection_closed_with_no_verdict_are_tried_again
     )
     assert (connection.outcome, connection.verdict) == ready
     assert len(closed) == 1 and connection.writer not in closed
+
+
+@pytest.mark.asyncio
+async def test_each_attempt_registers_the_launch_the_server_has_now(held) -> None:
+    """An edit of the server's env restarts the gatewayd: the next one starts only the edited
+    launch. While the file cannot be read, the launch last read is sent."""
+    reads = iter([{"env": "edited"}, OSError("being written"), {"env": "edited again"}])
+
+    async def read() -> dict[str, str]:
+        launch = next(reads)
+        if isinstance(launch, Exception):
+            raise launch
+        return launch
+
+    starting = stub_link.FallbackRequestedError("starting")
+    await held([starting, starting, ["poolable_ack", "tenant_nonce"]], launches=read)
+    assert held.sent == ["edited", "edited", "edited again"]
 
 
 @pytest.mark.asyncio

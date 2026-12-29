@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any, NamedTuple, Optional
+from typing import Any, Awaitable, Callable, NamedTuple, Optional
 
 from kiro_crew.mcp_gateway import stub_bridge, stub_link
 from kiro_crew.mcp_gateway.shutdown_budget import COPY_SCOPE_STOPS_SECS, TOTAL_SHUTDOWN_BUDGET_SECS
@@ -66,6 +66,7 @@ async def hold_connect(
     poolable: bool,
     server: str,
     pool_label: str,
+    read_launch: Optional[Callable[[], Awaitable[dict[str, str]]]] = None,
 ) -> Optional[Held]:
     """Register with the gatewayd that replaces the one that stopped, and be admitted.
 
@@ -73,6 +74,8 @@ async def hold_connect(
     *stop_event* is set, or when the next one cannot serve this stub (another code
     generation, a missing capability, a caller it refuses). The bound covers reaching
     a gatewayd; the wait in its spawn queue has the budget every connect has there.
+    *read_launch* is ``stub_link._reconnect``'s: every attempt registers the launch the
+    server has now, since an edit of its env is what restarts the daemon.
     """
     deadline = stub_link._reconnect_now() + CONNECT_HOLD_SECS
     delay = _HOLD_BACKOFF_START_SECS
@@ -86,6 +89,11 @@ async def hold_connect(
             )
             return None
         delay = min(delay * 2, _HOLD_BACKOFF_MAX_SECS)
+        if read_launch is not None:
+            try:
+                payload = {**payload, **await read_launch()}
+            except Exception as exc:  # noqa: BLE001 - the launch it has may still be right
+                stub_bridge.logger.warning("stub connect: keeping the previous launch (%s)", exc)
         # A new handle per attempt, for the reason ``stub_link._reconnect`` mints one.
         attempt = {**payload, "stub_uuid": str(uuid.uuid4())}
         try:

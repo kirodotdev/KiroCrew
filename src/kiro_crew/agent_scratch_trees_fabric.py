@@ -4,7 +4,7 @@
 bindings on every admit and parses the index on every read, as on main. With the
 runtime fabric on its three seams call here instead:
 
-- :func:`prune_when_due`: rows whose tree is gone are pruned once the index has
+- :func:`gone_when_due`: rows whose tree is gone are pruned once the index has
   doubled past the rows the last prune kept (never below :data:`_PRUNE_FLOOR`), so
   a burst of N session starts stats each tree a bounded number of times instead of
   once per start: N starts each stating every row was N^2 stats (7% of the gateway's
@@ -68,16 +68,17 @@ def _prune_due(root: Path, rows: dict[str, str]) -> bool:
     return size > trees._TREE_INDEX_MAX_BYTES // 2
 
 
-def prune_when_due(root: Path, rows: dict[str, str]) -> dict[str, str]:
-    """*rows*, pruned of every row whose tree is gone when a prune is due. Index lock held."""
+def gone_when_due(root: Path, rows: dict[str, str]) -> set[str]:
+    """The keys of *rows* whose tree is gone, to prune now; none until a prune is due.
+    Index lock held."""
     global _ROWS_AT_LAST_PRUNE
     from kiro_crew import agent_scratch_trees as trees
 
     if not _prune_due(root, rows):
-        return rows
-    rows = {k: v for k, v in rows.items() if trees.agent_scratch._is_plain_dir(root / v)}
-    _ROWS_AT_LAST_PRUNE = len(rows)
-    return rows
+        return set()
+    gone = {k for k, v in rows.items() if not trees.agent_scratch._is_plain_dir(root / v)}
+    _ROWS_AT_LAST_PRUNE = len(rows) - len(gone)
+    return gone
 
 
 def _sweep_live_bindings() -> None:

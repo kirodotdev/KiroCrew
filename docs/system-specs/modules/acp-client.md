@@ -5591,6 +5591,14 @@ with background jobs on read such a turn. Design record:
   exit finds none to record as `outcome_unknown` and a chat opened again lists them as
   stopped. A linked slot's session outlives its tab, so its jobs run on and are not
   counted.
+- **A `/compact` over a job's turn.** `_kiro/session/compact` starts no turn, so a turn KAS
+  starts for a job that ended before or during the request does not belong to its reader.
+  KAS refuses the request at once while that turn runs. The reader puts aside every frame
+  from the job's `turn_start` on, apart from the compaction's own answer and
+  `summarization_*` status (`session_handle_agent_turns._hold_job_wake_frame`), and when
+  the request ends those frames go back to the head of the queue and the turn is handed to
+  the chat again (`_rearm_agent_turn`). So the job's next step runs, and a permission
+  request in it is shown, whether the compaction was refused or done.
 - **A job the engine's exit cut.** When a KAS process exits, its running jobs end
   `outcome_unknown` and each chat gets one notice row
   (`dashboard/background_tasks._on_runtime_death`). A native Slack thread gets the same line

@@ -85,6 +85,27 @@ def test_a_chat_moved_to_another_engine_brings_its_folder(windows) -> None:
     assert _open(CHAT_A, new) == folder and (folder / "run.log").exists()
 
 
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_CODEX])
+def test_a_moved_chat_is_told_its_own_new_folder_and_where_its_files_are(windows, backend) -> None:
+    """The engine's directory is not what ``$KIROCREW_SCRATCH`` says in a chat that has a
+    folder in it. A chat of another harness has none, and gets main's line."""
+    from kiro_crew.context_assembly import scratch_moved
+    from kiro_crew.session_allocation_parts.scratch_cwd import _note_moved_scratch
+
+    old, new = windows
+    if backend == ACP_BACKEND_KAS:
+        (_open(CHAT_A, old) / "run.log").write_text("mine")
+    told = scratch.open_folder(CHAT_A, new, backend) or new
+    _note_moved_scratch(CHAT_A, old, SimpleNamespace(work_scratch_dir=new))
+    line = scratch_moved.turn_block(CHAT_A)
+    assert line.startswith(
+        f"{scratch_moved.SCRATCH_MOVED_HEADER} $KIROCREW_SCRATCH is now {told}. "
+    )
+    assert line.endswith("\n\n") and str(old) in line
+    assert (scratch._FILES_CAME in line) == (backend == ACP_BACKEND_KAS)
+    assert (told == new) == (backend == ACP_BACKEND_CODEX)
+
+
 def test_a_chat_from_before_the_fabric_brings_its_files_and_not_the_processs(windows) -> None:
     old, new = windows
     (old / "clone").mkdir()
@@ -284,13 +305,17 @@ async def test_the_sweep_keeps_the_directory_a_chat_comes_back_to(
     old, _new = windows
     (_open(CHAT_A, old) / "note.txt").write_text("mine")
     assert agent_scratch_trees.record_tree(CHAT_A, old)
+    if why != "hibernated":  # a bound directory is kept without the fabric's mark
+        assert agent_scratch_trees.abandon_tree(CHAT_A)
     _end(old, monkeypatch)
     monkeypatch.setattr(agent_scratch.agent_scratch_users, "scratch_users", lambda *_a: {})
     now = scratch.time.time()
     if why == "owed":
         trees_fabric.set_places({(CHAT_A, old.name): trees_fabric.Place(owed_since=now)})
+    # Past the wait main gives a bound directory, and an unbound one.
+    idle = 2 * (agent_scratch._UNOWNED_IDLE_SECONDS if why == "hibernated" else 3600)
     for path in (*old.rglob("*"), old):
-        os.utime(path, (now - 7200, now - 7200))
+        os.utime(path, (now - idle, now - idle))
     state = SimpleNamespace(hibernated={CHAT_A: object()} if why == "hibernated" else {})
     sessions = SimpleNamespace(_cleanup_boundary=lambda: SimpleNamespace(state=state))
     await scratch.sweep_scratch(sessions)

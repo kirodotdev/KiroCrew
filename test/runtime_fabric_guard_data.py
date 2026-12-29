@@ -664,6 +664,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.crewmate_worker_reload", "reload_if_idle"),
         ("kiro_crew.agent_scratch_trees", "_admit_tree_binding"),
         # Where a chat's scratch files still are: its writer and its hold.
+        ("kiro_crew.session_allocation_parts.scratch_cwd", "_note_moved_scratch"),
         ("kiro_crew.session_allocation_parts.scratch_ownership", "_settle_ownership"),
         ("kiro_crew.slack.gateway_runtime.process_entry", "run_gateway._run_agent_scratch_sweep"),
         ("kiro_crew.agent_scratch_trees", "_read_index_document"),

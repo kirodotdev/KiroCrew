@@ -85,6 +85,11 @@ _MAX_EARLIER = 1000
 _FOLDERS_PER_KEY = 4
 #: How long a directory with files a chat is still owed is kept from the scratch sweep.
 _OWED_HOLD_SECS = 7 * 24 * 3600.0
+#: What a moved chat is told beside its new folder's path (:func:`note_moved`).
+_FILES_CAME = (
+    " Files this chat had there are in the new directory, or in an `earlier-` folder in it;"
+    " look there before you make them again."
+)
 #: Most parent hops followed: a sub-agent of a sub-agent of a chat is two.
 _MAX_HOPS = 16
 
@@ -430,6 +435,21 @@ def binding(session_key: str, window: str) -> str:
     with _LOCK:
         folders = _FOLDERS.get(session_key, ())
     return next((str(f) for f in reversed(folders) if str(f.parent) == window), window)
+
+
+def note_moved(session_key: str, old: Path, window: Path, rescue: Path) -> None:
+    """``scratch_moved.note_moved`` for a chat now on *window*. One with a folder there is told
+    that folder's path, and that its files came along (:func:`_bring_files`)."""
+    from kiro_crew.context_assembly import scratch_moved
+
+    folder = Path(binding(session_key, str(window)))
+    scratch_moved.note_moved(session_key, old, folder, rescue)
+    if folder == window:
+        return
+    with scratch_moved._LOCK:
+        text = scratch_moved._PENDING.get(session_key)
+        if text is not None:
+            scratch_moved._PENDING[session_key] = text.rstrip("\n") + _FILES_CAME + "\n\n"
 
 
 def _roots(cwd: str) -> set[str]:

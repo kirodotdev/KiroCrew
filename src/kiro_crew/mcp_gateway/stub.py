@@ -81,6 +81,7 @@ from kiro_crew.mcp_gateway.stub_register import (
     _default_socket_path,
     _resolve_channel_id,
     build_register_payload,
+    current_launch,
 )
 
 # --- Import budget ----------------------------------------------------------
@@ -737,6 +738,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
                 poolable=bool(args.poolable),
                 server=args.server,
                 pool_label=pool_label,
+                read_launch=lambda: loop.run_in_executor(
+                    subprocess_executor(), current_launch, args
+                ),
             )
             if held is not None:
                 reader, writer, stub_uuid, registered, outcome, ready = held
@@ -970,6 +974,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
                 poolable=bool(args.poolable),
                 server=args.server,
                 pool_label=pool_label,
+                read_launch=lambda: loop.run_in_executor(
+                    subprocess_executor(), current_launch, args
+                ),
             )
             if held is not None and held.outcome == _ADMIT_READY:
                 reader, writer, stub_uuid = held.reader, held.writer, held.stub_uuid
@@ -1016,6 +1023,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             stop_event,
             poolable=bool(args.poolable),
             pool_label=pool_label,
+            read_launch=lambda: loop.run_in_executor(
+                subprocess_executor(), current_launch, args
+            ),
         )
         if attached is None:
             logger.warning(

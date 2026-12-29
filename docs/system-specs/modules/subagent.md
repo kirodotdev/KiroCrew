@@ -5559,6 +5559,10 @@ spawn_run(task="grep the 2 GB build log for the first traceback")
 spawn_run(tasks=["search docs for X", "check pipeline status", "review CR-123"])
 ```
 
+A call that gives both `task` and `tasks` is refused before anything starts: a batch
+reads `tasks` alone, so shared instructions in `task` would reach no subagent. An
+empty `task` beside `tasks`, or an empty `tasks` beside `task`, counts as not given.
+
 `tasks` and `agents` each hold at most `SPAWN_BATCH_MEMBERS_MAX` (128) members,
 the one bound `spawn_sub_agents.agents` shares, refused by the schema before any
 deferred state is built: a parked step retains its member list until submission
@@ -7254,7 +7258,9 @@ The mechanism is one extra window plus one env value, applied at three seams:
   `chat-<digest>` folder is renamed into the new window, and a directory its session tree
   had alone (the fabric was off) gives its entries, less `.owner`, the engine log and the
   AWS helper's folder. So a gateway restart, which hands a shared engine's directory back to
-  none of its chats, does not empty their folders. The resume says which directory it was
+  none of its chats, does not empty their folders. The `[SCRATCH MOVED]`
+  line of such a chat (below) names its new folder and says that its files are there
+  (`note_moved`). The resume says which directory it was
   (`note_earlier`, from `_recorded_tree_of_own_session_tree`); loose files in a directory
   several chats recorded go to nobody. A chat that works in the new window itself (the plain
   file at its folder's name) gets the files at the top of that window. Each entry moves by a
@@ -7293,7 +7299,7 @@ The mechanism is one extra window plus one env value, applied at three seams:
   background has the session's own value. With the fabric off nothing here runs.
 - **A resumed conversation rejoins its tree.** A key whose process ended (a
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
-  fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits
+  fresh allocation whose old tree an hour's sweep would take with the work in it. The sweep keeps a tree a binding names (`agent_scratch_trees.bound_tree_names`, the persisted rows plus this process's own) past its dead owner for `_UNOWNED_IDLE_SECONDS` with no write instead of the hour, and every tree when the index cannot be read; deleting a chat whose live session the delete tears down retires that binding (`slot_teardown`), so the hour applies again. When a resume still starts in a new tree (the tree was reclaimed or refused), `get_or_create` compares the directory the key was bound to before the start (`agent_scratch_trees.previous_tree`: the binding row, else the `\x00reclaimed` row a later write moved a gone binding into, capped at 512 keys) with the provider's `work_scratch_dir`, and the next turn carries one `[SCRATCH MOVED]` line naming the new path, the old one and the rescue folder (`context_assembly.scratch_moved`). The index lives in `agent_scratch_trees`. `get_or_create` awaits
   `agent_scratch_trees.record_tree` off-loop and attempts best-effort persistence
   before publishing the session's SID. For a directory only this key owns, a failed
   write, or an index that cannot be opened, logs a warning and the session starts:

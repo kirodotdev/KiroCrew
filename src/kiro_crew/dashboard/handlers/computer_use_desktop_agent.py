@@ -454,6 +454,8 @@ class DesktopAgent:
 
     def payload_from(self, facts: Facts) -> dict[str, Any]:
         """The ``State`` for *facts*. Never raises."""
+        from kiro_crew.dashboard.desktop_routine import due_soon  # not at each start
+
         available, reason = True, ""
         if not self.is_macos():
             available, reason = False, REASON_NOT_MACOS
@@ -468,6 +470,7 @@ class DesktopAgent:
             "preview": facts.preview,
             "duplex_voice": facts.duplex_voice,
             "voice_input": facts.voice_input,
+            "routine_due": available and facts.preview and due_soon(self.state),
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),

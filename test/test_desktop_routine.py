@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -28,7 +29,7 @@ from kiro_crew.cron import CronService
 from kiro_crew.cron_service import run_mode
 from kiro_crew.cron_service.execution import close_run
 from kiro_crew.cron_service.model import ROUTINE_CHANGED_NOTE
-from kiro_crew.dashboard import chat_runner, deferred_approvals
+from kiro_crew.dashboard import chat_runner, chat_trust_restart, deferred_approvals
 from kiro_crew.dashboard import desktop_routine as routine
 from kiro_crew.dashboard import full_chat_waits, mate_welcome
 from kiro_crew.dashboard.answering_mode import chat_trusts
@@ -307,6 +308,97 @@ def test_one_that_would_open_a_chat_more_than_once_a_day_is_refused(tool) -> Non
     assert said.startswith("Error") and "at most once a day" in said
 
 
+@pytest.mark.parametrize(
+    ("wait", "routine_", "enabled", "due"),
+    [
+        (routine.READY_SECS - 5, True, True, True),
+        (routine.READY_SECS + 60, True, True, False),
+        (routine.READY_SECS - 5, False, True, False),
+        (routine.READY_SECS - 5, True, False, False),
+    ],
+)
+def test_the_app_is_told_of_a_routine_that_is_due_soon(
+    tmp_path, wait: float, routine_: bool, enabled: bool, due: bool
+) -> None:
+    crons = CronService(tmp_path)
+    kwargs = {"at_ts": time.time() + wait, "works_in_apps": routine_, "enabled": enabled}
+    crons.add_job("r", "Tidy up.", **kwargs)
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is due
+    assert routine.due_soon(SimpleNamespace(crons=None)) is False
+
+
+def test_the_app_is_told_of_the_last_seconds_before_a_day_that_the_routine_skips(
+    tmp_path, monkeypatch
+) -> None:
+    crons = CronService(tmp_path)
+    at = datetime(2030, 5, 1, 23, 59, 55, tzinfo=timezone.utc).timestamp()
+    kwargs: dict[str, Any] = {"at_ts": at, "timezone": "UTC", "skip_dates": ["2030-05-02"]}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: at - 45))
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is True
+
+
+def test_the_app_is_not_told_of_a_day_that_the_routine_skips(tmp_path) -> None:
+    crons = CronService(tmp_path)
+    at = datetime.now(timezone.utc) + timedelta(seconds=routine.READY_SECS - 5)
+    kwargs: dict[str, Any] = {"at_ts": at.timestamp(), "timezone": "UTC", "works_in_apps": True}
+    job = crons.add_job("r", "Tidy up.", **kwargs)
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is True
+    crons.update_job(job.id, skip_dates=[at.strftime("%Y-%m-%d")])
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is False
+
+
+@pytest.mark.parametrize(
+    ("clock", "due"), [("09:00:00", False), ("23:50:10", True), ("23:55:00", True)]
+)
+def test_a_one_time_routine_on_a_skipped_day_is_due_at_midnight_only_when_it_still_runs_then(
+    tmp_path, monkeypatch, clock: str, due: bool
+) -> None:
+    crons = CronService(tmp_path)
+    at = datetime.fromisoformat(f"2030-05-01T{clock}+00:00").timestamp()
+    kwargs: dict[str, Any] = {"at_ts": at, "timezone": "UTC", "skip_dates": ["2030-05-01"]}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    late = datetime(2030, 5, 1, 23, 59, 20, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: late))
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is due
+
+
+def test_a_yearly_routine_with_skipped_days_is_asked_about_without_a_warning(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    crons = CronService(tmp_path)
+    skipped = ["2031-01-01", "2032-01-01"]
+    kwargs: dict[str, Any] = {"cron_expr": "0 9 1 1 *", "timezone": "UTC", "skip_dates": skipped}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    now = datetime(2030, 5, 1, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: now))
+    caplog.clear()
+    for _ in range(3):
+        assert routine.due_soon(SimpleNamespace(crons=crons)) is False
+    assert not [record for record in caplog.records if record.name == "kiro_crew.cron"]
+
+
+@pytest.mark.parametrize(
+    ("clock", "due"),
+    [
+        ("2026-03-08T01:58:30-05:00", False),
+        ("2026-03-08T03:28:30-04:00", True),
+        ("2026-03-09T02:27:30-04:00", False),
+        ("2026-03-09T02:28:30-04:00", True),
+    ],
+)
+def test_the_app_is_told_when_the_scheduler_will_run_it_also_as_the_clock_changes(
+    tmp_path, monkeypatch, clock: str, due: bool
+) -> None:
+    # There is no 02:30 on the 8th: the scheduler runs it at 03:30, in the new time.
+    crons = CronService(tmp_path)
+    kwargs: dict[str, Any] = {"cron_expr": "30 2 * * *", "timezone": "America/Toronto"}
+    crons.add_job("r", "Tidy up.", works_in_apps=True, **kwargs)
+    at = datetime.fromisoformat(clock).timestamp()
+    monkeypatch.setattr(routine, "time", SimpleNamespace(time=lambda: at))
+    assert routine.due_soon(SimpleNamespace(crons=crons)) is due
+
+
 def _fire(world: SimpleNamespace, job: Any = JOB, *, manual: bool = False) -> Any:
     return routine.fire(world.state, job, manual=manual, gates=(world.gate,))
 
@@ -451,6 +543,14 @@ def lent(tmp_path, monkeypatch) -> Iterator[Any]:
     slot = state.get_or_create_slot("chat-r")
     with run_mode.lent_to_chat("chat-r", "job1", lambda: "auto"):
         yield SimpleNamespace(state=state, slot=slot)
+
+
+def test_a_restart_brings_back_no_trust_that_a_routine_lent(lent) -> None:
+    # What the gateway writes down of its chats' modes, to give them back after a restart.
+    assert chat_trusts(lent.slot, granted=True)
+    assert not chat_trust_restart._held_now(lent.state)
+    lent.slot._trust = True
+    assert [held.mode for held in chat_trust_restart._held_now(lent.state)] == ["trust"]
 
 
 def _turn_is_over(slot: Any) -> None:

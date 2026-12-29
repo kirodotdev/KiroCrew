@@ -646,6 +646,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             self.last_prompt_stats.text_chunks += 1
             self._stale_eligible = self._no_tool_in_flight()
             self._prompt_or_tool_seen = True
+        elif ev.kind == EVENT_THINKING_CHUNK and not msg.fanout_no_owner:
+            self.last_prompt_stats.thinking_chunks += 1
         elif ev.kind == EVENT_TOOL_CALL:
             self._stale_eligible = False
             self._tool_dispatched = True

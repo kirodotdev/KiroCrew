@@ -487,10 +487,14 @@ export interface KasLoginProfileChoice {
  * dashboard opens `auth_url` in the user's browser; the portal redirects back
  * to `http://localhost:<port>` on this machine, and the gateway finishes the
  * exchange itself — the user confirms nothing. Polled with the same login_id.
+ * `reach_check` is what `reach_url` answers this page before `auth_url` is opened
+ * (`utils/browserReach.ts`); an older gateway sends neither.
  */
 export interface KasLoginLoopbackSession extends KasLoginDeviceSession {
   auth_url: string
   port: number
+  reach_url?: string
+  reach_check?: string
 }
 
 export interface AgentImportCategory {
@@ -550,6 +554,8 @@ export interface AgentImportApplyResponse {
   ok: true
   conflict_strategy: AgentImportConflictStrategy
   summary: AgentImportSummary
+  /** Skills that came over, and the ids of the sources that instructions came from. */
+  came_over?: { skills: number; instructions: string[] }
   /** Present when MCP servers were imported; false when the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
 }

@@ -68,7 +68,9 @@ no user-level spec (neither `agent.session_agent_spec_path` nor the linked reade
 spec read looks, or two differing specs claim it with no pin: a name only a
 checkout's `.kiro/agents` declares may resolve to nothing in the run's own
 working directory) and no carrier give `""`, the
-configured default agent. An explicit `agent` still wins.
+configured default agent. An explicit `agent` still wins. A request that carries
+an installed app's claim and names no agent is refused before that default
+applies (see the app caller's rule below).
 
 The inherited agent is resolved per run, each time one of those sessions opens:
 a step or review reads `run.execution_context`, and decompose (a replan too)
@@ -777,6 +779,18 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 
 Parallel groups are throttled to prevent resource exhaustion from simultaneous kiro-cli cold starts. Each kiro-cli cold start spawns MCP server child processes, so concurrent tasks multiply startup pressure.
 
+The planning prompt asks for steps numbered from 1, each with its own `step` number, and
+`depends_on` lists those numbers. A model may still count from 0, and that count read as
+one from 1 drops the first dependency and moves the others back by one step.
+`parse_tasks` therefore decides the count for the whole reply (`_first_step_number`): a
+step that depends on the number just before its own position counts from 1, since from 0
+it would wait for itself; else a dependency on 0 counts from 0; else the reply's `step`
+numbers decide when they agree; else 1. Only what the parser itself reads takes part: an
+entry without a title, the first step's own dependencies, a boolean and a fraction name no
+step and decide nothing. The stored `Task.index` and `depends_on` always count from
+1, and so do plan edits, which are not re-read this way (pinned by
+`test/test_plan_reply_step_numbers.py`).
+
 A parsed plan (LLM or YAML) goes through `task_planner.normalize_cross_group_deps`: a
 step that depends on any member of an earlier wave also gets that wave's other members
 whose index is below its own, and keeps every dependency it declared. A wave member at
@@ -982,8 +996,18 @@ keeps: the route refuses a mismatch early (`_kept_agent`), and `execute_plan(app
 again under its start reservation and raises `AgentTurnRefused` on a mismatch, answered the same
 way. Each such request files one `app_isolation` SEL row (`taskrunner.start`, `.plan`, `.execute`):
 `denied` as a refused spawn's is, `allowed` with the agent named (on execute in one `finally`,
-whatever way the request ends). A request that names no agent and a caller with no app claim are not
-judged there.
+whatever way the request ends). A caller with no app claim is not judged there.
+
+A request that names no agent (absent, `""` or `null`) would run on the owner's default agent, so one
+that carries an installed app's claim is refused `403 app_agent_required`, with one `denied`
+`app_isolation` row and before fair admission, the inline spec write and the runner: on start and
+plan always, and on execute and retry (`taskrunner.retry`; retry takes no agent) when the run keeps
+no agent (`_run_agent`). A run that keeps an agent runs it, and a reference to no run is the
+runner's to answer. So a `task_run` call, which posts no agent, starts nothing when it carries an
+installed app's claim. A request whose claim starts with `local-grant:` (a Crew API grant's
+session) or `owner-remote:` (the owner's remote credential) is not judged for naming none: it is
+answered as before. The rule reads the app claim the request carries; how that claim is set is
+not part of it.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
