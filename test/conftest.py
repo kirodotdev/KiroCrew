@@ -482,6 +482,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_page_summary_runs,
+    _forget_pr_watch_turns,
     _forget_seen_notifications_file,
     _forget_workers_a_person_ended,
     _fresh_kas_workflow_dashboard_state,

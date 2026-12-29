@@ -271,8 +271,13 @@ async def test_events_start_only_with_a_usable_wake_store_and_are_published_once
         is None
     )
 
+    from kiro_crew.dashboard import mcp_watch_turns
+
+    bound_at_start: list[bool] = []
+
     async def started(self: Any) -> None:
-        return None
+        # A wake sent as the source starts finds its watch's turn observer bound.
+        bound_at_start.append(mcp_watch_turns._SOURCE == [self])
 
     monkeypatch.setattr(McpSource, "start", started)
     monkeypatch.setattr("kiro_crew.scheduling.chat_wakes.entry_error", lambda entry: "")
@@ -283,6 +288,7 @@ async def test_events_start_only_with_a_usable_wake_store_and_are_published_once
     assert found is not None and state._mcp_events is found
     assert found.servers() == frozenset({"fake"})
     await found.close()
+    assert bound_at_start == [True] and mcp_watch_turns._SOURCE == []
 
 
 @pytest.mark.asyncio
