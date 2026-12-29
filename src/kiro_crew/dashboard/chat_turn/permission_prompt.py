@@ -408,7 +408,7 @@ async def _on_permission_prompt(
     _exact_never_holds = _base_never_holds = False
     if event.is_shell:
         _exact_never_holds, _base_never_holds = await asyncio.to_thread(
-            grants_never_hold, _trust_key, _base
+            grants_never_hold, _trust_key, _base, shell_home=shell_home_for_event(event)
         )
     if _command_grantable and _exact_never_holds:
         # ``full_command`` is an offer of the exact grant to a client that reads no

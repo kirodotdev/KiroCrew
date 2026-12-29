@@ -9467,7 +9467,8 @@ job's `env`, else the gateway's HOME; unknown in a pod), under every absolute-pa
 and both spellings share one pin. It holds only when the whole command line is that one
 word plus plain argument words (`name_grant._LONE_HOME_COMMAND_RE`: no quote, `$`,
 redirect, separator, brace, glob, comment, CR or newline), when that HOME is known (only
-the dashboard surfaces pass it; a channel card does not, so there it asks), and when the
+the dashboard surfaces pass it; a channel card does not, so there it asks and
+`grants_never_hold` offers no grant for it), and when the
 expanded file's real path stays inside that HOME. `~user`, `~+`, `~-` and a `~/` shebang
 interpreter stay relative. Pinned by `test_name_grant_home.py`.
 

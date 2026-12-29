@@ -204,6 +204,19 @@ class TestHomeRelativePrograms:
         assert name_grant.shell_home_for_event(SimpleNamespace()) is None
         assert name_grant.shell_home_for_event(SimpleNamespace(shell_home="")) is None
 
+    def test_a_card_offers_no_home_grant_that_can_never_hold(self, home):
+        # With no shell HOME (a channel card, a pod) the later check refuses the
+        # grant every time, so the card must not offer it.
+        assert name_grant.grants_never_hold("~/bin/tool --help", "~/bin/tool") == (True, True)
+        assert name_grant.grants_never_hold(
+            "~/bin/tool --help", "~/bin/tool", shell_home=str(home)
+        ) == (False, False)
+        # A line the plain-command rule refuses never holds as it is, whatever
+        # the HOME; each program's own grant still can.
+        assert name_grant.grants_never_hold(
+            "~/bin/tool | head", "~/bin/tool,head", shell_home=str(home)
+        ) == (True, False)
+
     @pytest.mark.parametrize(
         ("command", "names"),
         [

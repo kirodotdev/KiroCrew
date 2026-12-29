@@ -1384,7 +1384,9 @@ def name_grant_refusal(
     return None
 
 
-def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
+def grants_never_hold(
+    command: str, base_command: str, *, shell_home: str | None = None
+) -> tuple[bool, bool]:
     """Which grants for *command* are refused every time: ``(exact, any arguments)``.
 
     The text decides, for example a cmdlet, ``cmd``, a relative path or a ``$(...)``. One
@@ -1392,17 +1394,25 @@ def grants_never_hold(command: str, base_command: str) -> tuple[bool, bool]:
     approves. The grant for any arguments is stored for each program of *base_command*
     (:func:`kiro_crew.trust_patterns.extract_base_command`), so it is of no use only when
     every one is refused. No program file is touched.
+
+    *shell_home* is the one :func:`name_grant_refusal` will be given for the same
+    call: without it a ``~/`` program is refused every time.
     """
 
     bases = [base for base in base_command.split(",") if base]
-    return _text_never_holds(command), bool(bases) and all(map(_text_never_holds, bases))
+    return _text_never_holds(command, shell_home), bool(bases) and all(
+        _text_never_holds(base, shell_home) for base in bases
+    )
 
 
-def _text_never_holds(command: str) -> bool:
+def _text_never_holds(command: str, shell_home: str | None = None) -> bool:
     """Whether :func:`name_grant_refusal` refuses *command* for its text alone."""
 
     names = _names_or_refusal(command)
-    return isinstance(names, Refusal) or any(_text_refusal(name) is not None for name in names)
+    return isinstance(names, Refusal) or any(
+        _text_refusal(name) is not None or (_home_relative(name) and not shell_home)
+        for name in names
+    )
 
 
 def shell_home_for_event(event: object) -> str | None:
