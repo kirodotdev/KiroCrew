@@ -101,8 +101,8 @@ _CHAT_CLOSED = (
 #: when such a card can be answered already, so it does not say that one is open.
 _OPEN_ELSEWHERE = (
     f"{_HEAD}This chat is a copy of another one. The approval card the copied messages speak of "
-    "was not copied: it belongs to the first chat, and an answer to it counts only there. Nothing waits for approval in "
-    "this chat."
+    "was not copied: it belongs to the first chat, and an answer to it counts only there. "
+    "Nothing waits for approval in this chat."
 )
 
 
@@ -121,6 +121,7 @@ def tell_fork(slot: Any, fork: Any) -> None:
     the copied transcript says that a call waits."""
     if deferred_approvals.open_card_rows(slot):
         fork._pending_subagent_failures.append(_OPEN_ELSEWHERE)
+
 
 #: What ended a worker's card, as its conductor is told (:func:`tell_conductor`).
 BY_REJECTION = "the call was rejected"
