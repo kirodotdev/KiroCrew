@@ -434,6 +434,68 @@ class TestGitPushEnforcement:
         ):
             assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
 
+    def test_other_expansions_outside_the_fresh_body_keep_mains_answer(
+        self, captured_sel_events, monkeypatch
+    ) -> None:
+        """The fresh reading applies only when the line outside its fresh bodies is
+        plain. With any other expansion or substitution there, the answer is the
+        same with and without the fresh reading, so it is main's answer."""
+        from kiro_crew.security import argv_floor
+        from kiro_crew.security.shell_normalizer_walk import _plain_outside_fresh_bodies
+
+        others = (
+            "$x",
+            "${x}",
+            "$((1))",
+            "$'a'",
+            "`date`",
+            "<(date)",
+            ">(cat)",
+            "$(date)",
+            "'a'",
+            "\\a",
+            "{a,b}",
+            "~",
+            "*",
+            "a?",
+            "[a]",
+            "!!",
+            "# c",
+            "@a",
+            "%a%",
+            "^a",
+            "a,b",
+            "| cat",
+            "< f",
+            "> f",
+            "(true)",
+            "\u2019",
+            "\t",
+        )
+        lines = []
+        for other in others:
+            for target in ("feature/x", "main", "ma${x}in"):
+                lines += [
+                    f'echo "$(date)" {other}; {PUSH} origin {target}',
+                    f'echo {other} "$(date)" && {PUSH} origin {target}',
+                    f'git commit -m "x $(date)" && {PUSH} origin {target} {other}',
+                ]
+        for line in lines:
+            assert not _plain_outside_fresh_bodies(line), line
+        with_fresh = [is_denied(line) for line in lines]
+        first = argv_floor._shell_payload_sources
+        monkeypatch.setattr(
+            argv_floor,
+            "_shell_payload_sources",
+            lambda text, *, fresh_quoted=False: first(text),
+        )
+        assert [is_denied(line) for line in lines] == with_fresh
+        for plain in (
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x',
+            f'echo "$(date)"; {PUSH} origin feature/x',
+        ):
+            assert _plain_outside_fresh_bodies(plain), plain
+
     def test_the_fresh_reading_keeps_the_first_readings_gated_tags(
         self, captured_sel_events, monkeypatch
     ) -> None:
