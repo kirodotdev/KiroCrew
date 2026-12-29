@@ -55,6 +55,8 @@ class Ready:
     #: The ready session's slot key and the create's reply, once the create returned.
     key: str = ""
     reply: dict[str, Any] | None = None
+    #: The chat slot that create opened. A chat that took its key since is not it.
+    slot: Any = None
 
 
 def edge_waits_for_take() -> bool:
@@ -202,6 +204,7 @@ async def _open(
         if not await asyncio.to_thread(_creates_unprompted, caller_sk, conductor):
             raise PermissionError("session_create is not auto-approved for this caller")
         await sc.prewarm_enabled_check()
+        opened = yolo_lineage.capture()
         # Untitled, so one that is closed untaken is a never-used session: no history list shows it.
         reply = await sc.create_session(state, caller_session_key=caller_sk, **ready.want)
     except Exception:  # noqa: BLE001 - a refused create leaves the conductor as it was
@@ -212,17 +215,22 @@ async def _open(
     finally:
         _OPENING.reset(opening)
     ready.key = str(reply.get("target") or "")
-    slot = state._slots.get(ready.key)
-    if slot and held.get(caller_key) is ready and state.get_slot(caller_key) is conductor:
+    slot = opened.opened  # what the create allocated, whoever holds the key since
+    if (
+        slot is not None
+        and state._slots.get(ready.key) is slot
+        and held.get(caller_key) is ready
+        and state.get_slot(caller_key) is conductor
+    ):
         # The create armed the usual delayed start. The dispatch that takes this
         # session follows within seconds, so start it now; the newer signal wins.
-        ready.reply = reply
+        ready.reply, ready.slot = reply, slot
         schedule_eager_spawn(state, slot, debounce=0.0)
         return
     # The conductor closed while the create ran: nobody is left to take it.
     if held.get(caller_key) is ready:
         del held[caller_key]
-    await _close(state, ready.key)
+    await _close(state, ready.key, slot)
 
 
 async def take(
@@ -248,8 +256,8 @@ async def take(
     ready = held.get(caller_key)
     if ready is None or ready.reply is None:
         return None
-    slot = state._slots.get(ready.key)
-    if slot is None or slot.running or slot.messages:
+    slot = ready.slot
+    if not _fresh(state, ready.key, slot):
         del held[caller_key]
         state.push_slots_update()
         return None
@@ -282,6 +290,12 @@ async def take(
         else:
             if held.get(caller_key) is not ready:
                 return None
+            if not _fresh(state, ready.key, slot):
+                # Another chat took its key, or a send started a turn in it meanwhile:
+                # the ordinary create's to answer, and the chat stays as it is.
+                del held[caller_key]
+                state.push_slots_update()
+                return None
             # The conductor still where the session started: a project it switched to
             # since the goal is where its worker must work. Compared here, after the
             # gates above have waited, so a switch during them is seen too.
@@ -290,14 +304,28 @@ async def take(
                 del held[caller_key]
                 try:
                     renamed = await sc.rename_target(
-                        state, caller_session_key=caller_session_key, target=ready.key, title=title
+                        state,
+                        caller_session_key=caller_session_key,
+                        target=ready.key,
+                        title=title,
+                        expect=slot,
                     )
                 except sc.SessionControlError:
-                    await _close(state, ready.key)
+                    await _close(state, ready.key, slot)
+                    state.push_slots_update()
                     return None
                 # Now it is the conductor's worker: the edge and the audit row a create
                 # writes at birth.
-                recorded = await sc._record_spawn(caller_key, slot)
+                recorded = (
+                    await sc._record_spawn(caller_key, slot)
+                    if _fresh(state, ready.key, slot)
+                    else False
+                )
+                if not _fresh(state, ready.key, slot):
+                    # Taken over or used while the title saved or the edge was written:
+                    # never hand that over. Checked last, with no await before the reply.
+                    state.push_slots_update()
+                    return None
                 sc._audit(
                     caller_session_key=caller_key,
                     operation="create",
@@ -311,7 +339,7 @@ async def take(
     if held.get(caller_key) is not ready:
         return None
     del held[caller_key]
-    await _close(state, ready.key)
+    await _close(state, ready.key, slot)
     return None
 
 
@@ -320,16 +348,27 @@ async def close_for(state: "DashboardState", conductor_key: str) -> None:
     held = getattr(state, "_ready_workers", None) or {}
     ready = held.pop(conductor_key, None)
     if ready is not None and ready.reply is not None:
-        await _close(state, ready.key)
+        await _close(state, ready.key, ready.slot)
 
 
-async def _close(state: "DashboardState", key: str) -> None:
+def _fresh(state: Any, key: str, slot: Any) -> bool:
+    """Whether *slot*, a ready worker's, still holds *key* and has run nothing."""
+    return (
+        slot is not None and state._slots.get(key) is slot and not (slot.running or slot.messages)
+    )
+
+
+async def _close(state: "DashboardState", key: str, opened: Any) -> None:
+    """Close *opened*, the slot a ready worker's create opened, while it is still fresh.
+
+    A chat that took *key*, or a ready worker a send has used since, stays open.
+    """
     # circular import: the close path imports this module.
     from kiro_crew.dashboard.chat_handlers import close_slot
 
-    slot = state._slots.get(key)
-    if slot is None:
+    if not _fresh(state, key, opened):
         return
+    slot = opened
     try:
         await close_slot(state, slot, key, hand_back=False)
     except Exception:  # noqa: BLE001 - an unused session left open is the lesser harm

@@ -262,6 +262,7 @@ async def rename_target(
     target: str,
     title: str,
     caller_fenced: bool | None = None,
+    expect: Any = None,
 ) -> dict[str, Any]:
     """Rename *target*'s sidebar title, the way the sidebar's own rename does.
 
@@ -279,7 +280,9 @@ async def rename_target(
     refreshing the target, exactly as after a manual rename. It changes nothing
     else about the target and does not wait for a running turn.
 
-    ``caller_fenced`` has the meaning :func:`stop_target` documents.
+    ``caller_fenced`` has the meaning :func:`stop_target` documents. *expect*, when
+    given, is the slot the caller means: another chat holding *target* by then is
+    refused (``target_replaced``) and left as it is.
     """
     # Validated before any gate, as `set_model_target` does: a malformed title
     # needs no target lookup, and refusing it first keeps a bad argument from
@@ -301,6 +304,12 @@ async def rename_target(
         precomputed_ownership_fenced=caller_fenced,
         allow_self=True,
     )
+    if expect is not None and slot is not expect:
+        raise SessionControlError(
+            f"{target!r} is now another session; nothing was renamed",
+            status=409,
+            code="target_replaced",
+        )
     # After the gate, so only a caller that may rename the target learns the
     # title collides; synchronous, so nothing suspends before the write.
     with _audit_denials(
