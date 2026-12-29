@@ -996,6 +996,7 @@ def install_bundle(
                 "node_sha256": node_ref.sha256,
                 "acp_server": acp_server.relative_to(staging).as_posix(),
                 "node_bin": node_bin.relative_to(staging).as_posix(),
+                "acp_server_size": acp_server.stat().st_size,
             },
         )
         # Only now, with the replacement fetched, verified and probed, does an
@@ -1435,6 +1436,9 @@ def _read_installed(
             not acp_server.is_file()
             or not platform_compat.is_executable_file(node_bin)
             or not _looks_whole(acp_server, node_bin)
+            # Absent in a record an older release wrote. Node's size is not recorded:
+            # the Mac app's signing changes it.
+            or record.get("acp_server_size", acp_server.stat().st_size) != acp_server.stat().st_size
         ):
             logger.warning("KAS bundle %s at %s is incomplete; ignoring it", version, home)
             return None

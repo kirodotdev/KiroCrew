@@ -476,10 +476,12 @@ class TestInstallWhenAlreadyInstalled:
         assert seen == {"force": True}
         assert "already installed" not in capsys.readouterr().out
 
-    def test_a_directory_that_does_not_read_back_still_reaches_the_installer(
-        self, cfg, host, tmp_path, monkeypatch
+    @pytest.mark.parametrize("damaged", [True, False])
+    def test_a_damaged_copy_is_replaced_without_force(
+        self, cfg, host, tmp_path, monkeypatch, capsys, damaged
     ):
-        # A damaged copy is not "installed": the installer's own refusal names --force.
+        if damaged:
+            (tmp_path / "engines" / _PIN).mkdir(parents=True)
         monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path / "engines")
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
         monkeypatch.setattr(
@@ -488,11 +490,16 @@ class TestInstallWhenAlreadyInstalled:
             lambda base, *, version, sha256: (kas_bundle.parse_manifest(_manifest_doc()), "u"),
         )
 
-        def refuse(*a, **k):
-            raise kas_bundle.KasBundleError("already installed (use --force to replace it)")
+        forced: list[bool] = []
 
-        monkeypatch.setattr(kas_bundle, "install_bundle", refuse)
-        assert cli_kas.kas_cmd(self._args()) == 1
+        def fake_install(manifest, *, source, force, on_progress):
+            forced.append(force)
+            return _installed(tmp_path / "engines")
+
+        monkeypatch.setattr(kas_bundle, "install_bundle", fake_install)
+        assert cli_kas.kas_cmd(self._args()) == 0
+        assert forced == [damaged]
+        assert ("is damaged; replacing it" in capsys.readouterr().out) is damaged
 
 
 class TestStatus:

@@ -7588,7 +7588,10 @@ The rewrite is kept only when its sha256 is the pinned result and `node --check`
 accepts it; a pair is pinned only after a full parse shows every such character in a
 regex literal. Any other file, and any failure, leaves the file as shipped and the
 install goes on. Then it publishes the
-version with one rename under `<data home>/engines/kas/<version>/`. Before it
+version with one rename under `<data home>/engines/kas/<version>/`, with the size of
+`acp-server.js` in its install record: a copy whose file has another size (cut off by a
+power loss or a full disk) reads as not installed, and the gateway's start, a KAS spawn and
+`kirocrew kas install` then replace it. A record without the size is not checked. Before it
 stages, an install removes every `.staging-<version>-*` tree there with nothing in
 it newer than an hour (`sweep_stale_staging`), and `kirocrew kas install` (every
 update's refresh included) runs the same sweep when the version is already there

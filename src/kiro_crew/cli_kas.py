@@ -116,7 +116,7 @@ def _already_installed(version: str, force: bool) -> kas_bundle.InstalledKasBund
     command writes, so it does not make an install here redundant. The packaged copy
     ships with this exact code and is replaced only by the next update, so it does.
     A directory at the version's name that does not read back as an engine is not
-    an answer either; ``install_bundle`` then refuses it and names ``--force``.
+    an answer either: it is damaged, and the install replaces it.
     An answer skips ``install_bundle``, so the stale staging sweep it would have
     run runs here.
     """
@@ -204,6 +204,7 @@ def _install_now(args: argparse.Namespace) -> int:
     # This host's pin: the AL2 republish on a Linux host below glibc 2.28.
     pin = host_pin_version()
     pin_sha256 = KAS_PIN_MANIFESTS[pin]
+    engines = kas_bundle.kas_engines_root()
 
     try:
         # Before any "Fetching"/"Installing" line, so a host that cannot run the
@@ -244,6 +245,9 @@ def _install_now(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            # Read before the lookup, as ``install_pinned`` does: only a copy that
+            # was there and does not read back is damaged.
+            was_there = (engines / manifest.version).exists()
             present = _already_installed(manifest.version, args.force)
             if present is not None:
                 return _report_installed(present, already=True)
@@ -259,6 +263,7 @@ def _install_now(args: argparse.Namespace) -> int:
                 return 1
             # Asked before any fetch, so re-running an installer on a machine
             # that already has the engine succeeds offline too.
+            was_there = (engines / version).exists()
             present = _already_installed(version, args.force)
             if present is not None:
                 return _report_installed(present, already=True)
@@ -273,13 +278,15 @@ def _install_now(args: argparse.Namespace) -> int:
             )
             source = manifest_url
 
+        if was_there and not args.force:
+            print(f"The copy of KAS {manifest.version} here is damaged; replacing it.")
         print(
             f"Installing KAS {manifest.version} "
             f"({kas_bundle.host_platform_key()}) with Node {manifest.node_version} "
             f"({kas_bundle.host_node_key()}) ..."
         )
         installed = kas_bundle.install_bundle(
-            manifest, source=source, force=args.force, on_progress=on_progress
+            manifest, source=source, force=args.force or was_there, on_progress=on_progress
         )
         if args.force and installed.version == pin:
             runs = kas_bundle.installed_bundle(version=installed.version)
