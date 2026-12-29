@@ -5,7 +5,7 @@ author: buluoray (drafted with an agent session)
 created: 2026-12-29
 last-audited: 2026-12-29
 audited-at: a01b749cd5
-doc-pr: null
+doc-pr: 61756
 implementation-prs: []
 tracking-issues: [38872, 49972]
 supersedes: []
