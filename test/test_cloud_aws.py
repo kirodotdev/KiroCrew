@@ -840,7 +840,9 @@ def test_no_cli_outlives_a_timed_out_deploy_call(monkeypatch, tmp_path):
     ("linux", "launcher", "ends_the_tree"),
     [(True, True, True), (True, False, False), (False, True, False)],
 )
-def test_only_a_linux_launcher_call_ends_the_tree(monkeypatch, tmp_path, linux, launcher, ends_the_tree):
+def test_only_a_linux_launcher_call_ends_the_tree(
+    monkeypatch, tmp_path, linux, launcher, ends_the_tree
+):
     seen = []
 
     def _run_limited(argv, **kwargs):
@@ -856,7 +858,9 @@ def test_only_a_linux_launcher_call_ends_the_tree(monkeypatch, tmp_path, linux, 
     monkeypatch.setattr(engine, "aws_spawn_env", lambda head: {})
     monkeypatch.setattr(engine, "launch_refused_pipe", lambda env, path: (None, ()))
     monkeypatch.setattr(engine, "run_limited", _run_limited)
-    assert engine.run_aws(["sts", "get-caller-identity"], "", timeout=5) == (0, "", "")
+    # The stubbed run returns at once, so the timeout only has to be passed.
+    result = engine.run_aws(["sts", "get-caller-identity"], "", timeout=FALLBACK_TIMEOUT_SECS)
+    assert result == (0, "", "")
     assert seen == [engine.end_timed_out_aws if ends_the_tree else None]
 
 
