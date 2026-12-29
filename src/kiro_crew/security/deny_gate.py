@@ -499,6 +499,13 @@ def _inline_interpreter_bindings(text: str) -> str:
 SESSION_OVERRIDE_MECHANISM = "session_override"
 
 
+#: Set while an extra ``hash_readings`` text is judged: the :func:`_hard_keys` result.
+#: Every rule outside it that an owner could waive steps aside (``_DenyWaiver``).
+_LIFT_ALL_BUT: "ContextVar[tuple[set[str], tuple[str, ...]] | None]" = ContextVar(
+    "deny_gate_lift_all_but", default=None
+)
+
+
 class _DenyWaiver:
     """The refusal keys a person waived for one judgement of :func:`is_denied`.
 
@@ -524,6 +531,11 @@ class _DenyWaiver:
         self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
+        hard = _LIFT_ALL_BUT.get()
+        if hard is not None:  # a question about an extra reading: nothing is granted
+            from .deny_waiver import deny_key_is_self_guard, waivable_keys
+
+            return bool(waivable_keys((key,), *hard)) and not deny_key_is_self_guard(key)
         if key not in self._keys:
             return False
         verdict = self._used.get(key)
@@ -817,15 +829,11 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
-#: The most waivable rules one extra text is judged past; then it adds nothing.
-_HASH_READING_KEYS = 8
-
-
 def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
     """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
 
     The ceiling's pins and the authority's own patterns, both held in memory, so
-    this is safe on the event loop.
+    this is safe on the event loop. A rule pinned only by a profile is not in it.
     """
     from kiro_crew.platform.context import current_context
 
@@ -839,31 +847,16 @@ def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
 def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
     """Whether *judge* refuses *text* by a rule no override lifts.
 
-    A rule an owner could waive is stepped past and the text judged again, so it
-    never counts. A rule no waiver may lift (*hard*, :func:`_hard_keys`) counts.
-    If that cannot be read, nothing is waivable, as at the hook gate, so only a
-    rule the caller already waived is stepped past. A key that comes back after it
-    was stepped past (its waiver did not take) ends the search and does not count.
+    One judgement with every rule an owner could waive stepped aside, so what is
+    left is a rule no waiver reaches: a self-guard rule or one of *hard*
+    (:func:`_hard_keys`). If that cannot be read, nothing is waivable, as at the
+    hook gate, and only a rule the caller already waived is stepped past.
     """
-    waivers = _submodule("deny_waiver")
-    lifted: set[str] = set()
-    caller_waived = kwargs.get("waived", frozenset())
-    while len(lifted) <= _HASH_READING_KEYS:
-        reason = judge(text, *args, **{**kwargs, "waived": frozenset(lifted)})
-        if reason is None:
-            return False
-        key = waivers.deny_reason_key(reason)
-        if key is None or waivers.deny_key_is_self_guard(key):
-            return True
-        if hard is None:
-            if key not in caller_waived:
-                return True
-        elif not waivers.waivable_keys((key,), *hard):
-            return True
-        if key in lifted:
-            return False
-        lifted.add(key)
-    return False
+    token = _LIFT_ALL_BUT.set(hard)
+    try:
+        return judge(text, *args, **kwargs) is not None
+    finally:
+        _LIFT_ALL_BUT.reset(token)
 
 
 def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
@@ -881,6 +874,8 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
             return judge(tool_name, *args, **kwargs)
         hashes = _submodule("hash_readings")
         texts = hashes.extra_readings(tool_name)
+        if not texts:
+            return judge(tool_name, *args, **kwargs)
         # The depth cap holds for every text, before a floor walks the command.
         if any(map(_nested_past_cap, texts)):
             _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
