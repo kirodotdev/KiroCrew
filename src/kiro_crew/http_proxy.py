@@ -221,14 +221,17 @@ def child_proxy(env: Mapping[str, str]) -> tuple[str, list[dict[str, Any]]] | No
 
 
 def _no_proxy_rule(name: str) -> dict[str, Any]:
-    """One ``NO_PROXY`` entry: the host itself and every name under it, as the stdlib reads it."""
+    """One ``NO_PROXY`` entry: the host itself and every name under it, as the stdlib reads it.
+
+    An IPv6 address counts without brackets only.
+    """
     name = name.strip().lstrip(".").lower()
     if name == "*":
         return {"host": ".*"}
     host, colon, port = name.rpartition(":")
-    if colon and port.isdigit() and (":" not in host or host.startswith("[")):
-        return {"host": rf"(.*\.)?{_literal(host.strip('[]'))}", "port": int(port)}
-    return {"host": rf"(.*\.)?{_literal(name.strip('[]'))}"}
+    if colon and port.isdigit() and ":" not in host:
+        return {"host": rf"(.*\.)?{_literal(host)}", "port": int(port)}
+    return {"host": rf"(.*\.)?{_literal(name)}"}
 
 
 def _literal(text: str) -> str:

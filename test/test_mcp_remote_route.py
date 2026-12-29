@@ -185,6 +185,42 @@ def test_one_sign_in_waits_once_for_a_host_that_cannot_be_looked_up(monkeypatch)
     assert looked_up == ["far.example"] * 2
 
 
+@pytest.mark.parametrize("custom", [False, True])
+def test_client_registration_does_not_wait_again_after_discovery(monkeypatch, custom):
+    looked_up = []
+
+    def look_up(host, _port):
+        looked_up.append(host)
+        raise OSError("no such name")
+
+    async def discover(*_args, **_options):
+        with pytest.raises(OSError):
+            await asyncio.to_thread(mcp_remote_route._bounded_lookup, "far.example", 443)
+        return {}, "https://far.example", ""
+
+    async def register(*_args, **_options):
+        with pytest.raises(OSError):
+            await asyncio.to_thread(mcp_remote_route._bounded_lookup, "far.example", 443)
+        return "plan"
+
+    monkeypatch.setattr(link_unfurl, "_default_resolve", look_up)
+    monkeypatch.setattr(crew_oauth_dcr, "_discover", discover)
+    monkeypatch.setattr(crew_oauth_dcr, "_endpoints", lambda *_a: {})
+    monkeypatch.setattr(crew_oauth_dcr, "redirect_uri", lambda: "http://127.0.0.1:1/callback")
+    monkeypatch.setattr(crew_oauth_dcr, "_reuse_or_register", register)
+    monkeypatch.setattr(
+        crew_oauth_dcr, "get_provider", lambda _slug: {"mcp_url": "https://far.example/mcp"}
+    )
+    store = object()
+    made = (
+        crew_oauth_dcr.prepare_custom("key", "https://far.example/mcp", {}, store)
+        if custom
+        else crew_oauth_dcr.prepare("far", store)
+    )
+    assert asyncio.run(made) == "plan"
+    assert looked_up == ["far.example"]
+
+
 # ---------------------------------------------------------------------------
 # The MCP Servers page's check, against a real proxy on loopback
 # ---------------------------------------------------------------------------

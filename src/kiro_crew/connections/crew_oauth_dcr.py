@@ -495,20 +495,20 @@ async def prepare(slug: str, store: ClientStore | None = None) -> Plan:
     from kiro_crew.mcp_remote_route import failed_lookups_once
 
     store = store or ClientStore()
-    try:
-        with failed_lookups_once():
+    with failed_lookups_once():
+        try:
             doc, issuer, scope = await asyncio.wait_for(
                 _discover(dict(provider)), _DISCOVERY_TIMEOUT_SECS
             )
-        endpoints = _endpoints(doc, issuer, str(provider["mcp_url"]))
-    except asyncio.TimeoutError:
-        raise CrewOAuthError("discovery_failed") from None
-    except ValueError:
-        raise CrewOAuthError("discovery_failed") from None
-    redirect = await asyncio.to_thread(redirect_uri)
-    return await _reuse_or_register(
-        slug, dict(provider), doc, issuer, scope, endpoints, redirect, store
-    )
+            endpoints = _endpoints(doc, issuer, str(provider["mcp_url"]))
+        except asyncio.TimeoutError:
+            raise CrewOAuthError("discovery_failed") from None
+        except ValueError:
+            raise CrewOAuthError("discovery_failed") from None
+        redirect = await asyncio.to_thread(redirect_uri)
+        return await _reuse_or_register(
+            slug, dict(provider), doc, issuer, scope, endpoints, redirect, store
+        )
 
 
 async def _reuse_or_register(
@@ -651,28 +651,28 @@ async def prepare_custom(
     from kiro_crew.mcp_remote_route import failed_lookups_once
 
     store = store or ClientStore()
-    try:
-        with failed_lookups_once():
+    with failed_lookups_once():
+        try:
             doc, issuer, scope = await asyncio.wait_for(
                 _discover(provider, need_dcr=not client_id), _DISCOVERY_TIMEOUT_SECS
             )
-        endpoints = _endpoints(doc, issuer, mcp_url)
-    except (asyncio.TimeoutError, ValueError):
-        raise CrewOAuthError("discovery_failed") from None
-    if provider["recommended_scopes"]:
-        # The owner's own scopes win over a challenge's: their app grants those.
-        asked = provider["recommended_scopes"]
-        extra = ["offline_access"] if "offline_access" in scope.split() else []
-        scope = " ".join(dict.fromkeys([*asked, *extra]))
-    given = oauth.get("redirectUri")
-    if given is not None and _loopback_redirect(given) is None:
-        # A redirect Crew cannot receive would strand the code at the vendor.
-        raise CrewOAuthError("redirect_unsupported")
-    redirect = given if isinstance(given, str) else await asyncio.to_thread(redirect_uri)
-    if not client_id:
-        return await _reuse_or_register(
-            key, provider, doc, issuer, scope, endpoints, redirect, store, stage=True
-        )
+            endpoints = _endpoints(doc, issuer, mcp_url)
+        except (asyncio.TimeoutError, ValueError):
+            raise CrewOAuthError("discovery_failed") from None
+        if provider["recommended_scopes"]:
+            # The owner's own scopes win over a challenge's: their app grants those.
+            asked = provider["recommended_scopes"]
+            extra = ["offline_access"] if "offline_access" in scope.split() else []
+            scope = " ".join(dict.fromkeys([*asked, *extra]))
+        given = oauth.get("redirectUri")
+        if given is not None and _loopback_redirect(given) is None:
+            # A redirect Crew cannot receive would strand the code at the vendor.
+            raise CrewOAuthError("redirect_unsupported")
+        redirect = given if isinstance(given, str) else await asyncio.to_thread(redirect_uri)
+        if not client_id:
+            return await _reuse_or_register(
+                key, provider, doc, issuer, scope, endpoints, redirect, store, stage=True
+            )
     secret = oauth.get("clientSecret")
     secret = secret if isinstance(secret, str) and secret else None
     client = Client(

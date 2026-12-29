@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
+from yarl import URL
 
 from kiro_crew.http_proxy import ProxyUnavailable, proxy_label, resolve_proxy
 
@@ -72,32 +73,32 @@ def failed_lookups_once() -> Iterator[None]:
 
 
 class ProxyConnector(aiohttp.TCPConnector):
-    """A connector for requests with a proxy that asks it for *addresses*, not for the name.
+    """A connector for requests with a proxy that asks it for *targets*, not for the url's host.
 
     aiohttp takes the ``CONNECT`` target and that request's ``Host`` from the request, so
-    both name the address while the tunnel is made. The certificate, SNI and the request
-    inside the tunnel keep the url's own host. Without addresses the proxy gets the name.
+    both name the target while the tunnel is made. The certificate, SNI and the request
+    inside the tunnel keep the url's own host.
     """
 
-    def __init__(self, addresses: Sequence[str] = (), **options: Any) -> None:
+    def __init__(self, targets: Sequence[str], **options: Any) -> None:
         super().__init__(limit=1, **options)
         # IPv4 first: many proxies have no way out over IPv6.
-        self._targets = sorted(addresses, key=lambda address: ":" in address)
+        self._targets = sorted(targets, key=lambda target: ":" in target)
 
     async def connect(self, req: Any, traces: Any, timeout: Any) -> Any:
-        if not self._targets:
-            return await super().connect(req, traces, timeout)
         url, host = req.url, req.headers["Host"]
-        req.server_hostname = req.server_hostname or req.host
+        # A certificate names the host without the dot that can end a full name.
+        req.server_hostname = (req.server_hostname or req.host).rstrip(".")
         try:
-            for address in self._targets:
-                req.url = url.with_host(address)
-                req.headers["Host"] = f"{req.url.host_subcomponent}:{url.port}"
+            for target in self._targets:
+                req.url = url.with_host(target)
+                shown = f"[{target}]" if ":" in target else target
+                req.headers["Host"] = f"{shown}:{url.port}"
                 try:
                     return await super().connect(req, traces, timeout)
                 except aiohttp.ClientHttpProxyError as exc:
                     # A 5xx says that the proxy cannot reach this address; 4xx is a refusal.
-                    if exc.status < 500 or address == self._targets[-1]:
+                    if exc.status < 500 or target == self._targets[-1]:
                         raise
         finally:
             req.url, req.headers["Host"] = url, host
@@ -134,6 +135,23 @@ class RemoteRoute:
                 f"Cannot connect to the HTTP proxy {shown}. Check this computer's proxy settings."
             )
         return None
+
+
+def _proxy_for(url: str) -> str | None:
+    """:func:`resolve_proxy`, with the bypass list read for both spellings of an IDN host."""
+    proxy = resolve_proxy(url)
+    if proxy is None:
+        return None
+    try:
+        parsed = URL(url)
+        spellings = {parsed.host or "", parsed.raw_host or ""}
+    except ValueError:
+        return proxy  # the vet refuses it
+    if len(spellings) > 1 and any(
+        resolve_proxy(f"https://{host}:{parsed.port}/") is None for host in spellings
+    ):
+        return None
+    return proxy
 
 
 def is_local_name(host: str) -> bool:
@@ -182,7 +200,7 @@ def route_remote_url(
 
     check: Callable[..., link_unfurl.VettedUrl] = vet or link_unfurl.vet_unfurl_url
     try:
-        proxy = resolve_proxy(url) if url.strip().lower().startswith("https:") else None
+        proxy = _proxy_for(url.strip()) if url.strip().lower().startswith("https:") else None
     except ProxyUnavailable as exc:
         logger.debug("remote MCP server: %s", exc)
         proxy = None
@@ -194,9 +212,9 @@ def route_remote_url(
     except link_unfurl.UnfurlUnresolved:
         if is_local_name(urlsplit(url.strip()).hostname or ""):
             raise
-        addresses: tuple[str, ...] = ()
+        targets = [(URL(url.strip()).raw_host or "").rstrip(".")]
     else:
         if any(link_unfurl.address_is_not_public(address) for address in vetted.addresses):
             return RemoteRoute(lambda: link_unfurl.pinned_connector(vetted))
-        addresses = tuple(vetted.addresses)
-    return RemoteRoute(lambda: ProxyConnector(addresses), proxy)
+        targets = list(vetted.addresses)
+    return RemoteRoute(lambda: ProxyConnector(targets), proxy)

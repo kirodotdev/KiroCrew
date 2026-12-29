@@ -122,10 +122,11 @@ __IS_INNER__
     // Plain http proves nothing about who answers behind the proxy, so it stays direct.
     if (url.protocol !== 'https:') return null;
     let host = url.hostname.replace(/^\\[|\\]$/g, '').toLowerCase();
-    const typed = domainToUnicode(host);  // a bypass entry can hold either spelling
+    // A bypass entry can hold either spelling. An IPv6 address has no second one ('').
+    const typed = domainToUnicode(host);
     const port = Number(url.port) || 443;
     if (rules.some((rule) => (rule.port ?? port) === port && (rule.scheme ?? 'https') === 'https'
-      && (rule.test.test(host) || rule.test.test(typed)))) return null;
+      && (rule.test.test(host) || (typed && rule.test.test(typed))))) return null;
     host = host.replace(/\\.$/, '');
     if (net.isIP(host)) return isInner(host) ? null : [host];
     const found = await lookup(host);
@@ -201,7 +202,7 @@ __IS_INNER__
       if (response.statusCode !== 200) { refused(response); return; }
       if (head.length) tunnel.unshift(head);
       tunnel.setKeepAlive(true, 60000);
-      const name = options.servername || host;
+      const name = (options.servername || host).replace(/\\.$/, '');
       const inside = tls.connect({
         socket: tunnel, servername: net.isIP(name) ? '' : name, host: name, ALPNProtocols: ['http/1.1'],
       });

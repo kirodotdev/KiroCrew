@@ -7,20 +7,24 @@ starts. Without a proxy the launch is the same as before.
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
 import json
 import os
+import ssl
 import subprocess
 from types import SimpleNamespace
 
+import aiohttp
 import pytest
 from connect_proxy_helpers import ConnectProxy, Origin, write_certificate
 from test_kas_key_preload import _NODE, _plan
 
-from kiro_crew import http_proxy
+from kiro_crew import http_proxy, link_unfurl, mcp_remote_route
 from kiro_crew.acp import kas_engine_proxy, kas_key_preload
 from kiro_crew.agent_sdk.kas_machine import MachineAuth
-from kiro_crew.link_unfurl import address_is_not_public
+from kiro_crew.link_unfurl import UnfurlUnresolved, address_is_not_public
 
 _PASSWORD = "synthetic-pass"
 
@@ -39,6 +43,20 @@ dns.lookup = (host, options, done) => {
 };
 """
 
+#: No socket but the proxy's on loopback, so a direct request fails here and dials nothing.
+_NO_DIAL = """
+if (process.env.TEST_PROXY_PORT) {
+  const { Socket } = require('net');
+  const connect = Socket.prototype.connect;
+  Socket.prototype.connect = function (...args) {
+    const to = Array.isArray(args[0]) ? args[0][0] : args[0];
+    if (to && String(to.port) === process.env.TEST_PROXY_PORT) return connect.apply(this, args);
+    process.nextTick(() => this.destroy(new Error('direct')));
+    return this;
+  };
+}
+"""
+
 _ENGINE = """
 (async () => {
   const out = { env: Object.keys(process.env), answers: [] };
@@ -54,6 +72,8 @@ _ENGINE = """
 _HOSTS = [
     "127.0.0.1",
     "93.184.216.34",
+    "2600:1f14::1",
+    "xn--bcher-kva.example",
     "localhost",
     "private.example",
     "a.skipped.example",
@@ -148,7 +168,7 @@ def _run(tmp_path, proxy_env, names, urls):
         [_NODE, str(tmp_path / "engine.cjs"), *urls], _ctx(proxy_env)
     )
     (tmp_path / "engine.cjs").write_text(_ENGINE, encoding="utf-8")
-    (tmp_path / "names.cjs").write_text(_NAMES, encoding="utf-8")
+    (tmp_path / "names.cjs").write_text(_NAMES + _NO_DIAL, encoding="utf-8")
     argv[1:1] = ["--require", str(tmp_path / "names.cjs")]
     trust = {"NODE_EXTRA_CA_CERTS": str(tmp_path / "origin.pem")}
     return _node(tmp_path, argv, {**proxy_env, **env, **trust, "TEST_NAMES": json.dumps(names)})
@@ -247,6 +267,128 @@ def test_the_proxy_gets_every_checked_address_and_never_the_name(tmp_path, origi
         env = {"HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}"}
         assert "answered HTTP 502" in _run(tmp_path, env, names, [url])["answers"][0]
         assert proxy.asked == [first, second]
+
+
+_FORMS = [
+    "public.example",
+    "public.example.",
+    "PUBLIC.example",
+    "b\u00fccher.example",
+    "xn--bcher-kva.example",
+    "93.184.216.34",
+    "[2600:1f14::1]",
+    "unknown.example",
+    "unknown.example.",
+    "localhost",
+    "localhost.",
+    "127.0.0.1",
+    "[::1]",
+    "private.example",
+    "printer",
+]
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("exceptions", "direct"),
+    [
+        ("", set()),
+        ("<local>", set()),
+        ("*", set(_FORMS)),
+        ("public.example", {"public.example", "PUBLIC.example"}),
+        ("example", {f for f in _FORMS if f.endswith(".example")} | {"PUBLIC.example"}),
+        ("b\u00fccher.example", {"b\u00fccher.example", "xn--bcher-kva.example"}),
+        ("xn--bcher-kva.example", {"b\u00fccher.example", "xn--bcher-kva.example"}),
+        ("93.184.216.34,[2600:1f14::1]", {"93.184.216.34"}),
+        ("2600:1f14::1,localhost", {"[2600:1f14::1]"}),
+    ],
+)
+def test_the_check_and_the_engine_treat_each_form_of_a_host_alike(
+    monkeypatch, tmp_path, origin, exceptions, direct
+):
+    """Every way to write a host, with and without an exception for it, in both programs."""
+    names = {
+        "public.example": ["2600:1f14::1", "93.184.216.34"],
+        "xn--bcher-kva.example": ["93.184.216.34"],
+        "localhost": ["127.0.0.1"],
+        "private.example": ["10.1.2.3"],
+    }
+    direct = direct | {"localhost", "localhost.", "127.0.0.1", "[::1]", "private.example"}
+    asks = {
+        form: f"{'93.184.216.34' if form[0] in 'pPbx9' else form.rstrip('.')}:443"
+        for form in _FORMS
+        if form not in direct | {"printer"}
+    }
+    urls = [f"https://{form}/" for form in _FORMS]
+
+    def look_up(host, _port):
+        host = host.rstrip(".").encode("idna").decode()
+        if host not in names:
+            raise OSError("no such name")
+        return names[host]
+
+    async def gateway():
+        context = ssl.create_default_context(cafile=str(tmp_path / "origin.pem"))
+        connector = functools.partial(mcp_remote_route.ProxyConnector, ssl=context)
+        monkeypatch.setattr(mcp_remote_route, "ProxyConnector", connector)
+        for url in urls:
+            try:
+                route = mcp_remote_route.route_remote_url(
+                    url, allow_any_port=True, allow_private=True
+                )
+            except UnfurlUnresolved:
+                continue
+            if route.proxy is None:
+                continue
+            async with aiohttp.ClientSession(connector=route.connector()) as session:
+                async with session.get(url, **route.request_options) as answer:
+                    assert answer.status == 200
+
+    simple = exceptions == "<local>"
+    rules = http_proxy.OsBypassRules(exclude_simple=simple)
+    for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    request = http_proxy.urllib.request
+    monkeypatch.setattr(request, "getproxies", request.getproxies_environment)
+    monkeypatch.setattr(request, "proxy_bypass", request.proxy_bypass_environment)
+    monkeypatch.setattr(http_proxy, "_read_os_bypass_rules", lambda: rules)
+    monkeypatch.setattr(link_unfurl, "_default_resolve", look_up)
+    with ConnectProxy(origin.port) as proxy:
+        address = f"http://127.0.0.1:{proxy.port}"
+        env = {"NO_PROXY": "other.example" if simple else exceptions}
+        if simple:  # only the Windows and macOS settings have this exception
+            monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": address})
+            monkeypatch.setattr(
+                http_proxy, "_os_bypass", lambda: lambda host: "." not in host and ":" not in host
+            )
+        else:
+            env["HTTPS_PROXY"] = address
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        asyncio.run(gateway())
+        by_gateway = list(proxy.asked)
+        proxy.asked.clear()
+        out = _run(tmp_path, {**env, "TEST_PROXY_PORT": str(proxy.port)}, names, urls)
+        by_engine = list(proxy.asked)
+    assert by_gateway == list(asks.values())
+    assert by_engine == list(asks.values())
+    reached = {form for form, answer in zip(_FORMS, out["answers"]) if "failed: " not in answer}
+    assert reached == set(asks)
+
+
+@needs_node
+def test_a_simple_name_exception_does_not_match_an_ipv6_address(tmp_path, origin, monkeypatch):
+    rules = http_proxy.OsBypassRules(exclude_simple=True)
+    monkeypatch.setattr(http_proxy, "_read_os_bypass_rules", lambda: rules)
+    with ConnectProxy(origin.port) as proxy:
+        monkeypatch.setattr(
+            http_proxy, "_system_proxies", lambda: {"https": f"http://127.0.0.1:{proxy.port}"}
+        )
+        urls = ["https://[2600:1f14::1]/", "https://printer/"]
+        out = _run(tmp_path, {}, {}, urls)
+        assert out["answers"] == ["[2600:1f14::1]", "failed: unknown name"]
+        assert proxy.asked == ["[2600:1f14::1]:443"]
 
 
 @needs_node

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import datetime
 import ipaddress
+import re
 import socket
 import ssl
 import threading
@@ -133,6 +134,12 @@ class Origin(_Server):
         head = _read_head(conn)
         if not head:
             return
+        # A close with a part of the request unread resets the connection under the answer.
+        fields, _, body = head.partition(b"\r\n\r\n")
+        length = re.search(rb"(?i)\r\ncontent-length: *(\d+)", fields)
+        left = int(length[1]) - len(body) if length else 0
+        while left > 0 and (more := conn.recv(left)):
+            left -= len(more)
         host = _host_of(head)
         self.hosts.append(host)
         path = head.decode("latin-1").split(" ")[1]
