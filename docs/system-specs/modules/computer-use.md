@@ -12129,7 +12129,7 @@ Bedrock, in the person's AWS account.
 - **The stream** is HTTP/2 with signed events, over `awscrt` and the event classes of
   `amazon-transcribe`, both of the `voice-aws` extra, and through the configured proxy. `awscrt` asks
   for more to send without a pause while the request is open, so the body waits up to 10 ms when it
-  has none (`_body`): without that, a session took a whole core, and each step of the event loop
+  has none (`transcribe.waiting_body`): without that, a session took a whole core, and each step of the event loop
   waited for the network thread. Without the
   extra or the AWS CLI the row says what to install, with this gateway's own Python where its pip
   works, else the packages alone.

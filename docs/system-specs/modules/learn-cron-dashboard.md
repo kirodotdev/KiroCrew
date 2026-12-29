@@ -8399,8 +8399,11 @@ already been published at, re-checked every settle interval until it is (a held
 panel slide publishes once, at its end), and never while a phone/desktop form
 switch waits for its view transition's update (`layoutFormChangePending`): the
 old form laid out at the new viewport is a width the pane leaves when the update
-lands, so the whole switch stays one width transition; each measurement
-write checks that the live pane width and the published table width both match
+lands, so the whole switch stays one width transition. A pane hidden by a
+`display: none` reports a width of 0, which neither the published table width nor
+the scope takes, also not from a publish that a slide queued before: its rows keep
+the heights and the scope they had on screen, as the composer dock and the message
+box keep theirs. Each measurement write checks that the live pane width and the published table width both match
 that scope; with no bound scroller every write is rejected. Observer callbacks, ref seeds and farm records reject transition
 measurements rather than flushing new-width heights into the old-width cache.
 The gate suppresses cache writes only: a re-wrap above the reader is still

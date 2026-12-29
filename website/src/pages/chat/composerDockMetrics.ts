@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
+import { isHiddenBox } from '../../utils/hiddenBox'
 
 /**
  * The composer dock that floats over the bottom of a transcript scroller (the
@@ -129,6 +130,9 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
     // frame still carries the right padding.
     let first = true
     const ro = new ResizeObserver(() => {
+      // Nothing is read while the page is hidden: the transcript, the dock and a
+      // capped card come back with the sizes they had.
+      if (isHiddenBox(el)) return
       if (first) { first = false; flushSync(measure); return }
       measure()
     })

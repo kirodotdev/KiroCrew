@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, type ReactNode } from 'react'
+import { isHiddenBox } from '../utils/hiddenBox'
 
 /**
  * Smoothly animates its own height as the child content grows. Wraps streaming
@@ -40,7 +41,8 @@ export const SmoothResize = memo(function SmoothResize(
     }
     // Drive the clipped wrapper to the content height; the CSS transition eases
     // each growth. offsetHeight (layout box) is stable against sub-pixel jitter.
-    const apply = () => { o.style.height = i.offsetHeight + 'px' }
+    // Not while the page is hidden: the block would open from nothing when it is shown.
+    const apply = () => { if (!isHiddenBox(i)) o.style.height = i.offsetHeight + 'px' }
     apply()
     const ro = new ResizeObserver(apply)
     ro.observe(i)
