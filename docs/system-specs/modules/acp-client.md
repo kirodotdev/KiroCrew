@@ -5096,7 +5096,9 @@ with background jobs on read such a turn. Design record:
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
   for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  its command runs in the turn, so the answer carries its result), any other cron run or
+  sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
   agent; that crew reads liveness as the turn only). It
   also needs an engine that lists `_kiro/job/cancel`,

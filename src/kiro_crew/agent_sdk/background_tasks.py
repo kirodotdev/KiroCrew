@@ -1431,6 +1431,9 @@ CHAT_SLACK_THREAD = "slack_thread"
 CHAT_CRON = "cron"
 #: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
 CHAT_SUBAGENT = "subagent"
+#: A chat that runs one API turn (``remote_turn.is_one_turn``): its caller has the answer
+#: when that turn ends, and no later request runs in its session.
+CHAT_ONE_TURN = "one_turn"
 #: Any other key shape: off, as every shape not named is.
 CHAT_OTHER = "other"
 
@@ -1456,6 +1459,7 @@ def chat_kind(session_key: str, agent: str) -> str:
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
     from kiro_crew.members import is_member_app_turn_key, is_member_session_key
     from kiro_crew.messaging.link import is_legacy_slack_key
+    from kiro_crew.remote_turn import is_one_turn
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
@@ -1484,6 +1488,8 @@ def chat_kind(session_key: str, agent: str) -> str:
         if namespace in CHANNEL_SESSION_NAMESPACES:
             return CHAT_CHANNEL
         return CHAT_OTHER
+    if is_one_turn(key):
+        return CHAT_ONE_TURN
     if agent == WORKER_AGENT:
         return CHAT_WORKER
     if agent in conductor_agents():
@@ -1648,6 +1654,7 @@ __all__ = [
     "CHAT_CHANNEL",
     "CHAT_CONDUCTOR",
     "CHAT_CRON",
+    "CHAT_ONE_TURN",
     "CHAT_OTHER",
     "CHAT_PLAIN",
     "CHAT_SLACK_THREAD",
