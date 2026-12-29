@@ -492,7 +492,10 @@ With `user_origin=False`, no resumed turn counts as one the person sent
 a check-in, a cron or a loop wake, and the record is a data-home file sandboxed code
 can write. So an operation only a person's turn may run refuses inside a resumed
 turn, as in a loop wake. A crash writes no file, so its chats keep the
-interruption row and the manual Resume. Errors are logged, never raised.
+interruption row and the manual Resume. A chat cut while it waited for sub-agents
+gets their orphan notices below its interruption row, before or after this step
+reads it; `is_turn_interrupted` looks through them, so the chat resumes, or keeps its
+Resume, either way. Errors are logged, never raised.
 
 **A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or
@@ -7937,7 +7940,8 @@ on both ACP exception families (`_terminal_error_meta`; the generic terminal arm
 consults it too, because a shared-runtime start lands there), never from the
 prose. `chat_handlers.session_start_failure_streak` counts those rows back from
 the tail, walking past everything that is not the conversation's floor (the
-`recovery` inject a Resume lands as, tool rows, notices) and stopping at a user
+`recovery` inject a Resume lands as, tool rows, notices, a sub-agent card the
+gateway wrote) and stopping at a user
 or assistant row with content, a Stop card, an error of any OTHER kind, or a row
 that OPENS a turn of its own — a `nudge`, a `subagent` completion, or an
 `inject` whose kind is in `_TURN_OPENING_INJECT_KINDS` (`cron`, `synthesis`, `workflow`, `heartbeat`, `resource`;
