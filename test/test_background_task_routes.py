@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import source_corpus
 from aiohttp.test_utils import make_mocked_request
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -241,13 +242,18 @@ def test_a_stop_that_leaves_a_setsid_child_running_is_not_confirmed(
     monkeypatch.setattr(bt, "provider_session", lambda _p: (sid, bt.BACKEND_KAS))
     started = datetime.now(timezone.utc).isoformat()
     _fresh_store.upsert(sid, bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, started_at=started)
-    command = subprocess.Popen(
-        ["/bin/sh", "-c", "setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $!; exec sleep 300"],
-        env={**os.environ, "KIRO_SESSION_ID": sid},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        start_new_session=True,
-    )
+    with unblocked_signals():
+        command = subprocess.Popen(
+            [
+                "/bin/sh",
+                "-c",
+                "setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $!; exec sleep 300",
+            ],
+            env={**os.environ, "KIRO_SESSION_ID": sid},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
     detached = 0
     try:
         assert command.stdout is not None

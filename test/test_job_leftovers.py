@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import background_settle
@@ -68,14 +69,15 @@ class _Commands:
         """
         prints = 1
         env = {**os.environ, jl.SESSION_ENV: session_id}
-        proc = subprocess.Popen(
-            ["/bin/sh", "-c", script],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                ["/bin/sh", "-c", script],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         self.leaders.append(proc)
         assert proc.stdout is not None
         pids: list[int] = []
@@ -603,8 +605,8 @@ def test_cancel_and_scan_share_one_deadline(monkeypatch, session_id, manual_cloc
             pending = asyncio.create_task(awaitable)
             try:
                 await asyncio.wait_for(entered.wait(), timeout=default_timeout())
-                # Force expiry while the scan is parked, independently of host speed.
-                return await asyncio.wait_for(pending, timeout=0)
+                # Expire while the scan is parked, independently of host speed.
+                raise asyncio.TimeoutError
             finally:
                 release.set()
                 await asyncio.gather(pending, return_exceptions=True)
