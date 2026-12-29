@@ -771,6 +771,33 @@ class TestCronExprPassthrough:
         await svc.stop()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("when", [{"every_secs": 60}, {"at_ts": 1.0}])
+    async def test_a_due_reminder_is_sent_while_agent_jobs_wait(
+        self, tmp_path: Path, when: dict[str, float]
+    ) -> None:
+        # A reminder starts no agent, so holding it saves no memory.
+        executed: list[str] = []
+
+        async def callback(job) -> None:
+            executed.append(job.name)
+
+        svc = CronService(base_dir=tmp_path, on_job=callback)
+        await svc.start()
+        await _retire_real_timer(svc)
+        svc.add_job("agent", "msg", every_secs=60)
+        svc.add_job("reminder", "msg", notify_only=True, **when)
+        await _retire_real_timer(svc)
+        for job in svc._jobs:
+            if job.schedule.kind == "every":
+                job.last_run_ts = time.time() - 120
+
+        with patch("kiro_crew.cron.admission_check", return_value=_refused()):
+            await svc._on_timer()
+        await _wait_for(lambda: "reminder" in executed)
+        assert executed == ["reminder"]
+        await svc.stop()
+
+    @pytest.mark.asyncio
     async def test_deferral_episode_floors_timer_delay(self, tmp_path: Path) -> None:
         # A deferred (overdue) interval job would otherwise re-arm the timer
         # at zero delay — a busy loop of scans and admission probes on a host

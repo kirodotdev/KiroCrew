@@ -106,6 +106,13 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         raising=False,
     )
     monkeypatch.setattr(
+        macos_ffi,
+        "window_identity",
+        lambda wanted: next(
+            (w for w in (*staged.hidden, *staged.shown) if w.window_id == wanted), None
+        ),
+    )
+    monkeypatch.setattr(
         macos_skylight,
         "on_other_spaces",
         lambda ids: frozenset(ids) & staged.elsewhere,
@@ -721,7 +728,6 @@ class TestAWebPage:
             return b"\xff\xd8\xffjpeg", 10, 10
 
         monkeypatch.setattr(macos_ffi, "capture_window_jpeg", capture)
-        monkeypatch.setattr(macos_ffi, "window_identity", lambda _id: (_PID, 0, _FRAME))
         monkeypatch.setattr(
             capture_macos.capture_identity,
             "capture_unchanged",
