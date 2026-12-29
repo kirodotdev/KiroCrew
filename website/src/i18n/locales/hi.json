@@ -1501,7 +1501,7 @@
     "crewWakeSection": {
       "active": "चालू",
       "cancel_new_schedule": "नया शेड्यूल रद्द करें",
-      "could_not_load_this_crew_s_schedules_so_what_wak": "इस एजेंट के शेड्यूल लोड नहीं हो सके। इसे क्या जगाता है यह देखने के लिए “पुन: प्रयास करें” दबाओ।",
+      "could_not_load_this_crew_s_schedules_so_what_wak": "इस एजेंट के शेड्यूल लोड नहीं हो सके। इसे क्या जगाता है यह देखने के लिए दोबारा कोशिश वाला बटन दबाओ।",
       "new_schedule": "नया शेड्यूल",
       "no_schedules_run_this_crew_automatically": "कोई शेड्यूल इस एजेंट को अपने आप नहीं चलाता।",
       "open_schedule": "शेड्यूल खोलो",
@@ -4177,7 +4177,7 @@
       "filter_models": "मॉडल फ़िल्टर करें",
       "model_list": "मॉडल सूची",
       "models_failed": "इंस्टेंस के मॉडल लोड नहीं हो सके।",
-      "harness_models_failed": "{{harness}} के मॉडल लोड नहीं हो सके। उन्हें देखने के लिए “फिर कोशिश करें” दबाओ।",
+      "harness_models_failed": "{{harness}} के मॉडल लोड नहीं हो सके। उन्हें देखने के लिए दोबारा कोशिश वाला बटन दबाओ।",
       "pin_model_unavailable": "<model/> अभी पेश नहीं किया जा रहा है",
       "set_default_for_agent": "<model/> को <agent/> एजेंट पर पिन करो (ग्लोबल डिफ़ॉल्ट की जगह लेता है)",
       "set_default_for_new_sessions": "नए सेशन के लिए ग्लोबल डिफ़ॉल्ट…",
@@ -6272,7 +6272,7 @@
       "cancel": "रद्द करें"
     },
     "crewWebhookSection": {
-      "could_not_load_webhooks": "वेबहुक लोड नहीं हो सके। इस एजेंट को क्या जगाता है यह देखने के लिए “फिर कोशिश करें” दबाओ।",
+      "could_not_load_webhooks": "वेबहुक लोड नहीं हो सके। इस एजेंट को क्या जगाता है यह देखने के लिए दोबारा कोशिश वाला बटन दबाओ।",
       "inbound_webhooks_are_switched_off": "इनबाउंड वेबहुक बंद हैं। बाहर से कुछ भी कॉल नहीं कर सकता, बाउंड टोकन भी नहीं।",
       "last_used_ago": "{{time}} इस्तेमाल हुआ",
       "no_tokens_are_bound_to_this_crew": "इस एजेंट से कोई webhook टोकन बंधा नहीं है।",
