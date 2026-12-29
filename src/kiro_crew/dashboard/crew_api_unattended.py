@@ -324,20 +324,22 @@ async def audited_listed_call(
     return app, writes, full, meta
 
 
+def app_unchanged(app: str, writes: int) -> bool:
+    """Whether installed Apps may use the Crew API and *app*'s record is as it was at
+    *writes* (``crew_api_grant.record_writes``), with no writer holding it. Memory only."""
+    from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
+
+    return _preview_on() and not record_writer_active(app) and record_writes(app) == writes
+
+
 def still_approvable(store: Any, grant_id: str, app: str, writes: int) -> bool:
     """Whether an approval :func:`audited_listed_call` cleared still stands. Memory only.
 
     Read by the transport under its write lock: a pause or a revoke this process wrote
     to the grant record, a write of the App's record (turned off, a tool taken back), the
     preview and the approval-mode policy."""
-    from kiro_crew.apps.crew_api_grant import record_writer_active, record_writes
-
     return (
-        _policy_permits()
-        and _preview_on()
-        and not store.stopped_in_memory(grant_id)
-        and not record_writer_active(app)
-        and record_writes(app) == writes
+        _policy_permits() and not store.stopped_in_memory(grant_id) and app_unchanged(app, writes)
     )
 
 
