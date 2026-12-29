@@ -73,7 +73,9 @@ function idleWord(model: ConnectionModel): StatusWord {
       return server?.status === 'ok' ? 'ok' : 'signed'
     case 'needs-attention':
       if (server?.status === 'disabled') return 'off'
-      return errorIndicatesProviderRejection(oauth?.error || server?.error) ? 'signin' : 'noconn'
+      // The provider refused the grant Crew holds (the gateway's dead-grant record).
+      return (!oauth?.error && server?.authCrewHeld && server?.authGrantRefused)
+        || errorIndicatesProviderRejection(oauth?.error || server?.error) ? 'signin' : 'noconn'
     case 'needs-configuration':
       // An entry that handles its own sign-in: this page cannot tell.
       return status?.crewSignInNotOwned ? 'unchecked' : 'signin'

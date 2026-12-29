@@ -54,7 +54,15 @@ class Holders(Protocol):
     def paused(self, session_key: str, server: str, uri: str) -> bool: ...
 
     async def charge_wake(
-        self, session_key: str, server: str, uri: str, subscription_id: str, *, day: str, limit: int
+        self,
+        session_key: str,
+        server: str,
+        uri: str,
+        subscription_id: str,
+        *,
+        day: str,
+        limit: int,
+        window: str = "",
     ) -> Optional[tuple[int, Any]]: ...
 
     async def bind_address(
@@ -62,6 +70,8 @@ class Holders(Protocol):
     ) -> Optional[str]: ...
 
     def held(self) -> list[tuple[str, str, str, Any]]: ...
+
+    def records(self, session_key: str = "") -> list[Any]: ...
 
 
 #: Send one event to an address without holding a worker thread: the inbox's answer.
@@ -262,6 +272,14 @@ class ResourceSource:
             try:
                 await self._reconcile()
                 owing = await asyncio.to_thread(self._events.owing)
+                # A row whose holder is paused is held, with the reason it has now, before
+                # any older send is replayed, so the replay's answer keeps it. Safe to
+                # repeat: a retry reads the rows again and writes the same hold.
+                for row in owing:
+                    source = row["source"]
+                    key = (row["made_by"], source.get("server", ""), source.get("uri", ""))
+                    if source.get("kind") == SOURCE_RESOURCE and self._holders.paused(*key):
+                        await self._hold(row["id"], row["state"], *key)
                 break
             except Exception:  # noqa: BLE001 - tried again
                 logger.warning("events: recovery could not read the store yet", exc_info=True)
@@ -594,7 +612,9 @@ class ResourceSource:
             state = dict((await asyncio.to_thread(self._events.get, row["id"]) or row)["state"])
             if kind == _PAUSED:
                 # Today's rule: the owed wake is folded away, the next says it may have changed.
-                state = {"missed": True, "last_fired": state.get("last_fired")}
+                # Held: an older send answered meanwhile keeps this reason, until the next
+                # send is written ahead (which writes the state without it).
+                state = {"missed": True, "last_fired": state.get("last_fired"), "held": True}
                 await asyncio.to_thread(
                     self._events.set_state,
                     row["id"],
@@ -611,6 +631,25 @@ class ResourceSource:
             await asyncio.to_thread(self._events.set_state, row["id"], state)
         if self._timers.get(row["id"]) is None:
             self._arm(row["id"], float(state["due"]))
+
+    async def _hold(
+        self, row_id: str, state: dict[str, Any], session_key: str, server: str, uri: str
+    ) -> None:
+        """Fold the owed window away, as a holder pause does, and say why: the row is held,
+        retrying, with the holder's own reason."""
+        record = next((r for r in self._holders.records(session_key) if r.server == server), None)
+        reason = record and (
+            record.paused_reason
+            or getattr(record, "dormant_reason", "")
+            or record.paused_uris.get(uri, "")
+        )
+        await asyncio.to_thread(
+            self._events.set_state,
+            row_id,
+            {"missed": True, "last_fired": state.get("last_fired"), "held": True},
+            health=HEALTH_RETRYING,
+            reason=_valid_text(str(reason or "the holder paused")),
+        )
 
     def _notice(self, event: Any) -> None:
         """The holder's one pause notice, whether or not this URI has a row or an inbox.
@@ -717,11 +756,7 @@ class ResourceSource:
                 await self._end(row_id, locked=True)
                 return None
             if self._holders.paused(session_key, server, uri):
-                await asyncio.to_thread(
-                    self._events.set_state,
-                    row_id,
-                    {"missed": True, "last_fired": state.get("last_fired")},
-                )
+                await self._hold(row_id, state, session_key, server, uri)
                 return None
             # The address the subscription record holds; none yet keeps the window owed.
             to = str(getattr(meta, "to", "") or "")
@@ -740,8 +775,16 @@ class ResourceSource:
                 return None
             now = self._now()
             day = utc_day(now)
+            # The window is the row's next send: it moves only once that send is written
+            # ahead, so a retry or a restart before then is charged once.
             charged = await self._holders.charge_wake(
-                session_key, server, uri, row_id, day=day, limit=self._limit or sys.maxsize
+                session_key,
+                server,
+                uri,
+                row_id,
+                day=day,
+                limit=self._limit or sys.maxsize,
+                window=f"{row['created']}:{row['seq']}",
             )
             if charged is None:
                 await self._end(row_id, locked=True)

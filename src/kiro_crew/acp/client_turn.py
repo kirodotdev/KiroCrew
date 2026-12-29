@@ -51,6 +51,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    tool_output_facts,
     workflow_agent_calls,
     workflow_steer,
 )
@@ -72,6 +73,7 @@ from kiro_crew.acp.client_timeouts import (
     _TOOL_STALL_TIMEOUT,
     _effective_prompt_timeout_async,
 )
+from kiro_crew.acp.client_tool_events import _result_output_parts
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -1423,6 +1425,8 @@ async def _dispatch_events(
                         self.last_prompt_stats.text_chunks += 1
                         self._stale_eligible = not self._active_tool_calls.possibly_open
                         self._prompt_or_tool_seen = True
+                    else:
+                        self.last_prompt_stats.thinking_chunks += 1
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,
@@ -1468,7 +1472,10 @@ async def _dispatch_events(
                 # (content blocks vs rawOutput) details.
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
-                tool_result_event = self._extract_tool_call_update(msg)
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _result_output_parts)
+                ):
+                    tool_result_event = self._extract_tool_call_update(msg)
                 if tool_result_event:
                     if tool_result_event.tool_status in TERMINAL_TOOL_STATUSES:
                         self._active_tool_calls.discard(tool_result_event.tool_call_id or "")
@@ -1945,7 +1952,10 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                     await self._maybe_fire_pre_tool_hooks(tool_event)
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
-                tool_result_event = self._extract_tool_call_update(msg)
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _result_output_parts)
+                ):
+                    tool_result_event = self._extract_tool_call_update(msg)
                 if tool_result_event:
                     self._skill_reads.credit(tool_result_event)
                     await self._maybe_fire_post_tool_hooks(tool_result_event)

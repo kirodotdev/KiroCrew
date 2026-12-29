@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
     is_harness_advisory_row,
     is_system_notice,
     newest_first_past_file_changes_row,
@@ -416,6 +417,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
     same refused model, so the card offers the model picker instead.
 
+    A sub-agent card under the assistant role is looked through. After a restart
+    the cards of the runs it cut land below the parent turn's interruption row, and
+    a card read as the reply would leave the chat with no resume and no Resume.
+
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
     control (the ``continuable && interrupted`` composition in
@@ -485,6 +490,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             ):
                 saw_compaction_result = True
             continue
+        if is_gateway_subagent_card(m):
+            continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
         if role == "subagent":
@@ -528,36 +535,63 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     return saw_trailing_error
 
 
+def holds_spoken_row(messages: list[dict]) -> bool:
+    """True when *messages* hold a user or assistant row with content; a system notice
+    such as a compaction notice is scaffolding."""
+    return any(
+        m.get("role") in ("user", "assistant")
+        and bool(m.get("content"))
+        and not is_system_notice(m.get("role"), m.get("meta"))
+        for m in messages
+    )
+
+
+def unspoken_request_rows(rows: list[dict]) -> list[dict]:
+    """The rows of the turn at the end of *rows*, from the message that opened it, when no
+    person typed that message (a webhook's, a cron delivery's); else none.
+
+    Not for a heartbeat's prompt, which is the owner's own text.
+    """
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        meta = row.get("meta")
+        kind = meta.get("injectKind") if isinstance(meta, dict) else None
+        if row.get("role") == "inject" and kind in TURN_OPENING_INJECT_KINDS:
+            return [] if kind == "heartbeat" else rows[i:]
+        if row.get("role") in ("user", "nudge", "subagent"):
+            return []
+    return []
+
+
 def holds_conversation(messages: list[dict], *, older_rows: bool) -> bool:
     """True when *messages*, a slot's window, hold a real turn to continue FROM.
 
     The conversation's floor qualifies: a user or assistant row with content
-    (a system notice such as a compaction notice is scaffolding), or a heartbeat
-    prompt's ``inject`` row, which delivered to an unused chat is the only
-    request there. Rows are walked with the same skip rules as
-    ``is_turn_interrupted``, so the two cannot disagree about what the floor is.
+    (:func:`holds_spoken_row`), or an ``inject`` row that opened a turn of its own
+    (:data:`TURN_OPENING_INJECT_KINDS`: a webhook's message, a heartbeat's prompt),
+    which delivered to an unused chat is the only request there. A recovery or a
+    replay goes on with the rows above it, so alone it is no request. Rows are walked
+    with the same skip rules as ``is_turn_interrupted``, so the two cannot disagree
+    about what the floor is.
 
     With *older_rows* (rows older than the window are on disk), a ``tool`` row
     qualifies too: a long turn pushes its own opener and reply out of the window
     and leaves its tool rows here. An error row or notices alone are no turn of
     their own and never qualify.
     """
+    if holds_spoken_row(messages):
+        return True
     saw_tool = False
     for m in messages:
-        role = m.get("role")
         meta = m.get("meta")
-        if is_system_notice(role, meta):
-            continue
-        if role in ("user", "assistant") and m.get("content"):
-            return True
         if (
-            role == "inject"
+            m.get("role") == "inject"
             and m.get("content")
             and isinstance(meta, dict)
-            and meta.get("injectKind") == "heartbeat"
+            and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS
         ):
             return True
-        saw_tool = saw_tool or role == "tool"
+        saw_tool = saw_tool or m.get("role") == "tool"
     return older_rows and saw_tool
 
 
@@ -607,6 +641,8 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             meta = {}
         if role == "error":
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
+        if is_gateway_subagent_card(m):
+            continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

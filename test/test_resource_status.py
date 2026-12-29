@@ -1193,6 +1193,8 @@ def test_at_critical_pressure_with_no_swap_room_heavy_work_is_forbidden(
 
 
 def test_a_snapshot_reads_swap_room_once_and_only_at_critical_pressure(monkeypatch) -> None:
+    # On a Mac the memory figure reads the swap room too, so a host reading would be counted.
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 8.0)
     reads: list[int] = []
     _pressure(monkeypatch, platform_compat.MEMORY_PRESSURE_WARN)
     monkeypatch.setattr(platform_compat, "macos_swap_headroom_bytes", lambda: reads.append(1) or 0)

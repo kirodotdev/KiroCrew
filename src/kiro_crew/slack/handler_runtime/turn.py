@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         context_template,
         continue_timed_out_calls,
         credential_give_up_text,
+        credential_retry_notice,
         drop_echo,
         enter_turn,
         exit_turn,
@@ -1494,7 +1495,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _had_error = False
             task.complete()
             await _replay_abandoned(
-                SESSION_NOT_FOUND_RETRY_NOTICE,
+                (
+                    credential_retry_notice(e)
+                    if acp_error_needs_fresh_credentials(e)
+                    else SESSION_NOT_FOUND_RETRY_NOTICE
+                ),
                 _CompactionReplay(
                     attempt=_compaction_replay.attempt if _compaction_replay is not None else 0,
                     stop_gen_at_entry=_stop_gen_at_entry,
@@ -1536,10 +1541,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     except SessionClosingError:  # shutdown began before a refused message's second send
         await turn.clear_working_indicators()
         return False
-    except Exception:
+    except Exception as exc:
+        # Circular import: dashboard boot imports the channel transports.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        answer.accumulated = (
+            answer.accumulated or channel_text(exc) or "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

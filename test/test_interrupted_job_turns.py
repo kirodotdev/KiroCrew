@@ -17,6 +17,7 @@ import pytest
 from kiro_crew import kept_grants, subagent_restart_resume
 from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.dashboard import approval_news
 from kiro_crew.dashboard import background_tasks as dash_bt
 from kiro_crew.dashboard import interrupted_job_turns as ijt
 from kiro_crew.dashboard import mate_welcome, owed_tabs, restart_resume, token_secret
@@ -935,6 +936,112 @@ async def test_a_wake_the_stop_took_over_starts_no_turn_of_its_own(turns, stoppe
     assert turns == []
     await _start(_State(_chat()), turns)
     assert [key for key, _text in turns] == ["chat-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_runs_while_the_stop_closes_the_cards_starts_no_turn(
+    turns, stopped, monkeypatch
+):
+    """A stop that has begun starts no owed turn, also while it closes the cards."""
+    state, slot = stopped
+    runtime = object()
+    _run_job(state, slot, runtime, job="toolu_b")
+    dash_bt._on_runtime_death(state)(runtime, _CRASH)
+    close_cards = approval_news.record_stop
+
+    async def wake_first(*args: Any, **kwargs: Any) -> None:
+        await _settle(state)
+        await close_cards(*args, **kwargs)
+
+    monkeypatch.setattr(approval_news, "record_stop", wake_first)
+    await ijt.record_stop(state, restart=True)
+    assert turns == []
+    await _start(_State(_chat()), turns)
+    assert [key for key, _text in turns] == ["chat-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_second_stop_during_the_first_keeps_the_owed_turn(turns, stopped, monkeypatch):
+    """Two stops overlap, and the second, whose jobs the first already ended, saves last."""
+    state, slot = stopped
+    runtime = object()
+    _run_job(state, slot, runtime, job="toolu_b")
+    dash_bt._on_runtime_death(state)(runtime, _CRASH)
+    close_cards = approval_news.record_stop
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    calls: list[int] = []
+
+    async def held(*args: Any, **kwargs: Any) -> None:
+        n = len(calls)
+        calls.append(n)
+        entered[n].set()
+        await release[n].wait()
+        await close_cards(*args, **kwargs)
+
+    monkeypatch.setattr(approval_news, "record_stop", held)
+    first = asyncio.ensure_future(ijt.record_stop(state, restart=True))
+    await asyncio.wait_for(entered[0].wait(), timeout=30)
+    second = asyncio.ensure_future(ijt.record_stop(state, restart=True))
+    await asyncio.wait_for(entered[1].wait(), timeout=30)
+    release[0].set()
+    await asyncio.wait_for(first, timeout=30)
+    release[1].set()
+    await asyncio.wait_for(second, timeout=30)
+    await _settle(state)
+    assert turns == []
+    await _start(_State(_chat()), turns)
+    assert [key for key, _text in turns] == ["chat-1"]
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["exit", "a-second-stop-first"])
+@pytest.mark.asyncio
+async def test_a_start_that_takes_the_record_during_the_stop_leaves_it_to_the_next_start(
+    turns, stopped, monkeypatch, again
+):
+    """The start reads the record while the stop closes the cards, and the gateway exits
+    while that start still waits; *again*: after a second stop, which saves that chat too."""
+    from kiro_crew.mcp_gateway import live_manager
+
+    await ijt.record_stop(stopped[0], restart=True)
+    held, applying = asyncio.Event(), asyncio.Event()
+
+    async def boot_apply(_what):
+        applying.set()
+        await held.wait()
+
+    monkeypatch.setattr(live_manager, "wait_for_boot_apply", boot_apply)
+    second = _State(_chat())
+    second._interrupted_restore_pending = True
+    bt.STORE = bt.BackgroundTaskStore()
+    wakes = ijt.take_wake()  # the start's import thread
+    close_cards = approval_news.record_stop
+
+    async def start_reads_meanwhile(*args: Any, **kwargs: Any) -> None:
+        # As ``_install_kas_workflow_hooks`` ends its read.
+        second._interrupted_restore_pending = False
+        ijt.wake_after_start(second, *wakes)
+        await _spin()
+        await async_wait_until(
+            lambda: applying.is_set() or not second._background_tasks,
+            describe=lambda: "the start's wake waits",
+        )
+        await close_cards(*args, **kwargs)
+
+    monkeypatch.setattr(approval_news, "record_stop", start_reads_meanwhile)
+    await ijt.record_stop(second, restart=True)
+    if again:
+        monkeypatch.setattr(approval_news, "record_stop", close_cards)
+        await ijt.record_stop(second, restart=True)
+    # The gateway exits while the start still waits.
+    left = list(second._background_tasks)
+    for task in left:
+        task.cancel()
+    await asyncio.gather(*left, return_exceptions=True)
+    assert turns == []
+    held.set()  # the next start's own wait ends
+    await _start(_State(_chat()), turns)
+    assert turns == [("chat-1", ijt.prompt([("toolu_a", "npm test")]))]
 
 
 @pytest.mark.asyncio

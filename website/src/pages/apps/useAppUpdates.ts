@@ -25,6 +25,7 @@ import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { isMarketSourced, isRegistrySourced } from '../../components/appstore/types'
 import { isInvalidUpdateError, isTrustDeniedError, localOnlyTrustRepository } from '../../components/appstore/TrustAppModal'
+import { addedBy } from '../../components/appstore/updateAsk'
 import { appActionNotice } from '../../components/appstore/backendRefused'
 import type { AppsData } from './useAppsData'
 
@@ -146,7 +147,8 @@ export function useAppUpdates({
       // The grant just saved covers the app's local folder only, which the
       // registry update does not install from: the detail page asks to trust
       // the repository, as `runUpdate` hands off. The trust step itself worked.
-      if (!localOnlyTrustRepository(e)) throw e
+      // It also asks for what a new version adds.
+      if (!localOnlyTrustRepository(e) && !addedBy(e)) throw e
       announceAppsChanged()
       updateApp(name)
       return
@@ -203,8 +205,9 @@ export function useAppUpdates({
     } catch (e) {
       // A grant that covers only the app's local folder: the detail page is the
       // surface that offers to trust the repository, so the row hands off there,
-      // as it does for an update that needs new chat-control consent.
-      if (localOnlyTrustRepository(e)) updateApp(name)
+      // as it does for an update that needs new chat-control consent. It asks for
+      // what a new version adds too, with the trust in one window when both are due.
+      if (localOnlyTrustRepository(e) || addedBy(e)) updateApp(name)
       // A third-party app whose execution trust lapsed is a consent prompt,
       // not an error — hand it to the surface's trust modal when one is
       // wired, mirroring how the enable path branches on the same code.
@@ -229,6 +232,7 @@ export function useAppUpdates({
     let succeeded = 0
     const consentNeeded: string[] = []
     const trustNeeded: string[] = []
+    const addsPermissions: string[] = []
     const refusedNotices: string[] = []
     const invalidNotices: string[] = []
     for (let i = 0; i < targets.length; i++) {
@@ -250,6 +254,8 @@ export function useAppUpdates({
         // no reason — the batch cannot open a trust modal per row, so name it
         // as needing trust (the per-row Update opens the dialog), mirroring the
         // branch `runUpdate` already takes. Anything else is a real failure.
+        // One whose new version adds permissions is asked for on its own page.
+        else if (addedBy(e)) addsPermissions.push(targets[i])
         else if (isTrustDeniedError(e)) needsTrust.push(targets[i])
         else if (isInvalidUpdateError(e)) invalidNotices.push(invalidUpdateNotice(targets[i], e))
         else failed.push({ name: targets[i], reason: (e as Error)?.message })
@@ -283,6 +289,9 @@ export function useAppUpdates({
     for (const name of trustNeeded) {
       errors.push(i18nT('pages.appsPage.update_needs_repository_trust', { name: label(name) }))
     }
+    for (const name of addsPermissions) {
+      errors.push(i18nT('components.appstore.updateAsk.skipped_in_batch', { name: label(name) }))
+    }
     errors.push(...invalidNotices, ...refusedNotices)
     const consent = consentNeeded.map(name =>
       i18nT('pages.appsPage.updated_needs_session_approval_consent', { name: label(name) }))
@@ -292,7 +301,7 @@ export function useAppUpdates({
     // notice gets every line in its error notice, failures first. A notice
     // that names a repository-trust or consent app carries those apps, so the
     // page offers each one's details from the notice that names it.
-    const trustApps = trustNeeded.map(name => ({ name, label: label(name), rerunUpdate: true }))
+    const trustApps = [...trustNeeded, ...addsPermissions].map(name => ({ name, label: label(name), rerunUpdate: true }))
     const consentApps = consentNeeded.map(name => ({ name, label: label(name), rerunUpdate: false }))
     const notices = setNotice === setError
       ? [{ show: setError, lines: [...errors, ...consent], links: [...trustApps, ...consentApps] }]

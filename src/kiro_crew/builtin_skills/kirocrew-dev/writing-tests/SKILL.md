@@ -325,6 +325,6 @@ naming the shape; the contract line holds the detail and its numbers. The helper
 
 ### Specialised traps (search when your test touches X)
 
-A checklist of 98 traps lives in `references/specialised-traps.md`. Search it
+A checklist of traps lives in `references/specialised-traps.md`. Search it
 for what your test touches (a subprocess, a socket, the clock, `tmp_path`, a
 mock, a config read, ...) and check every matching item before you push.

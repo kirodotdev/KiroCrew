@@ -523,7 +523,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number, identity?: string): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before, undefined, identity),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }, reasoning_effort?: string) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -564,6 +564,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The Sessions New row the person picked: the server may record it so the
         // app hears the session's first automatic title (`on_session_title_ready`).
         ...(session_create_item ? { session_create_item } : {}),
+        // The level the first turn runs at (a favorite's effort); the server
+        // refuses one that is not a canonical level before creating anything.
+        ...(reasoning_effort ? { reasoning_effort } : {}),
       }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside
@@ -619,7 +622,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** `key` is the transcript to load, `slot` the tab to open it as when that is not the same name.
      *  With `slot`, an empty `title` is sent as it is: a chat with no saved title stays untitled. */
     resumeChatSlot: (key: string, title?: string, slot?: string) => post('/api/chat/slots/' + encodeURIComponent(slot ?? key) + '/resume', { name: slot ?? key, key, title: slot === undefined ? title || key : title }).then(j),
-    forkChatSlot: (slot: string, atIndex?: number, prompt?: string, mode?: string, direction?: string, messageId?: string, memoryMode?: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/fork', { ...(atIndex !== undefined ? { at_message_index: atIndex } : {}), ...(messageId ? { at_message_id: messageId } : {}), ...(prompt ? { prompt } : {}), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) }).then(j),
+    /** `worktree` opens the new chat in its own git worktree of this chat's project. */
+    forkChatSlot: (slot: string, atIndex?: number, prompt?: string, mode?: string, direction?: string, messageId?: string, memoryMode?: string, worktree?: boolean) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/fork', { ...(atIndex !== undefined ? { at_message_index: atIndex } : {}), ...(messageId ? { at_message_id: messageId } : {}), ...(prompt ? { prompt } : {}), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}), ...(worktree ? { worktree: true } : {}) }).then(j),
     sideTools: () => fetch('/api/chat/side/tools').then(j) as Promise<{ read_only_tools: boolean; claude_adapter_outdated: boolean; claude_adapter_min_version: string; claude_adapter_update_command: string; config_unavailable: boolean }>,
     sideState: (slot: string) => fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/side').then(j) as Promise<SideSnapshot>,
     // No body: promotion always copies the WHOLE transcript with no prompt/mode

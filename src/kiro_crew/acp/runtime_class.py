@@ -453,6 +453,10 @@ class AcpRuntime:
         # callback served, never the token: lets a fail-closed start renew the
         # very token the engine is holding (kas_host_auth.sign_in_refused).
         self._kas_served_token_digest: str | None = None
+        # Whether the last credential callback failed because the sign-in could not be
+        # renewed now, not because it ended. The engine words both as signed out, so
+        # its error for the turn is read with this (``kas_machine.raise_turn_error``).
+        self._kas_sign_in_not_renewed = False
         # The one MCP sign-in in flight on this process, as (session_id,
         # server_name). The engine's consent-URL request names neither, so at
         # most one sign-in runs at a time and its URL goes to the session that
@@ -469,6 +473,9 @@ class AcpRuntime:
         # for want of a credential or lost its connection -- see
         # begin_mcp_reattempt.
         self._mcp_reattempts: set[tuple[str, str]] = set()
+        # Per session, the sign-in offer refused while one of those was unanswered,
+        # made again when the last one ends -- see session_handle_mcp_ask._offer_when_answered.
+        self._mcp_sign_in_offers: dict[str, Callable[[], None]] = {}
         # Per session, the hook told when one of its sign-ins ends unconnected,
         # so the chat withdraws the dead link -- see set_mcp_sign_in_ended_hook.
         self._mcp_sign_in_ended_hooks: dict[str, Callable[[str], None]] = {}
@@ -737,6 +744,15 @@ class AcpRuntime:
         # The one deferred scan a spawn schedules when its own saw no
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
+        # The shell commands the engine runs in sessions of their own, as
+        # ``pid -> start id``, and the one scan that records them at a tool
+        # frame (``tool_commands``). An observed death ends the ones still running.
+        self._tool_commands: dict[int, str] = {}
+        self._tool_command_scan: asyncio.Task[None] | None = None
+        # Set by a tool frame while a scan runs: it reads the tree again at once.
+        self._tool_command_wake: asyncio.Event | None = None
+        # The one pass that ends them, shared by every death observer and the kill.
+        self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()
@@ -862,6 +878,8 @@ class AcpRuntime:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        # The folders this spawn handed its wrap as its own (project, scratch).
+        self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
@@ -888,6 +906,8 @@ class AcpRuntime:
         # them satisfy the cap would let a burst of ordinary audits trip a
         # false mark_dead that kills every multiplexed session.
         self._answer_tasks: set[asyncio.Task] = set()
+        # Set while the engine's first answer about the account is late (``kas_hung_start``).
+        self._account_read_hung: asyncio.Event | None = None
         # Volume bound for in-flight auto-answer tasks. Each task can block
         # on stdin drain() against a backend that floods permission frames
         # while never reading its stdin — unbounded, that grows the task set

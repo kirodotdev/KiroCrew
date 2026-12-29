@@ -116,7 +116,6 @@ from kiro_crew.agent_parts.shared_home import (
     _worktree_declined_spec_hint,
 )
 from kiro_crew.agent_parts.spec_build import (
-    _BACKGROUND_CC_MODEL,
     _MAIN_AGENT_NAME,
     _NATIVE_PROMPT_STUB,
     _SUPERSEDED_NATIVE_PROMPT_STUBS,
@@ -315,6 +314,7 @@ from kiro_crew.config.paths import (
     project_agents_dir,
     shared_kiro_agents_writable,
 )
+from kiro_crew.config.sections_agent_fields import BACKGROUND_CC_MODEL as _BACKGROUND_CC_MODEL
 from kiro_crew.env import (
     mcp_search_path,
     resolved_command_casing,
@@ -430,6 +430,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _MAX_SPEC_HOOK_DOCUMENTS,
         _MAX_TOTAL_USER_HOOKS,
         _MAX_USER_HOOKS_PER_EVENT,
+        _PARENT_SEGMENT_REJECTION,
         _SAFE_MATCHER_RE,
         _SAFE_PATH_RE,
         _VALID_HOOK_EVENTS,
@@ -444,6 +445,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _hook_keys,
         _hook_matcher_ok,
         _infer_hook_event,
+        _kiro_hooks_dir_verdict,
         _kiro_hooks_only,
         _merge_kiro_hooks,
         _parse_hook_script_headers,
@@ -1068,6 +1070,8 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "host_imports_merged",
         "unsent_kiro_hook_rows",
         "kiro_hooks_dir_within_path_rules",
+        "_PARENT_SEGMENT_REJECTION",
+        "_kiro_hooks_dir_verdict",
         "_FILENAME_EVENT_SUFFIXES",
         "_HOOK_HEADER_SCAN_LINES",
         "_HOOK_HEADER_RE",
@@ -1435,6 +1439,11 @@ def _refresh_dynamic_fields(
                 if key in extra_spec:
                     value = extra_spec[key]
                     entry[key] = list(value) if isinstance(value, list) else value
+            # A helper the edition ships reaches an existing entry at its url, and
+            # never one whose url is another's.
+            from kiro_crew.agent_spec_mcp_helpers import reconcile_edition_helper
+
+            reconcile_edition_helper(entry, extra_spec, own_helper=False)
             extra_env = extra_spec.get("env")
             if isinstance(extra_env, dict) and extra_env:
                 user_env = entry.get("env")

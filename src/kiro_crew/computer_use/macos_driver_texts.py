@@ -23,6 +23,10 @@ from kiro_crew.computer_use.types import (
 
 _REASON_UNSUPPORTED_TARGET = "element advertises no {action} action and none succeeded"
 _REASON_AX_ERROR = "accessibility error {code}"
+_REASON_NO_WINDOW_OPEN = (
+    "'{app}' is running and has no window open, so there is nothing to read or to act on. "
+    "computer_launch_app opens one in most apps; else ask the user to open the window"
+)
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
 # to have focused — is how a keystroke reaches a password field that
@@ -106,6 +110,13 @@ def _click_text(req: ClickRequest, app: AppRef) -> str:
     )
 
 
+#: After an ``app_post`` click on an app that is not known to be in front.
+_POSTED_BEHIND = (
+    ". Some apps, Office pages among them, ignore this click while another app is in front. If "
+    'nothing changed, click the same point with click_method "sky_click"'
+)
+
+
 def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
     """Caveat for a Cmd shortcut posted to *app* while it is not frontmost.
 
@@ -121,8 +132,8 @@ def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
         f", but '{app.name}' {state} the frontmost app when the shortcut was sent, and "
         "macOS may ignore a Cmd shortcut sent to a background app. Check the refreshed "
         "state before relying on it; if nothing changed, use computer_click, "
-        "computer_set_value or computer_perform_action on an element instead, or ask "
-        "the user to bring the app to the front"
+        "computer_set_value or computer_perform_action on an element instead, move with the "
+        'arrow keys, `home` or `end`, or click the place with click_method "sky_click"'
     )
 
 

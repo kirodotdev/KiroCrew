@@ -747,8 +747,15 @@ describe("dashboard window wiring order", () => {
       ...recordingEmitter("child", []),
       setWindowOpenHandler(handler) { this.windowOpenHandler = handler; },
     });
-    // The session pop-out: a same-origin window.open the dashboard allows in-app.
-    assert.deepEqual(viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" }), { action: "allow" });
+    // The session pop-out: a same-origin window.open the dashboard allows in-app,
+    // with the one-setter preload that lets it say it holds an unsaved edit (#59548).
+    const allowed = viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" });
+    assert.equal(allowed.action, "allow");
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions), ["webPreferences"]);
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions.webPreferences), ["preload"]);
+    assert.match(allowed.overrideBrowserWindowOptions.webPreferences.preload, /[\\/]popout-preload\.js$/);
+    // A window opened on a blob: (a widget's own page) gets no preload at all.
+    assert.deepEqual(viewContents.windowOpenHandler({ url: "blob:http://localhost:5476/0b1c" }), { action: "allow" });
     const popout = { webContents: childContents() };
     viewContents.emit("did-create-window", popout);
     const nested = { webContents: childContents() };

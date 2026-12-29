@@ -1360,6 +1360,9 @@ export default [
               // LexicalComposerInput.tsx), zero baseline entries touched, so the
               // exemption hands back no other file's debt.
               'namespace',
+              // `namedCurve: 'P-256'` -- the Web Crypto name of an elliptic curve,
+              // matched by value. One occurrence in the tree, no baseline entry.
+              'namedCurve',
               // `error` on a VALIDATION RESULT object (`{ ok: false, error }`) — the
               // same class as `errors.push` in `callees` above, and exempt for the same
               // reason. A user-facing failure message belongs in a toast or a rendered

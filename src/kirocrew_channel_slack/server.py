@@ -230,7 +230,9 @@ class SlackApi:
             if error == "ratelimited" and rate < _RATE_RETRIES:
                 rate += 1
                 wait = r.get("retry_after", "1")
-                await anyio.sleep(min(int(wait) if wait.isdigit() else 1, 120))
+                # ``isdigit`` alone passes "²" and digit runs ``int`` refuses.
+                whole = wait.isascii() and wait.isdigit() and len(wait) <= 18
+                await anyio.sleep(min(int(wait) if whole else 1, 120))
             elif error in _CONNECTION_ERRORS and conn < _CONNECT_RETRIES:
                 conn += 1
                 await anyio.sleep(0.5)

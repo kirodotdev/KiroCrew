@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -143,7 +144,8 @@ async def refresh_once(home: Path, *, failures: int = 0) -> tuple[float, int]:
 def _retry(identity: str, reason: str, failures: int) -> tuple[float, int]:
     """Exponential retry delay after a failed renewal, logged without any token value."""
     failures += 1
-    delay = min(RETRY_BASE_SECS * (2 ** (failures - 1)), IDLE_INTERVAL_SECS)
+    max_exponent = math.ceil(math.log2(IDLE_INTERVAL_SECS / RETRY_BASE_SECS))
+    delay = min(RETRY_BASE_SECS * 2 ** min(failures - 1, max_exponent), IDLE_INTERVAL_SECS)
     logger.info(
         "sign-in refresher: %s refresh failed (%s); retrying in %.0fs", identity, reason, delay
     )

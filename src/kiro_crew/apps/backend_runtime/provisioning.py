@@ -26,6 +26,7 @@ import sysconfig
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.apps.backend_runtime import _FACADE
@@ -1030,6 +1031,25 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 staging_pin.verify()
                 _pinned_remove_entry(pin, deps_dir.parent, prior.name)
                 if deps_dir.exists():
+                    # A file a running process holds (on Windows, a loaded .pyd)
+                    # survives that removal, and the live tree cannot be renamed
+                    # onto the prior name while that name is taken. So what is left
+                    # moves to a fresh staging name. The stale-staging sweep above
+                    # removes it on a later provision that runs pip, once the file
+                    # is free. Uninstall removes staging names as well, and the
+                    # copy filters skip them.
+                    retired = f"{_DEPS_STAGING_NAME}-{os.getpid()}-{os.urandom(4).hex()}"
+                    try:
+                        pin.rename(prior.name, retired)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        logger.warning(
+                            "App %s: could not remove all of its old dependency tree; "
+                            "moved what is left to %s",
+                            app_name,
+                            retired,
+                        )
                     pin.rename(deps_dir.name, prior.name)
                 pin.rename(staging.name, deps_dir.name, also=staging_pin)
                 staging_pin.close()
@@ -1097,3 +1117,36 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 # header line in the backend's own log points the import
                 # errors missing deps produce back at provisioning.
     return provision_error
+
+
+def _is_asgi_entry(entry: Any) -> bool:
+    """Heuristic: check if a Python entry point looks like an ASGI app."""
+    try:
+        content = entry.read_text(encoding="utf-8", errors="replace")
+        return "FastAPI(" in content and "uvicorn" in content.lower()
+    except OSError:
+        return False
+
+
+def _is_shell_entry(entry: Path) -> bool:
+    """Heuristic: is this entry point a shell launcher script?
+
+    True for a ``.sh`` file, or an extensionless file whose first line
+    is a non-Python shebang (e.g. ``bin/<name>`` with
+    ``#!/usr/bin/env bash``). Files with any other extension (``.py``,
+    ``.js``, ...) and python-shebang launchers are NOT shell entries — they
+    keep their existing interpreter branches. The execute bit does not count:
+    a launcher without it (lost in transit, or a noexec mount) is still a shell
+    script, and the exec branch runs it through its shebang interpreter.
+    """
+    name = entry.name
+    if name.endswith(".sh"):
+        return True
+    if "." in name:
+        return False  # some other extension — not a bare launcher
+    try:
+        with open(entry, "rb") as fh:
+            first_line = fh.readline(256)
+    except OSError:
+        return False
+    return first_line.startswith(b"#!") and b"python" not in first_line

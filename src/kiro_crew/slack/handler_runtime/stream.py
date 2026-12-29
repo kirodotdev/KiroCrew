@@ -923,6 +923,12 @@ class _AnswerStream:
         )
         await self._hold_opening(text)
 
+    async def on_notice(self, text: str) -> None:
+        """Show one of Kiro Crew's own lines (a refused call) where the answer stands, and
+        keep it in the answer. *text* is redacted by the caller."""
+        await self.release_quoted_hold()
+        await self._project_text(text + "\n\n", joined=True)
+
     async def release_quoted_hold(self) -> None:
         """Project what the text holds back, before a tool call, an approval prompt or
         the turn's end breaks it off, so it is never lost: the text the steer-ack

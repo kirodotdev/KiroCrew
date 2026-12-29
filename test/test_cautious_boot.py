@@ -8,6 +8,7 @@ real data home or the real host's memory state.
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import logging
 import os
@@ -38,6 +39,7 @@ from kiro_crew.dashboard.crash_dump_store import (
     dump_owner_reached_healthy,
     record_healthy_boot,
 )
+from kiro_crew.testing.wait import await_until
 
 # Helpers
 
@@ -602,6 +604,29 @@ class TestMarkerWriteDoesNotGateReadiness:
         # The done callback discards it, so a long-lived gateway does not
         # accumulate one finished task per start.
         assert state._background_tasks == set()
+
+    @pytest.mark.asyncio
+    async def test_the_staggered_start_is_over_with_the_battery(self, monkeypatch):
+        """Nothing extra starts while the battery is still spread out, its last group included."""
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import server
+
+        assert not cautious_boot.start_is_staggered(), "an ordinary start"
+        monkeypatch.setattr(server, "record_healthy_boot", lambda *_a, **_k: None)
+        monkeypatch.setattr(
+            cautious_boot, "_decision", cautious_boot.CautiousBootDecision(True, 2.0, "wedged")
+        )
+        state = SimpleNamespace(_background_tasks=set())
+        probe_over = asyncio.Event()
+        probe = asyncio.create_task(probe_over.wait())
+        server._dispatch_healthy_boot_marker(state, after=probe)
+        (marker,) = state._background_tasks
+        await asyncio.sleep(0)
+        assert cautious_boot.start_is_staggered()
+        probe_over.set()
+        await await_until(marker, what="the healthy-boot marker")
+        assert not cautious_boot.start_is_staggered()
 
     @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="symlink semantics are POSIX-only")
     def test_the_write_does_not_follow_a_planted_link(self, dumps_dir, tmp_path):

@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 LOCK_LEAF = "key-save.lock"
 INTENT_LEAF = "key-save-intent.json"
-#: What a record may name: the settings and ``.env`` names the key saves write.
+#: What a record may name: the settings and ``.env`` names the key saves write
+#: (``kas_bundle``: an earlier build's save, cut before an update).
 _SECTIONS = {
     "agent": frozenset({"kas_api_key_sign_in", "kas_api_key_first", "kas_bundle", "acp_backend"}),
     "pods": frozenset({"sign_in", "host_login_allowed"}),

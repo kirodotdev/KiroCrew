@@ -94,6 +94,7 @@ from kiro_crew.sel import sel
 from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
+from kiro_crew.task_model_retry import passes_with_time, retried_when_throttled
 from kiro_crew.task_models import (
     MAX_RECOVERIES,
     MAX_RETRIES,
@@ -106,7 +107,11 @@ from kiro_crew.task_models import (
     VerificationStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
-from kiro_crew.task_review_verdict import read_review_verdict
+from kiro_crew.task_review_verdict import (
+    no_diff_review_prompt,
+    read_review_verdict,
+    rejected_step_hint,
+)
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
@@ -119,7 +124,9 @@ from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
+    from kiro_crew.context import ContextBuilder
     from kiro_crew.name_grant import Refusal as NameRefusal
+    from kiro_crew.session import SessionManager
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
@@ -164,10 +171,6 @@ async def _recovery_delay(secs: float) -> None:
     if secs > 0:
         await asyncio.sleep(secs)
 
-
-if TYPE_CHECKING:
-    from kiro_crew.context import ContextBuilder
-    from kiro_crew.session import SessionManager
 
 logger = logging.getLogger(__name__)
 
@@ -426,6 +429,8 @@ async def execute_single_task(
 
     review_unverified = False
     if success:
+        # Before the first await: another step's save must not record this one as passed.
+        task.status = TaskStatus.REVIEWING
         committed = commit_failed = False
         if run.branch_name:
             try:
@@ -435,7 +440,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        task.status = TaskStatus.REVIEWING
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -448,11 +452,14 @@ async def execute_single_task(
             success = False
             review_unverified = True
         elif not review_ok:
+            undone = False
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run, task)
+                    undone = await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
+            if not undone:  # what the step did is still there, so it must not be done twice
+                task.resume_hint = rejected_step_hint(task.error)
             task.status = TaskStatus.FAILED
             success = await execute_task(
                 run,
@@ -469,6 +476,7 @@ async def execute_single_task(
                 **_exec_kw,
             )
             if success and run.branch_name:
+                task.status = TaskStatus.REVIEWING
                 try:
                     await git_coord.commit_step(run, task)
                 except Exception:
@@ -1064,9 +1072,6 @@ async def execute_task(
             # retry ladder, and the finally re-arms.
             _turn_landed = True
             note_turn_landed(sessions, session_key)
-            # The ONE place the resume hint is cleared: an attempt completed
-            # normally, so nothing it steered is left undone. See Task.resume_hint.
-            task.resume_hint = ""
             # A landed turn proves recovery worked, so the next shared death
             # starts its own count instead of inheriting one -- the same reason
             # the chat runner clears it on a landed turn.
@@ -1159,7 +1164,7 @@ async def execute_task(
                 # task.error renders only at attempt > 1. Set before the reset's
                 # await, so a cancel landing there cannot drop it. See
                 # Task.resume_hint.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             await sessions.reset(session_key)
 
             if _death_attempts > MAX_RECOVERIES:
@@ -1196,7 +1201,7 @@ async def execute_task(
                 # The compaction can end in a session reset, after which the step
                 # prompt is restated on a fresh session: the same hazard as a
                 # death after output or a tool call.
-                task.resume_hint = RESUME_HINT
+                task.resume_hint = task.resume_hint or RESUME_HINT
             compactions += 1
             pct = cof.args[0] if cof.args else 0
             logger.warning("Task %d: context at %.0f%%, compacting mid-stream", task.index, pct)
@@ -1566,9 +1571,12 @@ async def execute_task(
                 task.status = TaskStatus.FAILED
                 return False
 
-        task.status = TaskStatus.PASSED
         task.error = ""
+        # The ONE place the resume hint is cleared: a question to the person or a failed
+        # test ends an attempt, not the step. See Task.resume_hint.
+        task.resume_hint = ""
         await _consume_applied_answers()
+        task.status = TaskStatus.PASSED
         return True
 
     task.status = TaskStatus.FAILED
@@ -1713,6 +1721,7 @@ async def check_context(session_key: str, sessions: "SessionManager") -> None:
 
 
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_TASK)
+@retried_when_throttled
 async def self_review(
     run: Project,
     task: Task,
@@ -1722,6 +1731,7 @@ async def self_review(
     *,
     ctx: "ContextBuilder | None" = None,
     commit_failed: bool = False,
+    retry_left: bool = False,
 ) -> bool:
     """Review task using a separate session that reads the actual git diff.
 
@@ -1761,15 +1771,7 @@ async def self_review(
                 'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
             )
         else:
-            prompt = (
-                "You are a review agent verifying the execution agent's work.\n"
-                f"Task {task.index}: {task.title}\n\n"
-                "Review the changes. Check:\n"
-                "1. Did it modify the correct files?\n"
-                "2. Any obvious bugs or typos?\n"
-                "3. Anything missing from the task description?\n\n"
-                'Respond with ONLY JSON: {"ok": true} or {"ok": false, "issue": "..."}\n'
-            )
+            prompt = no_diff_review_prompt(task)
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",
@@ -1777,9 +1779,7 @@ async def self_review(
             agent=agent or None,
             cwd=str(run.work_dir) if run.work_dir else None,
         )
-        # Wall clock for the review turn (see execute_task): the acp provider
-        # reports no duration, so this local measurement is the fallback. Bracket
-        # ONLY the model stream, not open_task_session / diff fetch / prompt build.
+        # Wall clock of the model stream ONLY (see execute_task).
         _review_t0 = _time.monotonic()
         # Not a person's turn: a person-only directive is refused and audited;
         # the JSON text is left as it is, so the refusal lives in its SEL row.
@@ -1795,10 +1795,10 @@ async def self_review(
                 on_event=person_only_directive_refuser(review_key, []),
                 spec_hooks=SessionSpecGate(client, review_key),
                 parse=read_review_verdict,
+                retry_transient=False,  # retried_when_throttled asks again
             )
         except AcpTimeoutError as exc:
-            # A review cut before it finished gives no verdict, but it was billed:
-            # raised once its usage row is written.
+            # No verdict, but it was billed: raised once its usage row is written.
             unfinished = exc
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
@@ -1857,7 +1857,9 @@ async def self_review(
         task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
         logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
         return False
-    except Exception:
+    except Exception as exc:
+        if retry_left and passes_with_time(exc):
+            raise
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
         return False

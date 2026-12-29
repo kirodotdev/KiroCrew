@@ -314,7 +314,7 @@ describe('AgentBackendTab detail card', () => {
     expect(row?.textContent).not.toContain('Not available.')
     // And the reason, because "not measured" alone is not something a reader can act
     // on: the cell is waiting for a live run.
-    expect(row?.textContent).toContain('Nobody has tried this on a real session yet')
+    expect(row?.textContent).toContain('nobody has tried it on a real session')
     // A third GLYPH, asserted by DISTINCTNESS rather than by the icon's name: either
     // of the other two marks would put this cell back in the state it is being lifted
     // out of, while which icon carries the third meaning is a design choice a test
@@ -922,6 +922,23 @@ describe('AgentBackendTab standing caveats', () => {
       'Codex uses your OpenAI sign-in or its own model provider, not your Kiro account.',
     )
     expect(line.closest('details')).toBeNull()
+  })
+
+  it('says which release OpenCode must be when its own cannot be read, and still offers it', async () => {
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'opencode']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro', card()), probeRow('opencode', { required_version: '1.x', ...card() })],
+    })
+    wrap()
+    await waitFor(() => expect(row('OpenCode')).toBeInTheDocument())
+    highlight('OpenCode')
+    await waitFor(() =>
+      expect(detail().textContent).toContain(
+        "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x. With another one, the first message is refused.",
+      ),
+    )
+    expect(detail().textContent).not.toContain('ready to use')
+    expect(useButton('OpenCode')).toBeEnabled()
   })
 
   it('says nothing when the harness does not sign in separately', async () => {

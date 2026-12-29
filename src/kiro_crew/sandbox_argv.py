@@ -51,6 +51,7 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
+from kiro_crew.sandbox_precreate import _created_documents
 from kiro_crew.sandbox_run_dir import (
     _LAUNCHER_SCRIPT_SUFFIX,
     _SANDBOX_ARTIFACT_PREFIX,
@@ -553,6 +554,16 @@ def _live_plan_host(
         lambda _name: True,
         broken_names=broken_hook_names,
         refuse_hard_links=True,
+    )
+    # The configured hooks folder's own files get the same hard-link check. Its links are
+    # not followed, so nothing is sealed or checked through them.
+    _linked_kiro_hook_files(
+        [folder for folder in configured_hooks if os.path.realpath(folder) not in hook_roots],
+        _resolution_entries,
+        replaceable,
+        is_scanned=None,
+        refuse_hard_links=True,
+        through_links=False,
     )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
@@ -1276,32 +1287,33 @@ def _build_launcher_script(
     masked path happens here: every identity the launcher checks was observed by the
     pre-spawn passes in :func:`namespace_argv` and arrives as data.
     """
+    plan = _spawn_plan(
+        sandbox_plan.BACKEND_NAMESPACE,
+        sandbox_level,
+        strip_python_env=strip_python_env,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        extra_hidden_dirs=extra_hidden_dirs,
+        seal_hidden_dirs=seal_hidden_dirs,
+        extra_hidden_dir_ids=extra_hidden_dir_ids,
+        extra_alias_credential_ids=extra_alias_credential_ids,
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
+        extra_private_dir_ids=extra_private_dir_ids,
+        extra_readonly_windows=extra_readonly_windows,
+        extra_writable_dirs=extra_writable_dirs,
+        extra_expose_files=extra_expose_files,
+        fail_closed_file_masks=fail_closed_file_masks,
+        required_mask_targets=required_mask_targets,
+        mask_occupants=mask_occupants,
+        crew_home_aliases=crew_home_aliases,
+        published_file_record=published_file_record,
+        exec_cwd=exec_cwd,
+        project_folder=project_folder,
+        permission_rule_leaves=permission_rule_leaves,
+        configured_hooks_dirs=configured_hooks_dirs,
+    )
     return sandbox_launcher.render_namespace_launcher(
-        _spawn_plan(
-            sandbox_plan.BACKEND_NAMESPACE,
-            sandbox_level,
-            strip_python_env=strip_python_env,
-            forward_ssh_auth_sock=forward_ssh_auth_sock,
-            extra_hidden_dirs=extra_hidden_dirs,
-            seal_hidden_dirs=seal_hidden_dirs,
-            extra_hidden_dir_ids=extra_hidden_dir_ids,
-            extra_alias_credential_ids=extra_alias_credential_ids,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_private_dir_ids=extra_private_dir_ids,
-            extra_readonly_windows=extra_readonly_windows,
-            extra_writable_dirs=extra_writable_dirs,
-            extra_expose_files=extra_expose_files,
-            fail_closed_file_masks=fail_closed_file_masks,
-            required_mask_targets=required_mask_targets,
-            mask_occupants=mask_occupants,
-            crew_home_aliases=crew_home_aliases,
-            published_file_record=published_file_record,
-            exec_cwd=exec_cwd,
-            project_folder=project_folder,
-            permission_rule_leaves=permission_rule_leaves,
-            configured_hooks_dirs=configured_hooks_dirs,
-        )
+        plan, _created_documents(plan.sensitive_files)
     )
 
 
@@ -1371,6 +1383,11 @@ def namespace_argv(
     child bind-mounts empty dirs over credential paths before exec.
     The child retains the real UID/GID.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])
@@ -1674,6 +1691,11 @@ def sandbox_exec_argv(
     Returns (new_argv, tmp_profile_path).  Caller should delete the
     profile file after the child exits.
     """
+    # Refuse, within the resolver's bound, when a hooks folder or the data home does not
+    # answer: the passes below walk them with no deadline of their own.
+    from kiro_crew.sandbox_roots_answer import refuse_unless_spawn_roots_answer
+
+    refuse_unless_spawn_roots_answer(str(config_dir()))
     resolved_argv = list(argv)
     if resolved_argv:
         resolved_argv[0] = _resolve_agent_executable(resolved_argv[0])

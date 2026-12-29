@@ -825,6 +825,9 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
+    # Like *model*, applied only to a slot this call mints: an existing slot
+    # (a tab opened onto a live conversation) keeps its own level.
+    reasoning_effort: str = "",
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
 
@@ -884,6 +887,7 @@ def get_or_create_slot(
         model=model,
         mode=mode,
         memory_mode=memory_mode or "persistent",
+        reasoning_effort=reasoning_effort,
     )
     if requested_name and requested_name != name:
         # The caller asked for a human-readable name (e.g. "Artifact: My
@@ -903,6 +907,7 @@ def get_or_create_slot(
     slot._coordinator_approvals = self.pending_coordinator_approvals
     slot._full_chat_waits = functools.partial(needs_full_chat, self)
     slot._linked_session_busy = self.linked_session_busy
+    slot._linked_session_provider = self.linked_session_provider
     slot._app = app
     # ``origin`` must be declared by the layer that actually knows it, and
     # an undeclared non-app slot stays UNTAGGED ("") rather than being

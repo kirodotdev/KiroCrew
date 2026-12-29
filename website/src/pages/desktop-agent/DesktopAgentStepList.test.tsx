@@ -9,6 +9,7 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { installInitialResizeObserver } from '../../test/initialResizeObserver'
 import { edgeMask } from '../../components/chat-input/CuedScrollBox'
+import { i18nT } from '../../i18n/t'
 import { Reply, StepList } from './DesktopAgentStepList'
 import type { DesktopAgentFeed, DesktopAgentStep } from './desktopAgentSteps'
 
@@ -162,5 +163,15 @@ describe('desktop agent reply: where it starts', () => {
     fireEvent.scroll(reply())
     view.rerender(<Reply feed={replied('9 sessions.', true)} slot="s" />)
     expect(reply().scrollTop).toBe(100)
+  })
+})
+
+describe('the mark of a call that returned', () => {
+  it('is a cross where its backend says that it failed, and a check where it did its work', () => {
+    const [read, used] = steps(2)
+    renderWithProviders(<StepList feed={feedOf({ steps: [{ ...read, tool: 'read_file', app: '', error: true }, { ...used, tool: 'connector', app: 'Jira' }] })} live run="running" still />)
+    const said = screen.getAllByTestId('desktop-agent-step').map(row => row.textContent)
+    expect(said[0]).toContain(i18nT('desktopAgent.panel.step_not_done'))
+    expect(said[1]).toContain(i18nT('desktopAgent.panel.status_done'))
   })
 })

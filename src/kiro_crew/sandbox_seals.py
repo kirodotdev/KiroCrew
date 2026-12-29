@@ -28,6 +28,9 @@ from kiro_crew.sandbox_precreate import (
     _CREW_PRECREATE_READONLY_DIR_LEAVES,
     _CREW_PRECREATE_READONLY_FILE_LEAVES,
     _EMPTY_CEILING_DOCUMENT,
+    _ceiling_document,
+    _make_nested_ceiling_parent,
+    _move_into_place,
 )
 from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
@@ -322,6 +325,7 @@ def _linked_kiro_hook_files(
     *,
     broken_names: list[str] | None = None,
     refuse_hard_links: bool = False,
+    through_links: bool = True,
 ) -> tuple[list[str], list[str], list[str]]:
     """The names outside the hooks *folders* that a hook file in them reaches by a link.
 
@@ -386,6 +390,7 @@ def _linked_kiro_hook_files(
 
     Raises :class:`SandboxCeilingUnsealable` for such a hard-linked regular file on Linux
     when *refuse_hard_links* is true. A name that cannot be read is left to the readers.
+    With *through_links* false a link in a folder is not followed, sealed or checked.
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
@@ -536,7 +541,7 @@ def _linked_kiro_hook_files(
             try:
                 info = os.lstat(path)
                 access_path = path
-                follow_links = stat.S_ISLNK(info.st_mode)
+                follow_links = through_links and stat.S_ISLNK(info.st_mode)
                 if follow_links:
                     text = os.readlink(path)
                     written = os.path.normpath(os.path.join(folder, text))
@@ -897,10 +902,10 @@ def _materialize_kiro_mcp_registry() -> list[str]:
     link is read once with ``readlink`` and the referent comes from that value, so no
     link screen is followed by a second resolve of the same name.
 
-    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, then ``os.link``),
+    Published through ``_publish_empty_ceiling`` (a 0o600 sibling temp, moved into place),
     so the name appears only once the whole document is in it: a full disk, a short write
     or a kill mid-write leaves no file rather than an empty one that every later spawn
-    would skip and every reader would call corrupt. ``os.link`` never overwrites and never
+    would skip and every reader would call corrupt. That move never overwrites and never
     follows the target name, so an existing file, or a link the person put there, is
     never touched.
 
@@ -1513,18 +1518,17 @@ def _require_real_file_nofollow(
 def _publish_empty_ceiling(
     target: str, parent: str, content: bytes = _EMPTY_CEILING_DOCUMENT
 ) -> bool:
-    """Write *content* (default: the empty document) to a sibling temp, then link it in.
+    """Write *content* (default: the empty document) to a temp, then move it into place.
 
-    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` followed by a write,
-    because the one-step form publishes the NAME before the BYTES: a crash, a full
-    disk, or a signal in between leaves a zero-length file at the ceiling path, and
-    zero length is not valid JSON — the reader would see corrupt where this function
-    means absent. Here the target only ever appears once its content is complete.
+    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` and a write: that form
+    publishes the NAME before the BYTES, so a crash, a full disk or a signal in between
+    leaves a zero-length file, which a reader refuses as corrupt. The temp is synced
+    first, so a power cut cannot do the same. The directory is not: a lost name is absent.
 
-    ``os.link`` is the publish because it is the no-clobber one: unlike ``os.replace``
-    it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or an operator
-    writing the real document in the same instant — keeps its file. That is also why
-    the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
+    :func:`_move_into_place` is the publish because it is the no-clobber one: unlike
+    ``os.replace`` it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or
+    an operator writing the real document in the same instant — keeps its file. That is
+    also why the ``os.path.exists`` pre-check upstream is an optimisation and not the guard.
 
     ``mkstemp`` creates the temp file 0o600 before the first byte, so no separate
     lockdown call is needed (and none may be added: a lockdown applied after content
@@ -1551,9 +1555,10 @@ def _publish_empty_ceiling(
             if written <= 0:
                 raise OSError(errno.EIO, "short write to a ceiling temp file", tmp)
             view = view[written:]
+        os.fsync(fd)
         os.close(fd)
         fd = -1
-        os.link(tmp, target)
+        _move_into_place(tmp, target)
         return True
     except OSError:
         return False
@@ -1661,8 +1666,8 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
     Three states trigger it:
 
     * a **missing parent** for a ceiling path. Creating the parents would build
-      a writable ancestor the agent could rename through, so the safe answer is
-      to refuse rather than scaffold;
+      a writable ancestor the agent could rename through, so it refuses instead. The
+      one folder it does make is ``apps``, which the gateway makes at every start;
     * a **dangling symlink** squatting a ceiling path. ``os.path.exists`` follows
       symlinks, so it reads as absent to this function AND to the launcher's guard,
       while ``os.link`` refuses the name as ``EEXIST`` — the sandboxed process's write
@@ -1756,25 +1761,23 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             # whose alias would choose the container a launch hands the model credential to,
             # and ``require_unaliased_launch_state`` from ``LaunchState.load`` for the launch
             # record, whose alias would choose the stack a ``destroy --yes`` deletes.
-            # The seal is defence in depth here, not the property the design rests on.
-            #
-            # The warn still fires, because the alias really is outside the read-only bind:
-            # a silent skip would leave the log claiming a seal that another name reaches.
+            # The seal is defence in depth here. The warn still fires, because the alias
+            # really is outside the read-only bind.
             _warn_if_alias_backed(target)
             continue
+        _make_nested_ceiling_parent(target)
         if not os.path.isdir(parent):
             _warn_unsealed_ceiling_parent_missing(target, "publish")
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}: its parent is "
                 "not a directory; it would stay writable inside the sandbox"
             )
-        if _publish_empty_ceiling(target, parent):
+        if _publish_empty_ceiling(target, parent, content=_ceiling_document(target)):
             created.append(target)
             _note_established(established, target)
         elif not os.path.exists(target):
             # Absent after a failed publish, so nothing won the race: the seal really
-            # did not apply. ``exists`` rather than a plumbed-through errno because the
-            # publish is two syscalls and only the OUTCOME decides whether this matters.
+            # did not apply. Only the OUTCOME decides whether this matters, not an errno.
             _warn_unsealed_ceiling(target, None)
             raise SandboxCeilingUnsealable(
                 f"cannot publish the governance ceiling {target}; it would stay writable "

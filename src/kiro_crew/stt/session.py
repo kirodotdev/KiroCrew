@@ -132,7 +132,7 @@ def _is_audible(audio: np.ndarray) -> bool:
     frames = audio[:usable].reshape(-1, FRAME_SAMPLES)
     rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1) + 1e-20)
     peak_db = 20.0 * np.log10(float(rms.max()) + 1e-20)
-    return peak_db > ABSOLUTE_SILENCE_DB
+    return bool(peak_db > ABSOLUTE_SILENCE_DB)
 
 
 def _holds_speech(audio: np.ndarray) -> bool:

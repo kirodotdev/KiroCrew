@@ -376,6 +376,19 @@ def test_a_subscription_past_its_daily_wake_limit_reads_paused(tmp_path, monkeyp
     assert unlimited["state"] == "on", "a 0 limit never reads as a limit pause"
 
 
+def test_a_subscription_the_service_keeps_unstarted_reads_paused(tmp_path) -> None:
+    home = tmp_path / "home"
+    ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json").put(
+        _holder("dashboard:chat-1", ["file:///a.md"])
+    )
+    why = "no MCP server is routed through the gateway now"
+    dormant = {("dashboard:chat-1", "docs"): why}
+    (row,) = inv.collect(home, tmp_path / "ws", subscriptions_dormant=dormant)["rows"]
+    assert row["state"] == f"paused ({why})"
+    (plain,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert plain["state"] == "on"
+
+
 def test_an_unreadable_token_store_lists_no_legacy_source(tmp_path) -> None:
     home = tmp_path / "home"
     path = inv.store_paths(home, tmp_path / "ws")["webhook_source"]

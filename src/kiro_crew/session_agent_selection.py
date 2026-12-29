@@ -425,6 +425,7 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             return
         path = log._path(session_key)
         from kiro_crew.history_projection import _head_and_undecodable_rows
+        from kiro_crew.history_schema import without_running_turn
 
         # Rows that are not UTF-8 are carried through as bytes, as every
         # metadata-line write carries them.
@@ -434,6 +435,7 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
             rows, body = [split[0]], split[1]
         else:
             rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        metadata = without_running_turn(metadata)
         metadata.pop("execution_context", None)
         # The line's own pre-write binding comes back exactly as it was read: a
         # field it carried is restored, a field it did not carry is removed.

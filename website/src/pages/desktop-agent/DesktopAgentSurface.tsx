@@ -340,10 +340,13 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
   // while it covers a face that waits, else the face.
   const actAt = useCallback((x: number, y: number) => {
     const copy = content.current?.hasAttribute(AWAY_ATTR) ? covers.current.at(-1) : undefined
-    const el = copy ? controlAt(copy.node, x, y)?.el : document.elementFromPoint(x, y)?.closest(ACTS)
-    return el ? actOf(el) : null
+    const at = copy ? null : document.elementFromPoint(x, y)
+    const el = copy ? controlAt(copy.node, x, y)?.el : at?.closest(ACTS)
+    // A one-row face opens its run by its background too.
+    return el ? actOf(el) : (copy ? within(x, y, copy.node.getBoundingClientRect()) && copy.face : at?.closest('[data-face]')?.getAttribute('data-face')) === 'mark' ? 'open' : null
   }, [])
-  useFirstClick(actAt)
+  const openRun = coverPress?.mark
+  useFirstClick(actAt, () => openRun?.())
 
   // The keyboard's half of `pressCopy`: a face nobody sees yet is reached by
   // neither Tab, wherever the keys are, nor a key's click (its `detail` is 0; a

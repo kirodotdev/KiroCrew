@@ -401,6 +401,7 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             status=503,
         )
     agent_id = request.match_info["agent_id"]
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import answering_mode, deny_override
     from kiro_crew.dashboard.handlers._shared import _run_of_key
     from kiro_crew.messaging import owner_grants
@@ -481,6 +482,9 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     steered = (getattr(state.subagents, "_agents", None) or {}).get(agent_id)
     if steered is not target:
         steered = None
+    if steered is not None and not turn_asks:
+        # A person writes to a sub-agent of a routine: the same as writing into its chat.
+        run_mode.take_back(answering_mode.followed_session(steered, state) or "")
     # A turn's ask follows as the turn does; the owner's keeps what the run has
     # (``deny_override.asked_work_follows``).
     followup_follows = keeps_following and (turn_asks or answering_mode.run_follows(steered))
@@ -1581,9 +1585,11 @@ async def api_spawn_stop_all(request: web.Request) -> web.Response:
         # goes on, so the turn's own stop is the one that reaches them; it ends
         # the parent's answer too. A second press never escalates to a kill.
         # circular import: chat_handlers loads most of the dashboard.
+        from kiro_crew import crew_pause
         from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
-        stops.append(stop_slot_turn(state, slot, escalate=False))
+        # A person's Stop: Resume all does not continue this turn.
+        stops.append(crew_pause.stop_for_person(slot, stop_slot_turn(state, slot, escalate=False)))
     running, queued = (await asyncio.gather(*stops))[0]
     answer: dict[str, Any] = {
         "ok": True,

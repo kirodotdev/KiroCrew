@@ -126,6 +126,17 @@ class CronStoreBusy(TimeoutError):
     """
 
 
+class CronStoreHeld(CronStoreBusy, CronStoreUnreadable):
+    """The latest read of the store found another program holding it open (GH-58955).
+
+    Raised by :meth:`CronService.raise_if_store_unreadable` from the first hold a sync's
+    read sees until a read confirms the cache or a load installs its jobs, so a reader
+    that refuses an unreadable store refuses this one too rather than act on the
+    cache. Busy as well: a caller that tests :class:`CronStoreBusy` first answers
+    retry, and the store itself is healthy.
+    """
+
+
 @contextmanager
 def cron_store_lock(
     store_dir: Path, *, timeout: float = _FILE_LOCK_TIMEOUT_SECS, poll: float = _FILE_LOCK_POLL_SECS
@@ -421,6 +432,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
         person_owner_key=_guard_str("person_owner_key"),
+        works_in_apps=j.get("works_in_apps") is True,
         released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
@@ -697,6 +709,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["crew_api_status"] = j.crew_api_status
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
+    if j.works_in_apps:
+        record["works_in_apps"] = True
     if j.released_app_origin:
         record["released_app_origin"] = j.released_app_origin
     if j.owner_member_id or j.owner_approval_mode:
@@ -749,7 +763,7 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``works_in_apps``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``, ``ack_receipts``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
@@ -779,6 +793,7 @@ _KNOWN_JOB_KEYS = frozenset(
             crew_api_run_at=1.0,
             crew_api_status="-",
             person_owner_key="-",
+            works_in_apps=True,
             released_app_origin="-",
             owner_member_id="-",
             project_path="-",

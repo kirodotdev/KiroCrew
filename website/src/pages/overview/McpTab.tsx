@@ -38,7 +38,7 @@ import McpSwitchAllMenu from './McpSwitchAllMenu'
 import { McpOtherToolGrants } from './McpToolAlwaysAllow'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import {
-  DEFAULT_PRESENCE, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, mcpAuthState, packageLeft,
+  DEFAULT_PRESENCE, MCP_CHANGE_NOTE_ID, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, mcpAuthState, packageLeft,
   mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged,
   type McpGroup, type McpStatusKind, type PendingChange, type ScopeKey,
 } from './mcpServerModel'
@@ -76,6 +76,10 @@ function McpDenyReach({ reach }: { reach: { rule: string; exception: string } })
   )
 }
 
+/** New servers checked at the same time. A browser opens few connections to one host, and
+ *  slow checks must leave some for the rest of the page. */
+const MAX_OWN_CHECKS = 4
+
 interface McpTabProps {
   /** Called after a change reached the saved config, so the page can say that
    *  chats already open still have the old one. */
@@ -84,6 +88,8 @@ interface McpTabProps {
    *  holds this when it adds servers of its own; without it, the list does. */
   notApplied?: boolean
   onNotApplied?: (notApplied: boolean) => void
+  /** The servers the page's last add saved, the one its link opens among them. */
+  added?: readonly string[]
 }
 
 /** The server a link to one row names (`?server=`, the chat's client secret notice). */
@@ -121,7 +127,7 @@ function ConnectedServers({ servers }: { servers: { server: string; label: strin
   ))
 }
 
-function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabProps & { linkedServer: string | null }) {
+function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServer }: McpTabProps & { linkedServer: string | null }) {
   const queryClient = useQueryClient()
   const [columnRef, phone] = useDetailsInPlace<HTMLDivElement>()
   // The in-place sign-in reuses the Connections mint engine, so it follows the
@@ -386,17 +392,26 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
     onError: () => { void queryClient.invalidateQueries({ queryKey: ['mcp-servers'] }) },
   })
 
-  // A server switched on has no reading until the running round ends, and a round
-  // answers only when its slowest server has. So one server is checked by itself,
-  // and several in one round, once the list read after the Apply has landed: that
-  // read can be older than the check.
+  // A round answers only when its slowest server has, so each new server is checked by
+  // itself, the first ones first. Those that wait for their turn read "Checking…" too.
+  const checkNew = (checks: { name: string; stopped: boolean }[]) => {
+    mark(checks.map(c => c.name), true)
+    const queue = [...checks]
+    const next = async () => {
+      // One that could not run says so on its own row and does not hold up the others.
+      for (let c = queue.shift(); c; c = queue.shift()) await reconnect.mutateAsync(c).catch(() => {})
+    }
+    for (let i = 0; i < Math.min(MAX_OWN_CHECKS, checks.length); i++) void next()
+  }
+
+  // A server switched on has no reading. It is checked once the list read after the
+  // Apply has landed: that read can be older than the check.
   const checkSwitchedOn = async (names: string[]) => {
     if (names.length === 0) return
     await queryClient.refetchQueries({ queryKey: ['mcp-servers'] }, { cancelRefetch: false })
-    const unread = (queryClient.getQueryData<McpServer[]>(['mcp-servers']) ?? [])
+    checkNew((queryClient.getQueryData<McpServer[]>(['mcp-servers']) ?? [])
       .filter(s => names.includes(s.name) && !s.probedAt && canCheck(mcpStatusKind(s)))
-    if (unread.length === 1) reconnect.mutate({ name: unread[0].name, stopped: false })
-    else if (unread.length > 1) checkAll.mutate({ asked: false })
+      .map(s => ({ name: s.name, stopped: false })))
   }
 
   // The gateway keeps a reading for 30 minutes. Opening the page on older ones runs
@@ -463,12 +478,17 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
       .filter(s => !q || s.name === linkedServer || secretDrafts.has(s.name) || (s.name + (s.command || '') + (s.url || '') + (s.tools || []).join(' ')).toLowerCase().includes(q))
       .sort((a, b) => compareText(a.name, b.name))
   }, [own, mcpFilter, secretDrafts, linkedServer])
+  const checkedAdd = useRef<readonly string[] | undefined>(undefined)
   const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversFetching ? 'reading' : serversLoaded ? 'read' : 'failed', filtered, setMcpFilter, s => {
     show(s.name)
     // One just added has no reading yet, or an `outdated` one a server of the same
-    // name left behind: check it now, so its row says what came of it.
-    const unread = !s.probedAt || (s.status === 'outdated' && !s.error)
-    if (unread && canCheck(mcpStatusKind(s))) reconnect.mutate({ name: s.name, stopped: s.probeFailing === true })
+    // name left behind: check it now, and those added with it, so each row says what
+    // came of it. A later link to another server checks only that one.
+    const together = added === checkedAdd.current ? [] : added
+    checkedAdd.current = added
+    checkNew([s, ...servers.filter(o => o.name !== s.name && together.includes(o.name))]
+      .filter(o => (!o.probedAt || (o.status === 'outdated' && !o.error)) && canCheck(mcpStatusKind(o)))
+      .map(o => ({ name: o.name, stopped: o.probeFailing === true })))
   }, serversReadAt, () => { void rereadServers({ cancelRefetch: false }) })
 
   const settledKind = (s: McpServer) => mcpStatusKind(s, false, planFor(s).unsupported)
@@ -718,7 +738,7 @@ function McpTabBody({ onSaved, notApplied, onNotApplied, linkedServer }: McpTabP
           <span className="text-[13px] text-text">{i18nT('pages.mcpServers.staged', { count: pendingCount })}</span>
           <span className="flex gap-2">
             <Btn onClick={discard} disabled={apply.isPending}>{i18nT('pages.overview.mcpTab.discard')}</Btn>
-            <Btn primary onClick={() => apply.mutate()} disabled={apply.isPending}>{i18nT(apply.isPending ? 'pages.overview.mcpTab.applying' : 'pages.overview.mcpTab.apply')}</Btn>
+            <Btn primary aria-describedby={MCP_CHANGE_NOTE_ID} onClick={() => apply.mutate()} disabled={apply.isPending}>{i18nT(apply.isPending ? 'pages.overview.mcpTab.applying' : 'pages.overview.mcpTab.apply')}</Btn>
           </span>
         </div>
       )}

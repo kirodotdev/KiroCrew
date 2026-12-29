@@ -1405,16 +1405,22 @@ def test_the_call_record_is_this_threads_alone() -> None:
 
 
 @pytest.mark.usefixtures("fresh_darwin_libc_handles")
-def test_the_idle_read_asks_the_hid_system_state(fakes: _Fakes) -> None:
-    fakes.cg.idle_seconds[CG_EVENT_KEY_DOWN] = 2.5
+@pytest.mark.parametrize("hid, session", [(2.5, 90.0), (59000.0, 2.5)])
+def test_the_idle_read_is_the_newer_of_this_mac_and_screen_sharing(
+    fakes: _Fakes, hid: float, session: float
+) -> None:
+    fakes.cg.idle_seconds[CG_EVENT_KEY_DOWN] = hid
+    fakes.cg.session_idle_seconds[CG_EVENT_KEY_DOWN] = session
     assert macos_ffi.seconds_since_input(CG_EVENT_KEY_DOWN) == 2.5
-    assert ("CGEventSourceSecondsSinceLastEventType", (1, CG_EVENT_KEY_DOWN)) in fakes.cg.calls
 
 
 @pytest.mark.usefixtures("fresh_darwin_libc_handles")
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.5])
-def test_an_idle_read_that_is_not_a_time_raises(fakes: _Fakes, bad: float) -> None:
-    fakes.cg.idle_seconds[CG_EVENT_KEY_DOWN] = bad
+@pytest.mark.parametrize("table", ["idle_seconds", "session_idle_seconds"])
+def test_an_idle_read_that_is_not_a_time_raises(fakes: _Fakes, table: str, bad: float) -> None:
+    fakes.cg.idle_seconds[CG_EVENT_KEY_DOWN] = 2.5
+    fakes.cg.session_idle_seconds[CG_EVENT_KEY_DOWN] = 2.5
+    getattr(fakes.cg, table)[CG_EVENT_KEY_DOWN] = bad
     with pytest.raises(ComputerUseError):
         macos_ffi.seconds_since_input(CG_EVENT_KEY_DOWN)
 

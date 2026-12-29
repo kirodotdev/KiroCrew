@@ -484,10 +484,12 @@ class LocalEvents:
         return [(raw["id"], raw["pending"]) for raw in raws]
 
     def _mark(self, id: str, pending: str, reason: str) -> None:
-        """Mark *id* retrying while *pending* is still the send it owes."""
+        """Mark *id* retrying while *pending* is still the send it owes. A row its source
+        holds (``state.held``, a holder's pause) keeps the reason it was held for."""
         with self._db() as db:
             db.execute(
-                "UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?",
+                """UPDATE subscription SET health=?, reason=? WHERE id=? AND pending=?
+                     AND json_extract(state, '$.held') IS NOT 1""",
                 (HEALTH_RETRYING, reason[:NOTE_MAX], id, pending),
             )
 
@@ -520,8 +522,13 @@ class LocalEvents:
                     "events: the inbox refused %s for %s; it is dropped", event["id"], id
                 )
                 with self._db() as db:
+                    # Dropped; a held row keeps the reason it is held for.
                     db.execute(
-                        """UPDATE subscription SET pending=NULL, health=?, reason=?
+                        """UPDATE subscription SET pending=NULL,
+                             health=CASE WHEN json_extract(state, '$.held') IS 1
+                               THEN health ELSE ? END,
+                             reason=CASE WHEN json_extract(state, '$.held') IS 1
+                               THEN reason ELSE ? END
                            WHERE id=? AND pending=?""",
                         (
                             HEALTH_RETRYING,
@@ -539,10 +546,14 @@ class LocalEvents:
         elif error is not None:
             self._mark(id, pending, f"the inbox could not be reached: {type(error).__name__}")
             raise error
+        # An older send answered while the source holds the row (``state.held``) keeps the
+        # row's health and reason: the hold is still the truth.
         with self._db() as db:
             db.execute(
-                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?, health=?,
-                     reason='' WHERE id=? AND pending=?""",
+                """UPDATE subscription SET pending=NULL, cursor=?, last_match=?,
+                     health=CASE WHEN json_extract(state, '$.held') IS 1 THEN health ELSE ? END,
+                     reason=CASE WHEN json_extract(state, '$.held') IS 1 THEN reason ELSE '' END
+                   WHERE id=? AND pending=?""",
                 (event["id"], self._clock(), HEALTH_OK, id, pending),
             )
         return delivery_id

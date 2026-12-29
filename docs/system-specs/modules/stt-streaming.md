@@ -755,6 +755,18 @@ path's existing safe error contract; it never routes the audio around that proxy
 `.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
 
+### A body that waits (`transcribe` only)
+
+`awscrt` asks a request that stays open for more to send without a pause, on its network thread, and
+the SDK's own body answers "nothing yet" at once. A live stream took a whole processor core that way,
+and each step of the event loop waited for that thread. So the live socket calls
+`transcribe.use_waiting_body` after the proxy: that one client's requests get `transcribe.waiting_body`,
+which waits up to 10 ms when it has nothing to send and stops waiting as sound comes in. The SDK's
+classes stay as they are. Amazon Nova Sonic sends through the same body. A voice note
+(`transcribe._transcribe_aws`) does not need it: all its sound is there at once, and then the body
+ends. An SDK that writes its requests another way works as before, with a warning in the log.
+Pinned by `test/test_transcribe_waiting_body.py`.
+
 ### Custom vocabulary (`transcribe` only)
 
 `stt.transcribe_vocabulary` names a custom vocabulary the operator already created
@@ -1139,7 +1151,13 @@ harm than good:
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
 - It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
-  "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
+  "do not speculate". Even when the model fits, the boot prewarm skips loading
+  if available memory is at or below the tight line from `resource_status.resolve_memory_lines`.
+  When the tight line is disabled, the critical line applies instead. These lines
+  include percentage scaling for default thresholds. Disabling both lines leaves
+  the model-size and unreadable-memory checks in place.
+
+  `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
   machine pays that per launch for `idle_evict_secs` whether or not its owner dictates.
   The pointer-down prewarm still covers the case.

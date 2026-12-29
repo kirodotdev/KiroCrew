@@ -18,6 +18,7 @@ from kiro_crew.events.resource_source import (
     ResourceSource,
     _next_day_starts,
     default_wake_text,
+    unsigned_event,
     utc_day,
 )
 from kiro_crew.portable_events.store import SqliteStore
@@ -89,17 +90,37 @@ class Holders:
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         return server in self.paused_servers
 
+    def records(self, session_key: str = "") -> list[Any]:
+        """A paused server's record carries its reason, as the service's does."""
+        return [
+            SimpleNamespace(server=s, paused_reason="the server stopped", paused_uris={})
+            for s in sorted(self.paused_servers)
+        ]
+
     async def charge_wake(
-        self, session_key: str, server: str, uri: str, subscription_id: str, *, day: str, limit: int
+        self,
+        session_key: str,
+        server: str,
+        uri: str,
+        subscription_id: str,
+        *,
+        day: str,
+        limit: int,
+        window: str = "",
     ) -> Optional[tuple[int, Any]]:
         meta = self.held.get((session_key, server, uri))
         if meta is None or meta.id != subscription_id:
             return None
+        # As the service: a window charged already that day is granted and counts nothing.
+        if window and getattr(meta, "charged_window", "") == f"{day}:{window}":
+            return max(meta.wakes, 1), SimpleNamespace(**vars(meta))
         if meta.wake_day != day:
             meta.wake_day, meta.wakes = day, 0
         if meta.wakes >= limit:
             return 0, SimpleNamespace(**vars(meta))
         meta.wakes += 1
+        if window:
+            meta.charged_window = f"{day}:{window}"
         # A copy, as the service hands back: a later re-subscribe does not change it.
         return meta.wakes, SimpleNamespace(**vars(meta))
 
@@ -1017,3 +1038,194 @@ async def test_a_quick_restart_waits_for_the_window_of_the_last_wake(tmp_path: P
     assert box["waiting"] == 1
     assert box["first"]["created"] >= fired_at + 60
     await again.close()
+
+
+@pytest.mark.asyncio
+async def test_a_window_whose_send_could_not_be_written_is_charged_once(
+    tmp_path: Path,
+) -> None:
+    """The store refuses the write ahead after the charge: the retry of that window is
+    not charged again, and the next window is."""
+    import sqlite3
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    held = rig.holders.held[("chat-1", "files", "file:///a")]
+    rig.source.handle(update())
+    await rig.settle()
+    assert len(rig.drain()) == 1 and held.wakes == 1
+    stuck = asyncio.Event()
+
+    async def never(_secs: float) -> None:
+        await stuck.wait()
+
+    # The next windows wait out the fold, so only the calls below fire them.
+    rig.source._sleep = never
+    events = rig.source._events
+    prepare = events.prepare
+    refusals = {"left": 1}
+
+    def busy_once(*a: Any, **k: Any) -> Any:
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return prepare(*a, **k)
+
+    events.prepare = busy_once  # type: ignore[method-assign]
+    rig.clock.now += 5
+    rig.source.handle(update())
+    await asyncio.wait(list(rig.source._drainers.values()), timeout=5)
+    assert await rig.source._fire("rs1") is not None  # the write failed: tried again
+    assert held.wakes == 2
+    assert await rig.source._fire("rs1") is None
+    assert len(rig.drain()) == 1 and held.wakes == 2  # one window, one charge
+    rig.source.handle(update())
+    await asyncio.wait(list(rig.source._drainers.values()), timeout=5)
+    await rig.source._fire("rs1")
+    assert len(rig.drain()) == 1 and held.wakes == 3  # a sent window is never free
+    await rig.source.close()
+
+
+def _older_send(rig: Rig) -> Any:
+    """The build of a send written ahead as a wake is: a whole event the inbox stores."""
+
+    def build(row: dict, n: int) -> dict:
+        return unsigned_event(row, str(n), "the older send", {}, rig.clock.now, "")
+
+    return build
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["stored", "failed", "refused"])
+async def test_an_older_send_answered_during_a_holder_pause_keeps_its_reason(
+    tmp_path: Path, answer: str
+) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    events = rig.source._events
+    # A send written ahead and not answered yet, as when the inbox is away.
+    written = await asyncio.to_thread(events.prepare, "rs1", _older_send(rig), to=rig.address)
+    assert written is not None
+    rig.source.handle(update(kind="paused", reason="the server stopped"))
+    await asyncio.wait(list(rig.source._drainers.values()), timeout=5)
+    if answer == "stored":
+        await asyncio.to_thread(events.settle, "rs1", written, answer={"delivery_id": "d1"})
+    elif answer == "failed":
+        with pytest.raises(OSError):
+            await asyncio.to_thread(events.settle, "rs1", written, error=OSError("away"))
+    else:
+        from kiro_crew.portable_events.api import Fault
+
+        await asyncio.to_thread(events.settle, "rs1", written, error=Fault("forbidden"))
+        assert (await asyncio.to_thread(events.get, "rs1"))["pending"] is False  # dropped
+    row = await asyncio.to_thread(events.get, "rs1")
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped")
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_window_due_while_the_holder_is_paused_is_held_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.holders.paused_servers.add("files")
+    rig.source.handle(update())
+    await rig.settle()
+    row = await asyncio.to_thread(rig.source._events.get, "rs1")
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped")
+    assert row["state"]["held"] is True and rig.drain() == []
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_send_replayed_at_start_while_the_holder_is_paused_keeps_its_reason(
+    tmp_path: Path,
+) -> None:
+    """A row from before (paused, a send written ahead, no ``held`` yet): the start holds
+    it before the replay, so the inbox's answer keeps the holder's reason."""
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    events = rig.source._events
+    await asyncio.to_thread(events.prepare, "rs1", _older_send(rig), to=rig.address)
+    rig.holders.paused_servers.add("files")
+    rig.source._reconciled.clear()
+    await rig.source.start()
+    await rig.settle()
+    row = await asyncio.to_thread(events.get, "rs1")
+    assert row["pending"] is False and len(rig.drain()) == 1  # the replay went out
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped")
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_hold_the_store_refuses_at_start_still_arms_and_replays_what_is_owed(
+    tmp_path: Path,
+) -> None:
+    """The first hold write at start meets a busy store: recovery tries again, and the
+    owed window of another server and the paused row's older send still go out."""
+    import sqlite3
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.holders.hold("chat-1", "docs", "doc://1", "rs2")
+    rig.source.handle(update())
+    rig.source.handle(update(server="docs", uri="doc://1"))
+    await rig.settle()
+    rig.drain()
+    events = rig.source._events
+    await asyncio.to_thread(events.prepare, "rs1", _older_send(rig), to=rig.address)
+    await asyncio.to_thread(
+        events.set_state, "rs2", {"owed": True, "due": 0.0, "last_fired": rig.clock.now - 120}
+    )
+    rig.holders.paused_servers.add("files")
+    set_state = events.set_state
+    refusals = {"left": 1}
+
+    def busy_once(*a: Any, **k: Any) -> Any:
+        if k.get("health") is not None and refusals["left"]:
+            refusals["left"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return set_state(*a, **k)
+
+    events.set_state = busy_once  # type: ignore[method-assign]
+    rig.source._reconciled.clear()
+    await rig.source.start()
+    await rig.settle()
+    assert refusals["left"] == 0
+    assert sorted(e["data"]["subject"] for e in rig.drain()) == ["sub:rs1", "sub:rs2"]
+    row = await asyncio.to_thread(events.get, "rs1")
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped")
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_held_row_gets_its_holder_s_current_reason_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    events = rig.source._events
+    await asyncio.to_thread(
+        events.set_state,
+        "rs1",
+        {"missed": True, "held": True},
+        health=HEALTH_RETRYING,
+        reason="remote subscriptions are off",
+    )
+    rig.holders.paused_servers.add("files")
+    rig.source._reconciled.clear()
+    await rig.source.start()
+    await rig.settle()
+    row = await asyncio.to_thread(events.get, "rs1")
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped")
+    await rig.source.close()

@@ -543,7 +543,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "6485cbf0c0a9e9bfd19cf270f7a2baa3fccfdda31e783d5285b33bfd2f82665b",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
+        "state": "bcc47ab1e94f9acb9c8ff87c798cd6af3c92ed1c46690e064be78a8188330a5b",
         "unrefreshed": [],
     },
     "customized": {
@@ -567,7 +567,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "850c22e886fe172f7b3052d0dd06a07e3d21720d7df53dff7dad8715d9fbb940",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "939d5770910a05fc49ac6fff3da064f2ff08347839f39e1eadebc5fa964eb6b5",
+        "state": "0d04cced93b514fbe64c9c4dd1f62645012ef146e237edba25ba5a5d5fc9e3c6",
         "unrefreshed": [],
     },
     "forks": {
@@ -593,7 +593,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "my-crew.json": "a8fd14659eddb33be9c41215bb3f79890eaccff97392c5bcef560198918aedbf",
             "orphan-crew.json": "30c576d8c4eb514bdbb5139402df6588504cc92cfef8b580ec2e16bc98f74056",
         },
-        "state": "cbb4cfdf2675dd8efeed9a8b77fc63ce287172f38fe4db9fad37ecb6654ed485",
+        "state": "3726939245f91b607a1b3fa4e41973e7a52f6b018969d923c6e77243c486084d",
         "unrefreshed": ["orphan-crew"],
     },
     "fresh": {
@@ -617,7 +617,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "5bf9b03ec3866d4a040c42e8bf4a6394483623f1eefa7cc9d55263c4db71a837",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
+        "state": "bcc47ab1e94f9acb9c8ff87c798cd6af3c92ed1c46690e064be78a8188330a5b",
         "unrefreshed": [],
     },
     "governed": {
@@ -641,7 +641,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "29a0a9a88a2265c702707b5f314012fbc1b345a6df0a41ea8aa907148a3d69ea",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "939d5770910a05fc49ac6fff3da064f2ff08347839f39e1eadebc5fa964eb6b5",
+        "state": "0d04cced93b514fbe64c9c4dd1f62645012ef146e237edba25ba5a5d5fc9e3c6",
         "unrefreshed": [],
     },
     "object_hooks": {
@@ -665,7 +665,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "88a388bb19437cf0343364aa7b5f0d92a85ede944f519a81fbe265cfe92d8b22",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
+        "state": "bcc47ab1e94f9acb9c8ff87c798cd6af3c92ed1c46690e064be78a8188330a5b",
         "unrefreshed": [],
     },
     "registry_mode": {
@@ -689,7 +689,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "73ed62e33346c2323979203ccfd94ad0321c391f46ee7b9010f51b0411565bd2",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
+        "state": "bcc47ab1e94f9acb9c8ff87c798cd6af3c92ed1c46690e064be78a8188330a5b",
         "unrefreshed": [],
     },
     "user_hooks": {
@@ -713,7 +713,7 @@ GOLDEN: dict[str, dict[str, Any]] = {
             "kirocrew.json": "3763dfb562eee8be2deb8a9f55f97012f0d2dea84e8ad09f4875dc5d21d2fd01",
             "kirocrew.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         },
-        "state": "d704db8fc2311b53ecec035ace4d3145224e00ab26bbedeb0a2e6977a7c16aac",
+        "state": "bcc47ab1e94f9acb9c8ff87c798cd6af3c92ed1c46690e064be78a8188330a5b",
         "unrefreshed": [],
     },
 }

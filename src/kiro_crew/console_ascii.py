@@ -30,7 +30,28 @@ _ASCII_SPELLINGS = {
     "✘": "X",  # heavy ballot x
     "❌": "X",  # cross mark
     "⏭": ">>",  # skip
+    "⏹": "-",  # not running, not applicable
+    "➖": "-",  # not checked
+    "ℹ": "[i]",  # information
+    "⛔": "X",  # no entry
+    "⏸": "||",  # paused
+    "⏳": "...",  # hourglass
+    "⬇": "[v]",  # download
+    "↪": "->",
+    "•": "*",  # bullet
+    "≥": ">=",
 }
+# Emoji the CLI decorates a line with. Dropped, with the space after them, only where it
+# puts one; anywhere else it is part of a name (a folder ``C:\My 📁 Crew``) and stays.
+_DECORATIONS = "👻🛡🔄🔒🔓🔐🔑🔧🔨🔍🔗📋📦📄📂📁📡🌐💾💡🧹🗑"
+_DECORATION = re.compile(
+    r"(^[ \t]*"  # the start of a line
+    r"|^ *(?:config dir|janitor|ledgers): +"  # after a label the CLI decorates
+    r"|: (?=🔒 auto-approve withheld by )"
+    r"|^(?:Kiro Crew [\w.+-]+|Bye!) )"  # after a title (``Kiro Crew Doctor 👻``)
+    "[" + _DECORATIONS + "]\\ufe0f? ?",
+    re.MULTILINE,
+)
 # A symbol's own emoji variation selector goes with it; another emoji keeps its own.
 _SYMBOL = re.compile("([" + "".join(_ASCII_SPELLINGS) + "])\\ufe0f?")
 # Commands whose stdout carries the CLI's own status report. Any other command can
@@ -58,6 +79,7 @@ _STATUS_COMMANDS = frozenset(
 
 def to_ascii_symbols(text: str) -> str:
     """``text`` with each CLI symbol spelled in plain ASCII; other characters kept."""
+    text = _DECORATION.sub(r"\1", text)
     return _SYMBOL.sub(lambda match: _ASCII_SPELLINGS[match.group(1)], text)
 
 
