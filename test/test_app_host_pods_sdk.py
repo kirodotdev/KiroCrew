@@ -1210,11 +1210,11 @@ def test_a_bundle_write_may_take_the_rest_of_the_send_budget(monkeypatch) -> Non
     # Pin the clock where now + SEND_SECS is exact: on a coarse real clock the
     # two reads can be equal and the sum can round one step over SEND_SECS
     # (#62138, the same rounding as #61837).
-    monkeypatch.setattr(tr.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(tr, "time", SimpleNamespace(monotonic=lambda: 100.0))
     tr.send_bundle(None, 1, b"x" * 10)
     write = seen.index(("sendall", 10))
     budget = [v for kind, v in seen[:write] if kind == "timeout"]
-    assert budget and budget[-1] > 30 and budget[-1] == tr.SEND_SECS
+    assert budget == [tr.SEND_SECS]
 
 
 def test_the_bundle_header_names_its_prerequisites(tmp_path, checkout) -> None:
