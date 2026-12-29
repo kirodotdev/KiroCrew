@@ -23,6 +23,10 @@ the only thing that ever covered a worker whose process died with its slot still
 A close carried no statement either, so it went with the turn end rather than keeping a
 second gate that would have to stay in step with this one.
 
+A PERSON'S STOP OR CLOSE IS A STATEMENT, and it is not the worker's: nothing will report
+for that worker. It uses the push of an undelivered report (:mod:`kiro_crew.worker_ended`),
+and the stall wake names it. A stop or close by an agent, an app or the gateway does not.
+
 ONE HOST TRIGGER. A change of the host's combined memory-and-disk posture pulls every
 watched board forward too (:func:`wake_for_posture_change`,
 ``docs/request-for-change/rfc-host-memory-guard.md`` §5.2); the tick's probe reads the

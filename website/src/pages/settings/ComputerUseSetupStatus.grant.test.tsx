@@ -157,12 +157,14 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
     expect(screen.getByTestId('cu-status-responsible').textContent).toBe('Turn on Accessibility')
   })
 
-  it('has no ask while Accessibility reads allowed, even if Screen Recording is missing', async () => {
-    withBridge(async () => 'asked')
+  it('asks for Screen Recording once Accessibility reads allowed', async () => {
+    const ask = withBridge(async () => 'no_click')
     await renderCard(grants({ screen_recording: 'missing', responsible: THIS_APP }))
+    fireEvent.click(await screen.findByTestId('cu-status-ask-screen_recording'))
+    expect(await screen.findByTestId('cu-status-grant-answer')).toHaveTextContent('Click Ask macOS for Screen Recording again.')
+    expect(ask).toHaveBeenCalledWith('screen_recording')
     expect(screen.queryByTestId('cu-status-ask-accessibility')).not.toBeInTheDocument()
-    expect(screen.getByTestId('cu-status-open-screen_recording')).toBeInTheDocument()
-    expect(grantLabels()).toEqual(['Open System Settings'])
+    expect(grantLabels()).toEqual(['Ask macOS for Screen Recording', 'Open System Settings'])
   })
 
   it('has no ask on a document that names no driver', async () => {

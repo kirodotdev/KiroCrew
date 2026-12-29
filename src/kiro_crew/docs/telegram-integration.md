@@ -84,7 +84,9 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   drive, so it expires on one clock everywhere. There is deliberately no
   `telegram.yolo` setting and no per-channel wrapper around it: an approval grant
   is global by nature, and an operator who turns auto-approve off expects it off
-  everywhere rather than off in whichever surface they happened to type it in. It
+  everywhere rather than off in whichever surface they happened to type it in.
+  While YOLO is off in the dashboard, as it is by default, `/yolo on` is refused:
+  turn YOLO on in Settings > Security first. It
   does not weaken the PreToolUse gate: sensitive-path, governance-ceiling and
   deny-list blocks still refuse a tool. Only the owner can change it: the ID in
   `telegram.owner_user_id`, or, when that is unset, the one ID in

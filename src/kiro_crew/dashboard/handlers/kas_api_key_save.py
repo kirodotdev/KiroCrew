@@ -5,7 +5,7 @@ run outside the gateway, so they cannot hold its in-process config lock or updat
 environment. Every rule comes from :mod:`kiro_crew.dashboard.handlers.kas_api_key`, so the
 terminal and the Settings form refuse the same keys and write the same settings: the key
 in the data home's ``.env`` (0600, under the cross-process ``.env`` lock), and
-``agent.kas_bundle``, ``agent.acp_backend`` and ``agent.kas_api_key_sign_in`` in
+``agent.acp_backend`` and ``agent.kas_api_key_sign_in`` in
 ``config.json`` (under its own file lock), the config first and put back when the
 ``.env`` write fails. The whole save holds the key-save lock the Settings routes take too
 (``key_save_txn``), so a save here and one there never interleave.

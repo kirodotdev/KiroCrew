@@ -18,7 +18,9 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    abandoned) is `session_stop`ped first, then closed. `session_close` archives
    (reopenable); it never deletes. Never close a child that waits on a person
    (a pending approval or an open question to them) or an unmerged PR it is
-   actively driving, and never a session you did not dispatch. **Closing an item cuts its worker's
+   actively driving, and never a session you did not dispatch. A close refused
+   `person_message_open` means the user typed a further request to that worker: leave
+   it open, do not stop it, and tell the user it stayed open for that. **Closing an item cuts its worker's
    report channel**: from then on its `work_report` is refused `item_closed`,
    and it cannot `session_send` to you. The close reply warns when that
    worker's session is still open. Whether that session takes the next item or

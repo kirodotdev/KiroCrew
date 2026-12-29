@@ -15,10 +15,10 @@ refused with 400 and writes nothing; that is the terminal command's job
 (``kirocrew remote-control on``).
 
 Both verbs are owner-only. ``PUT`` is also local-only: a request the Kiro relay
-delivered is refused with 403 (``relay_remote_control_refused``) and audited, even
-from the owner, because a Crew turned off over the relay can only be turned on again
-at its machine. ``GET`` still answers over the relay, with ``relayed: true``, so the
-card shows the state read-only there.
+delivered, or one that arrived on the trusted-front port, is refused with 403
+(``relay_remote_control_refused``) and audited, even from the owner, because a Crew
+turned off from elsewhere can only be turned on again at its machine. ``GET`` still
+answers there, with ``relayed: true``, so the card shows the state read-only.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from aiohttp import web
 from kiro_crew.config import live
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
+from kiro_crew.dashboard.origin import is_trusted_front_request
 from kiro_crew.remote_control import guard as guard_mod
 from kiro_crew.remote_control import setting
 from kiro_crew.sel import sel
@@ -101,9 +102,19 @@ async def _view(request: web.Request) -> dict[str, Any]:
         # A personal Crew on only by default that waits on its own sign-in or
         # account: nothing is connected, and the card says what it needs.
         **({"cannot_host_yet": True} if cannot_host_yet else {}),
-        # Delivered by the Kiro relay: the card shows the state but no Turn off.
-        "relayed": published_relay_caller(request) is not None,
+        # Delivered by the Kiro relay or a trusted front: the card shows the state
+        # but no Turn off.
+        "relayed": _remote_reason(request) is not None,
     }
+
+
+def _remote_reason(request: web.Request) -> str | None:
+    """What delivered *request* from off this machine, ``None`` for a request at it."""
+    if published_relay_caller(request) is not None:
+        return "relay"
+    if is_trusted_front_request(request):
+        return "trusted-front"
+    return None
 
 
 async def api_remote_control_get(request: web.Request) -> web.Response:
@@ -129,8 +140,9 @@ async def api_remote_control_put(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, _OPERATION)
     if denied is not None:
         return denied
-    if published_relay_caller(request) is not None:
-        _audit(request, "denied", "enabled=false reason=relay")
+    remote = _remote_reason(request)
+    if remote is not None:
+        _audit(request, "denied", f"enabled=false reason={remote}")
         return web.json_response(
             {
                 "error": "Remote Control can only be turned off on the machine running this Crew",
