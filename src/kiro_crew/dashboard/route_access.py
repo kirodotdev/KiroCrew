@@ -500,6 +500,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
         "crew_api.owner_bots.health", PREVIEW
     ),
+    # Owner gate, then the machine owner alone: Stop, then Reload session, on the Bot's
+    # own chat (crew_api_owner_bot_restart).
+    # Contract test: test_crew_api_owner_bot_restart.py.
+    ("POST", "/v1/crew/owner/bots/{slug}/restart"): RouteAccess(
+        "crew_api.owner_bots.restart", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.

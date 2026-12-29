@@ -645,6 +645,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_pending_variants": ("value", "[]"),
     "_participants": ("value", "[]"),
     "_participants_dropped": ("type", "builtins.dict"),
+    "_person_stops": ("value", "0"),
     "_poisoned_reset_used": ("value", "False"),
     "_overflow_images_stripped": ("value", "False"),
     "_posttoken_retry_used": ("value", "False"),

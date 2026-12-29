@@ -820,5 +820,6 @@ def test_issue_56763_only_the_host_s_payer_asks_the_reload_for_a_refusal():
         for node in ast.walk(ast.parse(text))
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "reload_slot_session"
     )
-    assert len(asks) == 6  # crew update, tab menu, repair, session control, two worker reloads
+    # Bot restart, crew update, tab menu, repair, session control, two worker reloads
+    assert len(asks) == 7
     assert [name for name, passed in asks if passed] == ["crewmate_worker_reload.py"]

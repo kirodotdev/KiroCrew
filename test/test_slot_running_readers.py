@@ -234,6 +234,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # error card says how that went, so the reload posts no row. It
                 # reads the reservation because that turn may not execute yet.
                 ("chat_api/session_relaunch.py", "_report_reload_respawn"),
+                # The owner's restart reloads through the same _switch_target_busy
+                # check as the dashboard's Reload session.
+                ("crew_api_owner_bot_restart.py", "_reload"),
                 # A crewmate's worker reload waits for a reserved worker slot the
                 # same way, through _switch_target_busy.
                 ("crewmate_worker_reload.py", "_is_busy"),
@@ -388,6 +391,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # describe.
                 ("crew_api_owner_bot_health.py", "_turn"),
                 ("crew_api_owner_bot_health.py", "_watch"),
+                # The owner's restart stops only a turn that executes; a reservation
+                # alone has no turn to stop.
+                ("crew_api_owner_bot_restart.py", "_restarted"),
+                ("crew_api_owner_bot_restart.py", "_stop_then_reload"),
                 # A card send is refused while a turn executes. It also reads the
                 # reservation directly (`_turn_admission_reserved`), which this
                 # table does not enumerate.
