@@ -973,9 +973,12 @@ its own once the cache refreshes with a list that carries it.
   as the default: the chip and the picker name it (`Default · Low`), and turning
   "Use default effort" off keeps it. A configured Default Reasoning Effort still
   comes first. Absent the field, a session with no level of its own shows
-  `Model decides`. Both pickers read the answer again once the slot's session
-  names the model it serves, so a chat whose first message came after the
-  startup reads backed off does not wait 30 seconds for it.
+  `Model decides`. Both pickers read the answer again, rather than wait for the
+  30 second poll, when it predates the slot's session or none is cached, and
+  when the session is not the one a picker last saw (another model or
+  incarnation, as after a switch or a reopen in another dashboard); a read on
+  its way is left to answer and read once more if it answered without the
+  session (`useRereadCapabilitiesWhenServed`).
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model

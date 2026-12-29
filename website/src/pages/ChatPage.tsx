@@ -240,8 +240,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // refuses every turn-starting action on them (`relay_archive_refusal`), so the
   // client must not OFFER regenerate, edit-resend, rewind or continue either —
   // same predicate and same `executor` keying `selectContinuable` uses for Resume.
-  const activeSlotRemoteBound = slotIsRemoteBound(slots.find(s => s.key === activeSlot))
-  const selectionCapabilitiesQ = useSlotSelectionCapabilitiesQuery(activeSlot, slots.find(s => s.key === activeSlot)?.served_model)
+  const activeSlotRow = slots.find(s => s.key === activeSlot)
+  const activeSlotRemoteBound = slotIsRemoteBound(activeSlotRow)
+  const selectionCapabilitiesQ = useSlotSelectionCapabilitiesQuery(activeSlot, activeSlotRow?.served_model, activeSlotRow?.incarnation)
   // The agent and model rosters the pickers offer.
   const {
     installedAgents, sidebarAgents, sidebarChoices, defaultAgent, effectiveAgents,

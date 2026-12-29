@@ -31,8 +31,8 @@ interface ModelPickerModelsOptions {
  * The active slot's ACP selection capabilities. Read before the rosters, because
  * its `models_backend` decides which harness's model list the pickers offer.
  */
-export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null, servedModel?: string) {
-  useRereadCapabilitiesWhenServed(activeSlot, servedModel)
+export function useSlotSelectionCapabilitiesQuery(activeSlot: string | null, servedModel?: string, incarnation?: string) {
+  useRereadCapabilitiesWhenServed(activeSlot, servedModel, incarnation)
   return useQuery({
     queryKey: ['slot-selection-capabilities', activeSlot],
     queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(activeSlot!, signal),

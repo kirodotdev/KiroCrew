@@ -97,7 +97,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     [templatesOnly, agentChoices],
   )
   const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
-  useRereadCapabilitiesWhenServed(slotKey, paneSlot?.served_model)
+  useRereadCapabilitiesWhenServed(slotKey, paneSlot?.served_model, paneSlot?.incarnation)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
     queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slotKey, signal),
