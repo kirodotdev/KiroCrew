@@ -1307,6 +1307,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SWITCHED_OFF_KEY,
         SwitchTargetAmbiguous,
         _another_scope_declares,
+        _emitted_form,
         _for_another_file,
         _get_kirocrew_entry,
         _inherited_disabled_tools,

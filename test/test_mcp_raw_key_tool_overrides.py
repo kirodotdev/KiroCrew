@@ -21,6 +21,8 @@ a store server mutes a raw key that launches the same server too.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -579,6 +581,57 @@ async def test_switching_off_a_store_server_mutes_a_raw_key_that_launches_it_too
 
     assert response.status == 200
     assert _session_sees(home) == {ALIAS: home.commands["raw"]}
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a bare command resolves through PATHEXT there; the fixture programs are POSIX scripts",
+)
+@pytest.mark.asyncio
+async def test_switching_off_a_store_server_mutes_a_raw_key_with_a_bare_command_too(
+    home: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Kiro global names the program bare and the store by its full path, as
+    Kiro Crew writes a store entry from the rendered spec. The rebuild resolves both
+    to one launch and mounts it once, so the switch-off compares them in that form
+    and mutes both: no copy starts again as ``playwright-mcp-2``."""
+    full = home.commands["raw"]
+    bin_dir = str(Path(full).parent)
+    monkeypatch.setenv("PATH", bin_dir + os.pathsep + os.environ.get("PATH", ""))
+    _write(home.store, {ALIAS: {"command": full}})
+    _write(home.kiro_global, {RAW: {"command": Path(full).name}})
+    assert list(_session_sees(home)) == [ALIAS]
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers == {RAW: {"command": Path(full).name, "disabled": True}}
+    assert _session_sees(home) == {}
+    assert list(_mounted()) == [ALIAS]
+
+
+@pytest.mark.asyncio
+async def test_switching_off_beside_two_raw_keys_one_launching_it_is_409(
+    home: SimpleNamespace,
+) -> None:
+    """The store holds the name, one raw key launches the store's server and another
+    raw key with the alias a different one. Muting the pair would leave a switch-on
+    that is refused (two raw keys, one muted), so the switch-off is refused as on
+    main and nothing is written."""
+    entry = {"command": home.commands["raw"]}
+    _write(home.store, {ALIAS: dict(entry)})
+    _write(
+        home.kiro_global,
+        {RAW: dict(entry), "other:@playwright/mcp": {"command": home.commands["global"]}},
+    )
+    before = (home.kiro_global.read_bytes(), home.store.read_bytes())
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "mcp_server_name_ambiguous"
+    assert (home.kiro_global.read_bytes(), home.store.read_bytes()) == before
 
 
 @pytest.mark.asyncio
