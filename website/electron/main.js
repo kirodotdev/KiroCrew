@@ -24,6 +24,7 @@ const launchLog = createLaunchLog({
 
 const { findConfiguredDashboardPort } = require("./data-home");
 const { onQuitForUpdate } = require("./close-action");
+const { createUnsavedEdits, createUnsavedQuit } = require("./unsaved-edits");
 const { defaultedPort } = require("./gateway-auth-hint");
 const {
   appBundlePath,
@@ -466,6 +467,17 @@ const requestQuit = () => {
   app.quit();
 };
 
+// A Quit a person starts asks first when a window holds an unsaved edit
+// (#59548, unsaved-edits.js). It takes the quit it would run otherwise, so
+// with nothing unsaved each road quits exactly as before.
+const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webContents });
+const quitAsking = createUnsavedQuit({
+  dialog,
+  countUnsaved: () => unsavedEdits.count(),
+  isQuitting: () => isQuitting,
+  log: (msg) => glog(msg),
+});
+
 // An update install closes every window BEFORE it emits before-quit, so the
 // flag has to be set here as well or the main window hides to tray instead of
 // closing and the install never reaches ShipIt (#29449, see close-action.js).
@@ -763,6 +775,7 @@ windows = createWindowLifecycle({
   fetchRemoteToken: (...args) => gateway.fetchRemoteToken(...args),
   isQuitting: () => isQuitting,
   requestQuit,
+  quitAsking,
   stopsGatewayOnQuit: () => gateway.stopsGatewayOnQuit(),
   connectWindow: (...args) => gateway.connect(...args),
   syncTunnel: () => gateway.syncTunnel(),

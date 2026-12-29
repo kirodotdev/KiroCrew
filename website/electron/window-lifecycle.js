@@ -167,6 +167,9 @@ function createWindowLifecycle(options) {
     fetchRemoteToken,
     isQuitting = () => false,
     requestQuit,
+    // Runs the quit it is handed, after asking when a window holds an unsaved
+    // edit (unsaved-edits.js). Only the roads a person starts go through it.
+    quitAsking = (quit) => quit(),
     stopsGatewayOnQuit = () => false, // a gateway this app started is running
     connectWindow,
     // Re-apply the launch port's managed-tunnel choice after a save here, so
@@ -779,7 +782,7 @@ function createWindowLifecycle(options) {
         glog("close: quitting (closeAction=quit)");
         cancelPendingTrayHide(mainWindow);
       },
-      requestQuit,
+      requestQuit: () => quitAsking(requestQuit),
       hide: () => {
         // macOS must leave its native fullscreen Space before hiding or the Space
         // becomes an orphaned black surface, and the hide that follows is an
@@ -874,7 +877,7 @@ function createWindowLifecycle(options) {
   const showFromTray = () => { showMainWindow({ focus: true }); }; // tray Show item and icon click
   const closeHide = createCloseHideWiring({
     app, Menu, Notification: electron.Notification, store, platform, log: glog, stopsGatewayOnQuit,
-    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: requestQuit,
+    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: () => quitAsking(requestQuit),
     onNewConnection: () => openNewConnectionWindow(), onOpenConfig: () => openPathHardened(shell, store.path),
     trayExtraItems,
   });
@@ -1217,6 +1220,10 @@ function createWindowLifecycle(options) {
       appName: app.name,
       openSettings: () => openSettingsPage(),
       openAbout: () => openSettingsPage("about"),
+      // The quit role's own quit (`app.quit()`), asked first when a window
+      // holds an unsaved edit.
+      quitApp: () => quitAsking(() => app.quit()),
+      isWindows: IS_WINDOWS,
       // A relay Crew tab in front takes Reload, as its own window did,
       // instead of the dashboard reloading and closing every tab.
       reload: () => {
