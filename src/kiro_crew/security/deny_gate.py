@@ -821,22 +821,33 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
 _HASH_READING_KEYS = 8
 
 
-def _refused_for_good(judge, text: str, args: tuple, kwargs: dict) -> bool:  # type: ignore[type-arg,no-untyped-def]
+def _hard_keys() -> "tuple[set[str], tuple[str, ...]] | None":
+    """What :func:`~.deny_waiver.waivable_keys` filters a waiver by, or ``None`` when unreadable.
+
+    The ceiling's pins and the authority's own patterns, both held in memory, so
+    this is safe on the event loop.
+    """
+    from kiro_crew.platform.context import current_context
+
+    try:
+        pinned = _submodule("denied_rules").pinned_builtin_command_ids()
+        return pinned, current_context().security.effective_patterns()
+    except Exception:
+        return None
+
+
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict, hard) -> bool:  # type: ignore[type-arg,no-untyped-def]
     """Whether *judge* refuses *text* by a rule no override lifts.
 
     A rule an owner could waive is stepped past and the text judged again, so it
-    never counts. A pinned rule counts: no owner can waive it. If the pins cannot
-    be read, nothing is waivable, as at the hook gate, so only a rule the caller
-    already waived is stepped past. A key that comes back after it was stepped past
-    (its waiver did not take) ends the search and does not count.
+    never counts. A rule no waiver may lift (*hard*, :func:`_hard_keys`) counts.
+    If that cannot be read, nothing is waivable, as at the hook gate, so only a
+    rule the caller already waived is stepped past. A key that comes back after it
+    was stepped past (its waiver did not take) ends the search and does not count.
     """
     waivers = _submodule("deny_waiver")
     lifted: set[str] = set()
     caller_waived = kwargs.get("waived", frozenset())
-    try:
-        pinned = _submodule("denied_rules").pinned_builtin_command_ids_for_snapshot()
-    except Exception:
-        pinned = None
     while len(lifted) <= _HASH_READING_KEYS:
         reason = judge(text, *args, **{**kwargs, "waived": frozenset(lifted)})
         if reason is None:
@@ -844,10 +855,10 @@ def _refused_for_good(judge, text: str, args: tuple, kwargs: dict) -> bool:  # t
         key = waivers.deny_reason_key(reason)
         if key is None or waivers.deny_key_is_self_guard(key):
             return True
-        if pinned is None:
+        if hard is None:
             if key not in caller_waived:
                 return True
-        elif waivers.deny_key_is_pinned(key, pinned):
+        elif not waivers.waivable_keys((key,), *hard):
             return True
         if key in lifted:
             return False
@@ -875,9 +886,10 @@ def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
             _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
             rules = _submodule("denied_rules")
             return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
+        hard = _hard_keys()
         muted = _AUDIT_MUTED.set(True)
         try:
-            added = any(_refused_for_good(judge, text, args, kwargs) for text in texts) and (
+            added = any(_refused_for_good(judge, text, args, kwargs, hard) for text in texts) and (
                 judge(tool_name, *args, **kwargs) is None
             )
         finally:

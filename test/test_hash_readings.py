@@ -7,6 +7,8 @@ import random
 import pytest
 
 from kiro_crew import platform_compat
+from kiro_crew.platform import governance_profiles
+from kiro_crew.platform.security_authority import PolicyAuthority
 from kiro_crew.security import (
     denied_rules,
     deny_gate,
@@ -173,15 +175,30 @@ def _pins(monkeypatch, *ids):
             raise RuntimeError("unreadable")
         return set(ids)
 
-    monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids_for_snapshot", read)
+    monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids", read)
 
 
+@pytest.mark.parametrize("held_by", ["ceiling", "authority"])
 @pytest.mark.parametrize("front", [(), ("other-rule",)], ids=["alone", "behind-a-waivable-one"])
-def test_a_pinned_rule_is_added(monkeypatch, front):
-    _pins(monkeypatch, "echo-rule")
+def test_a_pinned_rule_is_added(monkeypatch, front, held_by):
+    if held_by == "ceiling":
+        _pins(monkeypatch, "echo-rule")
+    else:
+        monkeypatch.setattr(
+            PolicyAuthority, "effective_patterns", lambda self, extra=(): ("echo-rule",)
+        )
     keys = [*front, "echo-rule"]
     gate, _ = _gate(lambda waived: next((_reason(k) for k in keys if k not in waived), None))
     assert gate(COMMAND) == hash_readings.REFUSAL
+
+
+def test_another_profiles_pin_is_not_added(monkeypatch):
+    rule = next(
+        r for r in denied_rules.BUILTIN_DENIED_RULES if not deny_waiver.deny_key_is_self_guard(r.id)
+    )
+    monkeypatch.setattr(governance_profiles, "all_profile_pinned_commands", lambda: (rule.pattern,))
+    gate, _ = _gate(lambda waived: None if rule.id in waived else _reason(rule.id))
+    assert gate(COMMAND) is None
 
 
 @pytest.mark.parametrize("pinned", ["another-rule", None], ids=["pins-read", "pins-unreadable"])
