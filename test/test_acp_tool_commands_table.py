@@ -7,6 +7,7 @@ so each rule is pinned wherever the suite runs.
 
 from __future__ import annotations
 
+import asyncio
 import types
 from unittest.mock import MagicMock
 
@@ -15,7 +16,7 @@ import pytest
 from kiro_crew.acp import tool_commands
 from kiro_crew.platform_compat_proctable import ProcStat
 from kiro_crew.testing.ids import unallocatable_pids
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import await_until, finished
 
 ROOT, CMD, MCP, RUNNER, SAME_SESSION, JOB = unallocatable_pids(6)
 
@@ -216,22 +217,27 @@ async def test_a_capture_merges_what_runs_now_into_the_record(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_second_frame_wakes_the_running_scan(monkeypatch):
     monkeypatch.setattr(tool_commands, "platform_compat", types.SimpleNamespace(IS_LINUX=True))
-    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (30.0,))  # flake-ok: cut short below
+    # The follow-up timer cannot supply the second capture inside the test's bound,
+    # so only the wake can.
+    monkeypatch.setattr(tool_commands, "_FOLLOW_UPS_SECS", (3600.0,))  # flake-ok: never elapses
     runtime = types.SimpleNamespace()
     captures: list[int] = []
+    second = asyncio.Event()
 
     async def capture(rt) -> None:
         captures.append(len(captures))
         if len(captures) == 1:
             tool_commands.note_tool_call(rt)  # a frame while the scan waits
+        else:
+            second.set()
 
     monkeypatch.setattr(tool_commands, "_capture", capture)
     tool_commands.note_tool_call(runtime)
     scan = runtime._tool_command_scan
-    # The wake restarts the scan at once; stop it during its second wait.
-    while len(captures) < 2:
-        await finished(tool_commands.asyncio.sleep(0), "a loop turn")
-    await finished(tool_commands.drop_tool_commands(runtime), "the drop")
+    try:
+        await await_until(second, what="the capture the wake starts")
+    finally:
+        await finished(tool_commands.drop_tool_commands(runtime), "the drop")
     assert scan.done() and len(captures) == 2
 
 
