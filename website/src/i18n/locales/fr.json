@@ -1466,7 +1466,7 @@
       "opt_wrench": "Clé",
       "pack_load_failed": "L’illustration du pack n’a pas pu être chargée — le visage par défaut est affiché.",
       "randomize": "Aléatoire",
-      "react_absent_note": "Les réactions appartiennent au visage fantôme et n’ont pas d’onglet ici. Une image reste fixe et silencieuse. Un pack de la Bibliothèque joue ses propres visuels et sons.",
+      "react_absent_note": "Seuls les visages fantômes ont un onglet Réactions.",
       "react_hint": "Choisissez un mouvement et un son pour la fin ou l’échec d’un tour, ainsi que le son émis au début du travail.",
       "react_motion": "Mouvement",
       "react_reset_state": "Réinitialiser {{state}}",

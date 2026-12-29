@@ -1466,7 +1466,7 @@
       "opt_wrench": "Chave inglesa",
       "pack_load_failed": "Não foi possível carregar a arte do pacote — exibindo o rosto padrão.",
       "randomize": "Aleatório",
-      "react_absent_note": "As reações pertencem ao rosto de fantasma e não têm aba aqui. Uma imagem fica parada e em silêncio. Um pacote da Biblioteca reproduz a própria arte e o próprio som.",
+      "react_absent_note": "Só os rostos de fantasma têm uma aba de Reações.",
       "react_hint": "Escolha um movimento e um som para quando um turno termina ou falha, e o som que ele faz quando o trabalho começa.",
       "react_motion": "Movimento",
       "react_reset_state": "Redefinir {{state}}",

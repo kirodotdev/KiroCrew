@@ -1466,7 +1466,7 @@
       "opt_wrench": "Llave",
       "pack_load_failed": "No se pudo cargar la imagen del paquete; se muestra la cara predeterminada.",
       "randomize": "Aleatorio",
-      "react_absent_note": "Las reacciones pertenecen a la cara de fantasma y no tienen pestaña aquí. Una imagen se queda quieta y en silencio. Un paquete de la Biblioteca reproduce su propio arte y sonido.",
+      "react_absent_note": "Solo las caras de fantasma tienen una pestaña de Reacciones.",
       "react_hint": "Elige un movimiento y un sonido para cuando un turno termina o falla, y el sonido que hace cuando empieza a trabajar.",
       "react_motion": "Movimiento",
       "react_reset_state": "Restablecer {{state}}",

@@ -1433,7 +1433,7 @@
       "opt_wrench": "Schraubenschlüssel",
       "pack_load_failed": "Die Grafik des Pakets konnte nicht geladen werden — stattdessen wird das Standardgesicht angezeigt.",
       "randomize": "Zufällig",
-      "react_absent_note": "Reaktionen gehören zum Geistergesicht und haben hier keinen Tab. Ein Bild bleibt still und stumm. Ein Paket aus der Bibliothek spielt seine eigene Grafik und seinen eigenen Ton ab.",
+      "react_absent_note": "Nur Geistergesichter haben einen Reaktionen-Tab.",
       "react_hint": "Wähle eine Bewegung und einen Ton für das Ende oder das Scheitern eines Durchgangs sowie den Ton beim Start der Arbeit.",
       "react_motion": "Bewegung",
       "react_reset_state": "{{state}} zurücksetzen",

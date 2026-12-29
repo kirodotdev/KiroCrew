@@ -1400,7 +1400,7 @@
       "opt_wrench": "扳手",
       "pack_load_failed": "外观包的图像无法加载，暂以默认面孔显示。",
       "randomize": "随机",
-      "react_absent_note": "表情反应属于幽灵脸，这里没有对应的标签页。图片保持静止、无声。来自资源库的包会播放自己的画面和声音。",
+      "react_absent_note": "只有幽灵脸才有“反应”标签页。",
       "react_hint": "选择一轮对话完成时和失败时的动作与声音，以及开始工作时发出的声音。",
       "react_motion": "动作",
       "react_reset_state": "重置{{state}}",

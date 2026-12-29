@@ -695,7 +695,7 @@
       "opt_wrench": "Wrench",
       "pack_load_failed": "The pack’s art could not be loaded — showing the default face instead.",
       "randomize": "Randomize",
-      "react_absent_note": "Reactions belong to the ghost face and have no tab here. A picture stays still and silent. A pack from the Library plays its own art and sound.",
+      "react_absent_note": "Only ghost faces have a Reactions tab.",
       "react_hint": "Pick a motion and a sound for when a turn finishes or fails, and the sound it makes when work starts.",
       "react_motion": "Motion",
       "react_reset_state": "Reset {{state}}",

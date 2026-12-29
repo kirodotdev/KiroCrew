@@ -1466,7 +1466,7 @@
       "opt_wrench": "Chiave inglese",
       "pack_load_failed": "Impossibile caricare la grafica del pacchetto: viene mostrato il volto predefinito.",
       "randomize": "Casuale",
-      "react_absent_note": "Le reazioni appartengono al volto del fantasma e qui non hanno una scheda. Un’immagine resta ferma e muta. Un pacchetto della Libreria riproduce la propria grafica e il proprio suono.",
+      "react_absent_note": "Solo i volti fantasma hanno una scheda Reazioni.",
       "react_hint": "Scegli un movimento e un suono per quando un turno finisce o fallisce, e il suono che fa quando il lavoro inizia.",
       "react_motion": "Movimento",
       "react_reset_state": "Ripristina {{state}}",

@@ -2031,7 +2031,7 @@
       "opt_wrench": "Somun anahtarı",
       "pack_load_failed": "Paketin görseli yüklenemedi — bunun yerine varsayılan yüz gösteriliyor.",
       "randomize": "Rastgele oluştur",
-      "react_absent_note": "Tepkiler hayalet yüzüne aittir ve burada sekmesi yoktur. Bir resim hareketsiz ve sessiz kalır. Kitaplık'tan bir paket kendi görselini ve sesini oynatır.",
+      "react_absent_note": "Yalnızca hayalet yüzlerinde Tepkiler sekmesi vardır.",
       "react_hint": "Bir tur bittiğinde veya başarısız olduğunda kullanılacak hareketi ve sesi, ayrıca iş başladığında çıkacak sesi seçin.",
       "react_motion": "Hareket",
       "react_reset_state": "{{state}} durumunu sıfırla",

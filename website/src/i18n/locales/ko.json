@@ -1400,7 +1400,7 @@
       "opt_wrench": "렌치",
       "pack_load_failed": "팩의 그림을 불러올 수 없어 기본 얼굴을 표시합니다.",
       "randomize": "랜덤",
-      "react_absent_note": "반응은 고스트 얼굴에 속하며 여기에는 탭이 없습니다. 사진은 정지되어 소리가 나지 않습니다. 라이브러리의 팩은 자체 아트와 사운드를 재생합니다.",
+      "react_absent_note": "고스트 얼굴에만 리액션 탭이 있습니다.",
       "react_hint": "한 턴이 끝날 때와 실패할 때의 동작과 소리, 그리고 작업이 시작될 때 내는 소리를 고르십시오.",
       "react_motion": "움직임",
       "react_reset_state": "{{state}} 재설정",
