@@ -3056,7 +3056,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.decisions",
     "label": "Decisions",
     "labelKey": "pages.developer.featurePreviewsTab.decisions",
-    "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, so your reply is never held up.",
+    "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, and your reply is never held up.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

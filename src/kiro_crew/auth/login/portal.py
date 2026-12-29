@@ -84,10 +84,13 @@ NO_PROFILE_PAGE = (
     "Sign-in not finished. Ask your administrator to give this sign-in a Kiro profile, "
     "then sign in again from the Kiro Crew dashboard."
 )
-_EXCHANGE_FAILED_PAGE = (
-    "Sign-in could not finish: the sign-in service did not complete it. Go back to "
-    "the Kiro Crew dashboard and finish signing in with the code shown there."
+_EXCHANGE_FAILED = "Sign-in could not finish: the sign-in service did not complete it."
+# What to do after a failure: Google and GitHub fall back to a code, the organization
+# sign-in has none.
+_USE_THE_CODE = (
+    "Go back to the Kiro Crew dashboard and finish signing in with the code shown there."
 )
+_RETRY = "You can close this window and retry from the Kiro Crew dashboard."
 #: Where Kiro sends a person whose account it refused.
 SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
 _REFUSED_PAGE = (
@@ -463,6 +466,7 @@ async def wait_for_callback(
     # Serialises the callback decision: the hand-off awaits discovery, and a second
     # hit must not read the state or the hand-off while the first is still deciding.
     serial = asyncio.Lock()
+    after_failure = _USE_THE_CODE if on_idp_handoff is None else _RETRY
 
     async def _exchange_page(exchange: asyncio.Future[_T]) -> web.Response:
         try:
@@ -470,11 +474,11 @@ async def wait_for_callback(
         except asyncio.CancelledError:
             if not exchange.cancelled():
                 raise
-            text = _EXCHANGE_FAILED_PAGE
+            text = f"{_EXCHANGE_FAILED} {after_failure}"
         except AccountRefusedError:
             text = _REFUSED_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
-            text = _EXCHANGE_FAILED_PAGE
+            text = f"{_EXCHANGE_FAILED} {after_failure}"
         else:
             chosen = signed_in_page(exchange.result()) if signed_in_page else ""
             text = chosen or _SIGNED_IN_PAGE
@@ -571,7 +575,7 @@ async def wait_for_callback(
         if result.exception() is None:
             return await _exchange_page(result.result())
         failed = f"Login failed: {reason}." if reason else "Login failed."
-        return _page(f"{failed} You can close this window and retry from the Kiro Crew dashboard.")
+        return _page(f"{failed} {_RETRY}")
 
     async def _unexpected_path(request: web.Request) -> web.Response:
         # The token exchange must echo the exact redirect path, so a near-miss
@@ -591,8 +595,7 @@ async def wait_for_callback(
             )
         return _page(
             "Sign-in could not finish here: the browser came back to an address this "
-            "computer does not handle. Go back to the Kiro Crew dashboard and finish "
-            "signing in with the code shown there.",
+            f"computer does not handle. {after_failure}",
             status=404,
         )
 

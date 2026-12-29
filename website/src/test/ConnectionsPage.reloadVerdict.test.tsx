@@ -85,7 +85,7 @@ describe('a Connect this tab did not start', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: Authorization setup timed out before an approval address was ready. Try connecting again.',
+        "Couldn't finish this action. Authorization setup timed out before an approval address was ready. Try connecting again.",
       )
     })
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
@@ -117,7 +117,7 @@ describe('a Connect this tab did not start', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: Sign-in could not open local port 48101. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.',
+        "Couldn't finish this action. Sign-in could not open local port 48101. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.",
       )
     })
   })
@@ -181,7 +181,7 @@ describe('a Connect this tab did not start', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: The saved sign-in could not be confirmed. Try connecting again.',
+        "Couldn't finish this action. The saved sign-in could not be confirmed. Try connecting again.",
       )
     })
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
@@ -207,7 +207,7 @@ describe('a Connect this tab did not start', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: The saved sign-in could not be confirmed. Try connecting again.',
+        "Couldn't finish this action. The saved sign-in could not be confirmed. Try connecting again.",
       )
     })
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
@@ -255,7 +255,7 @@ describe('a Connect this tab did not start', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: Authorization setup timed out before an approval address was ready. Try connecting again.',
+        "Couldn't finish this action. Authorization setup timed out before an approval address was ready. Try connecting again.",
       )
     })
   })
@@ -330,7 +330,7 @@ describe('before the status feed answers', () => {
 })
 
 describe("a failed check's fence", () => {
-  const UNPROVEN_LINE = 'Action failed: The saved sign-in could not be confirmed. Try connecting again.'
+  const UNPROVEN_LINE = "Couldn't finish this action. The saved sign-in could not be confirmed. Try connecting again."
   const fenced = async () => {
     // A probe that answers ok needs no grant, so only the failed check says no.
     mcpServers.mockResolvedValue([server({ status: 'ok' })])
@@ -477,7 +477,7 @@ describe("a failed check's fence", () => {
 
     await pressConnect('notion')
 
-    const line = 'Action failed: The saved sign-in could not be confirmed. Try connecting again.'
+    const line = "Couldn't finish this action. The saved sign-in could not be confirmed. Try connecting again."
     await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(line))
     // The read the failure started has landed, so the stale answer had its chance.
     await waitFor(() => expect(
