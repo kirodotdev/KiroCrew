@@ -82,7 +82,6 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_select_shared_children": ("function", False, "197b82a5019f", "turn_stop"),
     "_send_abort_for_session": ("function", True, "a6707a152144", "turn_stop"),
     "_snapshot_parent_children": ("function", False, "4be47402b13f", "parent_end"),
-    "_stop_bucket": ("function", False, "f1d40e624ae4", "turn_stop"),
     "_stop_shared_children": ("function", True, "c4ace4d1df6b", "turn_stop"),
     "_suppress_replay": ("property", False, "67a56d539800", "session_lifecycle"),
     "_wake_turn_waiters": ("staticmethod", False, "09f69d038204", "turn_stop"),

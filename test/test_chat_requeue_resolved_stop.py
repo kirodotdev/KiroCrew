@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew import runtime_death
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.transport_errors import AcpProcessDied, AcpPromptBusy
 from kiro_crew.acp.types import (
@@ -300,10 +301,10 @@ async def _run_with_teardown(
     async def _stream(msg):
         calls.append(msg)
         if len(calls) == 1:
-            if arm in _RESETTING_ERRORS:
-                raise _RESETTING_ERRORS[arm]()
             if notice:
                 yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=notice, control_notice=True)
+            if arm in _RESETTING_ERRORS:
+                raise _RESETTING_ERRORS[arm]()
             if blank:
                 yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=blank)
             yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=_RESETTING_ENDINGS[arm])
@@ -386,6 +387,30 @@ async def test_a_stop_during_the_teardown_drops_the_queued_retry(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arm", ["process-died", "pipe-death", "stream-died"])
+@pytest.mark.parametrize("stopped", [True, False])
+async def test_a_stopped_retry_of_a_shared_death_gives_its_attempt_back(
+    tmp_path, monkeypatch, arm, stopped
+):
+    """That death is counted on the shared streak, which bounds the retries as well."""
+    monkeypatch.setattr(runtime_death, "_shared_streaks", {"s1": 1})
+    monkeypatch.setattr(runtime_death, "caused_by_this_session", lambda _client: False)
+    counted: list[int] = []
+
+    def _teardown(slot, sessions):
+        counted.append(runtime_death.shared_deaths(slot.key))
+        if stopped:
+            _slot_stop(slot, sessions)
+
+    calls, slot = await _run_with_teardown(tmp_path, monkeypatch, arm, _teardown, spent=1)
+
+    assert counted == [2]
+    assert len(calls) == (1 if stopped else 2)
+    # A landed turn forgets the streak; a cancelled retry takes back only its own death.
+    assert runtime_death.shared_deaths(slot.key) == (1 if stopped else 0)
+
+
+@pytest.mark.asyncio
 async def test_a_message_typed_during_the_teardown_runs_after_the_retry(tmp_path, monkeypatch):
     calls, slot = await _run_with_teardown(
         tmp_path,
@@ -409,11 +434,8 @@ def _hold_reports(slot, sessions):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("callback", [True, False], ids=["owed", "restored"])
-@pytest.mark.parametrize(
-    ("arm", "said"),
-    [("process-died", {}), ("compaction-failed", {"notice": "Compacting..."})],
-    ids=["silent", "notice-only"],
-)
+@pytest.mark.parametrize("said", [{}, {"notice": "Compacting..."}], ids=["silent", "notice-only"])
+@pytest.mark.parametrize("arm", [arm for arm in _RESETTING if arm != "tool-stall"])
 async def test_a_stop_during_the_teardown_keeps_an_unread_subagent_completion(
     tmp_path, monkeypatch, arm, said, callback
 ):
@@ -435,13 +457,14 @@ async def test_a_stop_during_the_teardown_keeps_an_unread_subagent_completion(
 
 
 @pytest.mark.asyncio
-async def test_an_unread_completion_is_reported_read_once_by_its_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize("arm", ["process-died", "compaction-failed"])
+async def test_an_unread_completion_is_reported_read_once_by_its_retry(tmp_path, monkeypatch, arm):
     taken: list[bool] = []
 
     calls, _slot = await _run_with_teardown(
         tmp_path,
         monkeypatch,
-        "compaction-failed",
+        arm,
         _slot_stop,
         notice="Compacting...",
         _turn_actor="subagent",

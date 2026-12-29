@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         effective_session_key,
         logger,
         model_is_unusable,
+        runtime_death,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
@@ -713,18 +714,22 @@ def _rearm_allowances(
 
 def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
     """Give back the one attempt a cancelled engine retry spent, and no other."""
-    from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT, replays_of
+    from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT, SHARED_DEATH, replays_of
 
     charged = replays_of(slot).take_charge(queue_id)
     if charged == DISCARD_ONE_SHOT:
         _rearm_allowances(slot, (), discard_one_shot=True)
+    elif charged == SHARED_DEATH:
+        runtime_death.take_back_shared_death(slot.key)
     elif charged:
         setattr(slot, charged, max(0, getattr(slot, charged) - 1))
 
 
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
-    """Remove a revoked recovery replay's queue entry and its placeholder row."""
+    """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
+    back the attempt it was charged."""
     slot.queue_remove_by_id(queue_id)
+    _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
@@ -779,7 +784,6 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
             if not revocation.revoked:
                 continue
             _drop_queued_replay(state, slot, entry_id)
-            _hand_back_charge(slot, entry_id)
             replays.disarm(family, entry_id)
             _rearm_allowances(
                 slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot

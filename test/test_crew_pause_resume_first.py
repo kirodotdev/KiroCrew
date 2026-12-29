@@ -112,6 +112,14 @@ async def _resume(desk: Any) -> dict[str, Any]:
     return json.loads((await handler.api_crew_resume(req)).text)
 
 
+async def _press_continue(desk: Any) -> int:
+    """The member's own Continue; the status it answered."""
+    app = web.Application()
+    app["state"] = desk.state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": KEY})
+    return (await chat_handlers.api_chat_slot_continue(req)).status
+
+
 async def _resuming(desk: Any) -> asyncio.Task[dict[str, Any]]:
     """Resume all, stopped at the point where the record is gone and the turn still ends."""
     task = asyncio.ensure_future(_resume(desk))
@@ -216,10 +224,30 @@ async def test_a_members_own_continue_stands_in_for_the_retry_the_pause_revoked(
     _pause(desk)
     queue(desk)
     _queue_revoked_retry(desk)
-    app = web.Application()
-    app["state"] = desk.state
-    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": KEY})
-    assert (await chat_handlers.api_chat_slot_continue(req)).status == 200
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.parametrize("retry", [True, False], ids=["revoked-retry", "no-retry"])
+@pytest.mark.parametrize("queue", _QUEUED)
+@pytest.mark.asyncio
+async def test_a_members_own_continue_after_a_refused_one_still_runs_first(
+    tmp_path, monkeypatch, queue, retry
+):
+    """The refused press already dropped the retry, so only what queued itself is left."""
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    queue(desk)
+    if retry:
+        _queue_revoked_retry(desk)
+    real = chat_handlers.continue_slot_turn
+    refusal = chat_handlers.SlotContinueRefusal("children run", "slot_subagents_running")
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", AsyncMock(side_effect=refusal))
+    assert await _press_continue(desk) == 409
+    assert await _settle(desk) == [] and KEY in crew_pause.record(ROOT)["stopped"]
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", real)
+    assert await _press_continue(desk) == 200
     assert await _settle(desk) == ["continued", "auto"]
 
 

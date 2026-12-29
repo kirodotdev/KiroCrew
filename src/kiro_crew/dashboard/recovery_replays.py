@@ -134,6 +134,10 @@ class _Record:
 #: owner refunds it; any other charge is the slot counter's own name.
 DISCARD_ONE_SHOT = "discard-one-shot"
 
+#: What a retry spent when a runtime this slot shared died: one on ``runtime_death``'s
+#: shared-death streak, not on a counter of the slot.
+SHARED_DEATH = "shared-death"
+
 #: Where the turn's consume seam re-checks a family: before or after the
 #: turn-start refresh of the per-turn allowances, which a lost-session or
 #: image-history veto must not reach and a model-access replay must.

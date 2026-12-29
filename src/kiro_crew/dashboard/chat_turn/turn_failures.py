@@ -78,6 +78,7 @@ if TYPE_CHECKING:
         _prompt_hooks_ran,
         _queue_recovery,
         _user_segment_to_carry,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
@@ -215,7 +216,6 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
     # re-queue only when retry-eligible; see per-branch handling below).
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    _turn_emitted = turn._turn_emitted
     logger.info("Prompt busy exhausted in slot %s — resetting session", slot.key)
     needs_session_reset = True  # checked in _turn_release_session (chat_turn/session_reset.py)
     turn.needs_session_reset = needs_session_reset
@@ -225,7 +225,7 @@ async def _on_prompt_busy(turn: _ChatTurn) -> None:
         slot,
         _message_without_merge_cards,
         _prompt_depth=_prompt_depth,
-        _turn_emitted=_turn_emitted,
+        _turn_emitted=_work_landed(turn),
         _is_synthetic=_is_synthetic,
         _provenance=turn._current_recovery_provenance,
         _queue_recovery=functools.partial(_queue_recovery, turn),

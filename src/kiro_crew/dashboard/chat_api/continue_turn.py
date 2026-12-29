@@ -116,7 +116,6 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     import contextlib
 
     from kiro_crew import bot_pause, crew_pause
-    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
         continues_first,
@@ -158,9 +157,8 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
-            if owed and not slot.running and is_synthetic_recovery_item(next(iter(queue), {})):
-                # The stopped turn's own retry: when the pause revoked it, this Continue
-                # stands in for it, ahead of what queued behind it.
+            if owed and not slot.running:
+                # As on Resume all: the stopped turn goes on before what queued by itself.
                 past_automatic = await continues_first(state, slot)
                 queue = list(slot._queue or [])
             if queue and not slot.running and (owed or not restored) and not past_automatic:

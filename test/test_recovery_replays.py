@@ -15,7 +15,11 @@ import pytest
 from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import chat_runner as cr
-from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND, effective_session_key
+from kiro_crew.dashboard.chat_utils import (
+    _PROMISE_ONLY_CONTINUE_MSG,
+    SYNTHETIC_RECOVERY_KIND,
+    effective_session_key,
+)
 from kiro_crew.dashboard.recovery_replays import (
     DISCARD_ONE_SHOT,
     ENTRY_FAMILIES,
@@ -755,3 +759,29 @@ async def test_a_stopped_retry_on_a_fresh_conversation_returns_the_discard(tmp_p
     assert await cr._start_next_queued_turn(state, slot) is False
 
     assert _refunded(slot) == {"_poisoned_reset_used"}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_continuation_returns_the_charge_of_its_engine_retry(
+    tmp_path, monkeypatch
+):
+    """The purge of superseded continuations takes the entry before the revoked-replay step."""
+    state = _state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._acp_pipe_death_retries = 2
+    qid = slot.queue_insert(0, _PROMISE_ONLY_CONTINUE_MSG, kind=SYNTHETIC_RECOVERY_KIND)
+    for family, charged in ((_CONT, ""), (_ENGINE, "_acp_pipe_death_retries")):
+        slot.replays.arm(
+            family,
+            entry_id=qid,
+            session_key=effective_session_key(slot),
+            stop_gen=slot._stop_generation,
+            session_stop_gen=0,
+            charged=charged,
+        )
+    slot._stop_generation += 1
+
+    assert await cr._start_next_queued_turn(state, slot) is False
+
+    assert slot._queue == [] and not slot.replays.armed(_ENGINE)
+    assert slot._acp_pipe_death_retries == 1

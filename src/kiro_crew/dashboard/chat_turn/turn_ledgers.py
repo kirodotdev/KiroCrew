@@ -206,7 +206,8 @@ def _queue_recovery(
     from disk, and a write target is never taken from there.
 
     *charged* names the slot's retry counter the caller spent on this retry
-    (``DISCARD_ONE_SHOT`` for the conversation discard): a Stop that cancels the
+    (``DISCARD_ONE_SHOT`` for the conversation discard, ``SHARED_DEATH`` for the death
+    of a runtime it shared): a Stop that cancels the
     retry hands that one attempt back.
     """
     if turn._agent_started:
@@ -556,6 +557,16 @@ def _arm_no_reply_continuation(turn, queue_id: str) -> None:
         stop_gen=getattr(slot, "_stop_generation", 0),
         session_stop_gen=_session_stop_generation(turn),
     )
+
+
+def _work_landed(turn) -> bool:
+    """Whether this turn's prompt may have been worked on, so its retry is a continuation.
+
+    A backend's own notice ("Compacting...") counts as output, but not for a sub-agent
+    completion the model has not read: a continuation would leave that result out.
+    """
+    _unread = turn._turn_is_completion and not turn._consumed_reported
+    return turn._turn_emitted and not _unread
 
 
 def _replay_owes_delivery(turn) -> bool:
