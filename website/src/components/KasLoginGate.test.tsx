@@ -94,6 +94,8 @@ describe('KasLoginGate', () => {
     kasLoginBeginDevice.mockClear()
     kasLoginBeginLoopback.mockClear()
     kasLoginCancel.mockClear()
+    vi.mocked(browserReaches).mockReset()
+    vi.mocked(browserReaches).mockResolvedValue(true)
     kasLoginPoll.mockReset()
     kasLoginPoll.mockResolvedValue({ status: 'pending' })
     openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
