@@ -17,7 +17,7 @@ import pytest
 from kiro_crew.task_planner import decompose, group_parallel_tasks, parse_tasks
 
 
-def _plan(*deps: list, numbers: list[int] | None = None) -> list[list[int]]:
+def _plan(*deps: list, numbers: list | None = None) -> list[list[int]]:
     """The dependencies ``parse_tasks`` reads from a reply with these ``depends_on`` lists."""
     steps = [{"title": f"s{i}", "depends_on": d} for i, d in enumerate(deps)]
     for step, number in zip(steps, numbers or []):
@@ -54,6 +54,7 @@ def test_zero_for_no_dependency_does_not_move_a_count_from_one() -> None:
 def test_the_step_numbers_decide_when_the_dependencies_do_not() -> None:
     """``[2]`` on the fourth step names the third one from 0 and the second one from 1."""
     assert _plan([], [], [1], [2], numbers=[0, 1, 2, 3]) == [[], [], [1, 2], [3]]
+    assert _plan([], [], [1.0], [2.0], numbers=[0.0, 1.0, 2.0, 3.0]) == [[], [], [1, 2], [3]]
     assert _plan([], [], [1], [2], numbers=[1, 2, 3, 4]) == [[], [], [1, 2], [1, 2]]
     assert _plan([], [], [1], [2]) == [[], [], [1, 2], [1, 2]]
 

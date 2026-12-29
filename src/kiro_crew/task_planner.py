@@ -189,20 +189,20 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     return tasks
 
 
-def dep_indices(deps: list, index: int, first: int = 1) -> list[int]:
-    """The entries of *deps* naming a step from *first* up to the one before *index*.
+def _step_number(value: Any) -> int | None:
+    """*value* as the whole number that names a step, else None.
 
-    Only a whole number names a step: NaN, infinity (valid JSON), a fraction and a
-    boolean are dropped.
+    JSON can write one as ``2.0``. NaN, infinity, a fraction and a boolean name no step.
     """
-    return [
-        int(d)
-        for d in deps
-        if isinstance(d, (int, float))
-        and not isinstance(d, bool)
-        and (isinstance(d, int) or d.is_integer())
-        and first <= d < index
-    ]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if isinstance(value, int) or value.is_integer() else None
+
+
+def dep_indices(deps: list, index: int, first: int = 1) -> list[int]:
+    """The entries of *deps* naming a step from *first* up to the one before *index*."""
+    numbers = [_step_number(d) for d in deps]
+    return [n for n in numbers if n is not None and first <= n < index]
 
 
 # ── Task Parsing ──
@@ -222,8 +222,8 @@ def _first_step_number(data: list[Any]) -> int:
     for position, item in enumerate(data, 1):
         if not isinstance(item, dict) or "title" not in item:
             continue
-        number = item.get("step")
-        if isinstance(number, int) and not isinstance(number, bool):
+        number = _step_number(item.get("step"))
+        if number is not None:
             offsets.add(position - number)
         deps = item.get("depends_on")
         if position == 1 or not isinstance(deps, list):
