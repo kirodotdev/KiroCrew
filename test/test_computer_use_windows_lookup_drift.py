@@ -161,6 +161,73 @@ def _verbs(rec: ElementRec) -> "dict[str, Callable[[WindowsBackend], DriverResul
 _VERBS = sorted(_verbs(ElementRec(index=0, role="Button")))
 
 
+class TestARowOfALongList:
+    """A list past the child cap: which rows a walk reads depends on where it is scrolled."""
+
+    @staticmethod
+    def _scrolled(top: int, rows: _Node) -> None:
+        for place, row in enumerate(rows.children):
+            shown = top <= place < top + 3
+            row.rect = [0, 20 * (place - top), 100, 20] if shown else [0, 0, 0, 0]
+
+    def _shown_last(self, com: _FakeCom, monkeypatch: pytest.MonkeyPatch) -> tuple:
+        rows = _Node("List", "Log", rect=[0, 0, 100, 60])
+        rows.children = [_Node("ListItem", "same text") for _ in range(600)]
+        self._scrolled(550, rows)
+        bar = _Node("Group", "Bar", children=[_Node("Button", "OK")])
+        _window(com, _Node("Window", "root", children=[rows, bar]), monkeypatch)
+        records = S.build_snapshot(_APP, SnapshotRequest()).elements
+        return rows, records
+
+    def test_a_row_in_view_is_acted_on(self, com, acted, monkeypatch) -> None:
+        _, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 551))
+        with S.addressed(_APP, row, WindowsBackend._action_budget()) as element:
+            assert lookup_drift.fact_of(element) is None
+
+    def test_another_row_with_its_text_at_its_position_is_refused(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 551))
+        self._scrolled(551, rows)
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    @pytest.mark.parametrize(("before", "after", "place"), [(510, 509, 510), (510, 509, 511)])
+    def test_a_row_kept_beside_the_cap_is_known_by_its_own_place(
+        self, com, acted, monkeypatch, before: int, after: int, place: int
+    ) -> None:
+        rows, _ = self._shown_last(com, monkeypatch)
+        self._scrolled(before, rows)
+        records = S.build_snapshot(_APP, SnapshotRequest()).elements
+        row = next(rec for rec in records if rec.walk_place == (0, place))
+        self._scrolled(after, rows)
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    def test_a_list_cut_short_below_the_cap_still_refuses_its_old_row(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        row = next(rec for rec in records if rec.walk_place == (0, 550))
+        del rows.children[511:]
+        result = _verbs(row)["click"](WindowsBackend())
+        assert lookup_drift.fact_of(result) is not None
+        assert acted == []
+
+    def test_scrolling_does_not_refuse_what_is_beside_the_list(
+        self, com, acted, monkeypatch
+    ) -> None:
+        rows, records = self._shown_last(com, monkeypatch)
+        button = next(rec for rec in records if rec.title == "OK")
+        self._scrolled(0, rows)
+        with S.addressed(_APP, button, WindowsBackend._action_budget()) as element:
+            assert lookup_drift.fact_of(element) is None
+
+
 class TestTheServiceMakesNoWalkForIt:
     def test_the_windows_driver_declares_the_check(self) -> None:
         assert WindowsBackend.lookup_checks_drift is True

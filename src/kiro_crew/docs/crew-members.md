@@ -203,8 +203,8 @@ holds its memory, chats and schedules. To fix it, bring the agent back: if an
 app provided it, enable that app in **Apps › Library**, or disable and re-enable
 it; otherwise reinstall what provided it, or put its file back. Or use **Delete
 bot…** on the notice, which opens the Bot's editor on its Danger zone; deleting
-removes the Bot with its picture and goal check-ins, and keeps its memory and
-past chats. The default Bot has no Delete bot button, because it cannot be
+removes the Bot with its picture and goal check-ins, pauses its other schedules, and
+keeps its memory and past chats. The default Bot has no Delete bot button, because it cannot be
 deleted.
 
 ### Pause a Bot
@@ -489,8 +489,10 @@ Creating a Bot allocates its memory store for it, unless it takes over a
 deleted Bot's kept memory (below). That store cannot later
 be pointed somewhere else or shared with another Bot — `kirocrew agent
 update --memory-store` refuses it — because a Bot's memory is its identity.
-Deleting a Bot removes it, along with its picture and its goal check-ins. Its
-workspace, its memory and its past chats are kept. A new Bot can take that
+Deleting a Bot removes it, along with its picture and its goal check-ins. Its other
+schedules are paused and stay on the Schedule page. A schedule cannot move to another Bot:
+make a new one for that Bot, then delete the paused one. A reminder, a script and a command
+need no Bot, so they stay on. The Bot's workspace, its memory and its past chats are kept. A new Bot can take that
 memory over: pick it under **Memory** in the New Bot dialog's **Advanced
 settings**, and the new Bot owns that store and its past chats.
 

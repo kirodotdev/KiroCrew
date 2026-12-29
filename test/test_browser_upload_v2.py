@@ -837,7 +837,7 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     ctx = dataclasses.replace(
         fake.ctx(),
         upload_dir=fake.tmp / "uploads",
-        upload_grant_host="example.com",
+        approved_host="example.com",
         upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
@@ -890,7 +890,7 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
     ctx = dataclasses.replace(
         fake.ctx(),
         upload_dir=fake.tmp / "uploads",
-        upload_grant_host="example.com",
+        approved_host="example.com",
         upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):

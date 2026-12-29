@@ -495,6 +495,7 @@
   "apps": {
     "backend": {
       "server_down": "서버 중지됨",
+      "server_starting": "서버 시작 중…",
       "server_down_retry": "지금 다시 시도하려면 {{app}}을(를) 비활성화했다가 다시 활성화하세요.",
       "restart_exhausted_title": "{{app}}이(가) 계속 다시 시작하지 못하고 있습니다",
       "restart_exhausted_message_other": "{{app}}이(가) 연속 {{count}}회 다시 시작에 실패했으며 몇 분마다 계속 재시도합니다. 지금 다시 시도하려면 {{app}}을(를) 비활성화했다가 다시 활성화하세요."
@@ -1216,6 +1217,13 @@
       "owned_by": "{{home}}에 있는 일부 {{productName}} 파일이 {{owner}} 소유라서 {{productName}}이(가) 읽을 수 없습니다.",
       "unusable": "{{home}}에 있는 일부 {{productName}} 파일을 이 계정에서 사용할 수 없어서 {{productName}}이(가) 읽을 수 없습니다."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "디스크가 가득 참: 새 메시지가 저장되지 않습니다",
+      "title_quota": "디스크 할당량 도달: 새 메시지가 저장되지 않습니다",
+      "title_read_only": "데이터 폴더가 읽기 전용임: 새 메시지가 저장되지 않습니다",
+      "message_free_space": "{{productName}} 데이터 폴더가 있는 디스크의 공간을 확보하세요. 이 알림이 사라질 때까지 {{productName}}을(를) 계속 실행하세요. 중지되면 저장되지 않은 메시지는 사라집니다.",
+      "message_read_only": "{{productName}} 데이터 폴더가 있는 디스크를 다시 쓰기 가능하게 하세요. 이 알림이 사라질 때까지 {{productName}}을(를) 계속 실행하세요. 중지되면 저장되지 않은 메시지는 사라집니다."
+    },
     "mateWorkers": {
       "approvals_label": "이 Bot 세션의 도구 승인: {{n}}",
       "trust": "이 세션 신뢰",
@@ -1687,7 +1695,7 @@
       "yolo_approves_everything": "YOLO는 카드 없이 승인합니다. 직접 켠 차단 규칙 대부분도 포함됩니다.",
       "normal_line": "변경하기 전에 물어봅니다.",
       "reads_line": "메모리와 지난 채팅도 검색합니다.",
-      "approve_for_me_line": "일상적인 작업을 승인합니다. 확실하지 않으면 묻습니다.",
+      "approve_for_me_line": "일상적인 작업을 승인합니다. 확실하지 않으면 묻거나 거부합니다.",
       "trust_line": "위험한 작업만 물어봅니다.",
       "yolo_line": "고정 한도와 YOLO 중지 규칙을 빼고 모두 승인합니다.",
       "how_approvals_work_link": "모드 자세히 보기",
@@ -3757,6 +3765,7 @@
       "agent_restart_required_detail": "{{name}}이(가) 게이트웨이 호스트에 설치되어 있습니다. 다시 확인을 눌러 인식시키세요. 그래도 이 문구가 남으면 해당 호스트에서 {{productName}}을(를) 다시 시작하세요.",
       "agent_unverified_detail": "{{productName}}이(가) {{name}}의 설치를 확인하지 못했습니다. 이 에이전트를 사용하기 전에 ‘다시 확인’을 눌러 설치를 확인하세요. 선택한 에이전트가 준비될 때까지 설정 화면은 열린 상태로 유지됩니다. 에이전트는 여기에서 전환할 수도 있고, 나중에 설정 > 에이전트 하네스에서 전환할 수도 있습니다.",
       "agent_ready_to_use": "{{name}}이(가) 설치되어 있으며 바로 사용할 수 있습니다.",
+      "agent_version_unreadable_detail": "{{name}}이(가) 설치되어 있지만 {{productName}}이(가) 여기에서 버전을 읽을 수 없습니다. {{productName}}은(는) 버전 {{version}}에서만 작동합니다. 다른 버전이면 첫 메시지가 거부됩니다.",
       "sandbox_blocked_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 이 호스트는 지금 그 샌드박스를 제공할 수 없으므로, 제공할 수 있을 때까지 {{name}}을(를) 사용할 수 없습니다.",
       "sandbox_windows_agent_detail": "{{productName}}은(는) 자격 증명에 접근할 수 없도록 하는 샌드박스 안에서 {{name}}을(를) 실행합니다. 네이티브 Windows에서는 {{productName}}이(가) {{name}}용 샌드박스를 만들 수 없으므로 여기서는 {{name}}을(를) 실행할 수 없습니다. 여기에서 Windows에서 실행되는 에이전트를 선택하거나, {{name}}을(를) 사용하려면 {{productName}}을(를) WSL, Linux 또는 macOS에서 실행하세요.",
       "workload_pod_no_sandbox": "이 호스트는 샌드박스를 만들 수 없습니다(예: Kubernetes Restricted 파드). 컨테이너를 유일한 경계로 삼으려면 이 값을 설정하고 {{productName}}을(를) 다시 시작하세요.",
@@ -4241,7 +4250,13 @@
         "cron_deny_refused_body": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙은 작업별로 허용할 수 없습니다.",
         "cron_deny_refused_body_about": "규칙 {{rule}}이(가) 거부함: {{command}}. 이 규칙 정보: {{about}}. 이 규칙은 작업별로 허용할 수 없습니다.",
         "cron_deny_allow_once_action": "한 번 허용하고 지금 다시 실행",
-        "cron_deny_review_action": "작업에서 검토"
+        "cron_deny_review_action": "작업에서 검토",
+        "wake_waits_title": "닫힌 채팅에서 깨우기가 대기 중입니다",
+        "wake_waits_named_title": "‘{{chat}}’에서 깨우기가 대기 중입니다",
+        "wake_waits_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅을 열면 도착합니다.",
+        "wake_waits_event_body": "예정 시각: {{due}}. 채팅을 열면 도착합니다.",
+        "wake_chat_deleted_title": "삭제된 채팅의 깨우기",
+        "wake_chat_deleted_body": "‘{{text}}’ 예정 시각: {{due}}. 채팅이 삭제되어 도착할 수 없습니다."
       },
       "notificationBanner": {
         "dismiss_notification": "알림 닫기",
@@ -4930,7 +4945,8 @@
       "run": "실행",
       "run_anyway": "그래도 실행",
       "title": "터미널에서 실행",
-      "title_copy": "터미널에 복사"
+      "title_copy": "터미널에 복사",
+      "written_for_linux_or_macos": "이 블록은 Linux 또는 macOS 용으로 작성되었습니다. Windows 터미널에서는 다르게 실행될 수 있습니다."
     },
     "scheduleTemplateGallery": {
       "subtitle": "미리 만들어진 스케줄에서 시작합니다 — 실행되기 전에 직접 검토하고 저장합니다.",
@@ -5696,6 +5712,7 @@
       "work_holder_times": "{{kind}} ×{{n}}",
       "work_holders_more_other": "{{n}}개 더",
       "work_kind_approval": "승인 대기 중",
+      "work_kind_background_job": "백그라운드 작업",
       "work_kind_callback": "수신 메시지",
       "work_kind_channel_handler": "채널 메시지",
       "work_kind_other": "기타 작업",
@@ -5729,7 +5746,8 @@
       "update_available": "업데이트 있음",
       "update_ready": "업데이트 준비됨",
       "update_when_i_restart": "다시 시작할 때 업데이트",
-      "installing": "업데이트 설치 중…"
+      "installing": "업데이트 설치 중…",
+      "did_not_install": "업데이트가 설치되지 않음"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc로 취소, 마이크를 클릭하면 완료",
@@ -7061,7 +7079,7 @@
       "addition_from_registry": "MCP 레지스트리({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_source": "{{source}}({{id}})에서 {{name}} 전용으로 설치됩니다.",
       "addition_from_card": "이 카드에서 {{name}} 전용으로 설정됩니다.",
-      "addition_runs_unasked": "묻지 않고 실행: {{tools}}.",
+      "addition_runs_unasked": "묻지 않고 실행: {{tools}}. 다른 도구에는 지금의 승인 설정이 적용됩니다.",
       "addition_no_new_grants": "묻지 않고 도구를 실행하는 새 권한은 추가하지 않습니다. 지금의 승인 설정은 그대로 적용됩니다.",
       "addition_runs_all_unasked": "모든 도구가 묻지 않고 실행됩니다.",
       "addition_skill": "{{name}}의 워커에 {{skill}} 스킬을 추가합니다.",
@@ -8107,6 +8125,7 @@
         "reason_goal_loop": "목표 루프가 실행 중입니다. 닫으면 루프가 중지됩니다.",
         "reason_monitor": "변경 사항을 감시하는 모니터가 있습니다. 닫으면 모니터가 중지됩니다.",
         "reason_work": "아직 진행 중인 작업이 있습니다. 닫으면 그 작업이 중지됩니다.",
+        "reason_background_tasks_other": "백그라운드 작업 {{count}}개가 실행 중입니다. 닫으면 중지됩니다.",
         "reason_setting": "실행 중인 것은 없습니다. 설정에서 ‘{{setting}}’이(가) 켜져 있어서 확인합니다.",
         "actions": "대화와 메시지 입력란의 초안은 유지되며 나중에 세션을 다시 열 수 있습니다.",
         "confirm": "세션 닫기",
@@ -8352,7 +8371,7 @@
       "close": "닫기",
       "confirm_uninstall": "제거 확인",
       "copy_command": "명령 복사",
-      "cron_yes": "Cron: 예",
+      "cron_yes": "일정에 따라 실행",
       "desktop_app_hint": "여기서도 사용 설정할 수 있지만, 앱 전용 창을 쓰려면 {{productName}} 데스크톱 앱이 필요합니다.",
       "details": "세부 정보",
       "disable": "사용 안 함",
@@ -8397,7 +8416,7 @@
       "memory_value": "메모리: {{value}}",
       "memory_yes": "메모리: 예",
       "min_product_version": "최소 {{productName}}: v{{version}}",
-      "network_yes": "네트워크: 예",
+      "network_yes": "네트워크 사용",
       "hidden_sessions_desc": "앱이 자체 비공개 채팅으로 만든 채팅은 사이드바와 세션 목록에 표시되지 않습니다. 앱 페이지에서 여세요. 다른 채팅은 계속 앱 아래에 표시됩니다. 숨겨진 채팅의 승인과 질문은 계속 전달됩니다.",
       "next": "다음",
       "once_launched_the_app_will_automatically_connect": "실행되면 앱이 이 {{productName}} 인스턴스에 자동으로 연결되고 앱 목록에 나타납니다.",
@@ -8426,7 +8445,7 @@
       "screenshots": "스크린샷",
       "self_managed": "자체 관리",
       "starting_install": "설치 시작 중…",
-      "storage_yes": "스토리지: 예",
+      "storage_yes": "자체 데이터 저장",
       "sync": "동기화",
       "sync_app_from_its_source_directory": "소스 디렉터리에서 앱 동기화",
       "trust_repository_and_update": "저장소를 신뢰하고 업데이트",
@@ -9809,7 +9828,8 @@
         "hook_asked_for_another_turn": "훅이 턴을 한 번 더 요청했습니다",
         "sent_after_the_previous_turn_ended": "이전 턴이 끝난 후 전송됨",
         "hook_loop_halted": "훅 루프가 중지되었습니다",
-        "nudge_cap_reached": "넛지 한도에 도달함"
+        "nudge_cap_reached": "넛지 한도에 도달함",
+        "wake_up": "예약된 깨우기"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "색상 팔레트는 표시 설정에서 변경할 수 있습니다",
@@ -11123,7 +11143,7 @@
         "stopped_session_close": "채팅 세션이 닫힐 때 중지됨",
         "stopped_shutdown": "Kiro가 종료될 때 중지됨",
         "stopped_memory": "메모리를 너무 많이 사용해 중지됨",
-        "stopped_trust_expired": "허용한 신뢰 부여가 만료되어 중지됨",
+        "stopped_trust_expired": "허용한 YOLO가 종료되어 중지됨",
         "stopped_time_limit": "2시간 제한에 도달해 중지됨",
         "stopped_run_deadline": "실행이 끝났거나 제한에 도달해 중지됨",
         "waiting_for_approval": "승인을 기다리는 중",
@@ -18182,9 +18202,9 @@
           "turn_all_off": "모두 끄기",
           "turn_all_on": "모두 켜기",
           "all_off_title": "되돌릴 수 없는 클라우드 명령을 모두 끌까요?",
-          "all_off_body": "이후 이 {{number}}개 명령은 일반 및 신뢰 모드를 포함한 모든 채팅에서 카드 없이 실행됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
+          "all_off_body": "이후 이 {{number}}개 행의 명령에는 다른 명령과 똑같이 승인 설정이 적용됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
           "cancel": "취소",
-          "all_off_notice": "모두 꺼짐: 이 명령은 카드 없이 실행됩니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용하세요.",
+          "all_off_notice": "모두 껐습니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용할 때까지, 명령에는 다른 명령과 똑같이 승인 설정이 적용됩니다.",
           "switch_label": "먼저 확인",
           "allows_title": "내가 허용한 항목",
           "allow_exact": "이 명령 그대로만",
@@ -19635,6 +19655,7 @@
         "woke": "마지막 메시지: {{when}}",
         "last_check_failed": "마지막 확인에 실패했습니다",
         "paused_needs_access": "로그인 또는 권한이 필요합니다",
+        "paused_program_missing": "필요한 프로그램이 없거나 실행할 수 없습니다",
         "paused_target_gone": "대상 채팅, Bot 또는 에이전트가 없습니다",
         "paused_by_hand": "직접 일시중지함",
         "paused_after_failures": "실패로 일시중지됨",
@@ -20500,7 +20521,7 @@
       "fresh_start": "새로 시작",
       "fresh_start_failed": "새로 시작하지 못했어요. 대화는 그대로예요.",
       "fresh_start_confirm_title": "이 Bot을 새로 시작할까요?",
-      "fresh_start_confirm_body": "하던 일은 멈추고 이 대화를 잊어요. 메시지는 접힌 채로 여기 남아요.",
+      "fresh_start_confirm_body": "지금 하던 답변과 백그라운드 작업은 멈추고 이 대화를 잊어요. 시작한 워커는 계속 일해요. 메시지는 접힌 채로 여기 남아요.",
       "fresh_start_confirm_action": "새로 시작",
       "fresh_start_failed_queued": "아직 대기 중인 메시지가 있어요. 끝날 때까지 기다린 뒤 새로 시작을 다시 눌러 주세요.",
       "fresh_start_failed_busy": "Bot이 아직 일하고 있고 멈추지 않았어요. 먼저 멈춘 뒤 다시 시도해 주세요.",
@@ -21209,6 +21230,7 @@
       "in_connections_other": "<names/>은(는) <connectionsLink>연결</connectionsLink>에 있습니다.",
       "staged_other": "적용 안 된 변경 {{count}}개",
       "saved_not_in_chats": "저장했습니다. 새 채팅에는 바로 적용됩니다. 열린 채팅은 다시 시작해야 적용될 수 있습니다.",
+      "change_restarts_chats": "서버를 추가하거나 제거하거나 켜거나 끄면 열린 채팅이 다시 시작될 수 있습니다. 응답 중인 채팅은 응답이 끝나면 다시 시작되지만, 공유 서버에 대해 실행 중인 호출은 실패할 수 있습니다.",
       "later": "나중에",
       "restart_hint": "설정 파일을 직접 변경했나요? 적용하려면 열린 채팅을 다시 시작하세요.",
       "remove_title": "{{name}}을(를) 제거하시겠습니까?",
@@ -21608,6 +21630,7 @@
       "open_session": "세션 열기",
       "new_chat_with": "{{name}}과(와) 새 채팅",
       "session_closed": "세션을 닫았습니다.",
+      "session_closed_tasks_stopped_other": "세션을 닫았습니다. 실행 중인 백그라운드 작업 {{count}}개를 중지했습니다.",
       "undo_close": "실행 취소"
     },
     "channelOrigin": {
@@ -23115,6 +23138,7 @@
       "state_failed": "{{productName}}에 연결할 수 없습니다",
       "allow_mic": "설정에서 마이크를 허용하세요",
       "busy": "이전 요청을 아직 처리하는 중입니다",
+      "start_helper": "도우미를 시작할까요: {{task}}",
       "not_taken": "이 채팅이 비면 다시 보내세요.",
       "not_taken_editor": "채팅에서 대기 중인 메시지 수정을 마친 뒤 다시 보내세요.",
       "not_taken_stopping": "잠시 기다린 뒤 다시 보내세요.",
