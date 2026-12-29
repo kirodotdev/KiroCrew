@@ -91,6 +91,11 @@ logger = logging.getLogger(__name__)
 #: process goes unseen, plus one listing and the reconcile's own run.
 RECONCILE_SECS = 5.0
 
+#: Longest a :meth:`SessionListingIndex.reconcile_now` caller waits for a pass already
+#: running before it lists the rows held. Guards a hang: every pass ends on its own,
+#: since a transcript that gives no answer is skipped (``history_patience``).
+RECONCILE_WAIT_SECS = 60.0
+
 #: Most transcripts a directory may hold for the index to keep rows for it. It bounds
 #: the row count only; :data:`MAX_RETAINED_BYTES` bounds what the rows hold.
 MAX_ROWS = 100_000
@@ -276,9 +281,11 @@ class SessionListingIndex:
         self._submit = submit
         self._base = os.fspath(log._dir)
         self._lock = threading.Lock()
-        #: Signalled when a reconcile ends, for :meth:`reconcile_now` callers waiting on it.
+        #: A reconcile pass is running now (``_reconciling`` is set from the moment one is
+        #: scheduled). Signalled through ``_reconciled`` when it ends.
+        self._running = False
         self._reconciled = threading.Condition(self._lock)
-        #: Reconciles started so far, so a waiting caller can tell one that started after it.
+        #: Passes started so far, so a waiting caller can tell one that started after it.
         self._reconcile_starts = 0
         self._entries: dict[str, _Entry] = {}
         #: File stems in the directory order of the last pass. A stem a re-read found
@@ -375,11 +382,11 @@ class SessionListingIndex:
             due = (
                 self._built
                 and not self._reconciling
+                and not self._running
                 and now - self._last_reconcile >= RECONCILE_SECS
             )
             if due:
                 self._reconciling = True
-                self._reconcile_starts += 1
                 self._last_reconcile = now
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
@@ -396,7 +403,8 @@ class SessionListingIndex:
                 self._submit(self._run_reconcile)
             except Exception:  # noqa: BLE001 - a pool shutting down refuses work
                 logger.debug("Session listing reconcile not scheduled", exc_info=True)
-                self._end_reconcile()
+                with self._lock:
+                    self._reconciling = False
         return rows, over, listed, complete
 
     def has_messages(self, key: str, *, identity: CacheIdentity | None = None) -> bool | None:
@@ -472,22 +480,29 @@ class SessionListingIndex:
         """Reconcile on the calling thread, for a reader in another process than the
         writers, so the listing that follows sees every change made before this call.
 
-        A reconcile already running may have stated a file before the change, so the
-        caller waits for it, then runs its own unless one started after the caller came.
-        It counts as the periodic reconcile, so a listing right after it schedules none.
+        A pass already running may have stated a file before the change, so the caller
+        waits for it, then runs its own unless one started after the caller came. It
+        counts as the periodic reconcile, so a listing right after it schedules none.
         A failure is logged and leaves the rows as they were, as the periodic one does.
         """
         with self._lock:
             seen = self._reconcile_starts
-            while self._reconciling:
-                # Each pass ends: a transcript that gives no answer is skipped (history_patience).
-                self._reconciled.wait()
+            deadline = self._clock() + RECONCILE_WAIT_SECS
+            while self._running:
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    logger.warning("Session listing reconcile still running; listing held rows")
+                    return
+                self._reconciled.wait(remaining)
             if not self._built or self._reconcile_starts > seen:
                 return
-            self._reconciling = True
-            self._reconcile_starts += 1
-            self._last_reconcile = self._clock()
-        self._run_reconcile()
+            self._start_pass()
+        try:
+            self._pass()
+        finally:
+            with self._lock:
+                self._last_reconcile = self._clock()
+                self._end_pass()
 
     def reconcile(self) -> bool:
         """Stat every transcript and re-read those whose stamp moved.
@@ -550,6 +565,28 @@ class SessionListingIndex:
             return self._within_budget()
 
     def _run_reconcile(self) -> None:
+        """The periodic reconcile a listing scheduled; skipped while another pass runs."""
+        with self._lock:
+            if self._running:
+                self._reconciling = False
+                return
+            self._start_pass()
+        try:
+            self._pass()
+        finally:
+            with self._lock:
+                self._reconciling = False
+                self._end_pass()
+
+    def _start_pass(self) -> None:
+        self._running = True
+        self._reconcile_starts += 1
+
+    def _end_pass(self) -> None:
+        self._running = False
+        self._reconciled.notify_all()
+
+    def _pass(self) -> None:
         try:
             self.reconcile()
             if self._keeps_file and self._clock() - self._last_save >= SAVE_SECS:
@@ -558,13 +595,6 @@ class SessionListingIndex:
             logger.warning("Session listing reconcile failed", exc_info=True)
             with self._lock:
                 self._touched = None
-        finally:
-            self._end_reconcile()
-
-    def _end_reconcile(self) -> None:
-        with self._lock:
-            self._reconciling = False
-            self._reconciled.notify_all()
 
     # ------------------------------------------------------------------ file
 

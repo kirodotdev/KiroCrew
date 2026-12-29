@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew import history, history_search, mcp_core
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 CALLER = "dashboard:global-v1"
 
@@ -189,10 +190,14 @@ def test_a_call_during_another_calls_reconcile_sees_a_change_made_before_it(base
         if calls[0] == 1:
             result = real(*args, **kwargs)  # stated every file before the append below
             in_pass.set()
-            assert release.wait(30), "the test never released the first reconcile"
+            assert release.wait(
+                FALLBACK_TIMEOUT_SECS
+            ), "the test never released the first reconcile"
             return result
         return real(*args, **kwargs)
 
+    # No periodic reconcile may join in on a slow runner: only the two calls' own passes.
+    index._submit = lambda job: None
     index._stat_pass = held
     waiting = threading.Event()
 
@@ -205,16 +210,18 @@ def test_a_call_during_another_calls_reconcile_sees_a_change_made_before_it(base
     first = threading.Thread(target=cl.list_sessions_current)
     first.start()
     try:
-        assert in_pass.wait(30), "the first reconcile never started"
+        assert in_pass.wait(FALLBACK_TIMEOUT_SECS), "the first reconcile never started"
         _append_raw(base / "dashboard_chat-000.jsonl", "a late narwhal", 600)
         answer: list[list[dict]] = []
         second = threading.Thread(target=lambda: answer.append(cl.list_sessions_current()))
         second.start()
-        assert waiting.wait(30), "the second call did not wait for the running reconcile"
+        assert waiting.wait(
+            FALLBACK_TIMEOUT_SECS
+        ), "the second call did not wait for the running reconcile"
     finally:
         release.set()
-        first.join(30)
-    second.join(30)
+        first.join(FALLBACK_TIMEOUT_SECS)
+    second.join(FALLBACK_TIMEOUT_SECS)
     assert not first.is_alive() and not second.is_alive()
     assert answer[0][0]["key"] == "dashboard_chat-000"
     assert calls[0] == 2, "the second call ran its own reconcile after the first ended"
