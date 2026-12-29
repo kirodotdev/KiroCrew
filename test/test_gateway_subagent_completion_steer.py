@@ -1,6 +1,6 @@
 """A completion that finds its parent in a completion turn is steered into that turn.
 
-Driven through the real ``on_done`` with the ``test_gateway_subagent_wiring``
+Driven through the real ``on_done`` with the ``gateway_subagent_wiring_helpers``
 harness. The parent tab's turn is a task the test ends; its client is a fake whose
 ``steer`` either echoes the steer back as consumed (``completion_steer.settle``, as
 the turn's steer-consumed handler does) or does not. A steer the running turn
@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from test.test_gateway_subagent_wiring import _LOST_RUN_SECS, _Done, harness, make_info
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from gateway_subagent_wiring_helpers import _LOST_RUN_SECS, _Done, harness, make_info
 
 from kiro_crew.agent_sdk.backends_turns import wrap_user_message
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
@@ -226,13 +226,17 @@ async def test_a_turn_that_is_not_only_a_completion_turn_takes_no_steer(
 async def test_a_harness_without_a_mid_turn_echo_takes_no_steer(
     done: _Done, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    slot, _client, end, _rows = _busy_completion_turn(
+    slot, client, end, _rows = _busy_completion_turn(
         done, monkeypatch, echo=True, refusal_steer=False
     )
+    deadline = asyncio.get_running_loop().time() + 5.0
 
-    assert not completion_steer.turn_takes_completion_steer(
-        done.state, slot, "dashboard:main", ("a1",)
-    )
+    # The capability is read at the write: nothing is written, no ticket stays.
+    ticket = await completion_steer.steer_completion(slot, "result", lambda: None, deadline)
+
+    assert ticket is None
+    assert client.steers == []
+    assert slot._completion_steers == []
     end.set()
     await done.drain()
 

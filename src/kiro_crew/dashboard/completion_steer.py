@@ -67,8 +67,8 @@ def turn_takes_completion_steer(
     task = getattr(slot, "task", None)
     if client is None or task is None or task.done():
         return False
-    if getattr(client, "supports_refusal_steer", False) is not True:
-        return False
+    # The harness's own steer capability is read at the write
+    # (``deny_notice.steer_notice_into_refused_turn``): one without it writes nothing.
     if getattr(slot, "_turn_takes_completion_steer", False) is not True:
         return False
     if getattr(slot, "executor", "") == "remote" or getattr(slot, "is_closing", False):
@@ -140,26 +140,28 @@ async def steer_completion(
 ) -> CompletionSteer | None:
     """Write *text* into *slot*'s running turn; the ticket, or None when not written.
 
-    The write takes at most :data:`COMPLETION_STEER_WRITE_SECS`, and never past
-    *deadline* (the event loop's clock). The ticket is registered before the write,
-    so an echo that arrives before the write returns still settles it.
+    The write is the bounded steer every Crew-written notice takes
+    (``deny_notice.steer_notice_into_refused_turn``): only on a harness that reports
+    ``supports_refusal_steer``, at most :data:`COMPLETION_STEER_WRITE_SECS`, and never
+    past *deadline* (the event loop's clock). The ticket is registered before the
+    write, so an echo that arrives before the write returns still settles it.
     """
-    client = slot._acp_client
+    from kiro_crew.deny_notice import steer_notice_into_refused_turn
+
     ticket = CompletionSteer(text=text, task=slot.task, on_consumed=on_consumed)
     slot._completion_steers.append(ticket)
     left = deadline - asyncio.get_running_loop().time()
     try:
-        sent = await asyncio.wait_for(
-            client.steer(text, origin=STEER_ORIGIN_AUTOMATION),
-            timeout=max(0.0, min(COMPLETION_STEER_WRITE_SECS, left)),
+        sent = await steer_notice_into_refused_turn(
+            slot._acp_client,
+            text,
+            bound_secs=max(0.0, min(COMPLETION_STEER_WRITE_SECS, left)),
+            origin=STEER_ORIGIN_AUTOMATION,
         )
     except asyncio.CancelledError:
         forget(slot, ticket)
         raise
-    except Exception:
-        logger.debug("completion steer write failed", exc_info=True)
-        sent = False
-    if sent is False and not ticket.consumed.is_set():
+    if not sent and not ticket.consumed.is_set():
         forget(slot, ticket)
         return None
     return ticket

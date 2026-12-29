@@ -4458,8 +4458,7 @@ per-sub-agent completion note. Dashboard chat only.
   at its next tool boundary, when all of these hold: the turn's prompt was a sub-agent
   completion (`slot._turn_takes_completion_steer`, set at turn start); nothing else
   was steered into it (`_turn_steered`, `_turn_foreign_steered`, `_pending_steers`);
-  the harness reports a steer consumed mid-turn (`supports_refusal_steer`: kiro and
-  KAS); the tab is the parent's own, local, with no Stop hold; no older completion
+  the tab is the parent's own, local, with no Stop hold; no older completion
   waits in its queue (`SUBAGENT_DELIVERY_KINDS`), so results keep their order; no
   job's report turn runs in it (`report_runs`); the running turn saves to memory
   (`_turn_out_of_memory` false); its prompt is in
@@ -4469,7 +4468,10 @@ per-sub-agent completion note. Dashboard chat only.
   turn's attempt, so none open means none spawned there), since a blocking
   `spawn_sub_agents` call returns that run inline. Nor a run whose report is kept out
   of memory (`child_report_mark`) or goes to a job (`report_agent_of`): its own turn
-  carries that mark and that agent's approval mode. The text goes as Crew's own
+  carries that mark and that agent's approval mode. The write is the bounded steer
+  every Crew-written notice takes (`deny_notice.steer_notice_into_refused_turn`), so
+  only a harness that reports a steer consumed mid-turn writes it
+  (`supports_refusal_steer`: kiro and KAS). The text goes as Crew's own
   (`STEER_ORIGIN_AUTOMATION`). It counts as delivered only when that live turn's
   steer-consumed echo names it (`steer_settle` equality,
   `steer_queue._on_steer_consumed`) before any quiet end (`nothing_to_do`, which
