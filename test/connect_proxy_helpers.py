@@ -12,7 +12,6 @@ import datetime
 import ipaddress
 import re
 import socket
-import ssl
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -21,6 +20,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+
+from kiro_crew import _ssl_compat
 
 
 def write_certificate(path: Path, hosts: list[str]) -> Path:
@@ -119,7 +120,8 @@ class Origin(_Server):
     def __init__(self, certificate: Path, answers: dict[str, bytes] | None = None) -> None:
         self.answers = answers or {}
         self.hosts: list[str] = []
-        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        # Not ssl.SSLContext: on Windows and macOS that can be a client-only class.
+        self._context = _ssl_compat.server_context()
         self._context.load_cert_chain(certificate)
         self.names: list[str | None] = []
         self._context.sni_callback = lambda _sock, name, _context: self.names.append(name)

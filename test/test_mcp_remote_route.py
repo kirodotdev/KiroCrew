@@ -343,7 +343,7 @@ def test_a_failing_proxy_is_named_without_its_password(monkeypatch, caplog, case
     assert result.status == "error"
     assert asked == ([] if case == "proxy down" else ["unknown.example:443"] * 3)
     assert f"HTTP proxy http://127.0.0.1:{port}" in result.error
-    assert ("407" in result.error) == (case == "wrong password")
+    assert ("HTTP 407" in result.error) == (case == "wrong password")
     for text in (result.error, str(failed.value), caplog.text):
         assert _PASSWORD not in text
 
