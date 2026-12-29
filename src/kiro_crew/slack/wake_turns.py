@@ -335,7 +335,7 @@ def _handoff_read(key: str, provider: Any) -> None:
         _HANDOFF.pop(key, None)
 
 
-def _pending(thread: _Thread, provider: Any) -> bool:
+def _pending(thread: Any, provider: Any) -> bool:
     """Whether *provider* still serves the thread and holds a turn KAS started, unread."""
     try:
         return (
@@ -678,13 +678,7 @@ async def _run_one(
         # The wake's one admission check, under the permit, as a typed turn's at
         # dispatch: the channel policy and activation, the thread's owner, and a
         # gateway shutdown. Held, the wake stays pending for the next message.
-        if (
-            slack is None
-            or await hold_now(thread.channel)
-            or not owns_thread(thread.sessions, key, thread.reply_ts)
-            or disconnected(thread.sessions, key)
-            or _closing(thread.sessions, key)
-        ):
+        if slack is None or await hold_now(thread.channel) or not thread_open(thread):
             if _taken_over(thread.sessions, key, thread.reply_ts):
                 # A dashboard chat took the thread over: no message routes to this
                 # session again, so nothing reads its wake and its idle hold ends.
@@ -849,6 +843,17 @@ def _closing(sessions: Any, key: str) -> bool:
     return False
 
 
+def thread_open(at: Any) -> bool:
+    """Whether the thread of *at* (a :class:`_Thread` or a wake's turn) takes a wake reply
+    now: its session owns it, no one disconnected it and the gateway is not shutting down.
+    """
+    return (
+        owns_thread(at.sessions, at.session_key, at.reply_ts)
+        and not disconnected(at.sessions, at.session_key)
+        and not _closing(at.sessions, at.session_key)
+    )
+
+
 def stop_pressed(turn: Any) -> bool:
     """Whether a Stop landed since the runner took the wake's session.
 
@@ -880,13 +885,7 @@ async def _drain(
         if first:
             first = False
             await _cancel_running(turn, provider)
-            if (
-                cap_pause is not None
-                and not await hold_now(turn.channel)
-                and owns_thread(turn.sessions, turn.session_key, turn.reply_ts)
-                and not disconnected(turn.sessions, turn.session_key)
-                and not _closing(turn.sessions, turn.session_key)
-            ):
+            if cap_pause is not None and not await hold_now(turn.channel) and thread_open(turn):
                 # Read last, after the one await above, with no await before the post.
                 stopped = stop_pressed(turn)
             else:
@@ -1097,10 +1096,6 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
                 if seen:
                     await seal_stopped(turn)
                 await _cancel_running(turn, provider)
-            if not seen and not stopped:
-                # Admitted: only now does the wake count on the caps, with no second
-                # check (the next wake is the one a cap filled since then refuses).
-                _count_wake(key)
             seen = True
             if event.kind == h.CONTEXT_EVENT_COMPACTION and event.text == "completed":
                 # Recorded whether or not the turn is shown, for the next turn's context.
@@ -1142,6 +1137,11 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
         if not stopped:
             # A stopped reply was sealed where it stood: nothing held is sent after it.
             await answer.release_quoted_hold()
+    except failed_wake.NotSent:
+        # Nothing goes on from the failed turn, so nothing more shows under its reply.
+        await seal_stopped(turn)
+        await turn.clear_working_indicators()
+        return False, True
     except Exception:
         logger.warning("Slack wake turn stream failed for %s", key, exc_info=True)
         if stopped:
@@ -1176,6 +1176,7 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
         if getattr(turn, "_wake_inline", False):
             # The typed prompt opens next and carries the news this turn lost.
             if not answer.accumulated:
+                await seal_stopped(turn)
                 await turn.clear_working_indicators()
                 return False, True
         else:
@@ -1194,10 +1195,12 @@ async def _stream(turn: Any, provider: Any, stop_gen: int) -> tuple[bool, bool]:
 
 
 async def _say(answer: Any, line: str) -> None:
-    """End the reply with *line*, also below text the thread already shows."""
+    """End the reply with *line*, also below text or tool cards the thread already shows."""
+    await answer.release_quoted_hold()
     if answer.accumulated:
-        await answer.release_quoted_hold()
         await answer._project_text(f"\n\n{line}", joined=True)
+    elif answer.stream_ts:
+        await answer._project_text(line, joined=True)
     else:
         answer.accumulated = line
 

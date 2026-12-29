@@ -16,12 +16,14 @@ from test_slack_kas_wake_turns import (  # noqa: F401 - fixtures
     wake,
 )
 
+from kiro_crew.acp.types import TurnUsage
 from kiro_crew.agent_sdk import background_settle
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import wake_turns
 from kiro_crew.subagent_parts.run_limits import _TRANSIENT_CONTINUE_MSG
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _TOLD = [LLMEvent(kind="text_chunk", text="Both numbers: 1 and 2.")]
 _DROP = ConnectionError("connection reset")
@@ -37,24 +39,32 @@ class _Failing(_Provider):
         self.prompts: list[str] = []
         self.discarded = 0
         self.unattended: list[bool] = []
+        self.before_send: Any = None
+        self.usage: TurnUsage | None = None
+        self.rewinds = True
 
     async def stream_unsolicited(self, timeout=None):
         async for event in super().stream_unsolicited(timeout):
             if event.kind == "complete":
-                event = LLMEvent(kind="complete", stop_reason=self.stop)
+                event = LLMEvent(kind="complete", stop_reason=self.stop, usage=self.usage)
             yield event
 
-    async def stream(self, prompt):
+    async def stream(self, prompt, prompt_gate=None):
+        if self.before_send is not None:
+            self.before_send()
+        prompt_gate()  # the transport asks right before it writes the prompt
         self.prompts.append(prompt)
         self.unattended.append(_KEY in bt.STORE.unattended_wake_keys())
         for item in self.answers.pop(0):
             if isinstance(item, Exception):
                 raise item
             yield item
-        yield LLMEvent(kind="complete", stop_reason="end_turn")
+        yield LLMEvent(kind="complete", stop_reason="end_turn", usage=self.usage)
 
     async def discard_unanswered_prompt(self):
         self.discarded += 1
+        if not self.rewinds:
+            raise RuntimeError("not rewound")
         return True
 
 
@@ -130,19 +140,14 @@ async def test_spent_retries_are_said_in_the_thread_also_below_text_it_shows(thr
 
 @pytest.mark.asyncio
 async def test_a_stop_during_the_wait_sends_nothing(thread, monkeypatch):
-    monkeypatch.setattr(background_settle, "FAILED_WAKE_SETTLE_SECS", 60.0)
+    monkeypatch.setattr(background_settle, "FAILED_WAKE_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
     monkeypatch.setattr("kiro_crew.slack.failed_wake._STOP_POLL_SECS", 0.0)
     provider = _Failing([], _TOLD)
     w = thread.start(provider)
-    real = asyncio.sleep
-
-    async def _stop_pressed(delay, *args):
-        w.sessions.stops = 1
-        await real(0)
-
-    monkeypatch.setattr(asyncio, "sleep", _stop_pressed)
-    await w.fire()
-    monkeypatch.setattr(asyncio, "sleep", real)
+    fired = asyncio.create_task(w.fire())
+    await async_wait_until(bt.STORE.unattended_wake_keys)  # it waits before the prompt
+    w.sessions.stops = 1
+    await fired
     assert provider.prompts == [] and w.log.rows == []
 
 
@@ -156,3 +161,132 @@ async def test_a_typed_prompt_right_behind_it_carries_the_news_instead(thread):
     text = _thread_text(w.slack)
     assert "No response" not in text and wake_turns._FAILED_REPLY not in text
     assert w.log.rows == []
+
+
+@pytest.mark.parametrize("moved", ["stop", "disconnect", "session"])
+@pytest.mark.asyncio
+async def test_a_change_right_before_the_write_sends_nothing_and_says_nothing(thread, moved):
+    provider = _Failing([], _TOLD)
+    w = thread.start(provider)
+
+    def _change():
+        if moved == "stop":
+            w.sessions.stops = 1
+        elif moved == "disconnect":
+            w.sessions.paused = True
+        else:
+            w.sessions.provider = object()
+
+    provider.before_send = _change
+    await w.fire()
+    text = _thread_text(w.slack)
+    assert provider.prompts == [] and w.log.rows == [] and w.sessions.failures == 0
+    assert wake_turns._FAILED_REPLY not in text and "No response" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_channel_switched_off_during_the_wait_gets_no_prompt(thread, monkeypatch):
+    provider = _Failing([], _TOLD)
+    w = thread.start(provider)
+
+    async def _held(_channel):
+        return provider.read > 0
+
+    monkeypatch.setattr(wake_turns, "hold_now", _held)
+    await w.fire()
+    assert provider.prompts == [] and w.log.rows == []
+
+
+@pytest.mark.parametrize("shown", [[], [LLMEvent(kind="text_chunk", text="Job 1 is ")]])
+@pytest.mark.asyncio
+async def test_another_jobs_turn_that_started_meanwhile_is_read_first(thread, shown):
+    class _Second(_Failing):
+        async def stream_unsolicited(self, timeout=None):
+            again = self.read > 0
+            self.events, self.stop = (_TOLD, "end_turn") if again else (shown, "error")
+            async for event in super().stream_unsolicited(timeout):
+                self.pending = not again  # the next job ended while this one's turn failed
+                yield event
+
+    provider = _Second([])
+    w = thread.start(provider)
+    await w.fire()
+    assert provider.read == 2 and provider.prompts == []
+    rows = [row["content"] for row in w.log.rows]
+    assert rows == [e.text.strip() for e in shown] + ["Both numbers: 1 and 2."]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_counts_once_with_the_usage_of_both(thread, monkeypatch):
+    used: list[Any] = []
+    monkeypatch.setattr(
+        "kiro_crew.slack.handler.record_interaction_event",
+        lambda *a, usage=None, **k: used.append(usage),
+    )
+    counted: list[str] = []
+    monkeypatch.setattr(wake_turns, "_count_wake", counted.append)
+    provider = _Failing([], _TOLD)
+    provider.usage = TurnUsage(credits=1.0)
+    await thread.start(provider).fire()
+    assert counted == [_KEY]
+    assert [usage.credits for usage in used] == [2.0]
+
+    # Also when nothing of the prompt that goes on arrives.
+    await thread.start(_Failing([], *([_DROP] for _ in range(4)))).fire()
+    assert counted == [_KEY, _KEY]
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_the_session_may_still_hold_is_not_sent_again(thread):
+    provider = _Failing([], [_DROP], _TOLD)
+    provider.rewinds = False
+    w = thread.start(provider)
+    await w.fire()
+    assert len(provider.prompts) == 1
+    assert wake_turns._FAILED_REPLY in _thread_text(w.slack)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_waits_as_long_as_the_provider_asked(thread, monkeypatch):
+    asked: list[tuple[BaseException, float]] = []
+
+    def _floor(exc, delay, *, slot_key):
+        asked.append((exc, delay))
+        return delay
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_turn.recovery._shared_dependency_delay", _floor)
+    await thread.start(_Failing([], [_DROP], _TOLD)).fire()
+    assert asked == [(_DROP, 0.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_of_tool_cards_alone_still_says_the_turn_failed(thread):
+    tool = LLMEvent(kind="tool_call", title="write", tool_call_id="t1")
+    provider = _Failing([tool], *([_DROP] for _ in range(4)))
+    w = thread.start(provider)
+    w.slack._stream_enabled = True
+    await w.fire()
+    streamed = "".join(a[1]["text"] for a in w.slack.actions if a[0] == "append_stream")
+    assert wake_turns._FAILED_REPLY in streamed
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_before_a_typed_prompt_leaves_no_open_message(thread):
+    tool = LLMEvent(kind="tool_call", title="write", tool_call_id="t1")
+    provider = _Failing([tool], _TOLD)
+    w = thread.start(provider)
+    w.slack._stream_enabled = True
+    await w.sessions.permit.acquire()
+    assert await wake_turns.read_before_prompt(provider, _KEY) is False
+    kinds = [a[0] for a in w.slack.actions]
+    assert kinds.count("start_stream") == kinds.count("stop_stream") == 1
+
+
+def test_the_record_of_a_prompt_that_goes_on_is_not_evicted(monkeypatch):
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "MAX_SESSIONS", 2)
+    store.bind(_SID, _KEY, lambda *_: None)
+    store.note_wake_prompt(_SID, True)
+    for n in range(4):
+        store.bind(f"other-{n}", f"dashboard:{n}", lambda *_: None)
+    assert _KEY in store.unattended_wake_keys()

@@ -403,13 +403,17 @@ class _Session:
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
 
+    def unattended(self) -> bool:
+        """Whether a job's wake turn, or the prompt that goes on from a failed one, runs."""
+        return self.wake_running or self.wake_prompt
+
 
 def _holds_wake(sess: _Session) -> bool:
     """Whether *sess* runs a job's wake turn now, holds one ended and not read yet, or
     (a native Slack thread's) awaits one a job ended for under :data:`WAKE_GRACE_SECS` ago."""
     ended = sess.ended_awaiting_wake
     return (
-        sess.wake_running
+        sess.unattended()
         or bool(sess.wakes)
         or bool(
             ended
@@ -729,8 +733,7 @@ class BackgroundTaskStore:
         return frozenset(
             sess.session_key
             for sess in list(self._records.values())
-            if (sess.wake_running or sess.wake_prompt)
-            and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
+            if sess.unattended() and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
 
     def holds_job_wake(self, session_id: str, frame: object) -> bool:
@@ -1081,7 +1084,7 @@ class BackgroundTaskStore:
         return frozenset(
             s.session_key
             for sid, s in self._records.items()
-            if sid in live or s.wake_running or self.wake_may_follow(sid)
+            if sid in live or s.unattended() or self.wake_may_follow(sid)
         )
 
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
@@ -1214,10 +1217,10 @@ class BackgroundTaskStore:
             )
             if victim is None:
                 victim = next(
-                    (k for k, s in others if not s.running() and not s.wake_running), None
+                    (k for k, s in others if not s.running() and not s.unattended()), None
                 )
             if victim is None:
-                victim = next((k for k, s in others if not s.wake_running), others[0][0])
+                victim = next((k for k, s in others if not s.unattended()), others[0][0])
             if jobs := len(self._records[victim].running()):
                 logger.warning("background tasks: dropped a session with %d running jobs", jobs)
             self._drop(victim)
