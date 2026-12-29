@@ -14,6 +14,7 @@
 
 let relaunching = false;
 let returning = false;
+const unwatched = new WeakMap(); // app -> its own relaunch()
 
 /** Record that the quit under way is a relaunch. */
 function noteRelaunch() {
@@ -27,7 +28,7 @@ function isRelaunching() {
 
 /**
  * Record that something opens the app once this process has ended, although the person
- * quit it: their quit puts an update in. To the gateway it stays a Quit.
+ * quit it: their quit had an update to put in. To the gateway it stays a Quit.
  */
 function noteReturn() {
   returning = true;
@@ -36,6 +37,13 @@ function noteReturn() {
 /** Whether the app starts again after this process, a restart or not. */
 function comesBack() {
   return relaunching || returning;
+}
+
+/** `app.relaunch(options)` for such a return: no restart that anybody asked for. */
+function relaunchUnnoted(app, options) {
+  const relaunch = unwatched.get(app);
+  if (relaunch) relaunch(options);
+  else app.relaunch(options);
 }
 
 /** Wrap `app.relaunch` so every call notes the relaunch first. Idempotent. */
@@ -47,6 +55,7 @@ function watchRelaunch(app) {
     return original(...args);
   };
   wrapped.__notesRelaunch = true;
+  unwatched.set(app, original);
   app.relaunch = wrapped;
 }
 
@@ -55,4 +64,4 @@ function resetForTests() {
   returning = false;
 }
 
-module.exports = { noteRelaunch, isRelaunching, noteReturn, comesBack, watchRelaunch, resetForTests };
+module.exports = { noteRelaunch, isRelaunching, noteReturn, comesBack, relaunchUnnoted, watchRelaunch, resetForTests };

@@ -73,7 +73,7 @@ const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
 const { isRelaunching, comesBack, watchRelaunch } = require("./relaunch-intent");
-const { takeOpenedBehind } = require("./opened-behind");
+const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
@@ -356,7 +356,7 @@ let osSessionEnding = false;
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
 // This start is the return after a plain quit that had an update: nothing of it comes in front.
-const openedBehind = takeOpenedBehind();
+const openedBehind = takeOpenedBehind({ app });
 let desktopMetricsRecorder = null;
 let windows = null;
 // The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
@@ -606,6 +606,8 @@ if (!app.requestSingleInstanceLock()) {
     // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
     if (quitHold.reopen(argv)) return;
+    // The Windows installer opens the app after an update, and the person has already done so.
+    if (opensBehind(argv)) return;
     if (deepLinks && deepLinks.handleArgv(argv)) return;
     windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });

@@ -18,6 +18,7 @@
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { resolveHome } = require("./home-dir");
+const { relaunchUnnoted } = require("./relaunch-intent");
 
 // What such a start is told: whether the quit before it got its update in.
 const WITH_UPDATE = "with-update";
@@ -25,6 +26,13 @@ const WITHOUT_UPDATE = "without-update";
 
 // macOS: `open` hands its environment on to the app. mac-switch.py sets this one too.
 const VARIABLE = "KIROCREW_OPENED_BEHIND";
+
+// Windows: one option goes the whole way. The quit gives it to the installer
+// (runtime/update/win-prepare.js), and that to the app it starts (StartApp in
+// build/installer.nsh). An installer or an app from before it does not know it, and the
+// app opens as after a restart.
+const OPTION = "--open-behind";
+const OPTION_WITHOUT_UPDATE = `${OPTION}=${WITHOUT_UPDATE}`;
 
 /**
  * What was chosen for this start alone, in its environment, and holds for the one after it:
@@ -65,6 +73,53 @@ const SYSTEMS = {
       child.unref();
     },
   },
+  win32: {
+    /**
+     * Taken out of what Electron hands on to the app it restarts as: a person asks for that
+     * one. The only restart that nobody asks for gives its arguments itself
+     * (gpu-crash-fallback.js), so process.argv keeps the word.
+     */
+    take({ app, argv = process.argv }) {
+      if (!opensBehind(argv)) return "";
+      const args = argumentsInFront(argv);
+      const relaunch = app.relaunch.bind(app);
+      app.relaunch = (options) => relaunch({ args, ...options });
+      return argv.includes(OPTION_WITHOUT_UPDATE) ? WITHOUT_UPDATE : WITH_UPDATE;
+    },
+    /**
+     * showInactive() by itself leaves the keyboard alone, but Windows then puts the window in
+     * front of the one the person looks at, unless they have just pressed a key. `blur` after
+     * it does so when they have. Electron can place a window only right above another one. A
+     * window that is minimized lies behind all others, so one of our own is the mark, for a
+     * moment and too small to be seen. maximize() takes the keyboard: it waits until the
+     * person comes to the window.
+     */
+    show(win, { maximized, BaseWindow }) {
+      const mark = new BaseWindow({
+        show: false, x: 0, y: 0, width: 1, height: 1, frame: false, transparent: true, skipTaskbar: true, focusable: false,
+      });
+      try {
+        mark.showInactive();
+        mark.minimize();
+        win.moveAbove(mark.getMediaSourceId());
+      } catch {
+        // It comes in front then, still without the keyboard.
+      } finally {
+        mark.destroy();
+      }
+      win.showInactive();
+      if (maximized) win.once("focus", () => { if (!win.isDestroyed()) win.maximize(); });
+    },
+    /**
+     * As the installer would start it. Whether the update has failed or only waits is on
+     * record (forgetSettled in runtime/update/install-retry.js). The quit stays the person's own.
+     * A person's `--disable-gpu` (disable-gpu.js) goes on; a link that this app has opened does not.
+     */
+    openAfterThis({ app, argv = process.argv }) {
+      const gpu = argv.includes("--disable-gpu") ? ["--disable-gpu"] : [];
+      relaunchUnnoted(app, { args: [...gpu, "--updated", OPTION_WITHOUT_UPDATE] });
+    },
+  },
 };
 
 let cameWithoutUpdate = false;
@@ -79,6 +134,15 @@ function takeOpenedBehind({ osPlatform = process.platform, env = process.env, ..
   const says = returnsAfterUpdate(osPlatform) ? SYSTEMS[osPlatform].take({ env, ...how }) : "";
   cameWithoutUpdate = says === WITHOUT_UPDATE;
   return says === WITH_UPDATE || cameWithoutUpdate;
+}
+
+/**
+ * Windows: an installer that does not know OPTION starts the app with --updated alone, also
+ * when the update did not go in. The record tells then (forgetSettled in
+ * runtime/update/install-retry.js).
+ */
+function noteWithoutUpdate() {
+  cameWithoutUpdate = true;
 }
 
 /** Show a window that was built hidden, behind every other one and without the keyboard. */
@@ -103,7 +167,27 @@ function openBehindAfterThis({ osPlatform = process.platform, ...how } = {}) {
   return true;
 }
 
+/** Windows: whether a command line is one of a start like this. */
+function opensBehind(argv) {
+  return argv.includes(OPTION) || argv.includes(OPTION_WITHOUT_UPDATE);
+}
+
+/** Windows: the arguments of a command line for a start that somebody waits for. */
+function argumentsInFront(argv) {
+  return argv.slice(1).filter((arg) => arg !== OPTION && arg !== OPTION_WITHOUT_UPDATE);
+}
+
+/**
+ * Windows: what a plain quit asks of the installer: to open the app again, behind. An app
+ * that came back without its update comes back only when this one goes in (without
+ * --force-run): returnsWithoutUpdate().
+ */
+function installerOptions() {
+  return returnsWithoutUpdate() ? ["--force-run", OPTION] : [OPTION];
+}
+
 module.exports = {
-  VARIABLE, WITH_UPDATE, WITHOUT_UPDATE, chosenForStart, returnsAfterUpdate, takeOpenedBehind, showBehind,
-  returnsWithoutUpdate, openBehindAfterThis,
+  VARIABLE, OPTION, OPTION_WITHOUT_UPDATE, WITH_UPDATE, WITHOUT_UPDATE, chosenForStart,
+  returnsAfterUpdate, takeOpenedBehind, noteWithoutUpdate, showBehind, returnsWithoutUpdate, openBehindAfterThis,
+  opensBehind, argumentsInFront, installerOptions,
 };
