@@ -1157,8 +1157,8 @@ async def _requeue_after_prompt_busy(
     past it, or nested, the transcript says so instead.
 
     *_stop_pressed* is ``_on_prompt_busy``'s live Stop read: a Stop that already
-    resolved to idle is invisible to ``_should_suppress_requeue`` and
-    ``_queue_recovery`` takes no Stop snapshot of its own, so this gate is the
+    resolved to idle is invisible to ``_should_suppress_requeue`` and the record
+    ``_queue_recovery`` arms sees only a later one, so this gate is the
     only place it can veto the replay (the same pairing as the other arms).
     """
     from kiro_crew.dashboard import gateway_notice as gn

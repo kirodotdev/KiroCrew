@@ -452,7 +452,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
     # A Stop that already resolved to idle is invisible to the suppress
-    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
+    # check, and the record `_queue_recovery` arms sees only a later Stop, so
     # only this gate can see it (the same pairing as _on_acp_session_not_found).
     _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _own_fault:

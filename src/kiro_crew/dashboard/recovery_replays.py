@@ -62,6 +62,10 @@ class ReplayFamily(enum.Enum):
     CONTENT_FILTER = "content_filter"
     #: A turn ended with no closing reply; the runner's own prompt continues it.
     NO_REPLY = "no_reply"
+    #: Any retry of a turn whose engine died, stalled, or is being replaced. The old
+    #: session's teardown runs before it, and can wait seconds for a dead engine's
+    #: commands to end. Only a Stop cancels it.
+    ENGINE_RETRY = "engine_retry"
     #: The runner's own continuation prompts: a promise-only ending, a stall after
     #: a mid-turn compaction, a false tool blocker. Identified by entry shape rather
     #: than by one entry id, so every continuation-shaped entry shares the record.
@@ -163,6 +167,9 @@ class ReplayPolicy:
     #: retry's is forgotten by the turn's episode settlement, a no-reply
     #: continuation's when its prompt is sent.
     consume_keeps_record: bool = False
+    #: Only a Stop revokes the replay: a newer message runs after it, and it runs
+    #: whatever session the slot is bound to.
+    only_stop_revokes: bool = False
     #: Whose Stop count the session-scoped check reads: the session the record was
     #: queued for (``"recorded"``), or the slot's live binding (``"live"``).
     session_count_of: Literal["recorded", "live"] = "recorded"
@@ -278,6 +285,18 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         ),
         drain_log="Dropped no-reply continuation before dispatch for slot %s (%s)",
         consume_log="No-reply continuation aborted at consume for slot %s (%s)",
+    ),
+    # After the recovery-specific families: an entry can carry one of them too, and
+    # that one's notice and refunds win.
+    ReplayFamily.ENGINE_RETRY: ReplayPolicy(
+        consume_phase="before_allowances",
+        only_stop_revokes=True,
+        # No notice: the person's Stop already shows. The turn ends here and never
+        # lands, so the runtime death it was charged for is handed back.
+        drain_refunds=(("_acp_pipe_death_retries", 0),),
+        consume_refunds=(("_acp_pipe_death_retries", 0),),
+        drain_log="Dropped retry before dispatch for slot %s (%s)",
+        consume_log="Retry aborted at consume for slot %s (%s)",
     ),
     ReplayFamily.CONTINUATION: ReplayPolicy(
         keyed_by_entry=False,
@@ -485,25 +504,31 @@ class RecoveryReplays:
 
         Revoked when the slot is bound away from the session the replay was queued
         for, when a Stop moved the slot or session counter past the counts taken at
-        enqueue or one is in flight, or when user input is waiting behind it. An
+        enqueue or one is in flight, or when user input is waiting behind it; only a
+        Stop counts for a family whose policy sets ``only_stop_revokes``. An
         empty recorded binding means none was taken and is never a rebind. An
         unarmed family reads as not revoked.
         """
         if not self.armed(family):
             return ReplayRevocation()
         record = self._records[family]
+        only_stop = POLICIES[family].only_stop_revokes
         if POLICIES[family].session_count_of == "live":
             count_key = live.session_key
         else:
             count_key = record.session_key or live.session_key
         session_count = live.stop_count_for(count_key)
         return ReplayRevocation(
-            rebound=bool(record.session_key) and live.session_key != record.session_key,
+            rebound=(
+                not only_stop
+                and bool(record.session_key)
+                and live.session_key != record.session_key
+            ),
             stop_moved=(
                 live.stop_generation != record.stop_gen or session_count != record.session_stop_gen
             ),
             stopping=live.stopping,
-            superseded=live.user_input,
+            superseded=not only_stop and live.user_input,
         )
 
 

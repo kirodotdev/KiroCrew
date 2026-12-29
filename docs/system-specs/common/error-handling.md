@@ -279,6 +279,16 @@ Notable terminal (non-retryable) classes:
   `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
   card offers the same "Start a fresh session" press (`reset-conversation` with
   a text replay of the transcript) and the chat keeps its context.
+- **A Stop during the old session's teardown**: the retry of a turn whose engine
+  died, stalled or is being replaced (a busy session, a failed compaction, a
+  rejected conversation) waits in the queue until that teardown ends, which can
+  take seconds when a dead engine's commands are slow to end. `_queue_recovery`
+  arms each as `ReplayFamily.ENGINE_RETRY` with the Stop counts at that moment,
+  and the drain and consume seams drop it when a Stop moved one. Only a Stop
+  does: a message typed meanwhile runs after the retry. The person's Stop
+  already shows, so no cancel notice is added, and a runtime death charged for
+  the retry is handed back. A sub-agent completion the parent is still owed is
+  not armed. Pinned by `test_chat_requeue_resolved_stop.py`.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that

@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         COMMANDS_OFF_META_KEY,
         START_BACKGROUND_META_KEY,
         SUBAGENT_COMPLETION_KIND,
+        SYNTHETIC_RECOVERY_KIND,
         KiroCrewConfig,
         ReplayFamily,
         _redact_tool_field,
@@ -499,6 +500,22 @@ def _queue_recovery(
         # The same for a no-reply continuation put back before the model used it (a
         # signed-out CLI): what the person sends meanwhile still wins over it.
         _arm_no_reply_continuation(turn, _recovery_qid)
+    if (
+        kind == SYNTHETIC_RECOVERY_KIND
+        and _engine_is_gone(turn)
+        and not (_replays_this_turn and _turn_is_completion)
+    ):
+        # The teardown in _turn_release_session (chat_turn/session_reset.py) is awaited
+        # before this entry drains, and can wait for the old engine's commands to end.
+        # A Stop landing there keeps the queue, so only these counts can veto the retry.
+        # A sub-agent completion still owed to the parent is never cancelled.
+        replays_of(slot).arm(
+            ReplayFamily.ENGINE_RETRY,
+            entry_id=_recovery_qid,
+            session_key=session_key,
+            stop_gen=getattr(slot, "_stop_generation", 0),
+            session_stop_gen=_session_stop_generation(turn),
+        )
     # A queued continuation means the turn is NOT a terminal dead end: it will
     # run on this same slot. Retract any dead-turn bell a terminal arm set
     # earlier this turn (a refusal arm whose Stop-hook continuation is queued
@@ -506,6 +523,15 @@ def _queue_recovery(
     # choke point does not ring "a chat stopped" while the chat continues.
     turn.died_notice = None
     return _recovery_qid
+
+
+def _engine_is_gone(turn) -> bool:
+    """Whether the engine this turn ran on died, stalled, or is about to be replaced."""
+    if turn.needs_session_reset or turn.needs_conversation_discard:
+        return True
+    # Unset when the turn failed before its stream started.
+    stop_class = getattr(turn, "_stop_class", None)
+    return stop_class is not None and (stop_class.retryable or stop_class.recoverable)
 
 
 def _arm_no_reply_continuation(turn, queue_id: str) -> None:
