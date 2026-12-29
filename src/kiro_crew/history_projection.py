@@ -27,7 +27,12 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import owner_only_files, platform_compat
+from kiro_crew import (  # noqa: F401
+    history_line_writes,
+    history_patience,
+    owner_only_files,
+    platform_compat,
+)
 
 # ``replace_with_retry`` is facade surface with no reader here: its inventory,
 # test/campaign_facade_inventories/kiro_crew.history_projection.json, pins it.
@@ -64,6 +69,7 @@ from kiro_crew.history_metadata_line import (  # noqa: F401 - facade surface
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
     parse_metadata_line,
+    wait_out_hold,
 )
 from kiro_crew.history_projection_contract import (
     _HISTORY_LOGGER,
@@ -77,6 +83,7 @@ from kiro_crew.history_rewrite import (
     rewrite_metadata_line,
     rewrite_transcript,
 )
+from kiro_crew.history_tab_chains import TabChainReads  # noqa: F401 - facade surface
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
@@ -647,8 +654,8 @@ class SessionMetadataProjection:
         window this closes, so the caller cannot do it for itself beforehand.
         ``after_commit_under_lock`` runs after the atomic metadata rewrite but
         before that lock is released. It is for an in-process witness whose
-        ordering against readers must match the line commit; it must not perform
-        I/O or mutate event-loop-affine state.
+        ordering against readers must match the line commit; it must not mutate
+        event-loop-affine state, nor do I/O beyond the small turn state file.
 
         Off by default, per caller rather than for everyone, because creating the
         line is the documented behaviour some callers depend on:
@@ -733,9 +740,10 @@ class SessionMetadataProjection:
         # as written. A durable caller still rewrites, because the line it reads
         # may not have been synced yet.
         unchanged = False
+        new_head: bytes | None = None
 
         def replace_head(head: str) -> bytes | KeepHead | None:
-            nonlocal unchanged
+            nonlocal unchanged, new_head
             new_head = self._metadata_replacement(key, head, fields)
             if new_head is not None and not durable and new_head == _reserialized(head):
                 unchanged = True
@@ -745,6 +753,7 @@ class SessionMetadataProjection:
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
         count_before = stamp_before_append(path)
+        file_before = history_line_writes.file_identity(path)
         streamed = rewrite_head_streaming(
             path,
             replace_head,
@@ -754,10 +763,13 @@ class SessionMetadataProjection:
         if unchanged and streamed is False:
             return True
         if streamed is not None:
-            if streamed:
+            if streamed and new_head is not None:
                 _history_facade()._restore_mtime(path, previous_mtime)
-                # The rows are unchanged, so their stored count still holds.
+                # The rows are unchanged, so their stored count still holds and
+                # the chat's next save can still append to them.
                 bump_after_append(path, count_before, "")
+                file_after = history_line_writes.file_identity(path)
+                history_line_writes.note(path, file_before, file_after)
                 self._log._invalidate_cache(key)
             return streamed
         # An undecodable first line comes back as a blank placeholder, so the

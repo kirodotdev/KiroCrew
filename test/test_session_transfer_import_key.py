@@ -22,11 +22,11 @@ from session_transfer_helpers import (  # noqa: F401 -- the autouse fixture regi
     _valid,
 )
 
-from kiro_crew.dashboard import session_import_keys
+from kiro_crew.dashboard import owed_tabs, session_import_keys
 from kiro_crew.dashboard import session_transfer as st
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.session_transfer import api_chat_slot_import
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 _ROUTE = "/api/chat/slots/import"
 
@@ -172,6 +172,25 @@ async def test_a_closed_session_still_answers_its_key(state):
         state._slots.pop(first["key"])
         _, again = await _post(client, _valid(import_key="closed-1"))
     assert again["existing"] is True and again["key"] == first["key"]
+
+
+@pytest.mark.asyncio
+async def test_a_session_still_coming_back_answers_with_the_name_it_has_now(state):
+    """Right after a restart: the record holds the name it was imported under."""
+    async with _client(state) as client:
+        _, first = await _post(client, _valid(import_key="back-1"))
+        key, slot = first["key"], state._slots.pop(first["key"])
+        slot.title, slot.folder_id = "Renamed", "f-1"
+        state.begin_slot_list_rebuild()
+        state.restoring_open_slot_keys = frozenset({key})
+        state.owed_slot_keys_known.set()
+        task = asyncio.create_task(_post(client, _valid(import_key="back-1")))
+        await async_wait_until(lambda: owed_tabs.asked_for(state, key))
+        assert not task.done()
+        state._slots[key] = slot
+        owed_tabs.settle(state, key)
+        _, again = await await_until(task, what="the repeated import")
+    assert (again["key"], again["title"], again["folder_id"]) == (key, "Renamed", "f-1")
 
 
 @pytest.mark.asyncio

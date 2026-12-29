@@ -84,6 +84,13 @@ class TestSeedSanitization:
         rt._apply_seed_config_floor(data)
         assert data["dashboard"]["instance_label"] == "pod-a"
 
+    def test_seed_omits_the_owners_session_favorites(self, tmp_path: Path) -> None:
+        dashboard = {"theme_color": "emerald", "session_favorites": [{"model": "m-small"}]}
+        seed = self._write(tmp_path / "s", {"dashboard": dashboard})
+        out = rt.sanitized_seed_config(seed)
+        assert out is not None and out["dashboard"] == {"theme_color": "emerald"}
+        assert json.loads((seed / "config.json").read_text())["dashboard"] == dashboard
+
     def test_adds_tunnel_when_absent(self, tmp_path: Path) -> None:
         seed = self._write(tmp_path / "s", {"dashboard": {"port": 5476}})
         out = rt.sanitized_seed_config(seed)

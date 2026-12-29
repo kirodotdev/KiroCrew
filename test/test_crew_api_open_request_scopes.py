@@ -934,9 +934,10 @@ async def test_a_grant_that_cannot_be_read_ends_its_bot_list_as_unavailable(
     [
         ("other", {"namespace": None}, None),
         ("other", {"created_at": None}, None),
-        ("own", {"created_at": None}, (503, "instance_unavailable")),
-        ("own", {"bots": ["alpha"]}, (503, "instance_unavailable")),
+        # When it began is only shown.
+        ("own", {"created_at": None}, None),
         # The credential itself cannot be verified.
+        ("own", {"bots": ["alpha"]}, (401, "invalid_token")),
         ("own", {"namespace": None}, (401, "invalid_token")),
         ("file", {}, (401, "invalid_token")),
     ],

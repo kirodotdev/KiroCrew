@@ -222,7 +222,8 @@ interpreter. The selected channel is recorded to `~/.kiro/crew/channel`.
 Before it downloads anything, the installer checks free space. It stops, naming
 the directory, when the disk beside the data home (where the managed venv and
 Python go) has less than about 1800 MB free or the temp directory has less than
-about 400 MB (set `TMPDIR` to use another). A step that still runs out of space
+about 400 MB (set `TMPDIR` to use another). An update of a managed venv asks for
+the same 1800 MB beside the data home before it downloads anything. A step that still runs out of space
 says so in plain words, and a failed first install removes the managed venv it
 started. The Python it downloaded to `~/.kiro/crew-python` stays, so a re-run
 does not fetch it again.
@@ -356,7 +357,9 @@ reset would discard the local commits; `kirocrew update --force` discards them
 deliberately. A clone that is only ahead is reported up to date. A detached
 checkout, such as a release tag, is on no branch: `kirocrew update` moves it to
 the first of `main`, `mainline` and `master` that `origin` has, and refuses <!-- wokeignore:rule=master -->
-when `origin` has none of them. A checkout detached exactly at a release tag can
+when `origin` has none of them. When the release has commits that branch lacks, the
+update is refused and names both ways on: `kirocrew update --force` moves to the
+branch, and the release tag keeps the release's commits. A checkout detached exactly at a release tag can
 instead take `kirocrew update --release VERSION`, which fetches only the release
 tag of VERSION and moves to it, and does nothing when the checkout is already on
 that release or a newer one; this is what **Update** runs on a cloud crew from a
@@ -572,7 +575,7 @@ command installed on `PATH`.
 Optional extras. Kiro Crew is not on PyPI, so `pip install "kirocrew[voice]"`
 would fetch the unrelated PyPI project of that name — install an extra's own
 distributions into the environment that runs the gateway instead (e.g. `pip install "boto3>=1.34,<2"
-"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5,<2"` for `voice`). The dashboard
+"amazon-transcribe>=0.6.3,<1" "pywhispercpp>=1.5.3,<2"` for `voice`). The dashboard
 prints the exact command, already pointed at the right interpreter. On a
 `cli.sh` managed-venv install, an update and an installer re-run keep every
 extra the existing install has, and name any other package they did not carry,
@@ -1196,6 +1199,10 @@ profile cannot be written, loaded, or verified, you get a warning and the
 install continues. `kirocrew service uninstall` unloads and removes it, so a
 host is left as it was found rather than carrying an orphaned userns permission.
 
+**Without sudo rights**, run it anyway: when sudo refuses and no profile for Kiro Crew
+is on disk yet, it prints one command that installs it, for an administrator to run, or
+why there is none.
+
 The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
 next steps, that agents cannot run until this command installs the profile. Those
@@ -1273,7 +1280,9 @@ This writes `/etc/apparmor.d/kirocrew-launcher`, granting the same single
 kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
-`kirocrew sandbox remove-profile` unloads and removes it.
+`kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
+run `install-profile` anyway: it prints one command for an administrator to run, or
+names the profile that is there already and has to be removed first.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
@@ -1288,7 +1297,9 @@ grant keyed on a path:
 - **A world-writable location** (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, or any
   directory in the path whose permissions let others write). Anyone with a local
   account could put their own file at that path and inherit the grant. Keep the
-  AppImage somewhere durable such as `~/Applications`. This also rules out the
+  AppImage somewhere durable such as `~/Applications`. On Ubuntu a file or folder
+  you make is group-writable, so the command refuses both and prints the one
+  `chmod go-w` line that clears them. This also rules out the
   AppImage's own `/tmp/.mount_XXXXXX` runtime directory, which is a fresh random
   path on every launch and could never match twice.
 - **A shared interpreter** such as `/usr/bin/python3`. That would grant

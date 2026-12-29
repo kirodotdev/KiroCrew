@@ -20,9 +20,10 @@ import { loadUnreadOnAttention } from '../unreadOnAttention'
 import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
+import { closeNativeNotifications } from '../../lib/nativeNotify'
 import type { ApprovalTarget, ChatMessage, CoordinatorApprovalTarget, Notification } from '../../types'
 import {
-  approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
+  approvalBannerKey, approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
 } from '../../types/approvalTarget'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
@@ -193,6 +194,9 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         dispatch(resolveApprovalRow({ target, decision: displayDecision ?? (approved ? 'approved' : 'rejected') }))
       }
       settleActivity(target, approved, decision)
+      // The bell note's OS banner (useNativeNotification) names a request that
+      // is no longer waiting.
+      closeNativeNotifications(approvalBannerKey(target))
       const key = approvalTargetKey(target)
       recordInBoundedLog(retiredRef.current, seqRef, key)
       targetsRef.current.delete(key)
@@ -374,6 +378,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           if (!row.approval_instance || row.approval_instance === target.instance) continue
           if (Object.hasOwn(retired, row.ts) || Object.hasOwn(decided, row.ts)) continue
           dispatch(endApprovalRow(row.ts))
+          closeNativeNotifications(approvalBannerKey({ origin: 'coordinator', id: target.id, slot: '', instance: row.approval_instance }))
         }
         dispatch(addNotification(approvalNote))
         // The in-app banner hears LIVE arrivals only, same as the
@@ -407,6 +412,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // A chat runner's resolution. It never touches a coordinator row or a
         // feed note (the runner raises none), whatever their id.
         if (!frameSlot) return
+        // The permission row's OS banner (chatStream) names a prompt nobody
+        // waits on, unless the frame's mid is another row's that reused the id.
+        closeNativeNotifications(
+          approvalBannerKey({ origin: 'native', slot: frameSlot, id }),
+          typeof data.mid === 'string' ? data.mid : undefined,
+        )
         const decision = data.approved ? 'approved' : 'rejected'
         const named = nativeTarget(id, frameSlot, data.mid)
         if (named) {

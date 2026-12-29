@@ -1557,6 +1557,10 @@ async def api_spawn_stop_all(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "valid slot is required", "code": "invalid_slot"}, status=400
         )
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    if (held := await hold_for_chats(request, slot_name)) is not None:
+        return held
     slot = state.get_slot(slot_name)
     if slot is None:
         return web.json_response({"error": "slot not found", "code": "slot_not_found"}, status=404)
@@ -1577,9 +1581,11 @@ async def api_spawn_stop_all(request: web.Request) -> web.Response:
         # goes on, so the turn's own stop is the one that reaches them; it ends
         # the parent's answer too. A second press never escalates to a kill.
         # circular import: chat_handlers loads most of the dashboard.
+        from kiro_crew import crew_pause
         from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
-        stops.append(stop_slot_turn(state, slot, escalate=False))
+        # A person's Stop: Resume all does not continue this turn.
+        stops.append(crew_pause.stop_for_person(slot, stop_slot_turn(state, slot, escalate=False)))
     running, queued = (await asyncio.gather(*stops))[0]
     answer: dict[str, Any] = {
         "ok": True,

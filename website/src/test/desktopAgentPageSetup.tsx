@@ -223,6 +223,8 @@ export type Bridge = {
 export let bridge: Bridge
 export let shortcut: () => void = () => {}
 export let summon: () => void = () => {}
+/** The shortcut's first press while only sub-agents work. */
+export let openField: () => void = () => {}
 export let shellStop: () => void = () => {}
 type FirstClick = (at: { down: boolean; x: number; y: number }) => void
 /** The click that activated the panel's window went down, or came up, at these CSS pixels. */
@@ -251,6 +253,7 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
     openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
     onSummon: vi.fn((cb: () => void) => { summon = cb; return () => {} }),
+    onOpenField: vi.fn((cb: () => void) => { openField = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
     getMicStatus: vi.fn(async () => mic),
@@ -354,8 +357,8 @@ export function resetDesktopAgentPageCase() {
   windowKeys.here = true
   vi.spyOn(document, 'hasFocus').mockImplementation(() => windowKeys.here)
   vi.spyOn(api, 'summonDesktopAgent').mockImplementation(async () => { calls.push('summon'); return { front_app: null } })
-  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1' } })
-  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return state('stopped') })
+  vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1', stops: 0 } })
+  vi.spyOn(api, 'stopDesktopAgent').mockImplementation(async () => { calls.push('stop'); return { ...state('stopped'), run: { ...state('stopped').run, stops: 1 } } })
   vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(state('paused'))
   vi.spyOn(api, 'resumeDesktopAgent').mockResolvedValue(state('running'))
   vi.spyOn(api, 'noteDesktopAgentPanelInput').mockResolvedValue({ ok: true })

@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.config.loader import TelemetryConfig
     from kiro_crew.diagnostics import BundleResult
+    from kiro_crew.mcp_gateway.remote_sign_in import SignInProvider
 
 
 # ── runtime-service / frontend extension points ──
@@ -525,6 +526,23 @@ class AcceptanceCheckProvider(Protocol):
         WIRED: the ``acceptance-check`` branch of ``kiro_crew.cli.main``. Exit codes
         and report: platform-context.md, "Acceptance check command". v1 addition
         (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+class RemoteSignInProvider(Protocol):
+    """The sign-in the gateway presents to a remote (``url``) MCP server."""
+
+    def provider_for(self, url: str) -> "Optional[SignInProvider]":
+        """The provider that mints a bearer for *url*'s exact endpoint, or ``None``.
+
+        WIRED: ``kiro_crew.mcp_gateway.remote_sign_in.provider_for``, read by the
+        remote resource holder for every connect. Match on
+        :func:`kiro_crew.mcp_gateway.remote_sign_in.url_key` (scheme and host
+        case-folded, port, path and query exact). The public Default returns
+        ``None``: the holder then presents the entry's own ``headersHelper``
+        bearer, and refuses a server with neither. v1 addition (no
+        ``CONTRACT_VERSION`` bump).
         """
         ...
 
@@ -1265,7 +1283,13 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the whole application answers, so its work delays every start.
+        Every enabled app is still owed its start here (``apps.boot_start``), and none
+        starts before this has returned: a wait for an app here that has no bound would
+        stop the start for good. Do that in a task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:
@@ -1396,6 +1420,71 @@ class DashboardContributor(Protocol):
         refresh the window's activity clock on each reply. It is a PURE
         transform — it returns the (possibly-decorated) text and must not block on
         network I/O. v1 method addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+#: The ``entry`` :meth:`FrontVerifier.verify` is given by the trusted-front port.
+FRONT_ENTRY_TRUSTED_FRONT_PORT = "trusted_front_port"
+
+
+@dataclass(frozen=True)
+class VerifiedFront:
+    """Who a front's credential names, as a :class:`FrontVerifier` verified it.
+
+    ``subject`` is in the front's own namespace; the core compares it byte for byte
+    with the owner subject the deployment configured. ``expires_at`` is the
+    credential's expiry in seconds since the epoch, or ``None`` when it states none;
+    the core closes an open response at that time. The core reads these two
+    attributes off the answer, so a verifier may return this class or one of its
+    own with the same two. ``issued_at`` is when the credential was issued, in
+    seconds since the epoch, or ``None`` when it states no such time; the
+    trusted-front port does not read it.
+    """
+
+    subject: str
+    expires_at: Optional[float]
+    issued_at: Optional[float] = None
+
+
+class FrontVerifier(Protocol):
+    """Verifies the credential a trusted front sends in ``signed`` mode.
+
+    The edition concern behind ``KIROCREW_TRUSTED_FRONT_MODE=signed``
+    (``dashboard/trusted_front.py``): the deployment says which port the front uses
+    and who the owner is; the verifier says only who a request's credential names.
+    The public Default declares no header and names nobody, so ``signed`` mode
+    admits no caller and a standalone process is unchanged.
+
+    The core does the rest and the verifier cannot change it: the mode, the port,
+    the bind address and the owner subject are deployment settings; the subject is
+    compared byte for byte; the headers named by :meth:`credential_headers` are taken
+    off the request before any barrier, handler, app backend or log line reads them.
+
+    Contract:
+
+    * :meth:`verify` must not block the event loop; the core awaits it under a
+      timeout and treats an exception, a timeout and ``None`` as a refusal;
+    * it is handed only the values of the headers it declared;
+    * it never logs or returns a credential value.
+
+    v1 field addition (no ``CONTRACT_VERSION`` bump).
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        """The request headers the front's credential travels in; fixed for the process.
+
+        An empty answer verifies nothing: every request is refused.
+        """
+        ...
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> Optional[VerifiedFront]:
+        """Who the credential in *headers* names, or ``None`` when it verifies nothing.
+
+        *headers* maps each declared header the request carried exactly once to its
+        value. *entry* names the listener that asks, so a verifier can refuse a
+        credential that was issued for another one: the trusted-front port passes
+        :data:`FRONT_ENTRY_TRUSTED_FRONT_PORT`.
         """
         ...
 

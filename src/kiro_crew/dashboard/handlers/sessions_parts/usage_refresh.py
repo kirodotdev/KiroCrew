@@ -39,6 +39,7 @@ from kiro_crew.dashboard.handlers.kiro_vault_identity import (
 from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (
     _REASON_ACCOUNT_UNPROVEN,
     _REASON_API_KEY,
+    _REASON_API_KEY_NO_CREDITS,
     _REASON_PLAN_WITHOUT_LIMIT,
     _REASON_SIGNIN_REQUIRED,
     _WHOAMI_DIFFERENT,
@@ -76,6 +77,7 @@ from kiro_crew.kiro_prerequisite import (
 )
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import cgroup_scope_argv
+from kiro_crew.sandbox_wrap import held_wrap
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -99,7 +101,7 @@ _usage_cache_user_id: str | None = None
 #: path publishes never inherits the stamp. ``None`` when the cache is not such a
 #: marker. See :func:`_signin_marker_is_stale`.
 _vault_signin_marker: tuple[dict[str, object], str] | None = None
-_STAMPED_REASONS = frozenset({_REASON_SIGNIN_REQUIRED, _REASON_API_KEY})
+_STAMPED_REASONS = frozenset({_REASON_SIGNIN_REQUIRED, _REASON_API_KEY, _REASON_API_KEY_NO_CREDITS})
 #: The engine sign-ins whose account a credit reading is read and kept for.
 _USAGE_SIGN_INS = frozenset({engine_sign_in.LOGIN, engine_sign_in.API_KEY})
 #: The sign-in identity the GET last saw (:func:`track_kiro_identity`) and the opaque tag
@@ -273,8 +275,8 @@ def _cache_vault_failure(
 
     Keeps a prior reading (dimmed ``stale``) only when it was published for this
     same vault identity; anything else reports unavailable, with ``reason`` when
-    the failure is auth-class or the plan has no limit (published under
-    ``vault_fp``: it describes that account, see :func:`_names_account`).
+    the failure is auth-class or the plan has no limit (one that describes the
+    account is published under ``vault_fp``, see :func:`_names_account`).
 
     ``stamp`` is the vault's write stamp taken before the attempt. A
     ``signin_required`` or ``api_key`` marker records it, so the poll can tell that
@@ -337,8 +339,12 @@ async def _vault_fingerprint() -> str:
 
 
 def _names_account(payload: dict[str, object]) -> bool:
-    """True for a payload about one account: a reading, or the no-limit marker."""
-    return names_reading(payload) or payload.get("reason") == _REASON_PLAN_WITHOUT_LIMIT
+    """True for a payload about one account: a reading, the no-limit marker, or the
+    marker of a key whose credits Kiro refused, which says nothing about another key."""
+    return names_reading(payload) or payload.get("reason") in (
+        _REASON_PLAN_WITHOUT_LIMIT,
+        _REASON_API_KEY_NO_CREDITS,
+    )
 
 
 async def _cached_reading_is_foreign(payload: dict[str, object], payload_fp: str) -> bool:
@@ -464,7 +470,10 @@ async def _refresh_from_vault() -> None:
             _publish_usage(key_usage, vault_fp=signin.identity)
         else:
             # No balance for the key: say the plan has no limit, or what the sessions run on.
-            why = _REASON_PLAN_WITHOUT_LIMIT if read.plan_without_limit else _REASON_API_KEY
+            refused = read.auth_state == kiro_usage_api.AUTH_REJECTED
+            why = _REASON_API_KEY_NO_CREDITS if refused else _REASON_API_KEY
+            if read.plan_without_limit:
+                why = _REASON_PLAN_WITHOUT_LIMIT
             _cache_vault_failure(signin.identity, why, stamp=stamp)
         return
     before = signin.identity if signin.kind == engine_sign_in.LOGIN else ""
@@ -831,8 +840,9 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         """
         nonlocal proc, sandbox_cleanup, scrape_attempted
         prior_attempted, scrape_attempted = scrape_attempted, True
-        wrapped, sandbox_cleanup = await asyncio.get_running_loop().run_in_executor(
+        (wrapped, sandbox_cleanup), launch = await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(),
+            held_wrap,
             _wrap_argv_usage_scrape,
             binary,
         )
@@ -843,6 +853,7 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         if before_spawn is not None:
             await before_spawn()
         env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
+        await asyncio.to_thread(launch.record)
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,

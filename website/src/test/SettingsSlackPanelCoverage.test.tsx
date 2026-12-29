@@ -18,7 +18,7 @@
  *    secret back, so there is nothing real to put here.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { cleanup, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
 import { api, type SlackConfigData } from '../api/client'
@@ -242,6 +242,16 @@ describe('SlackPanel manifest card', () => {
 
     await act(async () => { vi.advanceTimersByTime(1_600) })
     expect(screen.getByRole('button', { name: 'Copy manifest YAML' })).toBeInTheDocument()
+  })
+
+  it('says a private channel needs the two commented lines, unless code channels bring them', async () => {
+    seed({ connected: true, bot_token_set: true })
+    await hydrated()
+    expect(screen.getByTestId('slack-private-channel-note')).toHaveTextContent('groups:history')
+    cleanup()
+    seed({ connected: true, bot_token_set: true, code_channels: true })
+    await hydrated()
+    expect(screen.queryByTestId('slack-private-channel-note')).toBeNull()
   })
 
   it('keeps the pill unchanged when the clipboard write is refused', async () => {

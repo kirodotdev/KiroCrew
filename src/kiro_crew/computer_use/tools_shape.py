@@ -94,6 +94,10 @@ def _render_apps(
                 "bundle_id": ref.bundle_id,
                 "pid": ref.pid,
                 "other_space": ref.other_space,
+                "off_screen": ref.off_screen,
+                "named": ref.named,
+                "more_away": ref.more_away,
+                "windows_cut": ref.windows_cut,
                 gate.APP_WINDOW_TITLE_KEY: ref.window_title,
             }
             for ref in apps
@@ -107,6 +111,10 @@ def _render_apps(
             pid=int(entry.get("pid") or 0),
             bundle_id=str(entry.get("bundle_id") or ""),
             other_space=bool(entry.get("other_space")),
+            off_screen=str(entry.get("off_screen") or ""),
+            named=str(entry.get("named") or ""),
+            more_away=int(entry.get("more_away") or 0),
+            windows_cut=bool(entry.get("windows_cut")),
             window_title=str(entry.get(gate.APP_WINDOW_TITLE_KEY) or ""),
         )
         for entry in shaped.get(gate.PAYLOAD_APPS) or ()
@@ -196,6 +204,7 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "on": elem.on,
         "described": elem.described,
         "walk_position": elem.walk_position,
+        "walk_place": elem.walk_place,
         "containers": elem.containers,
         "identity": elem.identity,
     }
@@ -211,6 +220,9 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
     actions = entry.get("actions")
     traits = entry.get("traits")
     walk_position = entry.get("walk_position")
+    walk_place = entry.get("walk_place")
+    if not isinstance(walk_place, (list, tuple)):
+        walk_place = ()
     identity = entry.get("identity")
     containers = entry.get("containers")
     if not isinstance(containers, (list, tuple)):
@@ -233,6 +245,7 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         on=on if isinstance(on := entry.get("on"), bool) else None,
         described=entry.get("described") is True,
         walk_position=walk_position if isinstance(walk_position, int) else -1,
+        walk_place=tuple(i for i in walk_place if isinstance(i, int)),
         containers=tuple(i for i in containers if isinstance(i, int)),
         identity=identity if isinstance(identity, tuple) and len(identity) == 2 else None,
     )

@@ -823,6 +823,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     # The page's refresh scripts follow the same rule: sent, they replace the stored
     # ones; left out, the stored ones are kept.
     refresh_sent = "refresh" in args
+    summaries_sent = "summaries" in args
     # Asked of the model and theme only, so it too runs before any read.
     where = _credential_shaped_names({"model": args.get("model"), "theme": args.get("theme")})
     if where:
@@ -865,11 +866,19 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         package["widgets"] = args["widgets"]
     if refresh_sent:
         package["refresh"] = args["refresh"]
+    if summaries_sent:
+        package["summaries"] = args["summaries"]
 
     def _save() -> tuple[Any, dict[str, int], dict[str, Any]]:
         from kiro_crew.dashboard_templates import instance as instance_store
 
-        content = _dashboard.canonical_package_content(json.dumps(package, ensure_ascii=False))
+        # Summaries are checked against the page's refresh types. When this save sends
+        # summaries but leaves refresh out, those types are the stored ones, which are
+        # only carried in below: the first check runs without the summaries, and the
+        # merged package (or, with nothing stored, the package as sent) checks them.
+        deferred = summaries_sent and not refresh_sent
+        first = {k: v for k, v in package.items() if k != "summaries"} if deferred else package
+        content = _dashboard.canonical_package_content(json.dumps(first, ensure_ascii=False))
         store = _dashboard_artifact_store()
         # ONE SAVE AT A TIME per crewmate, across the lookup and the write it decides:
         # two first saves would otherwise both find no package and create two with
@@ -882,7 +891,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         return art, counts, parsed
 
     def _keep_stored_widgets(content: str, stored: dict[str, Any]) -> str:
-        """*content* with the stored ``widgets`` and ``refresh`` carried forward.
+        """*content* with the stored ``widgets``, ``refresh`` and ``summaries`` carried
+        forward.
 
         Each is carried only when this save left its key out.
 
@@ -893,12 +903,14 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         """
         widgets = stored.get("widgets") if not widgets_sent else None
         refresh = stored.get("refresh") if not refresh_sent else None
-        if not widgets and not refresh:
+        summaries = stored.get("summaries") if not summaries_sent else None
+        if not widgets and not refresh and not summaries and not summaries_sent:
             return content
         merged = {
             **package,
             **({"widgets": widgets} if widgets else {}),
             **({"refresh": refresh} if refresh else {}),
+            **({"summaries": summaries} if summaries else {}),
         }
         if refresh:
             from kiro_crew.artifact_store.dashboard_refresh import validate_refresh
@@ -925,7 +937,16 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                     "Keep the fields they bind in model.types, or change the widgets with "
                     "artifact_update first; nothing was written"
                 ) from None
-        return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
+        try:
+            return _dashboard.canonical_package_content(json.dumps(merged, ensure_ascii=False))
+        except ArtifactValidationError as exc:
+            # Named by the key that refused, so the fix it names is the one that helps.
+            if str(exc).startswith("dashboard package: summaries"):
+                raise ArtifactValidationError(
+                    f"{exc}. Send refresh with the types your summaries read, or send "
+                    "summaries too; nothing was written"
+                ) from None
+            raise
 
     def _write_bound_package(store: Any, content: str) -> tuple[Any, str]:
         """Update the package bound to the caller, or create it. Under the save lock.
@@ -958,7 +979,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                     f"the dashboard package {existing!r} is not bound to you any more; "
                     "nothing was written -- save again"
                 )
-            if not (widgets_sent and refresh_sent):
+            if not (widgets_sent and refresh_sent and summaries_sent):
                 content = _keep_stored_widgets(content, stored)
             # Fenced on that read's token AND its kind, under the store's lock: the
             # decoded check above skips layout validation, so a record converted to
@@ -973,6 +994,9 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                 expected_kind=_dashboard.DASHBOARD_KIND,
             )
             return art, content
+        if summaries_sent and not refresh_sent:
+            # Nothing stored to carry refresh from: the summaries are checked as sent.
+            content = _dashboard.canonical_package_content(json.dumps(package, ensure_ascii=False))
         art = store.create(
             name=f"{crew_name} dashboard",
             content=content,

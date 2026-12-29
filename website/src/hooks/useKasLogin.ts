@@ -53,6 +53,7 @@ export type KasLoginFellBack =
   | 'loopback_wrong_address'
   | 'loopback_exchange_failed'
   | 'loopback_failed'
+  | 'account_refused'
 
 // `extra` keeps Company SSO's start URL and region, so Start over can begin the
 // same sign-in again without the form.
@@ -285,6 +286,8 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         : api.kasLoginBeginLoopback(provider),
     onSuccess: (s, { provider, extra }) => {
       if (cancelIfAbandoned(s.login_id)) return
+      // An organization sign-in can ask for a profile too: never send an earlier pick.
+      pickedProfile.current = undefined
       setSession({ kind: 'loopback', provider, extra, ...s })
       openAuthTab(s.auth_url)
     },
@@ -376,7 +379,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     setFellBack(
       pollStatus === 'expired'
         ? 'unreached'
-        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed'
+        : pollCode === 'loopback_wrong_address' || pollCode === 'loopback_exchange_failed' || pollCode === 'account_refused'
           ? pollCode
           : 'loopback_failed',
     )
@@ -600,7 +603,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         !isLoopbackUnavailable(beginLoopback.error))
         ? beginLoopback.error.message
         : ''),
-    beginErrorCode: apiErrorCode(beginDevice.error),
+    beginErrorCode: apiErrorCode(
+      beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
+    ),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew.dashboard import route_access
+from kiro_crew.dashboard import owner_identity, route_access
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.shared_crew import teammate_access
 
@@ -44,7 +44,7 @@ def _request(method: str, path: str, *, user: str = OWNER):
 def _force_teammate(monkeypatch: pytest.MonkeyPatch) -> None:
     """The one condition under test: a teammate, not the host owner."""
     monkeypatch.setattr(teammate_access, "is_shared_crew_teammate", lambda request: True)
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda request: False)
+    monkeypatch.setattr(owner_identity, "is_host_owner_dashboard_request", lambda request: False)
 
 
 @pytest.mark.parametrize(("method", "path"), OWNER_GATE_WRITES)

@@ -23,13 +23,26 @@ retype every conversation.
 
 | Scope | Location | Loaded for |
 |---|---|---|
-| Global (`user`) | `~/.kiro/steering/**/*.md` | every session |
-| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions whose project directory is that project |
+| Global (`user`) | `~/.kiro/steering/**/*.md` | sessions on KAS; default-agent sessions on Claude Code, Codex, OpenCode, Pi and Antigravity |
+| Workspace (`workspace`) | `<project>/.kiro/steering/**/*.md` | sessions on those backends whose project directory is that project |
 
-Two different mechanisms put them there. kiro-cli loads both roots itself: the
+KAS loads these roots natively (a saved `kiro` backend choice runs on KAS). On
+Claude Code, Codex, OpenCode, Pi and Antigravity, the gateway loads them for
+the Kiro Crew default agent when project context is included. Custom agents on
+those backends, and every session on Copilot, Goose, DeepSeek, Strands and
+MiMo Code, get neither root loaded whole: there a chat folder that lists a
+steering directory under folder steering delivers it, sharing that section's
+character cap. Two paths still reach a single file outside folder steering: a
+Bot's member chats read both roots into their essential context on any
+backend when project context is included and reads are allowed (a temporary
+member chat skips both roots), and on Claude Code a workspace rule that
+`CLAUDE.md` imports arrives with it.
+
+Three different mechanisms put them there. kiro-cli loads both roots itself: the
 global one for every session it starts, and the workspace one because the
 session subprocess runs with the chat slot's project directory as its working
-directory. On the Claude Code, Codex, OpenCode and Pi backends, which do not read an agent
+directory. On the `ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends (Claude Code, Codex,
+OpenCode, Pi and Antigravity), which do not read an agent
 spec's `resources` array, the gateway loads them explicitly —
 `steering_target_admissible` and `_load_steering_resources` in
 `src/kiro_crew/context_assembly/agent_spec.py` anchor each `file://` entry the
@@ -39,8 +52,8 @@ bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
 and the project's steering root and `AGENTS.md` when a project is bound. Codex,
-OpenCode and Pi read the project's `AGENTS.md` themselves from their working
-directory, so there the gateway leaves that file out. On Claude Code it leaves it
+OpenCode and Pi read the project's `AGENTS.md` themselves from their
+working directory, so there the gateway leaves that file out. On Claude Code it leaves it
 out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
 directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
 which a project that owns its `.claude/settings.local.json` turns off. A rule
@@ -54,7 +67,9 @@ with `paths:`, settings with `claudeMdExcludes`, and while `CLAUDE_CONFIG_DIR` i
 can arrive twice until that chat's next session. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
-cannot be globbed skips only itself.
+cannot be globbed skips only itself. KAS reports its own steering load
+(`native_steering`), so the gateway sends no `[Steering resources]` block
+there; when the shipped resource glob is still kept is the next paragraph.
 
 KAS loads both roots itself and honours `inclusion: manual` and `fileMatch`. So
 on a KAS session the shipped `file://.kiro/steering/**/*.md` entry is not sent
@@ -62,7 +77,8 @@ when KAS already loads every file it names; otherwise those files would load on
 every turn, and twice. When the workspace tree may hold `inclusion: auto` files,
 Crew sends just those files, each by its own path, in the entry's place. The entry
 itself is still sent when the tree holds a link or a folder Crew cannot read, or
-when KAS might read those paths otherwise or not load them all in full. The tree
+when KAS might read those paths otherwise or not load them all in full, and a
+rule in that tree can then arrive twice. The tree
 is checked when the session starts, so such a file added during a session loads
 from the next session (`src/kiro_crew/acp/kas_steering.py`).
 
@@ -76,7 +92,12 @@ with a fixed, window-independent allowance rather than a share of the budget
 base: every document in it is an every-session rule, and on a harness that does
 not load `.kiro/steering` itself that section is the only path the global and
 project trees have to the model. Past the allowance the section still names
-what it cut or left out.
+what it cut or left out. The `[Steering resources]` load on the backends above
+is bounded too, at 64 documents and 65,000 characters, the member-essentials
+limits: documents are kept whole in load order, one that does not fit is left
+out, and a closing `[STEERING RESOURCES OMISSION: ...]` line, counted inside the
+budget, names what was left out. The chat's Steering list marks a left-out file
+as not included.
 
 ### What a document declares
 
@@ -104,7 +125,7 @@ Endpoints are plural nouns. Errors carry a stable `code` field.
 
 **On kiro-cli, Kiro Crew reports and edits the declaration; it does not decide
 delivery from it.** The two loads Kiro Crew runs itself, folder steering and the
-Claude Code, Codex, OpenCode and Pi global-root load, apply one rule
+`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING` backends' global-root load, apply one rule
 (`every_session_body` in `src/kiro_crew/folder_steering.py`): a document
 declaring `manual`, `auto` or `fileMatch` is withheld, and the front matter is
 stripped from every document they deliver. What a mode causes on kiro-cli is the
@@ -202,7 +223,7 @@ the harness's decision, not something this product reimplements.
 A hook is a shell command bound to an event. It can inject context, inspect a
 tool call before it runs, or block it outright.
 
-### The six events
+### The eight events
 
 | Event | Fires | Exit 0 does |
 |---|---|---|
@@ -212,6 +233,8 @@ tool call before it runs, or block it outright.
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
+| `ApprovalRequested` | the approval card for a dashboard chat turn's own tool call starts waiting for an answer | nothing (notify-only, see [The approval events](#the-approval-events)) |
+| `ApprovalDecided` | that card is answered or ends, after its `ApprovalRequested` run finished | nothing (notify-only) |
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
@@ -409,6 +432,33 @@ map is a closed set of its own five names, and a spec carrying a sixth key does
 not load at all, so a hook saved against one of these triggers is kept here and
 left out of that file.
 
+### The approval events
+
+`ApprovalRequested` and `ApprovalDecided` tell a script that a dashboard chat
+turn is waiting for you, for a status light, a desk display or a phone ping.
+They are notify-only: both ignore exit code and stdout, and both run as their own
+task, off the prompt's path, so a hook can neither answer the card nor hold it up.
+
+`ApprovalRequested` fires once when the approval card for the turn's own tool
+call starts waiting. `ApprovalDecided` fires once when that card is answered or
+ends, only for a card that fired `ApprovalRequested`, and always after that run
+has finished. Its `decision` is `approved`, `rejected` or `expired` (nobody
+answered: the window ran out, or the turn ended under the open card).
+`approved` means the prompt was approved; the call can still be refused after
+that.
+
+Both read `hook_event_name`, `cwd`, `session_key`, `request_id` and `tool_name`
+on stdin, plus `decision` on `ApprovalDecided`. `tool_name` is the tool's own
+name, never the call's title or command line, and there is no tool input and no
+sub-agent key. A prompt is named by `session_key` and `request_id` together,
+because `request_id` alone repeats across sessions. A matcher filters on the tool
+name, as on `PreToolUse`.
+
+They are Hooks-page events only: an agent spec or a `~/.kiro/hooks` file cannot
+name them. They fire nothing for approval cards raised outside the chat's own
+turn (a spawned sub-agent's, a scheduled run's or a task run's), for an MCP
+server's request for input, or for approvals asked in a messaging-channel turn.
+
 ### What a hook runs
 
 A hook's `command` is one shell command line, stored in `~/.kiro/crew/hooks.json`.
@@ -538,7 +588,7 @@ A hook's fields:
 
 | Field | Means |
 |---|---|
-| `event` | one of the twelve above |
+| `event` | one of the fourteen above |
 | `matcher` | what the hook filters on; empty means every call, or every message |
 | `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher (a hook file's tool matcher written as a regular expression is read as one, see below) |
 | `command` | the shell line |
@@ -549,13 +599,14 @@ A hook's fields:
 | `scope_folder` | an absolute folder: the hook fires only in a chat whose project is inside it |
 
 **A tool matcher and a message matcher are matched differently.** On
-`PreToolUse` and `PostToolUse` the matcher is compared against the tool name with
+`PreToolUse`, `PostToolUse`, `ApprovalRequested` and `ApprovalDecided` the
+matcher is compared against the tool name with
 a fixed glob-style vocabulary — an exact name, `prefix*`, `*suffix`,
 `*contains*`, or `*` for everything, with `|` between plain tool names
 (`fs_write|execute_bash` meets either tool, and the whole text is still one
 pattern too, so the shell command `ls|wc` meets `ls|wc`; a matcher holding a glob
 character or a space is not split) — and `matcher_mode` is not consulted at all.
-The form knows this and hides the mode control for those two events. On
+The form knows this and hides the mode control for those four events. On
 `UserPromptSubmit`, `AgentSpawn` and `Stop` the matcher runs against the message
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four
@@ -793,6 +844,17 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
+**A profile bound to an agent decides for that agent's own hooks.** A profile with `"bind": {"type": "task", "id": "my-agent"}` that names the `capabilities.script_hooks` row has a say over the hooks in `my-agent`'s spec. How much depends on where it lives:
+
+| Spec | The agent's profile |
+| --- | --- |
+| Your own agents folder (`~/.kiro/agents`), when no spec file there is a link and Kiro Crew's sandbox keeps agents from writing that folder | Answers in place of the profile bound to where the hook runs (scheduled jobs, sub-agents), as it does for `my-agent`'s tool calls. It can turn the hooks on or off. |
+| A project's `.kiro/agents`, a Bot's folder, or your agents folder when a spec file there is a link or agents can write it | Is asked after the profile of where the hook runs, and both must allow the hook. It can only keep hooks off. |
+
+Only your own agents folder gets this: not a repository's spec with the same agent name, and not on Windows, with `agent.sandbox` set to `off`, with no sandbox, or when `~/.kiro/agents` is a link to another folder. The agent's own spec file must have been saved since Kiro Crew started, so save it again after each restart; other files in the folder do not count. A spec Kiro Crew writes also needs Kiro Crew to write it again since it started, which each gateway start does for the specs it builds; that write keeps every hook already in the spec narrow-only, and only a hook you add after it can widen. An app's agent, a forked agent, a template copied on the Agents page or imported from an archive, and a spec Kiro Crew rewrites that you had not saved since it started stay narrow-only while the file holds what Kiro Crew wrote, whatever its times say: change the file and save it yourself to end that. If an agent ever runs outside the sandbox, Kiro Crew writes `~/.kiro/agents/.sandbox-unsealed` and stops widening: check your specs, delete that file, restart, then save them. The row's `events`, `hooks` and `commands` lists decide which of those hooks run. A task profile without the row changes nothing. Hooks-page hooks and hook files belong to no agent, and so does every hook Kiro Crew copies into a spec it writes from your hooks folder or config: the agent's profile can only keep those off. The profile is matched by the agent file the session runs, so bind it to the agent a Bot runs on, not the Bot's name.
+
+**Upgrading:** a profile bound to an agent that already names the row now decides that agent's hooks, so `"enabled": false` turns off spec hooks that ran before, a narrower `events`, `hooks` or `commands` list turns off the ones it leaves out, and `"enabled": true` can turn on hooks the profile of where they run keeps off. Remove the row to leave them to the profile of where they run.
+
 **No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
 KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
 the message you typed in a dashboard chat and on a channel turn that runs the
@@ -891,13 +953,19 @@ that links to a file elsewhere has that file sealed the same way; one with a sec
 link is still only logged. The folder `agent.kiro_hooks_dir`
 names, when Kiro Crew reads your hooks from there, is covered the same way, except
 that the links in it are not followed, so a file a hook there links to outside it
-stays writable, and a hook file there is not checked for a second hard link unless
-the folder is, or is reached from, `~/.kiro/hooks` or `KIRO_HOME/hooks`. The
+stays writable and is not checked for a second hard link. A hook file directly in the
+folder with a second hard link is handled as in `~/.kiro/hooks`; one in a subfolder of
+it is checked only when the folder is, or is reached from, `~/.kiro/hooks` or
+`KIRO_HOME/hooks`. The
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
-`~/.kiro/hooks` folder instead and logs a warning. Write an encodable path to a folder,
-without `..`, to use the configured folder.
+`~/.kiro/hooks` folder instead and logs a warning. The Hooks page and
+`kirocrew doctor` name the unused folder and the reason. Write an encodable path to a folder,
+without `..`, to use the configured folder. Change the setting with
+`kirocrew config edit`: `kirocrew config set` does not change
+`agent.kiro_hooks_dir`, `agent.kiro_hooks` or
+`agent.kiro_hooks_autoimport`.
 A chat that is already running when you change `agent.kiro_hooks_dir` reads hooks
 from the new folder at its next turn, but its sandbox keeps sealing the folder it
 started with, so start a new chat after you change the setting.

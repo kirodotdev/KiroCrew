@@ -20,7 +20,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "about.remind-me-about-updates",
     "label": "Remind me about updates",
     "labelKey": "pages.settings.aboutPanel.remind_me_about_updates",
-    "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+    "hint": "When off, updates wait in Settings → About and don't show in the top bar. A required update is always shown.",
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,
@@ -1607,6 +1607,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.fallback_model"
   },
   {
+    "id": "chat.favorite-sessions",
+    "label": "Favorite sessions",
+    "labelKey": "pages.settings.chatPanel.session_favorites",
+    "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "favorite-sessions"
+    }
+  },
+  {
     "id": "chat.feature-tips",
     "label": "Feature Tips",
     "labelKey": "pages.settings.chatPanel.feature_tips",
@@ -2737,10 +2749,38 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1
   },
   {
+    "id": "connections.connections",
+    "labelKey": "pages.connectionsPage.connections",
+    "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.connections",
+    "label": "Connections"
+  },
+  {
+    "id": "connections.mcp-servers",
+    "labelKey": "nav.mcp_servers",
+    "tab": "connections",
+    "params": {
+      "sub": "mcp-servers"
+    },
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "connections.mcp-servers",
+    "label": "MCP Servers",
+    "description": "Tool servers your agent connects to, and how they are shared across chats"
+  },
+  {
     "id": "connections.oauth-client-github",
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "GitHub",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-github",
@@ -2752,6 +2792,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Asana",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-asana",
@@ -2763,6 +2806,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Slack",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-slack",
@@ -2774,6 +2820,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.connectionsPanel.oauth_app",
     "labelSuffix": "Google",
     "tab": "connections",
+    "params": {
+      "sub": "connections"
+    },
     "type": "input",
     "occurrence": 1,
     "settingId": "connections-oauth-client-google",
@@ -2788,6 +2837,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "tab": "connections",
     "type": "toggle",
     "occurrence": 1,
+    "params": {
+      "sub": "connections"
+    },
     "configKey": "agent.kas_persist_mcp_sign_in",
     "settingId": "connections.remember-mcp-sign-ins-across-sessions"
   },
@@ -3062,6 +3114,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+    "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
+    "labelKey": "pages.developer.featurePreviewsTab.wecom_v2",
+    "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.jev-api-key",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_api_key_label",
     "tab": "developer",
@@ -3136,6 +3200,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.link-peeks",
+    "label": "Link peeks",
+    "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
+    "hint": "A chat link to a local file with a line reference shows about a dozen lines around that line when the pointer rests on it. Each first hover reads those lines on the gateway host.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "dashboard.feature_previews.link_peeks"
   },
   {
     "id": "developer.mcp-events",
@@ -3845,6 +3922,15 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Enable remote crew management"
   },
   {
+    "id": "instances.phone-access",
+    "labelKey": "components.tailnetMobile.card_title",
+    "tab": "instances",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "settingId": "instances.phone-access",
+    "label": "Phone access"
+  },
+  {
     "id": "instances.remote-control",
     "labelKey": "pages.settings.remoteControlCard.title",
     "tab": "instances",
@@ -3999,6 +4085,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Interrupted dictation",
     "description": "Plays a sound when dictation stops before you end it"
+  },
+  {
+    "id": "notifications.learn-when-to-ping-from-my-answers",
+    "label": "Learn when to ping from my answers",
+    "labelKey": "pages.settings.notificationsLearnedRules.toggle_label",
+    "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sources"
+    },
+    "configKey": "dashboard.note_feedback"
   },
   {
     "id": "notifications.mark-sessions-unread-only-when-they-need-you",

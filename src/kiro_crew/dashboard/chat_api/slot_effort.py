@@ -300,6 +300,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     unapplied = (
         provider.effort_left_unapplied(stored_effort) if supported and stored_effort else None
     )
+    harness_default = provider.harness_default_effort() if supported else None
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
     auto_mode = provider.auto_mode_enabled()
@@ -317,6 +318,9 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # (or the inherited one), because this model does not offer it: that
             # level and the one that runs (``""``: the model's own, no name).
             **_effort_unapplied_fields(unapplied, inherited=not slot.reasoning_effort),
+            # The level Default runs when the harness chose it itself; absent when it
+            # chose none, where the composer says the model decides.
+            **({"effort_harness_default": harness_default} if harness_default in levels else {}),
             # Each present only while the session advertises that switch.
             **({} if ultracode is None else {"ultracode": ultracode}),
             **({} if fast is None else {"fast": fast}),
@@ -1088,12 +1092,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 mode=mode,
                 resource=slot.key,
             )
-        from kiro_crew.dashboard import mode_scope
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope
 
-        # After the policy refusal, so a denied pick keeps its own answer and audit.
-        loading = mode_scope.refuse_while_restoring(state)
-        if loading is not None:
-            return loading
+        if enabled and await mode_scope.overtaken(request, state, slot, mode):
+            return mode_scope.superseded_response()
         # A teammate's admission, apart from the pick order: asked before the pick takes
         # its place and once more at the write.
         admitted = (lambda: teammate_still_acting(request)) if subject else None
@@ -1101,6 +1103,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return teammate_access_ended()
         # Before this pick's first write: an All chats press in flight yields to it.
         undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
+        await mode_scope.until_kept_is_read(state)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
@@ -1109,6 +1112,10 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             if enabled:
                 await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
                 state.push_slots_update()
+            else:
+                # The one it kept over a restart can still be on its way back to it.
+                chat_trust_restart.note_mode_pick(state, slot, "normal")
+                await mode_scope.record_or_notify(state)
             return web.json_response({"ok": True, "approve_for_me": enabled})
         if _switch_target_busy(state, slot, session_key, provider):
             undo_pick()
@@ -1168,6 +1175,8 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        if not enabled:
+            chat_trust_restart.note_mode_pick(state, slot, "normal")
     try:
         sel().log_api_access(
             caller=named("dashboard:approve_for_me"),

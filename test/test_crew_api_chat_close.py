@@ -23,6 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state, store_unlistable
 from jsonschema import Draft202012Validator
+from redaction_structured_cases import github_classic
 
 from kiro_crew import crew_mode, history_projection_reads, history_search_listing, members
 from kiro_crew.config.loader import config_dir
@@ -46,10 +47,12 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import (
     session_managers,
+    workflow_inject,
 )
 from kiro_crew.dashboard.chat_persistence import restore_open_slots
 from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT
 from kiro_crew.shared_crew.contracts import (
     SESSION_ATTRIBUTION_META_KEY,
     AttributionAvailability,
@@ -126,8 +129,8 @@ async def _closed_ids(state) -> tuple[int, Any]:
     """The closed chats an id can name, in the shape of a list answer, and whether every
     saved chat could be read."""
     ctx = await asyncio.to_thread(crew_api_chats._Context, None, OWNER)
-    found, complete = await crew_api_closed_chats.closed_chats(state, ctx)
-    return 200, {"data": [{"id": chat.id} for chat in found], "complete": complete}
+    found, unread = await crew_api_closed_chats.closed_chats(state, ctx)
+    return 200, {"data": [{"id": chat.id} for chat in found], "complete": unread == frozenset()}
 
 
 async def _do(state, *calls: tuple[str, str], user: str = OWNER) -> list[tuple[int, Any]]:
@@ -525,6 +528,107 @@ async def test_closing_a_bots_own_chat_names_the_workers_it_closed(state, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True], ids=["closes", "stays-open"])
+async def test_a_worker_opened_during_the_close_is_named_and_its_stream_ends(
+    state, monkeypatch, fails
+) -> None:
+    """A worker can open one of its own while the close already runs. It closes too, so the
+    answer names it, and a stream of its turn gets its end also when a list check comes
+    due between the two."""
+    sse = crew_api_chat_stream_route.crew_api_event_sse
+    monkeypatch.setattr(sse, "HEARTBEAT_SECS", 0.05)  # flake-ok: the test waits for frames
+    _chat(state, "cond", mode=crew_mode.MATE_SLOT_MODE)
+    _chat(state, "w1", _created_by="cond")
+    late = _id("dashboard:w1-late")
+    real = chat_handlers.close_slot
+    streams: list[Any] = []
+    checked = asyncio.Event()
+    missed: list[AssertionError] = []
+    listed = crew_api_chat_stream_route._still_listed
+
+    def _listed(state_: Any, record: Any, ctx: Any) -> bool:
+        kept = listed(state_, record, ctx)
+        if record.key == "w1-late" and record.key not in state._slots:
+            checked.set()
+        return kept
+
+    monkeypatch.setattr(crew_api_chat_stream_route, "_still_listed", _listed)
+
+    async def _opens_one(state_, slot, name, **kw):
+        if name == "w1":
+            made = _chat(state, "w1-late", _created_by="w1")
+            crew_api_chat_stream.open_turn(state, made, 1)
+            streams.append(await client.get(f"{names.PATH}/{late}/stream"))
+            assert streams[0].status == 200
+        if name == "w1-late" and fails:
+            raise chat_handlers.SlotCloseError("no", code="history_save_failed")
+        await real(state_, slot, name, **kw)
+        if name == "w1-late":
+            try:
+                await finished(checked.wait(), "a list check with the worker gone")
+            except AssertionError as exc:  # the close would report it as a failed worker
+                missed.append(exc)
+
+    monkeypatch.setattr(chat_handlers, "close_slot", _opens_one)
+    async with TestClient(TestServer(_app(state))) as client:
+        status, body = await _ask(client, _close(_id("dashboard:cond")))
+        assert (status, missed) == (200, [])
+        w1 = _id("dashboard:w1")
+        if fails:
+            assert (body["closed_workers"], body["failed_workers"]) == ([w1], [late])
+            record = crew_api_chat_stream.running(state, "w1-late")
+            assert record is not None and (record.result, record.closing) == (None, 0)
+            record.end("completed")
+        else:
+            assert (body["closed_workers"], body["failed_workers"]) == ([w1, late], [])
+        text = (await finished(streams[0].text(), "the stream's end")).strip()
+    last = json.loads(text.splitlines()[-1].removeprefix("data: "))
+    assert last["response"]["status"] == ("completed" if fails else "cancelled")
+
+
+@pytest.mark.asyncio
+async def test_an_open_workers_turn_that_ends_during_the_close_keeps_its_last_event(
+    state, monkeypatch
+) -> None:
+    """The turn ends by itself after its Bot's chat closed and before the worker does. A slow
+    reader has not read that end when a list check finds the worker gone."""
+    sse = crew_api_chat_stream_route.crew_api_event_sse
+    _chat(state, "cond", mode=crew_mode.MATE_SLOT_MODE)
+    crew_api_chat_stream.open_turn(state, _chat(state, "w1", _created_by="cond"), 1)
+    record = crew_api_chat_stream.running(state, "w1")
+    assert record is not None
+    write, close = crew_api_chat_stream_route.write_sse_or_abort, chat_handlers.close_slot
+    reading, gone = asyncio.Event(), asyncio.Event()
+
+    async def _slow(request: Any, resp: Any, frame: bytes) -> None:
+        if b"part one" in frame and not reading.is_set():
+            reading.set()
+            await finished(gone.wait(), "the worker to close")
+            monkeypatch.setattr(sse, "HEARTBEAT_SECS", 0)  # a list check before each frame
+        await write(request, resp, frame)
+
+    async def _ends_first(state_: Any, slot: Any, name: str, **kw: Any) -> None:
+        await close(state_, slot, name, **kw)
+        if name == "cond":
+            crew_api_chat_stream.close_turn(state, "w1", 1, "completed")
+        else:
+            gone.set()
+
+    monkeypatch.setattr(crew_api_chat_stream_route, "write_sse_or_abort", _slow)
+    monkeypatch.setattr(chat_handlers, "close_slot", _ends_first)
+    async with TestClient(TestServer(_app(state))) as client:
+        stream = await client.get(f"{names.PATH}/{_id('dashboard:w1')}/stream")
+        crew_api_chat_stream.note_text(state, "w1", "part one")
+        await finished(reading.wait(), "the reader to fall behind")
+        status, body = await _ask(client, _close(_id("dashboard:cond")))
+        assert (status, body["closed_workers"]) == (200, [_id("dashboard:w1")])
+        text = (await finished(stream.text(), "the stream's end")).strip()
+    last = json.loads(text.splitlines()[-1].removeprefix("data: "))
+    assert (last["type"], last["response"]["status"]) == ("response.completed", "completed")
+    assert record.closing == 1, "marked once, though it was open and then closed as a worker"
+
+
+@pytest.mark.asyncio
 async def test_closing_a_plain_chat_keeps_the_chat_it_opened(state) -> None:
     _chat(state, "lead")
     _chat(state, "w1", _created_by="lead")
@@ -550,6 +654,62 @@ async def test_a_close_that_cannot_save_leaves_the_chat_open(state, monkeypatch)
     assert _refusal(closed) == (503, "instance_unavailable")
     assert "disk full" not in json.dumps(closed[1])
     assert _ids(listed) == [chat]
+
+
+@pytest.mark.asyncio
+async def test_a_close_that_cannot_read_an_open_chat_closes_nothing(state, monkeypatch) -> None:
+    """No turn stays marked: its stream must again be cut when its chat leaves the list."""
+    for name in ("lead", "w1"):
+        crew_api_chat_stream.open_turn(state, _chat(state, name), 1)
+    records = [crew_api_chat_stream.running(state, name) for name in ("lead", "w1")]
+    look, row = close_mod._look, state.serialize_slot
+
+    def _no_worker_row(slot: Any) -> Any:
+        if slot.key == "w1":
+            raise RuntimeError("no row")
+        return row(slot)
+
+    async def _looked(state_: Any, chat: str) -> Any:
+        found = await look(state_, chat)
+        monkeypatch.setattr(state, "serialize_slot", _no_worker_row)
+        return found
+
+    monkeypatch.setattr(close_mod, "_look", _looked)
+    (closed,) = await _do(state, _close(_id("dashboard:lead")))
+
+    assert _refusal(closed) == (503, "instance_unavailable")
+    assert "still open" in closed[1]["error"]["message"]
+    assert set(state._slots) == {"lead", "w1"}
+    assert [record.closing for record in records if record is not None] == [0, 0]
+
+    monkeypatch.setattr(close_mod, "_look", look)
+    monkeypatch.setattr(state, "serialize_slot", row)
+    (again,) = await _do(state, _close(_id("dashboard:lead")))
+    assert (again[0], again[1]["already_closed"]) == (200, False)
+    assert set(state._slots) == {"w1"}
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_row_cannot_be_read_still_closes_with_its_bot(
+    state, monkeypatch
+) -> None:
+    """The Bot's chat is closed by then, so a retry would not reach the worker."""
+    _chat(state, "cond", mode=crew_mode.MATE_SLOT_MODE)
+    for name in ("w1", "w2"):
+        _chat(state, name, _created_by="cond")
+    row = state.serialize_slot
+
+    def _no_row_once_closing(slot: Any, **kw: Any) -> Any:
+        if slot.key == "w1" and "cond" not in state._slots:
+            raise RuntimeError("no row")
+        return row(slot, **kw)
+
+    monkeypatch.setattr(state, "serialize_slot", _no_row_once_closing)
+    (closed,) = await _do(state, _close(_id("dashboard:cond")))
+
+    assert (closed[0], closed[1]["closed_workers"]) == (200, [_id("dashboard:w2")])
+    assert closed[1]["failed_workers"] == []
+    assert state._slots == {}
 
 
 @pytest.mark.asyncio
@@ -1018,6 +1178,34 @@ async def test_a_chat_a_workflow_result_tab_saved_into_keeps_its_id(state, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_chat_an_open_workflow_result_tab_shows_is_busy_not_unknown(state) -> None:
+    """A run can finish after its chat was closed: its result tab then shows the chat's
+    transcript. Only one tab may write it, so the chat opens once that tab is closed."""
+    _chat(state, "chat-1-100")
+    chat = _id("dashboard:chat-1-100")
+    await _do(state, _close(chat))
+    run = {"session_key": "dashboard:chat-1-100", "name": "report", "result": "the result"}
+    assert workflow_inject.inject_workflow_result(state, "run1", run)
+    tab = state._slots["workflow-run1"]
+    await chat_handlers.save_slot_off_loop(state, tab)
+
+    busy, again, nobody = await _do(state, _reopen(chat), _close(chat), _reopen(_NOBODY))
+
+    assert _refusal(busy) == (409, "chat_busy")
+    assert "workflow result" in busy[1]["error"]["message"]
+    assert (again[0], again[1]["already_closed"]) == (200, True)
+    assert _refusal(nobody) == (404, "not_found")
+    assert set(state._slots) == {"workflow-run1"}
+
+    await chat_handlers.close_as_person(state, tab, tab.key)
+    back, opened = await _do(state, _reopen(chat), OPEN)
+    assert back[0] == 200, back
+    assert _ids(opened) == [chat]
+    texts = [row.get("content") for row in state._slots["chat-1-100"].messages]
+    assert "hello there" in texts and any("Workflow `report`" in str(text) for text in texts)
+
+
+@pytest.mark.asyncio
 async def test_an_api_turn_opened_as_a_chat_closes_and_reopens(state) -> None:
     key = "resp-" + "a" * 32
     _chat(state, key)
@@ -1137,26 +1325,30 @@ def _files(state) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in state.conversation_log._dir.glob("*.jsonl")}
 
 
-def _damage(state, key: str) -> None:
-    """Replace the metadata line of *key* with one that is not JSON."""
+def _damage(state, key: str, line: bytes = b'{"_type": "metadata", "app": "x') -> None:
+    """Replace the metadata line of *key* with *line*, which cannot be read."""
     path = state.conversation_log._path(key)
     rows = path.read_bytes().split(b"\n", 1)
-    path.write_bytes(b'{"_type": "metadata", "app": "x\n' + rows[1])
+    path.write_bytes(line + b"\n" + rows[1])
 
 
 def _fail_reads(state, monkeypatch, fails) -> None:
     """A metadata read is unreadable when *fails* says so, asked with the key it names and
     how many reads named it before. The lookup and the route's own checks name the file's
     stem, the dashboard's reopen the history key."""
-    log = state.conversation_log
-    real, seen = log.get_metadata_status, Counter()
+    log, seen = state.conversation_log, Counter()
 
-    def _read(key):
-        before = seen[key]
-        seen[key] += 1
-        return ({}, False) if fails(key, before) else real(key)
+    def _wrap(real, failed):
+        def _read(*args):
+            before = seen[args[-1]]
+            seen[args[-1]] += 1
+            return failed if fails(args[-1], before) else real(*args)
 
-    monkeypatch.setattr(log, "get_metadata_status", _read)
+        return _read
+
+    monkeypatch.setattr(log, "get_metadata_status", _wrap(log.get_metadata_status, ({}, False)))
+    lookup = _wrap(crew_api_closed_chats._read_line, ({}, METADATA_LINE_TRANSIENT))
+    monkeypatch.setattr(crew_api_closed_chats, "_read_line", lookup)
 
 
 async def _unchanged(state, *calls: tuple[str, str]) -> list[tuple[int, Any]]:
@@ -1222,17 +1414,115 @@ async def test_an_unknown_id_is_a_503_when_only_the_line_read_fails(
 @pytest.mark.asyncio
 @_BOTH
 @pytest.mark.parametrize(
-    "key", ["dashboard:chat-2-1", "cron:0a1b2c3d:4e5f6a7b"], ids=["chat", "stateless-cron-run"]
+    "line", [b'{"_type": "metadata", "app": "x', b"\xff\xfe"], ids=["json", "utf8"]
 )
-async def test_a_damaged_line_makes_an_unknown_id_a_503(state, key, call) -> None:
-    """Also one the Older sessions rule would leave out by its name alone."""
+async def test_a_damaged_line_makes_only_its_own_id_a_503(state, line, call) -> None:
+    """The file's name says which chat it is, so no other id can be that chat's."""
     await asyncio.to_thread(_saved, state, _KEY, **_MARK)
-    damaged = await asyncio.to_thread(_saved, state, key, **_MARK)
-    _damage(state, key)
+    damaged = await asyncio.to_thread(_saved, state, "dashboard:chat-2-1", **_MARK)
+    _damage(state, "dashboard:chat-2-1", line)
 
     answers = await _unchanged(state, call(damaged), call(_NOBODY))
 
+    assert [_refusal(answer) for answer in answers] == [_UNAVAILABLE, (404, "not_found")]
+
+
+@pytest.mark.asyncio
+@_BOTH
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "cron_0a1b2c3d_4e5f6a7b",
+        "cron_0a1b2c3d",
+        "dashboard_cron-0a1b2c3d",
+        "dashboard_dashboard_chat-2-1",
+        "dashboard_caf\u00e9",
+        "slack_1785370133.085469",
+        "notes",
+    ],
+)
+async def test_a_damaged_line_under_a_name_that_is_not_certain_makes_every_unknown_id_a_503(
+    state, stem, call
+) -> None:
+    """Also one the Older sessions rule would leave out by its name alone."""
+    await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    (state.conversation_log._dir / f"{stem}.jsonl").write_bytes(b"{torn\n")
+
+    answers = await _unchanged(state, call(_id("dashboard:chat-2-1")), call(_NOBODY))
+
     assert [_refusal(answer) for answer in answers] == [_UNAVAILABLE] * 2
+
+
+@pytest.mark.asyncio
+@_BOTH
+async def test_a_damaged_line_does_not_make_up_for_a_file_that_cannot_be_opened(
+    state, monkeypatch, call
+) -> None:
+    await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    await asyncio.to_thread(_saved, state, "dashboard:chat-2-1", **_MARK)
+    _damage(state, "dashboard:chat-2-1")
+    _fail_reads(state, monkeypatch, lambda key, _before: key == _STEM)
+
+    (answer,) = await _unchanged(state, call(_NOBODY))
+
+    assert _refusal(answer) == _UNAVAILABLE
+
+
+@pytest.mark.asyncio
+async def test_the_log_tells_of_a_damaged_file_once_without_its_name_or_content(
+    state, caplog
+) -> None:
+    """A name from before the check on chat names can hold a token."""
+    token = github_classic(seed=58)
+    path = state.conversation_log._dir / f"dashboard_{token}.jsonl"
+    path.write_bytes(b'{"title": "words of the owner\n')
+
+    await _do(state, _close(_NOBODY), _reopen(_NOBODY))
+
+    told = [r for r in caplog.records if f"file number {path.stat().st_ino} " in r.getMessage()]
+    assert [r.levelname for r in told] == ["WARNING"]
+    assert token not in caplog.text and "words of the owner" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_log_stops_at_a_bound_and_says_once_that_there_may_be_more(
+    state, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(crew_api_closed_chats, "MAX_DAMAGED_TOLD", 2)
+    keys = [f"dashboard:chat-{n}-1" for n in range(2, 6)]
+    for key in keys:
+        await asyncio.to_thread(_saved, state, key, **_MARK)
+        _damage(state, key)
+
+    answers = await _do(state, *(_close(_id(key)) for key in keys), _close(_NOBODY))
+
+    assert [status for status, _body in answers] == [503] * 4 + [404]
+    assert len(state.conversation_log._damaged_told) == 2
+    assert caplog.text.count("file number") == 2
+    assert caplog.text.count("There may be more damaged chat files") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_reads_a_damaged_line_once(state, monkeypatch) -> None:
+    """Such a line can be as long as the whole file."""
+    chat = await asyncio.to_thread(_saved, state, _KEY, **_MARK)
+    path = state.conversation_log._path(_KEY)
+    good = path.read_bytes()
+    _damage(state, _KEY)
+    reads: Counter = Counter()
+    real = state.conversation_log._read_metadata_state
+
+    def _count(key):
+        reads[key] += 1
+        return real(key)
+
+    monkeypatch.setattr(state.conversation_log, "_read_metadata_state", _count)
+    (answer,) = await _do(state, _close(chat))
+    assert _refusal(answer) == _UNAVAILABLE and reads == {_STEM: 1}
+
+    path.write_bytes(good)
+    ((status, body),) = await _do(state, _close(chat))
+    assert (status, body["already_closed"]) == (200, True)
 
 
 @pytest.mark.asyncio

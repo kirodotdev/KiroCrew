@@ -1,14 +1,20 @@
 """Which menu item a Cmd chord would reach in a macOS app, read from its menu bar.
 
-macOS hands a Cmd shortcut to the frontmost app's menu bar and key window. One posted
-to a background app's pid can do nothing while the driver reports it sent: Cmd+A to a
-background TextEdit left the selection unchanged, and so did pressing Edit > Select All
-through ``AXPress``. So before ``macos_driver.press_key`` posts a Cmd chord to an app
-that does not read as frontmost, :func:`background_chord_refusal` asks whether the chord
-is one of the app's menu shortcuts, and when it is the key is refused, naming the item
-and whether it is enabled. No key is posted and no item is pressed in its place: an
-item acts on the app's key window, which need not be the window the agent read, and a
-press did nothing in the measured case.
+An app looks a Cmd chord up in its menus while it has a key window, and without one a
+chord posted to a background app can do nothing while the driver reports it sent. So
+before ``macos_driver.press_key`` posts one to an app that does not read as frontmost,
+:func:`background_item` asks whether it is one of the app's menu shortcuts. When it is,
+the driver borrows the window the call names (``macos_skylight.key_window``) and posts the
+chord into it, so it acts there and not in another window of the app. The menu item is
+never pressed in its place: an ``AXPress`` answered success and did nothing in TextEdit
+and Preview, whose items stay as they were when the menu was last open. For the same
+reason an item that reads as disabled is no reason to refuse.
+
+:func:`why_not` refuses the items that end the app or take its window away, and so is any
+other whose window cannot be borrowed. An item is known by its ``AXIdentifier``, which is its
+action and so the same in every language and on every shortcut a person gives it. One whose
+identifier says nothing goes through on the standard editing chords only: on any other it
+could be a Close that was moved there.
 
 Three kinds of target keep the key route, because their Cmd chords reach the page or
 the app's own handlers as well as the menu: the frontmost app, a browser in
@@ -46,7 +52,7 @@ from typing import Any, Callable
 from kiro_crew.computer_use import apps_macos, keymap, macos_ffi, macos_keyboard_layout, render
 from kiro_crew.computer_use.macos_keyboard_layout import LayoutTable
 from kiro_crew.computer_use.snapshot_macos import BROWSER_BUNDLE_IDS
-from kiro_crew.computer_use.types import AX_ENABLED, AX_TITLE, AppRef
+from kiro_crew.computer_use.types import AX_TITLE, AppRef
 
 logger = logging.getLogger(__name__)
 
@@ -82,22 +88,52 @@ UNTITLED_MENU = "(untitled)"
 ELECTRON_FRAMEWORK = ("Contents", "Frameworks", "Electron Framework.framework")
 
 REFUSAL_BACKGROUND_MENU_CHORD = (
-    "refusing {key} in '{app}': it is the shortcut for the menu item \"{item}\" "
-    "({state}), and '{app}' {front} the frontmost app, where macOS may ignore the "
-    "shortcut or apply it to another window, so nothing was sent. Do it through an "
+    "refusing {key} in '{app}': it is the shortcut for the menu item \"{item}\", and "
+    "'{app}' {front} the frontmost app, where {why}, so nothing was sent. Do it through an "
     "element in the window with computer_click, computer_set_value or "
     "computer_perform_action, or ask the user to bring the app to the front"
 )
-STATE_ENABLED = "enabled"
-STATE_DISABLED = "disabled"
+WHY_LEAVES = "a shortcut that quits the app or takes its window away is never sent"
+WHY_UNNAMED = (
+    "only the usual editing shortcuts are sent, because the app does not name what this item "
+    "does and it could close the window"
+)
+WHY_NO_WINDOW = "macOS may ignore the shortcut or apply it to another window"
+AX_IDENTIFIER = "AXIdentifier"
+#: The items that quit the app or close, hide or minimize its windows, by AppKit's action
+#: names and by those that Word and Excel give.
+LEAVING_ITEMS = frozenset(
+    {
+        "NSAlternateQuitMenuItem",
+        "close:",
+        "closeAll:",
+        "hide:",
+        "hideOtherApplications:",
+        "miniaturize:",
+        "miniaturizeAll:",
+        "orderOut:",
+        "performClose:",
+        "performMiniaturize:",
+        "terminate:",
+        "HideApplication_MenuItem",
+        "HideOthers_MenuItem",
+        "Minimize_MenuItem",
+        "QuitApplication_MenuItem",
+    }
+)
+#: How the identifier of an item starts that has no name: Finder and TextEdit number theirs.
+_NUMBERED = "_NS:"
+#: What an unnamed item may be sent for, as the character and the modifiers beside Cmd: Save,
+#: Undo, Redo, Select All, Copy, Cut, Paste, Find, Bold, Italic and Underline.
+_EDITING_CHORDS = frozenset({(key, 0) for key in "szacxvfbiu"} | {("z", keymap.FLAG_SHIFT)})
 
 
 @dataclass(frozen=True)
 class MenuItem:
-    """One menu item a chord reaches: its title path from the bar, and its state."""
+    """One menu item a chord reaches: its title path from the bar, and its action's name."""
 
     path: tuple[str, ...]
-    enabled: bool
+    identifier: str = ""
 
     @property
     def label(self) -> str:
@@ -189,10 +225,8 @@ class _Walk:
         if char:
             if item_chord(char, _modifiers(item), self.table) != self.want:
                 return None
-            return MenuItem(
-                path=tuple(_title(elem) for elem in (*trail, item)),
-                enabled=macos_ffi.ax_bool(item, AX_ENABLED, default=True),
-            )
+            path = tuple(_title(elem) for elem in (*trail, item))
+            return MenuItem(path=path, identifier=macos_ffi.ax_str(item, AX_IDENTIFIER))
         if depth + 1 >= MAX_MENU_DEPTH:
             return None
         return self.holder(item, (*trail, item), depth + 1)
@@ -253,45 +287,59 @@ def keeps_key_route(pid: int) -> bool:
         return False
 
 
-def background_chord_refusal(
+def background_item(
     app: AppRef,
-    key: str,
     keycode: int,
     flags: int,
     frontmost: "bool | None",
     table: "LayoutTable | None",
-) -> "str | None":
-    """The refusal for a Cmd chord that is a menu shortcut of a background native app.
+) -> "MenuItem | None":
+    """The menu item a Cmd chord is the shortcut of, in a native app that is not in front.
 
     ``None``, so the key goes as before, for a chord without Cmd, for an app that reads
     as frontmost, for a browser or an Electron app, and when no menu item is found.
     *frontmost* is ``apps_macos.is_frontmost``'s answer; an unreadable one (``None``)
-    is not frontmost here, and the refusal says the app may not be. *table* is the
-    keyboard layout the chord was resolved on, for the menu items' characters.
+    is not frontmost here. *table* is the keyboard layout the chord was resolved on, for
+    the menu items' characters.
     """
     if not flags & keymap.FLAG_COMMAND or frontmost is True:
         return None
     if keeps_key_route(app.pid):
         return None
-    item = find_menu_item(app.pid, keycode, flags, table)
-    if item is None:
-        return None
+    return find_menu_item(app.pid, keycode, flags, table)
+
+
+def why_not(item: MenuItem, key: str, flags: int) -> str:
+    """Why *item*'s chord *key* with *flags* is not sent to an app behind, or ``""``."""
+    if item.identifier in LEAVING_ITEMS:
+        return WHY_LEAVES
+    if item.identifier and not item.identifier.startswith(_NUMBERED):
+        return ""
+    others = flags & CHORD_MODIFIER_FLAGS & ~keymap.FLAG_COMMAND
+    char = (keymap.key_character(key) or "").lower()
+    return "" if (char, others) in _EDITING_CHORDS else WHY_UNNAMED
+
+
+def refusal(app: AppRef, key: str, item: MenuItem, frontmost: "bool | None", why: str) -> str:
+    """The refusal for *item*'s chord, by *why*, one of the ``WHY_*`` texts."""
     return REFUSAL_BACKGROUND_MENU_CHORD.format(
         key=key,
         app=app.bundle_id or app.name,
         item=item.label,
-        state=STATE_ENABLED if item.enabled else STATE_DISABLED,
         front="may not be" if frontmost is None else "is not",
+        why=why,
     )
 
 
 __all__ = [
+    "AX_IDENTIFIER",
     "AX_MENU_BAR",
     "AX_MENU_ITEM_CMD_CHAR",
     "AX_MENU_ITEM_CMD_MODIFIERS",
     "BROWSER_BUNDLE_IDS",
     "CHORD_MODIFIER_FLAGS",
     "ELECTRON_FRAMEWORK",
+    "LEAVING_ITEMS",
     "MAX_MENU_DEPTH",
     "MAX_MENU_ITEMS",
     "MENU_MODIFIER_CONTROL",
@@ -302,12 +350,15 @@ __all__ = [
     "MENU_READ_BUDGET_SECS",
     "MENU_TITLE_LIMIT",
     "REFUSAL_BACKGROUND_MENU_CHORD",
-    "STATE_DISABLED",
-    "STATE_ENABLED",
     "UNTITLED_MENU",
+    "WHY_LEAVES",
+    "WHY_NO_WINDOW",
+    "WHY_UNNAMED",
     "MenuItem",
-    "background_chord_refusal",
+    "background_item",
     "find_menu_item",
     "item_chord",
     "keeps_key_route",
+    "refusal",
+    "why_not",
 ]

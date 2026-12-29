@@ -1560,6 +1560,12 @@ def _cron_preview(args: argparse.Namespace) -> None:
             recorded = {"type": type, "writer": f"cron:{self.job.id}", "member": ""}
             return {"ok": True, "recorded": recorded}
 
+        def dashboard_read(self) -> dict:
+            self._suppressed("dashboard_read")
+            from kiro_crew.cron_script import empty_dashboard_read
+
+            return empty_dashboard_read()
+
         @staticmethod
         def _suppressed(method: str, **fields: object) -> None:
             # Via JSON, as production sends it: a tuple is redacted, a set raises.

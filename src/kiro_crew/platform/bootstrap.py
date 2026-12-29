@@ -45,6 +45,7 @@ from kiro_crew.platform.defaults import (
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
     DefaultFeedbackTrackerProvider,
+    DefaultFrontVerifier,
     DefaultGatewayLifecycleProvider,
     DefaultIdentityProvider,
     DefaultImportSourceProvider,
@@ -57,6 +58,7 @@ from kiro_crew.platform.defaults import (
     DefaultPromptSourceProvider,
     DefaultProviderRegistry,
     DefaultPublishRegistry,
+    DefaultRemoteSignInProvider,
     DefaultSandboxPolicy,
     DefaultSkillDiscoveryProvider,
     DefaultSlackEnterpriseGate,
@@ -690,6 +692,7 @@ def build_default_context(
         # routes always and stays inert (404, no sign-in profile) while the crew_client
         # preview is off.
         dashboard=ManagedEnvDashboardContributor(),
+        front_verifier=DefaultFrontVerifier(),
         jail=DefaultJailProvider(),
         mobile_connect=DefaultMobileConnectProvider(),
         remote_provisioners=ManagedEnvProvisionerProvider(),
@@ -699,6 +702,7 @@ def build_default_context(
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
         decision_models=DefaultDecisionModelRegistry(),
+        remote_sign_in=DefaultRemoteSignInProvider(),
         feature_apps=(),
         governance=governance,
     )

@@ -255,7 +255,11 @@ def close_run(
     back to ``prior_status`` / ``prior_error`` / ``prior_error_kind``, what the job
     held when the run began, so the registry is not handed a blank status or a
     stale error as this run's. A stopped run that had already recorded its
-    outcome keeps it.
+    outcome keeps it. The record of a ``delete_after_run`` job's run stopped
+    before ``_execute`` carries ``run_never_started``: the run ran nothing, so
+    ``one_shot_consume_owed`` keeps the job instead of consuming it on the
+    previous run's ``last_status``. The mark is the record's, not the shared
+    job's, whose own flag the next ``_execute`` resets.
     """
     # For 'every' jobs, use started_at to prevent cumulative drift.
     # `_execute` bound this run's retry count to the `last_run_ts` it
@@ -305,6 +309,10 @@ def close_run(
     # The merge copies this run's fields to the disk copy field by
     # field; a shallow copy freezes them as this run left them.
     terminal = copy.copy(job)
+    if being_cancelled and not dispatched and job.delete_after_run:
+        # The run ran nothing, so its record says so and ``one_shot_consume_owed``
+        # keeps the job. On the copy, not the shared job: the mark is this run's.
+        terminal.run_never_started = True
     # The record's generation, which the merge compares against the
     # one the store holds and stamps on it. Set on the copy, not
     # the shared job -- only a merge moves the store's generation,
@@ -376,13 +384,18 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # append_if_absent would duplicate the row instead of collapsing it.
     target.last_result_ts = run.last_result_ts
     target.last_result_stamp = run.last_result_stamp
-    target.last_posted_hash = run.last_posted_hash
-    target.consecutive_dupes = run.consecutive_dupes
-    target.last_posted_at = run.last_posted_at
+    # A destination changed while the run was in flight keeps its cleared anchors: the run
+    # posted to the old one (``fields.apply_job_update`` clears them).
+    same_destination = target.destination == run.destination
+    if same_destination:
+        target.last_posted_hash = run.last_posted_hash
+        target.consecutive_dupes = run.consecutive_dupes
+        target.last_posted_at = run.last_posted_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
-        target.last_failure_hash = run.last_failure_hash
-        target.last_failure_at = run.last_failure_at
+        if same_destination:
+            target.last_failure_hash = run.last_failure_hash
+            target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never

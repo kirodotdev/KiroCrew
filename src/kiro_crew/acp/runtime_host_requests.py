@@ -9,9 +9,9 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
-``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``,
+``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
-``_mcp_sign_in_ended_hooks``.
+``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
 Instance fields read: ``_agent``, ``_answer_cap_wait_secs``, ``_dead``, ``_fold_mcp_frame``,
 ``_max_answer_tasks``, ``_mcp_secret_server``, ``_pid``, ``_session_queues``,
@@ -29,7 +29,12 @@ from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
-from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, token_digest
+from kiro_crew.acp.kas_host_auth import (
+    HostAuthCallbackError,
+    HostSignInNotRenewed,
+    token_digest,
+)
+from kiro_crew.acp.kas_refused_sign_in import note_renewed, renewed_lately
 from kiro_crew.acp.kas_transport import (
     KAS_AUTH_CALLBACK_ERROR_CODE,
     METHOD_KAS_AUTH_GET_ACCESS_TOKEN,
@@ -368,7 +373,9 @@ async def _answer_get_access_token(self: AcpRuntime, request_id: int | str) -> N
     await self._answer_host_request(request_id, METHOD_KAS_AUTH_GET_ACCESS_TOKEN)
 
 
-async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: str) -> None:
+async def _answer_host_request(
+    self: AcpRuntime, request_id: int | str, method: str, params: Any = None
+) -> None:
     """Answer a connection-level request this host's harness claims.
 
     Runs OFF the reader loop. The response is built by the HARNESS that named
@@ -386,14 +393,25 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
     drawing its credential from Crew" signal, logged once per runtime and
     only AFTER a response was actually written, so a callback that failed
     never counts as served.
+
+    A credential request whose *params* carry ``forceRefresh: true`` (the
+    engine's word that the service refused the token it holds) names the
+    token this runtime last served, so the answer renews it instead of
+    serving it again. A token that a refusal already led to is not renewed
+    again for a while (``kas_refused_sign_in``): the stored one is served.
     """
+    force = isinstance(params, dict) and params.get("forceRefresh") is True
+    refused = self._kas_served_token_digest if force else None
+    rejected = None if renewed_lately(refused) else refused
     try:
-        result = await self._harness.answer_request(method)
+        result = await self._harness.answer_request(method, rejected_digest=rejected)
     except HostAuthCallbackError as exc:
         # str(exc) is token-free by construction (see kas_host_auth). WARNING
         # once per reason: the engine re-asks about twice a second while signed
         # out, and every repeat of the same reason goes to DEBUG.
         reason = str(exc)
+        # Before the answer goes out: the engine's own error for the turn follows it.
+        self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -407,6 +425,10 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         except AcpRuntimeDead:
             pass
         return
+    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
+    digest = token_digest(served) if isinstance(served, str) and served else None
+    if refused is not None and digest is not None and digest != refused:
+        note_renewed(digest)
     try:
         await self.send_response(request_id, result)
     except AcpRuntimeDead:
@@ -414,9 +436,9 @@ async def _answer_host_request(self: AcpRuntime, request_id: int | str, method: 
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
-    served = result.get("accessToken") if method == METHOD_KAS_AUTH_GET_ACCESS_TOKEN else None
-    if isinstance(served, str) and served:
-        self._kas_served_token_digest = token_digest(served)
+    self._kas_sign_in_not_renewed = False
+    if digest is not None:
+        self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:
         self._kas_host_auth_logged = True
         logger.info(
@@ -562,12 +584,7 @@ def set_mcp_consent_hook(
     self._mcp_consent_hooks[session_id] = hook
 
 
-def begin_mcp_reattempt(
-    self: AcpRuntime,
-    session_id: str,
-    server_name: str,
-    on_answered: Callable[[], None] | None = None,
-) -> bool:
+def begin_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     """Ask the engine to connect a failed MCP server of one session again.
 
     For a server that failed to start for want of a credential that may
@@ -584,9 +601,8 @@ def begin_mcp_reattempt(
     server), or while a re-attempt of the same server is still unanswered.
     Re-attempts of different servers may run together: none of them opens
     a consent URL, and one that arrives with no sign-in in flight is
-    refused.
-
-    *on_answered* runs once the re-attempt has ended, when a sign-in may start again.
+    refused. The end of the last one makes each sign-in offer that
+    ``begin_mcp_sign_in`` refused for them again (``_mcp_sign_in_offers``).
     """
     if not self.reattempts_mcp_servers:
         return False
@@ -597,16 +613,16 @@ def begin_mcp_reattempt(
         return False
     self._mcp_reattempts.add(entry)
     task = asyncio.ensure_future(self._run_mcp_reattempt(session_id, server_name))
-    if on_answered is not None:
-        answered = on_answered
-        task.add_done_callback(lambda _done: answered())
     self._answer_tasks.add(task)
     task.add_done_callback(self._answer_tasks.discard)
     return True
 
 
 async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str) -> None:
-    """Hold the re-attempt until the engine's reset answer arrives."""
+    """Hold the re-attempt until the engine's reset answer arrives.
+
+    The last one to end then makes the sign-in offers that waited for it.
+    """
     entry = (session_id, server_name)
     try:
         await self._send_and_await(
@@ -622,6 +638,13 @@ async def _run_mcp_reattempt(self: AcpRuntime, session_id: str, server_name: str
         )
     finally:
         self._mcp_reattempts.discard(entry)
+        if not self._mcp_reattempts:
+            offers, self._mcp_sign_in_offers = self._mcp_sign_in_offers, {}
+            for offer in offers.values():
+                try:
+                    offer()
+                except Exception:  # noqa: BLE001 -- one session's offer never costs another's
+                    logger.warning("MCP sign-in offer failed", exc_info=True)
 
 
 async def _banner_gate_refuses(server_name: str, url: str) -> bool:

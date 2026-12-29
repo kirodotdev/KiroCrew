@@ -162,7 +162,7 @@ _KEPT_HERE = frozenset("""
     """.split())
 
 #: The moved exception classes: tracebacks and logs name them by the facade's path.
-_FACADE_MODULE_CLASSES = ("AmbiguousServerKey", "McpConfigHasComments")
+_FACADE_MODULE_CLASSES = ("AmbiguousServerKey", "McpConfigHasComments", "McpConfigWriteFailed")
 
 #: Names the facade's own glue imports.
 _GLUE = frozenset({"annotations", "_importlib", "_sys", "TYPE_CHECKING", "_facade_mirror"})

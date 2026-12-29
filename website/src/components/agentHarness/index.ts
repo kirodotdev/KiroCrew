@@ -11,7 +11,7 @@ export { AgentDetailActions, AgentInstallDetail, RecheckStillMissing } from './A
 export { AgentNotReadyDetail, WorkloadPodSandboxHint, type AgentNotReadyReason } from './AgentNotReadyDetail'
 export { CopyCommand } from './CopyCommand'
 export { HarnessPickerList, type HarnessRowParts } from './HarnessPickerList'
-export { harnessList } from './harnessList'
+export { agentInstalledLine, harnessList } from './harnessList'
 export { HarnessInstallDetail, KIRO_CLI_INSTALL_DOCS_URL } from './HarnessInstallDetail'
 export { KiroInstallCommands } from './KiroInstallCommands'
 export { localizedServerCopy } from './serverCopy'

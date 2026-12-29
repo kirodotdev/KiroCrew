@@ -196,6 +196,8 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     else {
       fireEvent.click(await screen.findByText('Nightly report'))
       dialog = await screen.findByRole('dialog', { name: 'Nightly report' })
+      // An edit that moves nothing sends no request, so the name is changed.
+      fireEvent.change(within(dialog).getByLabelText('Name', { selector: 'input' }), { target: { value: 'Nightly digest' } })
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     }
     fireEvent.click(await within(dialog).findByText('Close', { selector: 'button' }))

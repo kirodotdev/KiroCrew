@@ -188,6 +188,9 @@ type SubscribeCheckResult =
 export function checkSubscribeAllowed(event: string, allowed: string[]): SubscribeCheckResult {
   if (WS_TIER0_EVENTS.has(event)) return { level: 'ok' }
   if (allowed.includes('*')) return { level: 'ok' }
+  // Declared by this very name, so the app's own backend may publish it, also when the
+  // dashboard has an event of that name. A slot-scoped one still gets its hint below.
+  if (allowed.includes(event) && !WS_SLOT_SCOPED_EVENTS.has(event)) return { level: 'ok' }
 
   // Slot-scoped: own slots are always visible, so only hint when the author
   // likely wants wider visibility.
@@ -333,9 +336,10 @@ export function useAppInfo(): AppInfo {
 
 /**
  * Mark a control on this app's page that a guide may point at: put the ref it
- * returns on the control. *id* is one your manifest declares in
- * `contributes.guideTargets`; the app name comes from the host, so a page can
- * mark only its own app's controls. An id that is not one of the grammar's
+ * returns on the control. For an agent's `app.show`, *id* is one your manifest
+ * declares in `contributes.guideTargets`; the page's own `AppGuide` steps need
+ * no declaration. The app name comes from the host, so a page can mark only its
+ * own app's controls. An id that is not one of the grammar's
  * returns `undefined` and marks nothing (level 80).
  */
 export function useGuideTarget(id: string): RefCallback<HTMLElement> | undefined {
@@ -781,9 +785,16 @@ export { useKeepAlive } from './keepAlive'
 export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
 
+// What a chat the app's declaration covers is doing (level 125).
+export { useChatActivity } from './chatActivity'
+export type { ChatActivity } from './chatActivity'
+
 export { useClaimChatLinks } from './chatLinkClaims'
 export type { ChatLinkClaim } from './chatLinkClaims'
 
 // A startup app's own box beside the docked composer's send button (level 99).
 export { useComposerSpots } from './composerSpots'
 export type { ComposerSpot } from './composerSpots'
+// The page's own guide steps, and the app's own drawing of a guide (level 128).
+export { AppGuide, useGuideUi } from './appGuide'
+export type { AppGuideProps, AppGuideStep, GuideStepProps, GuideUi } from './appGuide'

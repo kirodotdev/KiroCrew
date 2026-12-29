@@ -2,10 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { api } from '../../api/client'
 import { ApiError, apiErrorCode, isTerminalApprovalRefusal } from '../../api/apiError'
-import { registerModuleStateReset } from '../../lib/moduleStateReset'
-import { answerFailureKey, type DraftAnswers } from '../../utils/questionAnswers'
+import { answerFailureKey } from '../../utils/questionAnswers'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { coversIrreversible } from '../chat-input/sessionAllow'
 import ErrorNotice from '../ErrorNotice'
@@ -15,12 +13,9 @@ import StatusNotice from '../StatusNotice'
 import { Btn } from '../ui'
 import { ApprovalConsequences } from './InboxBrief'
 import { LEAVE_BTN_CLASS } from './leaveButton'
-import type { RemoteAnswer, RemoteInboxItem } from './remoteInboxModel'
-import { remoteInboxKey, settleRemote } from './useRemoteInbox'
-
-/** Answers typed here and not sent, by item: the card closes with the bell. */
-const drafts = new Map<string, DraftAnswers>()
-registerModuleStateReset(() => drafts.clear())
+import type { RemoteAnswer, RemoteCrew, RemoteInboxItem } from './remoteInboxModel'
+import { inboxWire } from './remoteInboxWire'
+import { remoteDrafts as drafts, remoteInboxKey, settleRemote } from './useRemoteInbox'
 
 type Given = { approve: boolean } | { answers: Record<string, string> } | { settle: true }
 
@@ -28,8 +23,8 @@ const segment = encodeURIComponent
 const CHAT_PATH = '/api/chat?ws=1'
 
 /** Sends one answer to the item's crew, by routes built here from ids already checked. */
-async function sendAnswer(crewId: string, answer: RemoteAnswer, given: Given, draftText: (title: string, id: string, picked: string) => string): Promise<void> {
-  const post = (path: string, body: object = {}) => api.crewPeerPost(crewId, path.replace(/^\//, ''), body)
+async function sendAnswer(crew: RemoteCrew, answer: RemoteAnswer, given: Given, draftText: (title: string, id: string, picked: string) => string): Promise<void> {
+  const post = (path: string, body: object = {}) => inboxWire(crew).post(path.replace(/^\//, ''), body)
   if ('approve' in given) {
     if (answer.via === 'native') {
       await post(`api/chat/slots/${segment(answer.slot)}/approve`, {
@@ -54,7 +49,7 @@ async function sendAnswer(crewId: string, answer: RemoteAnswer, given: Given, dr
     return
   }
   if (answer.via !== 'note') return
-  if (answer.done) { await api.crewPeerDelete(crewId, 'api/notifications', { ts: answer.ts }); return }
+  if (answer.done) { await inboxWire(crew).del('api/notifications', { ts: answer.ts }); return }
   if (answer.job) {
     const acked = await post(`api/crons/${segment(answer.job)}/ack`, { summary: answer.summary, ts: answer.ts })
     if (acked?.ok === true) return
@@ -89,10 +84,10 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
   const mutation = useMutation({
     retry: false,
     mutationFn: async (given: Given) => {
-      await sendAnswer(crew.id, answer!, given, (title, id, picked) => t('components.crewMode.conductor_mode_reply_draft', { t: title, id, answer: picked }))
+      await sendAnswer(crew, answer!, given, (title, id, picked) => t('components.crewMode.conductor_mode_reply_draft', { t: title, id, answer: picked }))
       // The ledger drops the question only once the conductor acts on the answer.
       if (answer?.via === 'chat' && answer.workItem && remote.dismissId) {
-        await api.crewPeerPost(crew.id, 'api/notifications/inbox/dismiss', { ids: remote.dismissIds }).catch(() => {})
+        await inboxWire(crew).post('api/notifications/inbox/dismiss', { ids: remote.dismissIds }).catch(() => {})
       }
     },
     onSuccess: () => { drafts.delete(item.id); settleRemote([item.id]) },
@@ -111,7 +106,8 @@ export default function RemoteInboxAnswer({ item, onAnswer, onAnswerFailed, onOp
   const failure = !error || ended ? null
     : apiErrorCode(error) === 'answers_too_long' ? t(answerFailureKey(error))
     : t('components.notifications.notificationInbox.remote_answer_failed', { crew: crew.name })
-  const openLabel = remote.open ? t('components.notifications.notificationInbox.open_chat') : t('pages.membersPage.other_crews_open', { crew: crew.name })
+  // A relay Crew comes forward as it was left: nothing here can tell its page which chat.
+  const openLabel = remote.open && !crew.relay ? t('components.notifications.notificationInbox.open_chat') : t('pages.membersPage.other_crews_open', { crew: crew.name })
   const open = <Btn className={LEAVE_BTN_CLASS} onClick={onOpenCrew}>{openLabel}<ArrowUpRight size={14} aria-hidden="true" /></Btn>
   const notices = <>
     <StatusNotice tone="info" message={ended ? t('pages.chat.elicitationCard.no_longer_pending') : null} />

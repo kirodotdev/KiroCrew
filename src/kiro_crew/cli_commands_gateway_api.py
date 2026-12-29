@@ -52,13 +52,16 @@ def _internal_secret(port: int) -> str:
     server then rejects the request with 403, which is the correct
     failure mode.
 
-    Dials the IPv4 loopback LITERAL, matching the ``http://127.0.0.1`` bases its
-    callers construct: a literal reaches one family, so the credential pairs with
+    Dials the loopback LITERAL ``loopback_dial_host(port)``, matching the bases its
+    callers construct (``127.0.0.1``, or ``::1`` for a gateway that exported
+    ``KIROCREW_BOUND_HOST=::1``): a literal reaches one family, so the credential pairs with
     the address actually dialled and an ordinary single-family gateway (v4-only or
     a wildcard/container bind) still authenticates. The ambiguous ``localhost``
     would demand BOTH families and refuse such a gateway.
     """
-    return read_local_secret(port, dial_host="127.0.0.1")
+    from kiro_crew.loopback_http import loopback_dial_host
+
+    return read_local_secret(port, dial_host=loopback_dial_host(port))
 
 
 def _gateway_send(req: urllib.request.Request, port: int, timeout: float, operation: str):
@@ -101,12 +104,12 @@ def _create_cron_folder(name: str) -> dict[str, object]:
     resolves it, so a ``--port auto`` sibling never receives the secret.
     """
     # In-function: a module-scope import would surface on the cli_commands facade.
-    from kiro_crew.loopback_http import deadline_expired
+    from kiro_crew.loopback_http import deadline_expired, loopback_url_host
     from kiro_crew.port_resolution import resolve_client_port_ex
 
     port, _evidence_backed = resolve_client_port_ex(None)
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/cron-folders",
+        f"http://{loopback_url_host(port)}:{port}/api/cron-folders",
         data=json.dumps({"name": name}).encode(),
         headers={
             "Content-Type": "application/json",
@@ -224,14 +227,14 @@ def _stop_cron_run(job_id: str) -> tuple[_RunStop, str]:
     # In-function: a module-scope import would surface on the cli_commands facade.
     import http.client
 
-    from kiro_crew.loopback_http import deadline_expired, stale_socket_refused
+    from kiro_crew.loopback_http import deadline_expired, loopback_url_host, stale_socket_refused
     from kiro_crew.port_resolution import resolve_client_port_ex
 
     port, evidence_backed = resolve_client_port_ex(None)
     if not evidence_backed:
         return "no_gateway", ""
     req = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/crons/{urllib.parse.quote(job_id, safe='')}/cancel",
+        f"http://{loopback_url_host(port)}:{port}/api/crons/{urllib.parse.quote(job_id, safe='')}/cancel",
         data=b"",
         headers={"X-Internal-Secret": _internal_secret(port)},
         method="POST",
@@ -330,8 +333,10 @@ def _client_port(cli_port: int | None) -> int:
 
 def _spawn(args: argparse.Namespace) -> None:
     """Dispatch spawn subcommands: run, list."""
+    from kiro_crew.loopback_http import loopback_url_host
+
     args.port = _client_port(getattr(args, "port", None))
-    base = f"http://127.0.0.1:{args.port}"
+    base = f"http://{loopback_url_host(args.port)}:{args.port}"
     action = getattr(args, "spawn_action", None)
 
     if action == "list":
@@ -579,8 +584,10 @@ def _spawn_run(args: argparse.Namespace, base: str) -> None:
 
 def _artifact(args: argparse.Namespace) -> None:
     """List, save, view, update, or delete artifacts."""
+    from kiro_crew.loopback_http import loopback_url_host
+
     port = _client_port(None)
-    base = f"http://127.0.0.1:{port}"
+    base = f"http://{loopback_url_host(port)}:{port}"
 
     action = getattr(args, "artifact_action", None) or "list"
 

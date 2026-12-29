@@ -1,7 +1,8 @@
 """The writes a conductor and its workers make to the work ledger.
 
-A worker's binding to the one open item it holds; the conductor's entry points
-(``ensure_conductor``, ``apply_conductor_action`` with its goal, create and item actions);
+A worker's binding to the one open item it holds, and whether it holds one; the
+conductor's entry points (``ensure_conductor``, ``apply_conductor_action`` with its goal,
+create and item actions);
 the worker's (``apply_worker_report``); the brief a worker reads; and the acceptance batch
 and update. Each runs its field checks first and holds the locks in the order the facade's
 docstring states. :mod:`kiro_crew.work_ledger` binds every name defined here, so each one
@@ -15,7 +16,7 @@ from typing import Any
 
 from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.session_ledger import _store_name
+from kiro_crew.session_ledger import _store_name, ledger_key
 from kiro_crew.work_ledger_records import (
     BLOCKED_REASONS,
     CODE_ALREADY_BOUND,
@@ -160,6 +161,30 @@ def _refuse_if_worker_holds_open_item(worker_slot_key: str) -> None:
         code=CODE_ALREADY_BOUND,
         field="worker_session_key",
     )
+
+
+def worker_holds_open_item(slot_key: str) -> bool:
+    """Whether *slot_key* is a worker bound to an OPEN item that names it back. BLOCKING.
+
+    For the slot-retention paths (the open-tab restore budget and the idle
+    sweep), which must not leave a worker without its tab: the wake gate reads a
+    worker with no slot as closed. The key is the slot's own name, resolved by
+    the server, never by a caller. Both spellings are asked, because a binding
+    is filed under the ledger's folded key. Any read that fails answers True: an
+    unknown binding must not cost a worker its tab.
+    """
+    try:
+        for candidate in dict.fromkeys((slot_key, ledger_key(slot_key))):
+            binding = read_binding(candidate, strict=True)
+            if binding is None:
+                continue
+            item = read_work_item(*binding, strict=True)
+            if item is not None and not item.is_terminal and item.worker_session_key == candidate:
+                return True
+    except Exception:  # noqa: BLE001 - unreadable binding means keep the tab
+        logger.debug("work-ledger binding read failed for %s", slot_key, exc_info=True)
+        return True
+    return False
 
 
 def _read_binding_text(worker_slot_key: str) -> str | None:

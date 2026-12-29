@@ -270,6 +270,23 @@ def test_any_sign_of_a_policy_keeps_openssl(
     assert not any(name in sys.modules for name in mcp_no_openssl.BLOCKED)
 
 
+@pytest.mark.parametrize("elsewhere", (False, True))
+def test_the_created_policy_file_is_no_sign_of_a_policy(
+    elsewhere: bool, ungoverned: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.home_policy_placeholder import PLACEHOLDER
+
+    home = ungoverned / ("elsewhere" if elsewhere else ".kiro/crew")
+    home.mkdir(parents=True)
+    if elsewhere:
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+    policy = home / mcp_no_openssl.POLICY_LEAF
+    policy.write_bytes(PLACEHOLDER)
+    assert mcp_no_openssl.policy_signal() is False
+    policy.write_bytes(PLACEHOLDER + b" ")
+    assert mcp_no_openssl.policy_signal() is True
+
+
 _OLLAMA_TEXT = json.dumps({"memory": {"embedding_provider": "ollama_http"}})
 
 #: Where a config can select the Ollama embedder, or leave core unsure: (file, text).

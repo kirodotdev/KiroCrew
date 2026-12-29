@@ -48,3 +48,17 @@ def pin_to_judged_browser(
         return await call(name, **kwargs)
 
     return names, helper
+
+
+def other_contexts(hub: Any, supervisor: Any, session_key: str) -> list[str]:
+    """Every per-chat browser context on the browser *session_key*'s op runs on, except its own.
+
+    Read from the relay the op's bind pinned (``LiveHub.bound_relay``), else the live
+    one; none when no browser is up. ``browser_ops.build_context`` hands it to the
+    ``cdp`` op, which refuses a command that names one (``OpContext.other_contexts``).
+    """
+    relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+    if relay is None:
+        return []
+    own = relay.session_context(session_key)
+    return [c for c in relay.session_context_ids() if c != own]

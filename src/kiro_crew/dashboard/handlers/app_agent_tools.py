@@ -60,6 +60,7 @@ from aiohttp import web
 
 from kiro_crew.apps import app_agent_tools
 from kiro_crew.apps.app_frame import process_backed
+from kiro_crew.apps.boot_start import is_starting, start_or_refuse
 from kiro_crew.apps.manager import get_app_manifest, is_app_enabled
 from kiro_crew.sel import sel
 from kiro_crew.validation_parts.field_engine import ValidationError, validate_tool_args
@@ -116,6 +117,35 @@ def _cross_app_refusal(
             resource,
         )
     return None
+
+
+async def _admitted(
+    request: web.Request, name: str, args: dict[str, Any]
+) -> tuple[app_agent_tools.DeclaredTool, bool] | web.Response:
+    """``(tool, process_backed)`` for a call that may go on, else its refusal."""
+    tool, enabled, backed = await asyncio.to_thread(_resolve, name)
+    if tool is None:
+        return await _unknown_or_held(request, name)
+    resource = f"{tool.app}:{name}"
+    try:
+        cleaned = validate_tool_args(
+            json.loads(json.dumps(args)), app_agent_tools.build_tool_schema(tool)
+        )
+    except ValidationError as exc:
+        return _refuse(400, "invalid_arguments", f"{exc.field}: {exc.message}", resource)
+    if cleaned != args:
+        return _refuse(400, "invalid_arguments", "arguments are not in validated form", resource)
+    if not enabled:
+        return _refuse(403, "app_not_enabled", f"app {tool.app!r} is not enabled", resource)
+    if tool.third_party:
+        refusal = _cross_app_refusal(request, tool, resource)
+        if refusal is not None:
+            return refusal
+    if tool.decl.strict_session and not request.headers.get("X-Session-Key", "").strip():
+        return _refuse(
+            403, "session_required", f"{name!r} needs the calling session's key", resource
+        )
+    return tool, backed
 
 
 def _third_party_rows() -> list[dict[str, Any]]:
@@ -184,28 +214,18 @@ async def api_app_agent_tool_call(request: web.Request) -> web.StreamResponse:
     name, args = body["tool"], body["arguments"]
     if not isinstance(name, str) or not isinstance(args, dict):
         return _refuse(400, "invalid_json", "tool must be a string, arguments an object", "")
-    tool, enabled, backed = await asyncio.to_thread(_resolve, name)
-    if tool is None:
-        return await _unknown_or_held(request, name)
+    admitted = await _admitted(request, name, args)
+    if not isinstance(admitted, web.Response) and is_starting(admitted[0].app, backend=False):
+        # Whether the app answers in the gateway or in its own process is known once it has
+        # started, so an admitted call starts it and waits. Then admitted again: the app can
+        # be disabled, or an approval withdrawn, meanwhile.
+        if (starting := await start_or_refuse(admitted[0].app, backend=False)) is not None:
+            return starting
+        admitted = await _admitted(request, name, args)
+    if isinstance(admitted, web.Response):
+        return admitted
+    tool, backed = admitted
     resource = f"{tool.app}:{name}"
-    try:
-        cleaned = validate_tool_args(
-            json.loads(json.dumps(args)), app_agent_tools.build_tool_schema(tool)
-        )
-    except ValidationError as exc:
-        return _refuse(400, "invalid_arguments", f"{exc.field}: {exc.message}", resource)
-    if cleaned != args:
-        return _refuse(400, "invalid_arguments", "arguments are not in validated form", resource)
-    if not enabled:
-        return _refuse(403, "app_not_enabled", f"app {tool.app!r} is not enabled", resource)
-    if tool.third_party:
-        refusal = _cross_app_refusal(request, tool, resource)
-        if refusal is not None:
-            return refusal
-    if tool.decl.strict_session and not request.headers.get("X-Session-Key", "").strip():
-        return _refuse(
-            403, "session_required", f"{name!r} needs the calling session's key", resource
-        )
     _audit("granted", resource)
     from kiro_crew.apps.hooks_integration import get_route_registry
 

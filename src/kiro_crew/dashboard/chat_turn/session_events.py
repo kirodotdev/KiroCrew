@@ -312,8 +312,11 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     # the next flush, as do the rows that arrived during the save. The other
     # writers' lines the prefix cache holds are disk lines and positions too,
     # read off it before the fold drops it; beside a row that stays, they keep
-    # every row in the window for the next flush.
-    folded = min(evicted, slot._disk_window_len)
+    # every row in the window for the next flush. The "not saved" row stays too: it
+    # is in no file, and it is as true after the clear.
+    from kiro_crew.dashboard import unsaved_notice
+
+    folded = min(evicted, slot._disk_window_len, unsaved_notice.row_index(slot))
     kept = len(slot.messages) - folded
     cache = slot._frozen_prefix_cache
     foreign = len(cache[4]) if cache is not None else 0

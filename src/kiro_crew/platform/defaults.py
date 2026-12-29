@@ -16,7 +16,18 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
@@ -745,6 +756,20 @@ class DefaultDashboardContributor:
         return text
 
 
+class DefaultFrontVerifier:
+    """Verifies nothing: ``signed`` mode on the trusted-front port admits no caller.
+
+    No header is declared and ``verify`` names nobody, so a ``safe_context_call``
+    fallback that degrades to the same answers cannot open the port.
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        return ()
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> None:
+        return None
+
+
 class DefaultJailProvider:
     """No jail — the public edition never re-execs into a process isolation jail."""
 
@@ -909,6 +934,13 @@ class DefaultAcceptanceCheckProvider:
     def run_acceptance_check(self, check: str, ref: str) -> int:
         print(f"no installed edition provides the acceptance check {check!r}", file=sys.stderr)
         return 2
+
+
+class DefaultRemoteSignInProvider:
+    """No edition sign-in: the gateway presents no bearer to a remote MCP server."""
+
+    def provider_for(self, url: str) -> None:
+        return None
 
 
 class DefaultBrowserCredentialProvider:

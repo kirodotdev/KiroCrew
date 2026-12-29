@@ -339,5 +339,8 @@ It differs from §3 in these points:
   that the tree is late.
 - **The blank picture has no text of its own (§3.2).** No blank one was seen, and the shared
   capture note says that the tree is complete.
+- **Hidden and minimized windows are found too (§3.1 left them out).** The owner decided on
+  2026-12-26 that it must not matter where an app's window is. `computer-use.md` ("A hidden or
+  minimized window") has what was measured and what is done.
 - **File > New for an app that makes no window (§3.4, step 2) is not built.** The launch waits
   and reports that no window appeared, as before.

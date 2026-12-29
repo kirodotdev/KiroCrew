@@ -418,6 +418,8 @@ def test_every_cancelled_replay_wording_has_its_own_token() -> None:
     seen: dict[str, set[str]] = {}
     for family in ReplayFamily:
         for revocation in revocations:
+            if not cancel_notice(family, revocation):
+                continue
             token = cancel_notice_token(family, revocation)
             text = cancel_notice(family, revocation)
             assert _legacy_token(text) == token, (family, revocation, text)

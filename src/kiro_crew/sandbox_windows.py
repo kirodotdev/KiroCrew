@@ -154,6 +154,16 @@ def _resolved(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(os.path.realpath(path) for path in paths if os.path.isabs(path)))
 
 
+def _unpacked_update_folders() -> list[str]:
+    """Where the desktop installer unpacks an update beside the running app: ``.0`` to
+    ``.9`` in the install (``website/electron/build/installer-switch.nsh``). What is in
+    them becomes the program at the next restart, so it is one already."""
+    from kiro_crew.platform.desktop_installer_update import install_dir
+
+    root = install_dir()
+    return [str(root / f".{n}") for n in range(10)] if root else []
+
+
 def _kiro_homes() -> list[str]:
     """The Kiro homes (``~/.kiro``, and ``KIRO_HOME`` when it is set), links resolved:
     the folder each default hooks folder sits in."""
@@ -253,6 +263,7 @@ def mask_argv(
                 sys.prefix,
                 sys.base_prefix,
                 os.path.dirname(sys.executable),
+                *_unpacked_update_folders(),
                 *(
                     os.path.join(root, leaf)
                     for root in (data_home, *(os.path.join(home, p) for p in crew_home_prefixes()))

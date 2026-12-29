@@ -7,6 +7,7 @@ fixture; nothing touches the real ``~/.kiro``.
 from __future__ import annotations
 
 import contextlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -51,11 +52,11 @@ async def test_an_uninstall_is_forgotten_after_the_lock_when_another_change_fail
     monkeypatch.setattr(mcp_mod, "_forget_owner_servers", forget)
 
     changes = [{"name": "gone", "uninstall": True}, {"name": "a", "kirocrew": True}]
-    with pytest.raises(OSError):
-        await mcp_mod.api_mcp_apply(
-            _request({"changes": changes if uninstall_first else changes[::-1]})
-        )
+    resp = await mcp_mod.api_mcp_apply(
+        _request({"changes": changes if uninstall_first else changes[::-1]})
+    )
 
+    assert (resp.status, json.loads(resp.body)["code"]) == (500, "config_write_failed")
     assert "gone" not in _read_global(sandbox)
     forget.assert_awaited_once_with(["gone"])
     assert under_lock == [False]

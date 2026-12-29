@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.system_notices import (
+    is_gateway_subagent_card,
     is_harness_advisory_row,
     is_session_boundary_notice,
     is_system_notice,
@@ -417,6 +418,10 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
     (:func:`is_model_unavailable_row`). Resume would send the same turn to the
     same refused model, so the card offers the model picker instead.
 
+    A sub-agent card under the assistant role is looked through. After a restart
+    the cards of the runs it cut land below the parent turn's interruption row, and
+    a card read as the reply would leave the chat with no resume and no Resume.
+
     Selects the wording injected for the model (``_MANUAL_RESUME_MSG`` vs
     ``_MANUAL_CONTINUE_MSG``), gates whether the composer offers the Resume
     control (the ``continuable && interrupted`` composition in
@@ -485,6 +490,8 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
                 and not meta.get("notice")
             ):
                 saw_compaction_result = True
+            continue
+        if is_gateway_subagent_card(m):
             continue
         if role == "inject" and m.get("content") and _is_turn_inject(meta):
             return saw_trailing_error if saw_advisory else True
@@ -610,7 +617,7 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
             return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
         if is_session_boundary_notice(role, meta):
             return False
-        if is_system_notice(role, meta):
+        if is_system_notice(role, meta) or is_gateway_subagent_card(m):
             continue
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False

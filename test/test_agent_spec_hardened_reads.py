@@ -1404,6 +1404,8 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # factory; it reads the snapshot so a warm call re-parses nothing, and keeps
     # the label its per-file hardened read carried.
     "kiro_crew/config/loader_config.py": [("load_config", "unknown")],
+    # Which agents can answer as ``json_schema``: a refused spec withholds nothing.
+    "kiro_crew/dashboard/crew_api_result_agents.py": [("crew_api_capabilities", "dashboard")],
     "kiro_crew/dashboard/handlers/_shared_skill_listing.py": [
         ("skills_loaded_by_agents", "dashboard")
     ],
@@ -1459,6 +1461,7 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/agent_materialization/conductor_agents.py": [
         ("conductor_spec_regeneration", "unknown"),
     ],
+    "kiro_crew/host_import_ledger.py": [("host_hook_seed", "unknown")],
     # The pre-spawn repairs of the knowledge, guest and lite specs compare Crew's own
     # spec against its template; a link at the name is screened before it is followed.
     # Each repair names its own operation.
@@ -1482,6 +1485,9 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("mcp_overlay_rewrite", "unknown"),
     ],
     "kiro_crew/mcp_gateway/rewriter.py": [("mcp_overlay_rewrite", "unknown")],
+    # The gateway-owned server's offer reads the same files for a spec that defines its
+    # name; a file that fails to read counts as defining it (``owned_targets``).
+    "kiro_crew/mcp_gateway/owned_targets.py": [("mcp_owned_target_names", "unknown")],
     # The value-free folder-use scan reads the same agent and crewmate files.
     "kiro_crew/mcp_gateway/folder_use.py": [("mcp_folder_facts", "unknown")],
     "kiro_crew/slack/handler_runtime/agent_names.py": [("slack_resolve_agent", "slack")],
@@ -1565,6 +1571,7 @@ _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/session_mcp_spec_check.py": [("session_start_spec_check", "acp")],
     # The spawn roster's tool-less mark, judged on the claimant a spawn of the name runs.
     "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
+    "kiro_crew/dashboard/agent_spec_grants.py": [("tool_grants", "dashboard")],
 }
 _RATCHET_INVENTORY: dict[str, dict[str, list[tuple[str, str]]]] = {
     "declared_spec_claim": _EXPECTED_DECLARED_CLAIM_CALL_SITE_LABELS,

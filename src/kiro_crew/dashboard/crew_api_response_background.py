@@ -175,7 +175,9 @@ def _may_continue(turn: GrantTurn) -> bool | None:
     (:func:`_approval_settled`). Blocks; a record that cannot be read is a grant that
     cannot be verified."""
     try:
-        return told_once_settled(lambda: crew_api_grant_turn.may_continue(turn), turn.grant_id)
+        told = told_once_settled(lambda: crew_api_grant_turn.may_continue(turn), turn.grant_id)
+        # Ticked Bots that cannot be read do not say that the owner unticked this one.
+        return None if told is False and crew_api_grant_turn.ticks_unread(turn) else told
     except Exception as exc:  # noqa: BLE001 - unverified is the answer, not a crash
         logger.warning("Crew API lease: the grant record is unreadable (%s)", type(exc).__name__)
         return False
@@ -227,21 +229,47 @@ async def stop_unverified(
     being stopped is stopped again and keeps that end. Returns how many."""
     from kiro_crew.dashboard.crew_api_response_cancel import _stop_turns_of_grant
 
+    _mark_unverified(entries)
+    return await _stop_turns_of_grant(state, store, grant_id, request, entries)
+
+
+def _mark_unverified(entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         if not entry.get(STOP_ASKED):
             entry[LEASE_LOST] = True
-    return await _stop_turns_of_grant(state, store, grant_id, request, entries)
+
+
+async def _judge(
+    state: Any,
+    store: Any,
+    turn: GrantTurn,
+    entry: dict[str, Any],
+    request: web.Request | None = None,
+) -> None:
+    """Stop the turn of *entry* unless its grant would be given it now. While that cannot
+    be told it is asked again (:func:`holds_once_settled`), and the turn stopped after."""
+    if await holds_once_settled(lambda: _may_continue(turn)):
+        return
+    stopping = asyncio.ensure_future(stop_unverified(state, store, turn.grant_id, [entry], request))
+    _hold(stopping)
+    # The end of the turn must not cut the stop's own cleanup short.
+    await asyncio.shield(stopping)
+
+
+async def _judge_unread(
+    state: Any, store: Any, entry: dict[str, Any], request: web.Request | None
+) -> None:
+    """:func:`_judge` for the sweep, which does not wait for it; ends with the turn."""
+    judging = asyncio.ensure_future(_judge(state, store, entry[LEASED], entry, request))
+    await asyncio.wait({judging, entry["ended"]}, return_when=asyncio.FIRST_COMPLETED)
+    judging.cancel()
 
 
 async def _lease(state: Any, store: Any, turn: GrantTurn, entry: dict[str, Any]) -> None:
     # Asked first at once: a scope or folder taken away between the turn's admission and its
     # live record is one no sweep saw. Asked until the turn ends, which cancels this.
     while True:
-        if not await holds_once_settled(lambda: _may_continue(turn)):
-            stopping = asyncio.ensure_future(stop_unverified(state, store, turn.grant_id, [entry]))
-            _hold(stopping)
-            # The end of the turn must not cut the stop's own cleanup short.
-            await asyncio.shield(stopping)
+        await _judge(state, store, turn, entry)
         await asyncio.sleep(LEASE_SECS)
 
 
@@ -266,19 +294,22 @@ async def stop_withdrawn(
     deleted the Bot. A turn already being stopped keeps that end. When the grant record or the Bot roster
     cannot be read nothing is stopped here, and neither is a turn whose App's approval
     cannot be told now (:func:`_approval_settled`): the lease asks again, and refuses
-    what it cannot verify. Returns how many."""
+    what it cannot verify. A turn whose App's ticked Bots cannot be read is judged as its
+    lease judges it, but from now on and not awaited: a tick may be what the owner took
+    away. Returns how many it stopped."""
     leased = [entry for entry in live if entry.get(LEASED) and not entry.get(STOP_ASKED)]
     if not leased:
         return 0
+    unread: list[dict[str, Any]] = []
 
     def withdrawn() -> list[dict[str, Any]]:
-        may_continue = crew_api_grant_turn.may_continue
-        return [
-            entry
-            for entry in leased
-            if told_once_settled(partial(may_continue, entry[LEASED]), entry[LEASED].grant_id)
-            is False
-        ]
+        gone: list[dict[str, Any]] = []
+        for entry in leased:
+            turn = entry[LEASED]
+            holds = partial(crew_api_grant_turn.may_continue, turn)
+            if told_once_settled(holds, turn.grant_id) is False:
+                (unread if crew_api_grant_turn.ticks_unread(turn) else gone).append(entry)
+        return gone
 
     try:
         # Off the loop: it reads the config and the grant record.
@@ -286,11 +317,17 @@ async def stop_withdrawn(
     except Exception as exc:  # noqa: BLE001 - left to the lease
         logger.warning("Crew API withdrawn turns not checked: %s", type(exc).__name__)
         return 0
-    stopped = 0
+    for entry in unread:
+        _hold(asyncio.ensure_future(_judge_unread(state, store, entry, request)))
+    from kiro_crew.dashboard.crew_api_response_cancel import _start_stops, _wait_for_stops
+
+    # Every grant's stops start before any is waited for.
+    started = []
     for grant_id in sorted({entry[LEASED].grant_id for entry in ended}):
         turns = [entry for entry in ended if entry[LEASED].grant_id == grant_id]
-        stopped += await stop_unverified(state, store, grant_id, turns, request)
-    return stopped
+        _mark_unverified(turns)
+        started.append(_start_stops(state, store, grant_id, request, turns))
+    return await _wait_for_stops(*started)
 
 
 def hold_lease(
@@ -308,6 +345,28 @@ def ended_unverified(kept: dict[str, Any]) -> None:
     that reached its own end before the stop did keeps it."""
     if kept["status"] == "cancelled":
         kept.update(status="incomplete", incomplete_details={"reason": GRANT_UNVERIFIED})
+
+
+def _failed_unverified(failed: dict[str, Any]) -> None:
+    failed.update(status="cancelled", error=None)
+    ended_unverified(failed)
+
+
+def raised_unverified(entry: dict[str, Any] | None, failed: dict[str, Any]) -> bool:
+    """Whether the turn of *entry*, which ended by raising, was stopped as unverified:
+    *failed*, its ``Response``, then gets that end in place of the failure."""
+    if entry is None or not entry.get(LEASE_LOST):
+        return False
+    _failed_unverified(failed)
+    return True
+
+
+def short_end(response: dict[str, Any], failed: dict[str, Any]) -> dict[str, Any]:
+    """*failed*, the short record kept in place of *response*, whose reply cannot be: it
+    still says that the turn was stopped as unverified."""
+    if response["incomplete_details"] == {"reason": GRANT_UNVERIFIED}:
+        _failed_unverified(failed)
+    return failed
 
 
 #: The error message of a failed turn for a caller that may not read the turn.

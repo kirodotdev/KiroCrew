@@ -9,7 +9,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
 * :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, and the pointer rule;
+  one desktop chat's alone, the pointer rule and the refused real click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
@@ -29,7 +29,7 @@ import logging
 import sys
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Final, Iterator
+from typing import TYPE_CHECKING, Callable, Final, Iterator
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
@@ -220,6 +220,34 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
+def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "str | None":
+    """The refusal of a real-pointer click on *window*, or ``None`` when its app is in front or
+    this request has tried ``sky_click`` there. *front* asks the app, ``None`` when it does not
+    say; not called when the answer changes nothing."""
+    if hold.get_hold().sky_click_tried(window) or (is_front := front()):
+        return None
+    return hold.REFUSAL_CLICK_UNSURE if is_front is None else hold.REFUSAL_CLICK_BEHIND
+
+
+@contextmanager
+def sky_clicking(window: str, run: int) -> Iterator[None]:
+    """Held around a desktop session's ``sky_click`` on *window*, let through in *run*: one it
+    has a form of, a single or double left click.
+
+    It counts as tried once the driver has answered, with a refusal too: where macOS or the
+    app takes no ``sky_click``, the real pointer is what is left. A call that never reached
+    the driver (the window moved, say) does not count.
+    """
+    from kiro_crew.computer_use.service import ActionRefused
+
+    try:
+        yield
+    except ActionRefused:
+        hold.get_hold().note_sky_click(window, run)
+        raise
+    hold.get_hold().note_sky_click(window, run)
+
+
 def drawings() -> "Drawings | None":
     """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
 
@@ -271,6 +299,7 @@ __all__ = [
     "approval_declined_as_ended",
     "call_attested",
     "calling",
+    "click_behind_refusal",
     "desktop_caller",
     "drawings",
     "draws_unasked",
@@ -285,4 +314,5 @@ __all__ = [
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",
+    "sky_clicking",
 ]

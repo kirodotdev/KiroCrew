@@ -32,11 +32,11 @@ function at(entry: string, path: string, element: React.ReactElement) {
 
 describe('shell route redirects', () => {
   it('/connections lands on Settings → Connections with its query', async () => {
-    expect(await at('/connections?provider=github', '/connections', <ConnectionsRedirect />)).toHaveTextContent(/^\/settings\/connections\?provider=github$/)
+    expect(await at('/connections?provider=github', '/connections', <ConnectionsRedirect />)).toHaveTextContent(/^\/settings\/connections\/connections\?provider=github$/)
   })
 
   it('/connections with no query lands on Settings → Connections alone', async () => {
-    expect(await at('/connections', '/connections', <ConnectionsRedirect />)).toHaveTextContent(/^\/settings\/connections$/)
+    expect(await at('/connections', '/connections', <ConnectionsRedirect />)).toHaveTextContent(/^\/settings\/connections\/connections$/)
   })
 
   it('/connections?view=mcp-servers lands on Customize → MCP Servers', async () => {

@@ -50,6 +50,10 @@ _MIN_INTERVAL_SECS = 60
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
+_EVERY_PAST_CEILING = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 
 
 def refuse_every_past_ceiling(every_secs: float | None) -> None:
@@ -67,7 +71,7 @@ def refuse_every_past_ceiling(every_secs: float | None) -> None:
         and _is_representable_number(every_secs)
         and every_secs > _MAX_INTERVAL_SECS
     ):
-        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+        raise ValueError(_EVERY_PAST_CEILING)
 
 
 _PROJECT_PATH_AGENT_ONLY = (
@@ -834,6 +838,7 @@ def apply_job_update(
         job.agent_id = kwargs["agent_id"] or ""
         if recaptured is not None:
             job.execution_context = recaptured
+    destination = job.destination
     if "channel" in kwargs:
         channel = kwargs["channel"] or None
         if "thread_ts" not in kwargs and job.channel != channel:
@@ -851,9 +856,21 @@ def apply_job_update(
     if "target_id" in kwargs:
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
+    if job.destination != destination:
+        # The last result and the last failure were posted somewhere else, so the new place
+        # gets the next one even when it says the same.
+        job.last_posted_hash, job.consecutive_dupes, job.last_posted_at = "", 0, 0.0
+        job.last_failure_hash, job.last_failure_at = "", 0.0
     if "approval_mode" in kwargs:
+        # Judged on the row under the store lock, so no earlier read can be stale.
+        dropped = job.approval_mode if kwargs.get("approval_reset") else ""
         job.approval_mode = kwargs["approval_mode"] or ""
-        from kiro_crew.cron_service.auto_vouch import LEGACY_STRIPPED_NOTE, STRIPPED_NOTE
+        from kiro_crew.cron_service.auto_vouch import (
+            LEGACY_STRIPPED_NOTE,
+            STRIPPED_NOTE,
+            with_edited_note,
+            without_edited_note,
+        )
 
         # The owner turned a grant back on: the "auto was turned off" note is answered.
         if job_modes.is_grant(job.approval_mode) and job.last_error in (
@@ -861,6 +878,10 @@ def apply_job_update(
             LEGACY_STRIPPED_NOTE,
         ):
             job.last_error = None
+        if job_modes.is_grant(job.approval_mode):
+            job.last_error = without_edited_note(job.last_error)
+        elif job_modes.is_grant(dropped):
+            job.last_error = with_edited_note(job_modes.normalize(dropped), job.last_error)
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:

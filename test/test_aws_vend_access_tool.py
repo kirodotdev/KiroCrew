@@ -329,7 +329,8 @@ async def test_a_persons_yes_is_recorded_and_confirms_the_identity(fake_aws, tmp
     assert "AWS_CONFIG_FILE=" in text and "AWS_SHARED_CREDENTIALS_FILE=" in text
     assert "AWS_PROFILE=default AWS_DEFAULT_PROFILE=default" in text
     assert not any(secret in text for secret in SECRET_TEXTS)
-    assert "every chat until Kiro Crew restarts" in text
+    assert text.startswith("This AWS account and role is confirmed:"), text
+    assert "A person" not in text and "YOLO" not in text and "Trust" not in text
     assert state.confirmed_in(KEY) == SESSION
 
 

@@ -1040,6 +1040,8 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
   const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
   const shown = [];
+  const routes = [];
+  const lines = [];
   const ctx = makeHost([capRow("pets", ["gatewayChoice"], ["gatewayChoice"])]);
   const host = createAppWindowHost({
     electron: ctx.fake.electron,
@@ -1049,7 +1051,8 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
     fetchImpl: crewNetwork(ctx.state, crew),
     gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
     showDashboardSession: (slotKey, crewId) => { shown.push([slotKey, crewId]); return true; },
-    log: () => {},
+    openDashboardRoute: (route) => { routes.push(route); return true; },
+    log: (line) => lines.push(line),
     platform: "darwin",
   });
   await host.start();
@@ -1060,6 +1063,10 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   remote.webContents.events["input-event"]({}, { type: "mouseDown" });
   assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(remote), "cos-quick-chat"), true);
   assert.deepStrictEqual(shown, [["cos-quick-chat", "crew"]], "the crew's key is never opened as a local session");
+  remote.webContents.events["input-event"]({}, { type: "mouseDown" });
+  ctx.fake.ipc[CHANNELS.openRoute](fromWindow(remote), "/settings/chat");
+  assert.deepStrictEqual(routes, [], "the crew's settings are never opened as this computer's");
+  assert.ok(lines.some((line) => line.includes("pets: a dashboard link of a window another crew serves")));
 
   // Back on this computer, the same call names a local session.
   assert.deepStrictEqual(await ctx.fake.ipc[CHANNELS.chooseGateway](fromWindow(remote), "self"), { ok: true, chosen: "self", showing: "self" });
@@ -1068,6 +1075,9 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   local.webContents.events["input-event"]({}, { type: "mouseDown" });
   assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(local), "chat-7"), true);
   assert.deepStrictEqual(shown.at(-1), ["chat-7", ""]);
+  local.webContents.events["input-event"]({}, { type: "mouseDown" });
+  ctx.fake.ipc[CHANNELS.openRoute](fromWindow(local), "/settings/chat");
+  assert.deepStrictEqual(routes, ["/settings/chat"]);
 });
 
 test("gatewayChoice: a crew that has not approved gatewayChoice never takes the windows, so they can always come back", async (t) => {

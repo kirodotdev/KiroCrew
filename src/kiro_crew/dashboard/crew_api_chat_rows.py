@@ -146,6 +146,14 @@ def _is_channel_key(key: object) -> bool:
     return isinstance(key, str) and (is_channel_session_key(key) or is_legacy_slack_key(key))
 
 
+def is_result_tab(key: str, slot: Any) -> bool:
+    """Whether *slot*, named *key*, is a workflow's result tab on another chat's transcript."""
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+
+    linked = getattr(slot, "linked_session_key", "")
+    return key.startswith("workflow-") and bool(linked) and linked != session_key_for(key)
+
+
 def listed(
     row: Mapping[str, Any],
     slot: Any,
@@ -181,10 +189,7 @@ def listed(
         or row.get("slack_origin_thread_ts")
     ):
         return False
-    from kiro_crew.dashboard.chat_utils_slots import session_key_for
-
-    linked = getattr(slot, "linked_session_key", "")
-    if row["key"].startswith("workflow-") and linked and linked != session_key_for(row["key"]):
+    if is_result_tab(row["key"], slot):
         # A result tab is not its own chat: listing it gives two rows one transcript id.
         return False
     if any_creator:

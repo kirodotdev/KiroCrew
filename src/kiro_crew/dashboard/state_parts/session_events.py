@@ -671,6 +671,8 @@ def wire_session_release_listener(self: DashboardState) -> None:
     task of its own (``_ChatSlot.linked_turn_running``), so nothing else pushes
     its row back when a cron run, an injected completion or a pick landing ends.
     """
+    from kiro_crew import crew_pause
+
     # circular import: session_control imports dashboard modules at module level.
     from kiro_crew.dashboard.session_control import (
         channel_pick_waits_on,
@@ -696,10 +698,14 @@ def wire_session_release_listener(self: DashboardState) -> None:
 
     def _on_release(key: str) -> None:
         fold = self.sessions._fold_key
-        if not loop.is_closed() and any(
-            s.linked_session_key and fold(s.linked_session_key) == key
+        linked = [
+            s
             for s in list(self._slots.values())
-        ):
+            if s.linked_session_key and fold(s.linked_session_key) == key
+        ]
+        for slot in linked:
+            crew_pause.linked_turn_ended(slot)
+        if linked and not loop.is_closed():
             loop.call_soon_threadsafe(self.push_slots_update)
         if landing_holds_lease(key):
             # The landing's own lease ending: that is not a turn boundary.

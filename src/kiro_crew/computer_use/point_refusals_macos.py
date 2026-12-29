@@ -159,11 +159,20 @@ ERR_POINTER_OTHER_SPACE = (
 )
 
 
+ERR_POINTER_OFF_SCREEN = (
+    "'{app}' has no window on the screen for the real pointer to reach: it is {state}. "
+    "click_method 'global' was refused and nothing was sent. The window still takes "
+    "element_index actions, and click_method 'app_post' or 'sky_click' shows it for the click"
+)
+
+
 def on_other_space(app: AppRef) -> "str | None":
-    """Refusal for a ``global`` gesture at a window on another Space, or ``None``.
+    """Refusal for a ``global`` gesture at a window the person does not see, or ``None``.
 
     The guard refuses it too, since no such window is on its list. This says why.
     """
+    if app.off_screen:
+        return ERR_POINTER_OFF_SCREEN.format(app=app.name, state=app.off_screen)
     return ERR_POINTER_OTHER_SPACE.format(app=app.name) if app.other_space else None
 
 
@@ -187,6 +196,7 @@ def point_not_owned(
 
 
 __all__ = [
+    "ERR_POINTER_OFF_SCREEN",
     "ERR_POINTER_OTHER_SPACE",
     "ERR_POINT_ON_MODAL_DIALOG",
     "ERR_POINT_OUTSIDE_TARGET_WINDOW",

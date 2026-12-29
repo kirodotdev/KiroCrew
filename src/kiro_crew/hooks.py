@@ -409,6 +409,24 @@ HOOK_EVENT_STOP = "Stop"
 
 HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
 
+#: Notify-only approval events. ``ApprovalRequested`` fires once when the
+#: approval card for a dashboard chat turn's own tool call starts waiting;
+#: ``ApprovalDecided`` fires once when that card is answered or ends, always after
+#: that prompt's ``ApprovalRequested`` run has finished. Neither can allow, deny or
+#: delay anything: exit code and stdout are ignored and both run off the prompt's
+#: path. Hooks-page only -- an agent spec or a ``~/.kiro/hooks`` file cannot name
+#: them, so the decision that a spec hook may not use the engine's permission
+#: trigger stands.
+HOOK_EVENT_APPROVAL_REQUESTED = "ApprovalRequested"
+HOOK_EVENT_APPROVAL_DECIDED = "ApprovalDecided"
+
+#: The two events whose matcher is a TOOL matcher (on the tool's own name), like
+#: ``PreToolUse`` and ``PostToolUse``.
+HOOK_EVENTS_APPROVAL = (HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED)
+
+#: ``ApprovalDecided``'s ``decision`` values.
+APPROVAL_DECISIONS = ("approved", "rejected", "expired")
+
 #: The events the gateway itself fires. ``ScriptHookStore.fire`` has a call site
 #: for each one, and ``steering-and-hooks.md`` documents their exit-code
 #: contract. Membership here is what makes an event a *lifecycle* event.
@@ -419,6 +437,8 @@ HOOK_EVENTS = (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_SESSION_LANE_CHANGED,
+    HOOK_EVENT_APPROVAL_REQUESTED,
+    HOOK_EVENT_APPROVAL_DECIDED,
 )
 
 # Triggers a Kiro Agent session owns that the gateway has no lifecycle call site
@@ -519,6 +539,11 @@ HOOK_MATCHER_MODES = ("glob", "regex", "contains")
 #: Set by :func:`uncounted_gate`; read by ``ToolHookResult._count`` and
 #: ``_audit_governance``.
 _GATE_UNCOUNTED: ContextVar[bool] = ContextVar("kirocrew_gate_uncounted", default=False)
+#: The refusal of a call whose governance check raised on an unattended turn
+#: (``hook_runtime.governance_gate``): no verdict, as against a policy's denial.
+GOVERNANCE_UNEVALUATED = (
+    "Blocked by governance policy: it could not be evaluated for an unattended turn"
+)
 
 
 @contextmanager
@@ -1313,7 +1338,7 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # so only a boolean leaves the function. The name is a sha256 the caller
     # derives from the url it already holds, so it cannot ask about another
     # server's entry by any other route. Audited on every answer, like the probe's
-    # kiro-cli lookup, because "missing" is what renders "Sign-in required";
+    # kiro-cli lookup, because "missing" is what renders "Sign in needed";
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
@@ -1474,9 +1499,18 @@ class ScriptHook:
     #: the gateway writes itself instead of starting a process. In memory only,
     #: like ``spec_origin``, so no hook file can claim it.
     bundled_audit: bool = False
+    #: The kiro agents tree's revision pinned before its spec was read. In memory only.
+    spec_revision: object = field(default=None, compare=False, repr=False)
+    #: Copies folded into this hook to run once, each judged as its own. In memory only.
+    joined: tuple = field(default=(), compare=False, repr=False)
+    #: Copied into the spec from the host's hooks folder or config: no agent owns it.
+    host_import: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
+        data.pop("host_import", None)
+        data.pop("spec_revision", None)
+        data.pop("joined", None)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)

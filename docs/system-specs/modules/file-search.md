@@ -278,6 +278,15 @@ python pass matches one literal.
 default relaxed policy — it is handed no provider credentials — and any refusal
 takes the python engine rather than failing the search.
 
+**A host with no sandbox searches in python.** The child is spawned through
+`wrap_argv`, which refuses it where no OS sandbox backend works (a container under
+Docker's default seccomp profile, say) and `agent.sandbox_allow_unsandboxed_exec` is not
+set. The search then takes the python engine: the same rows, more slowly, so a large tree
+can come back `truncated`. `engine` names the engine that answered, and `kirocrew doctor`
+reports the missing backend. Every search meets the same refusal, so the gateway log gets
+it, with its remedy, once per kind for the life of the process; any other spawn failure is
+logged each time, with its traceback.
+
 **Sensitive exclusions are anchored under the root.** `is_sensitive_path` is
 HOME-anchored, so `~/.npmrc` is a credential store and a project's own `.npmrc` is
 an ordinary file the python walk searches. Each entry is therefore resolved to its
@@ -292,10 +301,12 @@ FLOOR of documents the budget did not reach, so "no matches" and "the search
 stopped" stay different facts. ripgrep's records are read on a thread through a
 bounded queue, because ripgrep prints nothing for a non-matching file and an
 inline read could not observe the deadline until it chose to speak; a record over
-`_GREP_RG_MAX_RECORD_BYTES` is skipped and marks the answer short rather than
-being truncated into invalid JSON; and a dead reader with an empty queue ends the
-search, since the end-of-stream sentinel is a non-blocking put that a full queue
-drops.
+`_GREP_RG_READ_LAST_BYTES` (64 KB) is read after everything else, the documents too,
+since a row is redacted whole before it is cut and a few long ones can use up the
+deadline; one over `_GREP_RG_MAX_RECORD_BYTES` (256 KB), or past 32 times that
+waiting together, is skipped and marks the answer short rather than being truncated
+into invalid JSON; and a dead reader with an empty queue ends the search, since the
+end-of-stream sentinel is a non-blocking put that a full queue drops.
 
 **Document extraction is deadline-bounded and re-parsed per request.** A
 document pass extracts `.docx`/`.pdf`/`.pptx`/`.xlsx`. The character cap bounds TEXT, not

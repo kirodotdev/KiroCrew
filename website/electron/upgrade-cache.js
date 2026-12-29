@@ -1,5 +1,8 @@
 "use strict";
 
+/** Store key of the version pair the caches belong to. */
+const CACHE_VERSION_KEY = "lastCacheVersion";
+
 // How long the boot waits for the clear once it starts. A healthy launch logged
 // its clear within about 20 s of starting, so a healthy clear takes no longer
 // than that; the bound is three times it.
@@ -13,7 +16,7 @@ async function clearCacheOnUpgrade({ session, store, appVersion, probe, log }) {
   const health = await probe();
   if (!health) return false;
   const version = appVersion + "+" + (health.version || "unknown");
-  const previous = store.get("lastCacheVersion", "");
+  const previous = store.get(CACHE_VERSION_KEY, "");
   if (previous === version) return false;
   const pair = `${previous || "none"} -> ${version}`;
   // A session call can neither resolve nor reject (another process holding the
@@ -36,7 +39,7 @@ async function clearCacheOnUpgrade({ session, store, appVersion, probe, log }) {
     pending = "clearStorageData()";
     await session.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
     if (timedOut) return false;
-    store.set("lastCacheVersion", version);
+    store.set(CACHE_VERSION_KEY, version);
     log(`upgrade cache: cleared (${pair})`);
     return true;
   })();
@@ -60,4 +63,4 @@ async function clearCacheOnUpgrade({ session, store, appVersion, probe, log }) {
   }
 }
 
-module.exports = { clearCacheOnUpgrade, UPGRADE_CACHE_CLEAR_TIMEOUT_MS };
+module.exports = { CACHE_VERSION_KEY, clearCacheOnUpgrade, UPGRADE_CACHE_CLEAR_TIMEOUT_MS };

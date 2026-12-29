@@ -340,6 +340,9 @@ with no row here.
    * - ``ACP_BACKENDS_REPORT_USAGE``
      - semantic question (whether a turn that reports no usage billed nothing,
        read through the provider's ``reports_turn_usage``)
+   * - ``ACP_BACKENDS_BILL_CREDITS``
+     - pre-session registry query (whether a turn may be given a credit cap: a
+       backend that bills in anything else would never reach it)
    * - ``ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL``
      - driver-internal (whether a kindless permission frame takes the preceding
        tool_call's ``kind``; read per frame by the session handle's wire accessor)
@@ -508,7 +511,7 @@ ACP_BACKEND_PI = "pi"
 # applied to a session that already exists -- see
 # :data:`Routing.VERIFIED_SEEDED_SETTINGS`.
 #
-# VERIFIED RANGE: goose 1.63.x (1.63.0 is the recorded binary). Three things Crew holds
+# VERIFIED RANGE: goose 1.64.x (1.64.0 is the recorded binary). Three things Crew holds
 # this harness to are wire FACTS of that release rather than spec guarantees, and they do
 # not all fail the same way, so each is named with its direction:
 #
@@ -555,9 +558,10 @@ ACP_BACKEND_COPILOT = "copilot"
 # Strands interrupt, so Crew loads the project through its own gate module, which
 # raises one for every tool call -- see :data:`Routing.VERIFIED_GATE_EXTENSION`.
 #
-# VERIFIED RANGE: @strands-agents/cli 0.7.0 over strands-harness 0.7.0 /
-# strands-agents 1.69.0, the release the captures (``test/fixtures/acp_frames/strands/``)
-# were taken on.
+# VERIFIED RANGE: @strands-agents/cli 0.7.1 over strands-harness 0.8.0 /
+# strands-agents 1.70.0, the release the harness probe passes on. The captures
+# (``test/fixtures/acp_frames/strands/``) were taken on 0.7.0, whose ACP files 0.7.1
+# ships byte for byte.
 ACP_BACKEND_STRANDS = "strands"
 # MiMo Code: Xiaomi's fork of OpenCode, a single binary that serves ACP itself
 # (``mimo acp``). It keeps OpenCode's permission rule algebra and its
@@ -1465,6 +1469,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     Routing,
     _way_out,
     codex_external_sandbox_enabled,
+    config_option_value,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,
@@ -1499,6 +1504,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     ACP_BACKEND_PROMPT_HANDLER_COMMANDS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_AGENT_STARTED_TURNS,
+    ACP_BACKENDS_BILL_CREDITS,
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_COMPACTION_REPORTED,
     ACP_BACKENDS_COMPACTION_SUMMARY,

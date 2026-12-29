@@ -35,6 +35,7 @@ from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
     SKIP_LINKED_TREE_ROOT,
     _copy_database_consistently,
+    _count_bundle_trees,
     _data_filter,
     _entries_refusal,
     _rebuildable_root,
@@ -57,19 +58,37 @@ from kiro_crew.snapshot_components import (
 )
 from kiro_crew.snapshot_scratch import scratch_tree
 
+#: Whether an account name can carry a ``DOMAIN\`` prefix to cut. Windows only: a
+#: POSIX host joined to a domain (Samba winbind) keeps ``SALES\alex`` whole, so its
+#: audit rows still tell that account from a local ``alex``.
+_DOMAIN_QUALIFIED_ACCOUNTS: bool = platform_compat.IS_WINDOWS
+
+
+def plain_account_name(name: str) -> str:
+    """*name* without a Windows ``DOMAIN\\`` prefix; unchanged off Windows.
+
+    Win32-OpenSSH sets ``USER`` and ``LOGNAME`` to ``domain\\user`` for a domain
+    account, while a desktop run names the same person by ``USERNAME`` alone.
+    """
+    if not _DOMAIN_QUALIFIED_ACCOUNTS:
+        return name
+    return name.rpartition("\\")[2]
+
 
 def _caller_name(default: str = "unknown") -> str:
     """The account running the command, for the audit row and the manifest.
 
     ``USER`` first, so a run with a non-empty ``USER`` records that name; then
     ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
-    when none of them names one.
+    when none of them names one. On Windows a ``domain\\user`` form records as
+    ``user``, the name the same person records under on the desktop.
     """
-    name = os.environ.get("USER") or os.environ.get("USERNAME")
-    if name:
-        return name
+    for var in ("USER", "USERNAME"):
+        name = plain_account_name(os.environ.get(var) or "")
+        if name:
+            return name
     try:
-        return getpass.getuser() or default
+        return plain_account_name(getpass.getuser()) or default
     except (ImportError, KeyError, OSError):
         return default
 
@@ -532,12 +551,7 @@ def _build_snapshot(
                 facade._restage_databases(src_dir, dst_dir, bundle_root=stage, on_skip=_record_skip)
 
         # Manifest
-        ws_files = sum(1 for _ in (stage / "workspace").rglob("*") if _.is_file())
-        pm_files = sum(1 for _ in (stage / "plan_memory").rglob("*") if _.is_file())
-        sk_dir = stage / "skills"
-        sk_count = sum(1 for _ in sk_dir.iterdir() if _.is_dir()) if sk_dir.is_dir() else 0
-        ms_dir = stage / MEMORY_STORES_DIR_NAME
-        ms_count = sum(1 for _ in ms_dir.iterdir() if _.is_dir()) if ms_dir.is_dir() else 0
+        held = _count_bundle_trees(stage)
         # Recorded so a reader can tell how the archive was built. "unpinned" means
         # the trees were walked by name, which an ancestor swap during staging could
         # have redirected. Someone deciding whether to trust this archive needs that
@@ -562,10 +576,7 @@ def _build_snapshot(
                 "crons_json": _fsize(stage / "crons.json"),
                 "config_json": _fsize(stage / "config.json"),
                 "notifications_jsonl": _fsize(stage / "notifications.jsonl"),
-                "workspace_files": ws_files,
-                "plan_memory_files": pm_files,
-                "skill_count": sk_count,
-                "memory_store_count": ms_count,
+                **held,
             },
         }
         (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

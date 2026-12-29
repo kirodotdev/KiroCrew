@@ -155,7 +155,7 @@ _CLAUDE_MODE_PINNED_NOTICE = (
     "mode chosen for it. This folder has a .claude/settings.local.json that Crew "
     "does not own, and Crew cannot keep {mode} without a file of its own. "
     "To get {mode} back, remove that file from this folder (or let Crew own it), "
-    "or switch to the Kiro CLI harness, then start a new session."
+    "or switch to the Kiro Agent harness, then start a new session."
 )
 
 #: The same notice for a session that started beside another Crew session's seed,
@@ -510,8 +510,9 @@ def _covered_credential_asks(client: object, surviving: Collection[str]) -> froz
 
 def _cut_ask_sets(client: object, surviving: Collection[str]) -> _OwnAsks:
     """:func:`_own_ask_sets`, with the covered credential asks counted with the repeats."""
-    credential, write, respelled = _own_ask_sets(client)
-    return credential, write, frozenset(respelled) | _covered_credential_asks(client, surviving)
+    credential, write, respelled, first = _own_ask_sets(client)
+    covered = _covered_credential_asks(client, surviving)
+    return credential, write, frozenset(respelled) | covered, first
 
 
 def _credential_asks_over_argv_budget(
@@ -936,7 +937,7 @@ def _exclude_foreign_local_settings(
             "%s %s and this session requested permission mode %r, which cannot be "
             "kept without that file; the session runs with Crew's MCP tools in %r "
             "instead. To get %r back, remove that file from this folder (or let "
-            "Crew own it), or use the Kiro CLI harness.",
+            "Crew own it), or use the Kiro Agent harness.",
             local_settings,
             whose,
             requested,

@@ -647,6 +647,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session-memory titles below.",
     ),
     (
+        "Short session list",
+        "dashboard/short_list.py",
+        "Each open session's title and last line, served by `GET /api/chat/short-list` "
+        "before the live list and kept on disk for the next start "
+        "(`sessions/.index/open_rows.json`). Conversation content, so both are redacted "
+        "in full whatever the owner's setting: the file outlives that setting, and one "
+        "answer serves the owner and a Shared Crew teammate alike.",
+    ),
+    (
         "Workflow management responses",
         "dashboard/handlers/workflows.py",
         "Authored workflow source, reusable definitions, revision lineage, and run output "
@@ -764,6 +773,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "redactor. Allowlist-reshaped to the fields the sidebar reads, then every "
         "string run through the peer-text sink (scrub before clamp, so a "
         "credential cannot survive by sitting past the length limit).",
+    ),
+    (
+        "Relay crew inbox",
+        "dashboard/handlers/relay_viewer.py",
+        "What waits on a crew reached over the Kiro relay, answered by "
+        "POST /api/relay-viewer/redact to the desktop app before the owner's "
+        "dashboard gets any of it. The desktop app reads the crew, so the reply "
+        "never passed this gateway's peer proxy: it is untrusted remote JSON holding "
+        "MODEL-AUTHORED text from the other machine. It goes whole through the peer "
+        "proxy's own redactor, and a reply that cannot be redacted is refused, never "
+        "returned.",
     ),
     (
         "Profile artifact",
@@ -1185,6 +1205,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "in `kiro.message`. The upstream can echo request headers, so every token the "
         "call sent is replaced first (a bare token matches no secret pattern) and the "
         "credential scanner then runs over the text, cut to 300 characters.",
+    ),
+    (
+        "App Connection call error bodies",
+        "apps/connection_calls.py",
+        "A Connection's own MCP error message, passed back to the app that made the call "
+        "in `error` and `upstream.message`. The vendor can echo request headers, so the "
+        "token the call sent is replaced first (a bare token matches no secret pattern) "
+        "and the credential scanner then runs over the text, cut to 300 characters.",
     ),
     (
         "Managed-environment service error text",

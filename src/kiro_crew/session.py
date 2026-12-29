@@ -605,6 +605,8 @@ class SessionManager:
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
     _acquire_after_identity_check = _claims._acquire_after_identity_check
+    hold_starts_for = _claims.hold_starts_for
+    _starts_released = _claims._starts_released
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
@@ -805,6 +807,7 @@ class SessionManager:
     get_channel = _links.get_channel
     find_key_by_sid = _links.find_key_by_sid
     reserve_generation = _links.reserve_generation
+    supersede = _links.supersede
     max_generation = _links.max_generation
     set_thread = _links.set_thread
     get_thread = _links.get_thread
@@ -815,6 +818,7 @@ class SessionManager:
     refresh_defaults = _config_apply.refresh_defaults
     _sync_autocompact_pct = _config_apply._sync_autocompact_pct
     reload_provider_factory = _config_apply.reload_provider_factory
+    install_provider_factory = _config_apply.install_provider_factory
     widen_cold_start_queues = _config_apply.widen_cold_start_queues
     # -- Reset, retirement, stop, drain and close (session_parts.teardown).
     _lifecycle_boundary = _teardown._lifecycle_boundary
@@ -845,6 +849,7 @@ class SessionManager:
     cancel_current = _teardown.cancel_current
     cancel_owned_turn = _teardown.cancel_owned_turn
     stop_turn = _teardown.stop_turn
+    start_in_flight = _teardown.start_in_flight
     stop_generation = _teardown.stop_generation
     note_stop = _teardown.note_stop
     open_replay_gap = _teardown.open_replay_gap
@@ -879,6 +884,7 @@ class SessionManager:
     _stuck_turn_check = _sweeps._stuck_turn_check
     _cleanup_loop = _sweeps._cleanup_loop
     set_active_dashboard_slots = _sweeps.set_active_dashboard_slots
+    add_active_dashboard_slot = _sweeps.add_active_dashboard_slot
     _expire_idle = _sweeps._expire_idle
 
     @staticmethod
@@ -937,6 +943,8 @@ class SessionManager:
         # None means no identity store to check against -- CLI entry points and
         # tests -- and acquires run unchecked.
         self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
+        # Named by the gateway's start (hold_starts_for); None holds no session start.
+        self._start_hold: "asyncio.Future[Any] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
@@ -1018,6 +1026,9 @@ class SessionManager:
         # The work item a session key is bound to now (blocking), wired by the dashboard
         # so a kernel kill is reported on the item bound when the guard saw the tree.
         self.memory_guard_binding: Callable[[str], str | None] | None = None
+        # The chat a sub-agent's session key was started from, "" when unknown, wired by the
+        # dashboard: the one told about a tree on an engine only the sub-agent holds.
+        self.memory_guard_chat: Callable[[str], str] | None = None
         # Awaited by a guard pass at critical memory on a host where it can read no tool
         # tree, wired by the dashboard: stops one background job and answers whether one is
         # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).

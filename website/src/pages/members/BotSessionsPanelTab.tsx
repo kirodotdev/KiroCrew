@@ -89,7 +89,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   // since it may name a session closed since the cached one.
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, linkKey || ''),
-    queryFn: () => api.crewWorkerRecap(root, linkKey || ''),
+    queryFn: ({ signal }) => api.crewWorkerRecap(root, linkKey || '', signal),
     enabled: !!linkKey && !listedLink && slotsLoaded && !listRestoring && !listed.isPending && !listed.isFetching,
     staleTime: 0,
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
@@ -166,7 +166,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   const [reopenFailed, setReopenFailed] = useState(false)
   // A closed session past the list's page is named by the recap a link read:
   // watched, never fetched here, so the cache keeps it while the view is open.
-  const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: () => api.crewWorkerRecap(root, sessionKey), enabled: false })
+  const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: ({ signal }) => api.crewWorkerRecap(root, sessionKey, signal), enabled: false })
   const knownTitle = worker?.title || slot?.title || linkRecap.data?.title || ''
   const title = sessionDisplayTitle({ key: sessionKey, title: knownTitle })
   const group = worker?.group ?? (slot ? crewWorkerGroupOfRow(slot) : undefined)

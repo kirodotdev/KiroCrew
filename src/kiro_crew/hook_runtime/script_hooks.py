@@ -28,11 +28,13 @@ if TYPE_CHECKING:
         _HOOK_TRUNCATION_MARKER,
         _HOOKS_FILE,
         HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_POST_TOOL_USE,
         HOOK_EVENT_PRE_TOOL_USE,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
         HOOK_EVENTS_ALL,
+        HOOK_EVENTS_APPROVAL,
         HOOK_EVENTS_KAS_ONLY,
         ScriptHook,
         _audit_governance_hook_decision,
@@ -213,6 +215,12 @@ class ScriptHookResult:
     from_spec: bool = False
     #: The command string this run spawned, set when it ran to an exit; empty otherwise.
     command: str = ""
+    #: For a governance refusal (``refused``): the evaluator layer that refused
+    #: (``policy``, ``profile``, ``both``) and the bind type of the profile active for
+    #: the hook (``surface``, ``app``, ``task``), as ``ToolHookResult`` carries them for
+    #: a refused tool call. ``""`` when the refusal did not say, and for every other result.
+    governance_layer: str = ""
+    governance_bind: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -289,6 +297,14 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
+    from kiro_crew.hook_event_governance import (
+        HookDecision,
+        event_refusal,
+        hook_agent,
+        hook_origin,
+        hook_refusal,
+        task_decided,
+    )
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
@@ -301,26 +317,36 @@ async def run_script_hook(
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
     # Offloaded: resolving the governance scope can walk the profile store, which
     # must not run on the gateway's shared event loop.
-    capability_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
-    gov_denied = capability_denied
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import event_refusal
-
-        # The policy's ``events`` list names the trigger events a hook may fire on.
-        gov_denied = await timing.hop("gov_event", event_refusal, sk, firing_event)
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import hook_refusal
-
-        # The policy's ``hooks`` list names the hooks that may run, and its
-        # ``commands`` list the commands; judged on the command read above.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
+    # The checks are one decision: each hop reads the profile snapshot the first took.
+    decision = HookDecision()
+    gov_denied = capability_denied = None
+    # A folded copy (``joined``) runs as this hook, so a task profile of its own agent can
+    # refuse it; the agent comes from the hook, as a sub-agent's is judged on its parent's key.
+    copies = (hook, *getattr(hook, "joined", ()))
+    if len(copies) > 1 and not await timing.hop("gov_joined", decision.ask, task_decided, copies):
+        copies = (hook,)  # the surface alone decides, as it did the one hook it ran
+    for each in copies:
+        agent = hook_agent(each)
+        origin = await timing.hop("gov_origin", hook_origin, each)
+        capability_denied = await timing.hop(
+            "gov_capability", decision.ask, _script_hooks_capability_denied, sk, agent, origin
+        )
+        # The ``events``, ``hooks`` and ``commands`` lists, on the command read above.
+        gov_denied = capability_denied or await timing.hop(
+            "gov_event", decision.ask, event_refusal, sk, firing_event, agent, origin
+        )
+        gov_denied = gov_denied or await timing.hop(
+            "gov_hook", decision.ask, hook_refusal, sk, each, command, agent, origin
+        )
+        if gov_denied:
+            break
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
         hook.last_error = f"Blocked by governance: {gov_denied}"
         hook.run_count += 1
         _audit_governance_hook_decision(
-            sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied
+            sk, f"run_script_hook:{each.name or each.id}", "denied", gov_denied, agent
         )
         refusal = f"Blocked by governance policy: {gov_denied}"
         if capability_denied:
@@ -331,7 +357,7 @@ async def run_script_hook(
             tools = "" if firing_event == HOOK_EVENT_PRE_TOOL_USE else "; tools are not affected"
             refusal = (
                 f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
-                f"{hook_policy_name(hook)!r}, so it was not run{tools} ({gov_denied})"
+                f"{hook_policy_name(each)!r}, so it was not run{tools} ({gov_denied})"
             )
         return ScriptHookResult(
             hook_id=hook.id,
@@ -341,6 +367,9 @@ async def run_script_hook(
             exit_code=2,  # PreToolUse "block tool" convention
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),
+            # Who refused, as the refusal names it (``PolicyRefusal``); plain text names no one.
+            governance_layer=str(getattr(gov_denied, "layer", "") or ""),
+            governance_bind=str(getattr(gov_denied, "bind", "") or ""),
         )
     # Shell deny-list: the command runs via ``/bin/sh -c`` (``cmd /c`` on Windows)
     # below, OUTSIDE the ACP tool-permission/hook flow -- the same out-of-band
@@ -534,6 +563,11 @@ async def run_script_hook(
             # anchor in the group keeps the id from being handed on.
             platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
             return True
+        if platform_compat.IS_WINDOWS:
+            # The shell has exited, so ``taskkill /T`` finds no tree, but a child
+            # it left running (``start /b``) is still in the shell's tree Job,
+            # whose pin keeps the shell's pid from naming another process.
+            return await timing.hop("end_tree_job", platform_compat._end_tree_job, proc.pid)
         return False
 
     try:
@@ -647,7 +681,9 @@ async def run_script_hook(
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=cwd,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | no_console_window
+                | platform_compat.CREATE_SUSPENDED,
             )
         else:
             # The anchor keeps the hook's group id from being reissued while the
@@ -667,13 +703,21 @@ async def run_script_hook(
                     env=env,
                     cwd=cwd,
                     start_new_session=platform_compat.IS_POSIX,
-                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | no_console_window
+                    | platform_compat.CREATE_SUSPENDED,
                     group_anchor_fd=anchor_fd,
                 )
             finally:
                 if anchor_fd is not None:
                     os.close(anchor_fd)
         timing.end(spawn_phase)
+        if platform_compat.IS_WINDOWS:
+            # Both Windows spawns start suspended, so the shell is in its tree Job
+            # before it can start a child. A child whose parent exits first is out
+            # of ``taskkill /T``'s reach; the Job's end on a timeout or a cancel
+            # reaches it. Nothing ends the Job on a clean exit, as on POSIX.
+            await timing.hop("tree_job", platform_compat.start_in_tree_job, proc)
         exit_phase = timing.begin("communicate")
         try:
             (
@@ -1197,11 +1241,17 @@ class ScriptHookStore:
         acp_session_id: str | None = None,
         session_model: str | None = None,
         replay: bool = False,
+        request_id: str | None = None,
+        approval_decision: str | None = None,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
         turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
+
+        ``request_id`` and ``approval_decision`` belong to the two notify-only approval
+        events: both carry ``request_id`` (with ``session_key`` it names the
+        prompt), and ``ApprovalDecided`` also carries it as ``decision``.
 
         ``extra_hooks`` run after the stored ones, through the same matcher, gate
         and spawn, and are never persisted: they belong to the caller (an agent
@@ -1316,6 +1366,10 @@ class ScriptHookStore:
             hook_event["agent_role"] = agent_role
         if session_key:
             hook_event["session_key"] = session_key
+        if event in HOOK_EVENTS_APPROVAL:
+            hook_event["request_id"] = request_id or ""
+            if event == HOOK_EVENT_APPROVAL_DECIDED:
+                hook_event["decision"] = approval_decision or ""
 
         extra_ids = {id(h) for h in extra_hooks}
         # The extra hooks' own payload: their workspace as ``cwd``, and on a tool
@@ -1413,7 +1467,8 @@ class ScriptHookStore:
                             )
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
-                    if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
+                    tool_events = (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE)
+                    if event in tool_events or event in HOOK_EVENTS_APPROVAL:
                         if (
                             id(hook) in extra_ids
                             and getattr(hook, "matcher_mode", "glob") == "regex"
@@ -1474,26 +1529,40 @@ class ScriptHookStore:
                     # The same governance gates as a command hook, so omitting the command
                     # cannot bypass a disabled capabilities.script_hooks.
                     sk = parent_session_key or session_key or ""
+                    import kiro_crew.hook_event_governance as heg
+
+                    owner = heg.hook_agent(hook)
+                    orig = await timing.hop("gov_origin", heg.hook_origin, hook)
                     # Off the event loop, as in run_script_hook: the scope lookup can walk
-                    # the governance profile store.
+                    # the governance profile store. One snapshot for all three checks.
+                    decision = heg.HookDecision()
                     gov_denied = await timing.hop(
-                        "gov_capability", _script_hooks_capability_denied, sk
+                        "gov_capability",
+                        decision.ask,
+                        _script_hooks_capability_denied,
+                        sk,
+                        owner,
+                        orig,
                     )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import event_refusal
-
-                        gov_denied = await timing.hop("gov_event", event_refusal, sk, event)
+                        gov_denied = await timing.hop(
+                            "gov_event", decision.ask, heg.event_refusal, sk, event, owner, orig
+                        )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import hook_refusal
-
-                        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+                        gov_denied = await timing.hop(
+                            "gov_hook", decision.ask, heg.hook_refusal, sk, hook, None, owner, orig
+                        )
                     if gov_denied:
                         hook.last_run = time.time()
                         hook.last_status = "blocked"
                         hook.last_error = f"Blocked by governance: {gov_denied}"
                         hook.run_count += 1
                         _audit_governance_hook_decision(
-                            sk, f"skills_only_hook:{hook.name or hook.id}", "denied", gov_denied
+                            sk,
+                            f"skills_only_hook:{hook.name or hook.id}",
+                            "denied",
+                            gov_denied,
+                            owner,
                         )
                         logger.info(
                             "Hook %s (%s): skills-only blocked by governance: %s",
@@ -1510,6 +1579,7 @@ class ScriptHookStore:
                         f"skills_only_hook:{hook.name or hook.id}",
                         "allowed",
                         "skills-only hook permitted",
+                        owner,
                     )
                     from kiro_crew.skill_package_key import split_package_key
 

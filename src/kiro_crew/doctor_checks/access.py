@@ -51,7 +51,7 @@ def _doctor_signing_key(issues: list[str]) -> None:
     """Report the dashboard signing key file's shape: present, absent, or too short.
 
     A ``token_signing.key`` shorter than 32 bytes is never accepted, so the
-    gateway refuses to start on it (see ``slack.gateway.signing_key_preflight``)
+    gateway refuses to start on it (see ``kiro_crew.signing_key_preflight``)
     and prints the manual repair steps. This reports the same state where the
     operator is already looking, with the same steps.
 

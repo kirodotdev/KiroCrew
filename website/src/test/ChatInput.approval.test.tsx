@@ -86,6 +86,18 @@ describe('ChatInput approval flow', () => {
     // A card that can take Trust needs no line explaining its absence.
   })
 
+  it.each([
+    ['wake_shared_crew', 'while the Shared Crew preview is on, and someone else may have written in this chat'],
+    ['wake_outside_turn', 'the job may have come from outside your own messages'],
+    ['a_rule_this_build_does_not_know', ''],
+  ])('says why the chat mode did not answer a job wake: %s', (reason, text) => {
+    const state = stateWithApproval()
+    Object.assign(state.chat!.messages[1].meta!, { mode_set_aside: reason })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    if (text) expect(screen.getByTestId('mode-set-aside')).toHaveTextContent(text)
+    else expect(screen.queryByTestId('mode-set-aside')).toBeNull()
+  })
+
   it('keeps the tool label readable on a narrow row, so the buttons wrap below it (#47111)', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -402,10 +414,16 @@ describe('ChatInput approval flow', () => {
     expect(screen.getByTestId('approval-input')).toHaveTextContent('#team')
   })
 
-  it('opens with a status pill where the lock was', () => {
+  it('opens with a status pill where the lock was', async () => {
     const { container } = renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
+    const pill = screen.getByText('Waiting for approval')
     expect(container.querySelector('svg.lucide-lock')).toBeNull()
+    // Its dot holds still. A motion element carries an inline style, but only from
+    // its first frame on.
+    const dot = pill.querySelector('.bg-current')!
+    await act(async () => { for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame) })
+    expect(dot.getAttribute('style')).toBeNull()
+    expect(dot.className).not.toContain('animate-')
   })
 
   it('Allow once is the primary control and the chord\'s landing spot, and grants nothing standing', async () => {
@@ -438,7 +456,7 @@ describe('ChatInput approval flow', () => {
 
   it('keeps the card open and says why when chats are still loading', async () => {
     vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
-      new ApiError(409, 'refused', JSON.stringify({ code: 'chats_loading' })),
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
     )
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -450,6 +468,20 @@ describe('ChatInput approval flow', () => {
     await waitFor(() => {
       expect(screen.getByText(i18nT('components.approvalModePicker.chats_loading'))).toBeInTheDocument()
     })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
+  })
+
+  it.each([
+    ['Allow once', () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))],
+    ['Reject', () => rejectVia('Reject once')],
+  ])('tells %s on a loading chat to try again, not to pick a mode', async (_name, press) => {
+    vi.mocked(api.decideApproval).mockRejectedValueOnce(
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
+    )
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    press()
+    expect(await screen.findByText('Chats are still loading. Try again in a moment.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Allow once' })).toBeEnabled()
   })
 
@@ -1063,7 +1095,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     // The optimistic terminate fills the same verbatim error slot the WS retire
     // path does, so it must carry the catalog sentence, not the raw token.
     const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
+    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
     expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
     expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
     // No longer pending -> the banner unmounts.

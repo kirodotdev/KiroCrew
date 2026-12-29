@@ -157,8 +157,7 @@
       "missing_code": 1
     },
     "dashboard/handlers/core.py": {
-      "dynamic_status": 1,
-      "missing_code": 5
+      "missing_code": 3
     },
     "dashboard/handlers/core_config_patch.py": {
       "dynamic_status": 1,
@@ -166,9 +165,6 @@
     },
     "dashboard/handlers/core_config_view.py": {
       "dynamic_status": 1
-    },
-    "dashboard/handlers/core_local_token.py": {
-      "missing_code": 1
     },
     "dashboard/handlers/core_stt_settings.py": {
       "missing_code": 1
@@ -303,6 +299,12 @@
     },
     "dashboard/kiro_readiness.py": {
       "opaque_body": 1
+    },
+    "dashboard/liveness.py": {
+      "dynamic_status": 1
+    },
+    "dashboard/local_secret_routes.py": {
+      "missing_code": 3
     },
     "dashboard/messaging_api/agent_push.py": {
       "missing_code": 7

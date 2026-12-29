@@ -56,7 +56,7 @@ _KNOWN_SEAMS = frozenset(
 )
 
 #: Code the facade keeps for itself: bound on it, never served from an owner.
-_KEPT = frozenset({"logger", "parse_request", "_TurnStream", "_respond", "_run", "api_responses"})
+_KEPT = frozenset({"logger", "parse_request", "_note_turn", "_respond", "_run", "api_responses"})
 
 #: Moved classes whose module shows in tracebacks and reprs: they keep the facade's.
 _FACADE_MODULE_CLASSES = ("Refusal", "CallerGone")

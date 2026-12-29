@@ -33,6 +33,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard.owed_tabs import RESTORE_SLOT_BUDGET  # noqa: F401 -- served from here
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _normalize_slot_key
@@ -41,10 +43,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger(__name__)
-
-#: How many slots the open-tab restore fills before it stops building ordinary
-#: tabs. Below ``MAX_LIVE_SLOTS`` so a fresh boot leaves room for new chats.
-RESTORE_SLOT_BUDGET = 400
 
 #: The live-slot count at which the idle sweep starts archiving (90% of the cap).
 #: Above :data:`RESTORE_SLOT_BUDGET`, so the first pass after a full restore has
@@ -248,13 +246,9 @@ def crew_bound_on_disk(slot_key: str) -> bool:
 
     The work-ledger wake gate reads a worker whose slot is gone as closed
     (``ledger_wake.worker_closed``), so a worker tab left unbuilt or archived
-    would report a live worker as ended. The store is read by the work-ledger
-    handler module, its one dashboard seam
-    (:func:`~kiro_crew.dashboard.handlers.work_ledger.worker_holds_open_item`).
+    would report a live worker as ended.
     """
-    from kiro_crew.dashboard.handlers.work_ledger import (  # circular: handlers -> state
-        worker_holds_open_item,
-    )
+    from kiro_crew.work_ledger import worker_holds_open_item  # deferred: the ledger
 
     return worker_holds_open_item(slot_key)
 
@@ -339,16 +333,8 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
-        # A tab the restore still owes moves to the front of what is left of it.
-        if (
-            getattr(state, "restoring_open_slots", False)
-            and slot_key in state.restoring_open_slot_keys
-            and slot_key not in state._slots
-        ):
-            # The latest focus is the tab the person is on, so it goes first.
-            if slot_key in state.restore_front_keys:
-                state.restore_front_keys.remove(slot_key)
-            state.restore_front_keys.insert(0, slot_key)
+        # A tab the restore still owes is built next, whether or not it has started.
+        owed_tabs.ask(state, slot_key)
     else:
         slots.pop(conn, None)
     # Emptied by a blur or a closed socket, the last answer stays: it is what the
@@ -436,20 +422,46 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     that cannot be read keep the slot. A running background job holds the chat the
     same way (``agent_sdk.background_tasks``, the ``background_jobs`` idle hold).
     """
-    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
     from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
-    from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
+
+    return session_run_held(state, effective_session_key(slot))
+
+
+def session_run_held(state: "DashboardState", key: str, closed_slot_key: str = "") -> bool:
+    """:func:`kas_run_held` by session *key*, for a chat that may not be open.
+
+    ``idle_held_sessions`` finds a run's session through its open chat, so a chat that
+    is not open names itself in *closed_slot_key* and is looked for in the rows.
+    """
+    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
+    from kiro_crew.dashboard.kas_workflow_triggers import held_slot_keys, idle_held_sessions
     from kiro_crew.kas_workflows import router as router_mod
 
     router = getattr(router_mod, "_ROUTER", None)
     try:
-        if router is not None:
-            router.rows()
+        rows = router.rows() if router is not None else ()
+        if closed_slot_key and closed_slot_key in held_slot_keys(rows):
+            return True
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
-        logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
+        logger.debug("KAS run rows unreadable for %s", key, exc_info=True)
         return True
-    key = effective_session_key(slot)
     return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
+
+
+def work_holds_slot(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether work or a wait for a person holds *slot* with no turn of its own running.
+
+    The one list of such work: the idle sweep keeps the chat on it, and the Crew API's
+    Bot health (``crew_api_owner_bot_health``) does not call the Bot ``idle`` on it, so a
+    new kind of work is added here once. Queued sub-agents need the task store, so
+    both ask :func:`_queued_or_attached` first. Pins, loops, subscriptions, the
+    foreground and the clock keep a chat open but are not work.
+    """
+    return (
+        has_pending_approval(state, slot, count_deferred=True)
+        or subagents_attached_now(state, slot)
+        or kas_run_held(state, slot)
+    )
 
 
 def select_idle_slot_keys(
@@ -476,8 +488,7 @@ def select_idle_slot_keys(
     app-owned slot, and with *skip_busy* slots a connected dashboard shows in
     the foreground, waiting on an approval, with sub-agent work attached or
     with a Kiro Workflows run working or waiting on a person
-    (:func:`foreground_slot_keys`, :func:`has_pending_approval`,
-    :func:`subagents_attached_now`, :func:`kas_run_held`). *active_slot* is
+    (:func:`foreground_slot_keys`, :func:`work_holds_slot`). *active_slot* is
     never picked; the second return value says whether it would have been.
 
     An async caller passes *subscribed* from :func:`resource_subscribed_slot_keys`.
@@ -507,12 +518,7 @@ def select_idle_slot_keys(
         last_activity = slot_last_activity(slot)
         if not last_activity or last_activity >= cutoff:
             continue
-        if skip_busy and (
-            name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot, count_deferred=True)
-            or subagents_attached_now(state, slot)
-            or kas_run_held(state, slot)
-        ):
+        if skip_busy and (name in foreground_slot_keys(state) or work_holds_slot(state, slot)):
             continue
         if name == active_slot:
             active_is_stale = True
@@ -572,9 +578,7 @@ def _still_idle_check(
             or slot_last_activity(slot) >= held_to
             or (folder_id is not None and _slot_folder_id(slot) != folder_id)
             or name in foreground_slot_keys(state)
-            or has_pending_approval(state, slot, count_deferred=True)
-            or subagents_attached_now(state, slot)
-            or kas_run_held(state, slot)
+            or work_holds_slot(state, slot)
         ):
             raise SlotCloseError(
                 "the session became active during the idle sweep", code="slot_not_idle"

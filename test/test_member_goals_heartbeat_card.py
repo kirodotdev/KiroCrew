@@ -16,6 +16,7 @@ What these tests pin:
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ from test_member_goals_cards import _CardState, _propose_card, _run_card_plan
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import member_goals
-from kiro_crew.dashboard import goal_setup
+from kiro_crew.dashboard import goal_reminder, goal_setup
 
 KIND = catalog.KIND_CREWMATE_GOAL
 
@@ -87,8 +88,8 @@ def test_a_checked_goal_card_sets_the_goal_and_turns_the_heartbeat_on(
     assert after["heartbeat_offer"] == "accepted"
     assert len(_schedules(state, slug, "heartbeat")) == 1
 
-    # Undo: the Heartbeat off first, while the goal it needs is still there.
-    beat_undo, goal_undo = stored["plan"]["undo"]
+    # Undo: the goal first, the one step an edit can refuse, then the Heartbeat off.
+    goal_undo, beat_undo = stored["plan"]["undo"]
     assert beat_undo["body"] == {
         "member": ORDINARY,
         "heartbeat": False,
@@ -139,6 +140,10 @@ def test_apply_never_claims_a_heartbeat_the_user_turned_on_before_it(
     rec = _propose_card(state, KIND, {"member": ORDINARY, "long_term": "Hire two people"})
     assert len(rec["plan"]["apply"]) == 2
     member_goals.set_schedules(slug, ORDINARY, {"heartbeat": True})
+    # By hand means through the tab, which also makes the Heartbeat's job.
+    asyncio.run(
+        goal_reminder.sync_schedule(state.crons, slug, ORDINARY, _record(slug)["schedules"])
+    )
     assert _run_card_plan(state, rec, "apply") == [200, 409]
     stored = state._change_card_store.get(rec["id"])
     undo = (stored.get("plan") or {}).get("undo") or []

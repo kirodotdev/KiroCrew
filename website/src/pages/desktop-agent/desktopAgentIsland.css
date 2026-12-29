@@ -108,7 +108,8 @@ html[data-desktop-agent-island] [data-ring="hearing"][data-still="true"] circle 
   transition: none;
 }
 
-/* The light around the resting icon, inside its edge. */
+/* The light around the resting icon, inside its edge. Each opacity is the one
+   between two stirs (`useStir`). */
 html[data-desktop-agent-island] [data-desktop-agent-light] > i {
   position: absolute;
   inset: 0;
@@ -121,9 +122,11 @@ html[data-desktop-agent-island] [data-desktop-agent-light] > [data-tint] {
     radial-gradient(circle at 32% 22%, transparent 30%, color-mix(in srgb, var(--accent) 26%, transparent) 105%);
 }
 html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glow] {
+  opacity: 0.45;
   background: radial-gradient(circle, transparent 50%, color-mix(in srgb, var(--accent) 42%, transparent) 72%);
 }
 html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glint] {
+  opacity: 0;
   background: conic-gradient(transparent 0 58%, color-mix(in srgb, var(--accent) 85%, transparent) 84%, transparent 92%);
   mask: radial-gradient(circle, transparent 16.2px, black 16.8px);
 }

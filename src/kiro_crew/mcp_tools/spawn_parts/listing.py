@@ -31,7 +31,7 @@ from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
-from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
@@ -349,12 +349,14 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
     elif d.get("done") is True and d.get("stopped") is True:
         out = f"[STOPPED · {stopped_run_note(d)}]\n{out}"
+    from kiro_crew.mcp_reply_limit import length, reply_limit
+
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)
         or d.get("done") is not True
         or d.get("outcome") != "completed"
-        or len(sanitize_string(out)) > MAX_RESPONSE_LEN
+        or length(sanitize_string(out)) > reply_limit()
     ):
         # Only a completed run whose whole sanitized reply fits the response
         # cap can settle its completion event.

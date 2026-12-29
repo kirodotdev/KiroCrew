@@ -236,17 +236,17 @@ def test_a_spawned_runs_refusal_does_not_say_every_mode_refuses_it() -> None:
     assert "YOLO" in card.RUN_TEXT and "YOLO" in card.NOBODY_TEXT
 
 
-def test_the_tool_description_and_the_skill_say_a_mode_runs_a_spawned_runs_step() -> None:
-    # A run reads these before it calls, so they give it the rule its refusal gives.
+def test_the_tool_description_and_the_skill_name_no_approval_mode() -> None:
+    # The gateway decides whether a step runs; the model is told only what to do on a refusal.
     from kiro_crew.mcp_tools.catalog.browser import schemas
 
     tool = schemas()[0]["description"]
-    assert "js, cdp and http_get ask on a card unless YOLO or Trust is on" in tool
-    assert "run cannot run" not in tool
     path = _DEFAULTS.parents[1] / "builtin_skills/web-browse/SKILL.md"
     skill = " ".join(path.read_text(encoding="utf-8").split())
-    assert "only while the chat or job behind it is on Trust or YOLO" in skill
-    assert "in any mode" not in skill
+    for text in (tool, skill):
+        assert "YOLO" not in text and "Trust" not in text
+    assert "If js, cdp, http_get or upload is refused, report the step" in tool
+    assert "or `upload` is refused, do not retry it, report the step" in skill
 
 
 def test_the_card_shows_the_whole_call() -> None:

@@ -419,7 +419,13 @@ warning, and keeps the credential-path rules, and the reverse. They ride where t
 credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
 way. The command-line copy drops these first: past the budget the credential-path rules
 stay when they alone fit, with one warning, and otherwise neither does. Before a set is
-dropped, its repeats are (`_ask_cuts`). Where the home folder is a symlink, both sets name
+dropped, its repeats are (`_ask_cuts`). Before any other cut, the write-protected rules of
+the rows `native_allow_stores.ASK_CUT_FIRST_LEAVES` and `ASK_CUT_FIRST_PROJECT_STORES` name
+go, their repeats first, and every later cut leaves them out too, so settings past the
+budget keep each rule they kept before those rows were added
+(`_claude_cut_first_write_asks`). A cut that leaves out more than their repeats logs one
+warning that they are left out (`_log_cut_first_write_asks_over_argv_budget`), and then
+the warning, if any, the same cut gives without them. Where the home folder is a symlink, both sets name
 each row under the home as written and as resolved. The rule under the resolved spelling
 repeats the other (`_respelled_home_asks`): Claude Code matches a rule under the written
 spelling against a file opened by either one (measured on 2.1.331 and 2.1.333 for `Read`,
@@ -3117,14 +3123,20 @@ single-valued and **no provider selector is re-added**. The harness switch is
 ### Clearing effort live
 
 The adapter's `effort` select offers `default` beside the levels. A write of it
-clears the adapter's flag layer, which hands effort back to the CLI's own per-model
-resolution. That is what a cold start with no slot level runs, so `clear_effort`
-writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
-dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.115.0 session, each read
-back. A session that did not advertise `default`, or refused the write, keeps the
-reset, with the slot's level put back first. So does a session with an inherited
-level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
+clears the adapter's flag layer, and the CLI then runs its own default for the
+model. That is what a cold start with no slot level runs when Claude Code's own
+settings name no level, so `clear_effort` writes `default`
+(`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the dashboard to reset the
+session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl` is the evidence:
+`high` and then `default` written on one 0.115.0 session, each read back. When those
+settings do name one (`modelSettings.<model>.effortLevel`), the select's
+`currentValue` names it at `session/new`, and a cold start runs it while a `default`
+write runs the CLI's own default for the model. So the provider records that level
+before its first effort write (`_started_effort`, `AcpProvider.harness_default_effort`)
+and the clear writes it back on the model the session started on; any other model
+keeps the `default` write. A session that did not advertise the value the clear writes,
+or refused the write, keeps the reset, with the slot's level put back first. So does a
+session with an inherited level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
 factory as `inherited_effort`): a cold start applies that level, not the adapter's
 default. A slot clear (`every_model=True`) also drops the levels stored for models
 the session ran before, so a fallback restore does not re-apply one; a refused

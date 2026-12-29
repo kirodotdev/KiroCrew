@@ -73,6 +73,8 @@ GATEWAY_NOTICE_SESSION_RECONNECT_GIVE_UP = "session_reconnect_give_up"
 GATEWAY_NOTICE_CREDENTIALS_RELOADING = "credentials_reloading"
 GATEWAY_NOTICE_REASONING_MISMATCH_REBUILDING = "reasoning_mismatch_rebuilding"
 GATEWAY_NOTICE_IMAGE_HISTORY_RESTARTING = "image_history_restarting"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_REMOVING_IMAGES = "context_overflow_removing_images"
+GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING = "context_overflow_compacting"
 GATEWAY_NOTICE_CONVERSATION_REJECTED_RESTARTING = "conversation_rejected_restarting"
 GATEWAY_NOTICE_COMPACTION_RETRYING = "compaction_retrying"
 GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED = "compaction_failed_turn_ended"
@@ -177,7 +179,8 @@ GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED = "background_turn_abandoned"
 GATEWAY_NOTICE_CREW_TURN_NO_PERMIT = "crew_turn_no_permit"
 
 # Interruption rows a restart or a chat-close reconcile lands
-# (``slot_persistence/turn_marker``). Fixed text; no args.
+# (``slot_persistence/turn_marker``). Fixed text. The restart row carries ``partial: 0``
+# when no part of the reply is in the chat to look at; else no args.
 GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
@@ -191,6 +194,16 @@ GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsu
 # ``host_auth.signed_out_message``; only the sentences ``host_auth.kas_signed_out_route``
 # recognises get it, with the route they name in ``notice_args["route"]``.
 GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
+
+# Kiro refused a prompt while the sign-in is valid (``AcpError.signed_in_refused``):
+# the one retry after Crew renewed the sign-in, and the row that ends the turn.
+# Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
+GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+
+# A Kiro sign-in that could not be renewed now and was not refused. Its English is
+# ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"
 
 # The Windows spawn a host policy refused (``AcpSpawnBlocked``). Its English is
 # ``spawn_blocked.spawn_blocked_message``; the file it names rides in
@@ -270,6 +283,11 @@ GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 # job's own text, and ``mb``, what it held (int).
 GATEWAY_NOTICE_BACKGROUND_JOB_MEMORY_STOPPED = "background_job_memory_stopped"
 
+# A chat whose saves are refused because it is stored under an old file name
+# (``dashboard/unsaved_notice``). A Bot has one chat, so its row names no new chat.
+GATEWAY_NOTICE_CHAT_NOT_SAVED = "chat_not_saved"
+GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED = "bot_chat_not_saved"
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"
@@ -302,6 +320,12 @@ GATEWAY_TERMINAL_OUTPUT_WAITING_TEXT = (
 GATEWAY_WEBHOOK_MESSAGE_WAITING_TEXT = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
 GATEWAY_QUEUE_REMOVAL_UNSAVED_TEXT = (
     "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it."
+)
+GATEWAY_CHAT_NOT_SAVED_TEXT = (
+    "New messages in this chat are not saved. Start a new chat to write messages that are saved."
+)
+GATEWAY_BOT_CHAT_NOT_SAVED_TEXT = (
+    "New messages in this chat are not saved. Copy what you want to keep."
 )
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
 
