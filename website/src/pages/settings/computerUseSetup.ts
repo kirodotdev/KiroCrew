@@ -558,11 +558,13 @@ const HOLDER_HINT_UNKNOWN = 'pages.settings.computerUseSetup.holder_hint_unknown
 
 /** The one table for a permission step's title, line, hint and buttons, so a
  *  heading never asks for one thing while a button does another. `askOffered` is
- *  `useGrantAsk`'s `offered` for the step's grant. A step that asks for a restart offers Close
+ *  `useGrantAsk`'s `offered` for the step's grant; the ask opens the pane too, so with
+ *  `noticeAsksForCheck` (a shown notice says to run the check, `checkFailedKey`) Run
+ *  check stands beside it. A step that asks for a restart offers Close
  *  alone: only the person can quit the app, and the status push ends the step once
  *  Kiro Crew started again (`watchScreenRecording`). The desktop app needs no hint,
  *  being Kiro Crew's own. */
-export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean): PermissionStep {
+export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean, noticeAsksForCheck = false): PermissionStep {
   if (responsible?.kind === 'self') {
     return { need: 'start_again', title: { key: START_AGAIN_TITLE }, line: 'restart_cost', hint: null, primary: 'close', secondary: null }
   }
@@ -577,7 +579,7 @@ export function permissionStep(step: GrantStep, responsible: ComputerUseResponsi
   }
   const title = { key: GRANT_TITLE[step].named, vars: { name: holder } }
   const hint = responsible?.kind === 'this_app' ? null : HOLDER_HINT
-  if (askOffered) return { need: 'grant', title, line: 'grant_answer', hint, primary: 'ask', secondary: 'open_settings' }
+  if (askOffered) return { need: 'grant', title, line: 'grant_answer', hint, primary: 'ask', secondary: noticeAsksForCheck ? 'run_check' : 'open_settings' }
   return { need: 'grant', title, line: 'grant_answer', hint, primary: 'open_settings', secondary: 'run_check' }
 }
 

@@ -8704,7 +8704,9 @@ The UI is three pieces under `website/src/pages/settings/`:
   Accessibility** or **Ask macOS for Screen Recording** (`ASK_LABEL`), after which the
   app opens the pane with its permission guide, until the app answers a click with
   anything but `no_click` (`offered` from `useGrantAsk`, which the card reads too), since no later
-  click can have macOS ask then; else Run check and **Open System Settings**. A
+  click can have macOS ask then. While the dialog shows that a check did not pass
+  (`checkFailedKey`, whose text says to run the check), **Run check** stands there in place of
+  **Open System Settings**, which the ask opens anyway. Else Run check and **Open System Settings**. A
   `reopen` step's heading says to quit and reopen the holder, else the app that
   started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
   Crew from the desktop app or a terminal you keep open. For a `self` answer, where

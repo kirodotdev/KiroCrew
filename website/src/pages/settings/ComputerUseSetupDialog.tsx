@@ -319,10 +319,10 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   useEffect(() => setGrantSince(Date.now()), [step])
   const pane: SetupPane = step === 'screen_recording' ? 'screen_recording' : 'accessibility'
   const grantAsk = useGrantAsk(pane, () => setGrantSince(Date.now()))
-  // The step's title, line, hint and buttons, from one table.
-  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered) : null
-
   const checkFailedTextKey = doc ? checkFailedKey(doc) : null
+  // The step's title, line, hint and buttons, from one table.
+  const permission = step ? permissionStep(step, permissions?.responsible, grantAsk.offered, checkFailedTextKey !== null) : null
+
   const problem = doc ? problemText(doc, checkFailedTextKey ? i18nT(checkFailedTextKey) : null) : null
   /** True when the view's own body already shows `problem`, so it is not repeated. */
   let bodyShowsProblem = false

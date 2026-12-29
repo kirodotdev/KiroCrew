@@ -161,7 +161,7 @@ turn on, with the card's info icon beside it, and offers **Open System Settings*
 which opens that permission's pane, and **Run check**, in case the permission
 works although it reads as missing. Where the card has
 it, the **Ask macOS** button takes the place of Run check until the app
-has asked. When macOS holds Kiro Crew's own program responsible, no switch can
+has asked, or of Open System Settings when a check did not pass. When macOS holds Kiro Crew's own program responsible, no switch can
 help, so the step asks you to start Kiro Crew from the desktop app or a terminal
 you keep open, as the card does, and says that your open chats restart and your
 messages stay. Its one button is **Close**. The dialog moves on
