@@ -9412,9 +9412,38 @@ cannot be written refuses the save; after the commit the newest commit compacts
 it to its own rows. On Windows each rename of a save (the quarantine sidecar,
 this record, the store) waits up to 2 s for another process's handle to close
 (`store._REPLACE_BUDGET_SECONDS`) before the save is refused.
-`_load()` arms only a row whose digest is recorded. Any other
-row (a `message`, `slot_key`, `self_armed` or `monitor` changed outside the
-gateway, or a row added by hand) loads STOPPED with `stopped_reason`
+The same record keeps, under `rows`, each committed row keyed by its digest (its
+sealed copy), written in the same union-then-compact order; a row the loader could
+not parse is never sealed. A load seals, under the commit lock, the rows it verified
+and parsed that have no copy yet (no record yet, or one a build before the copy
+wrote). Only a missing record adopts: a present record that is not an object
+(`null`, a list) verifies nothing.
+`_load()` arms a row whose digest is recorded as it stands. A row whose digest
+misses but whose id has exactly one recorded copy is RESTORED from that copy
+(`autonudge_row_seal.py`); two recorded copies of one loop mean a save
+whose rename may not have landed, and the row is held as below. Every field comes
+from the copy, so a changed `message`, `banner`, `slot_key`, cap, stop file,
+`gate`, `judge`, watch subject, wake text, hold or failure streak is thrown away
+and the loop keeps the rights it had. From the changed row only these are taken,
+each toward less: integer spend counters (`cycle_count`, the watch's wake, turn,
+token, probe and error counts; a bool, float, negative or out-of-range value is
+ignored) as the larger value, an owed judge or floor wake only when both rows owe
+it, and a terminal turn or notice the row delivered for the copy's own pending
+outcome. A cycle the row claimed and never settled is carried as a claim, which
+the loader holds as `interrupted_cycle` exactly as for a verified row. Cursors,
+verdicts, observations, fingerprints, holds and deadlines are the copy's: an
+older one costs at most one repeated read or wake per subject, which the save
+after it seals. A row the copy has running but the row has stopped, or both
+stopped for different reasons, is held as below, so a pause or a finish is never
+undone; the torn-write resume does not run on a restored row. A restore that
+raises leaves that row held and the other rows loading. Each restore logs a
+warning and an SEL `monitor_load` / `denied` audit naming the loop, and the
+restored row is saved. `LOOP_FIELD_RULES` and `MONITOR_FIELD_RULES` name the rule
+for every field, and `test_every_loop_and_monitor_field_has_a_restore_rule` fails
+a new field without one. Channel loops are restored the same way: the restore is
+the loader's, and no channel path reads the row it threw away.
+Any other row (one with no sealed copy, or a row added by hand) loads STOPPED
+with `stopped_reason`
 `unverified_row`, whatever reason it stored (a stored pause or finish is part of
 what changed), a warning and an SEL `monitor_load` / `denied` audit. It is never
 deleted. A loop is revived only by a resume through the dashboard route:
@@ -9446,8 +9475,10 @@ changed one. No record at all is the first start on a build that keeps
 one: the current rows are adopted once and the record is written then. An
 unreadable or malformed record reads as empty, so every row loads stopped. A
 build without the record does not update it, so after a downgrade and a fresh
-upgrade every row the older build rewrote loads stopped too; that cannot be told
-apart from a change made outside the gateway. `scripts/sync-to-remote.sh` copies
+upgrade every row the older build rewrote is restored from its sealed copy, and
+a change a person made through that older build goes back to the last row this
+build saved. A row with no copy loads stopped: that cannot be told apart from a
+change made outside the gateway. `scripts/sync-to-remote.sh` copies
 the record with the store (or, when the local machine keeps none, removes the
 remote's so its next start adopts the copied rows), so loops moved to another
 host keep running.
