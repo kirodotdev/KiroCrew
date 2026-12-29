@@ -312,6 +312,22 @@ def _profile_region(arn: str) -> str:
         return ""
 
 
+def _lookup_failure_answer(err: control_plane.ControlPlaneError) -> dict[str, Any]:
+    """The poll's answer for a profile lookup that failed after the sign-in was approved."""
+    throttled = isinstance(err, control_plane.ControlPlaneThrottled)
+    answer: dict[str, Any] = {
+        "status": "error",
+        "code": "profile_lookup_throttled" if throttled else "profile_lookup_failed",
+    }
+    if err.status is not None:
+        # What Kiro answered, for the card and the CLI to show: the HTTP
+        # status and the error type, a bare name. Never the body.
+        answer["refusal"] = {"status": err.status}
+        if err.kind:
+            answer["refusal"]["type"] = err.kind
+    return answer
+
+
 def _idc_lookup_context(pending: _PendingOidcLogin) -> str:
     """The start URL, region and control planes behind one IdC profile lookup, for logs.
 
@@ -329,6 +345,9 @@ def _idc_lookup_context(pending: _PendingOidcLogin) -> str:
 # never reach this machine's loopback (tunnel, tailnet, phone) degrades to the
 # device flow within one sitting instead of holding an allowlisted port all day.
 LOOPBACK_TIMEOUT_SECS = 300.0
+# The same wait for a Work account, which has no device flow to degrade to: a
+# company's own sign-in page and approval step get the time a device code gives.
+EXTERNAL_IDP_TIMEOUT_SECS = 600.0
 
 
 @dataclass
@@ -963,18 +982,7 @@ class KasLoginService:
                     "could not resolve IdC profile ARN (%s): %s", _idc_lookup_context(pending), err
                 )
                 await self._forget(login_id)
-                throttled = isinstance(err, control_plane.ControlPlaneThrottled)
-                answer: dict[str, Any] = {
-                    "status": "error",
-                    "code": "profile_lookup_throttled" if throttled else "profile_lookup_failed",
-                }
-                if err.status is not None:
-                    # What Kiro answered, for the card and the CLI to show: the HTTP
-                    # status and the error type, a bare name. Never the body.
-                    answer["refusal"] = {"status": err.status}
-                    if err.kind:
-                        answer["refusal"]["type"] = err.kind
-                return answer
+                return _lookup_failure_answer(err)
             profiles = listing.profiles
             if not profiles:
                 # Everything needed to tell a wrong host or region from a real
@@ -1456,7 +1464,7 @@ class KasLoginService:
                 sock.close()
 
         task.add_done_callback(_close_socket)
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=LOOPBACK_TIMEOUT_SECS)
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=EXTERNAL_IDP_TIMEOUT_SECS)
         result = await self._register_pending(
             _PendingLoopbackLogin(task=task, provider=None, expires_at=expires_at, listed=listed),
             user_code="",
@@ -1568,7 +1576,7 @@ class KasLoginService:
             port,
             state,
             _finish,
-            timeout_secs=LOOPBACK_TIMEOUT_SECS,
+            timeout_secs=EXTERNAL_IDP_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
             # Several profiles: the dashboard still asks which one.
             signed_in_page=lambda done: (
@@ -1629,7 +1637,8 @@ class KasLoginService:
         degrade to the device flow for the same provider without a detour through
         an error screen. A failure's code names its cause so the code screen can say
         why: ``loopback_wrong_address``, ``loopback_exchange_failed``, else
-        ``loopback_failed``.
+        ``loopback_failed``. A Work account's failed profile lookup has the codes a
+        company sign-in's has.
         """
         if not pending.task.done():
             # An approved organization sign-in still listing its profiles lives by
@@ -1674,6 +1683,8 @@ class KasLoginService:
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)
+        if isinstance(err, control_plane.ControlPlaneError):
+            return _lookup_failure_answer(err)
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"
         elif isinstance(err, _LoopbackExchangeError):
