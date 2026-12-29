@@ -5,7 +5,7 @@ author: CTTY (drafted with an agent session)
 created: 2026-12-29
 last-audited: 2026-12-29
 audited-at: f1fbce8662
-doc-pr: null
+doc-pr: 62095
 implementation-prs: []
 tracking-issues: []
 supersedes: []
