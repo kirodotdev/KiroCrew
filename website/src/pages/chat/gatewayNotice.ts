@@ -327,6 +327,7 @@ const RESUME_KEY = {
   turn_stalled_give_up: 'pages.chat.errorCard.retry_turn_stalled',
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
+  kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'

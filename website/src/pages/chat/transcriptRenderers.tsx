@@ -1088,8 +1088,13 @@ export function createTranscriptRenderers(
           />
         )
         // Only where the surface acts on this gateway's own sign-in, as the sign-in button is.
-        const chooser = newest && !!o.onOpenSignIn && isKiroProfileGone(m)
-        return ctx.row(chooser ? <>{card}<KiroProfileGoneChooser ts={(attempts?.at(-1) ?? m).ts} /></> : card)
+        if (!newest || !o.onOpenSignIn || !isKiroProfileGone(m)) return ctx.row(card)
+        // A later turn is past this refusal: its profile may be the one just chosen.
+        if (ctx.messages.some((_, j) => j > lastError && followsUpError(ctx.messages, lastError, j))) return ctx.row(card)
+        // Keyed by the newest attempt: the next refusal folds into this card and opens a new chooser.
+        const refused = attempts?.at(-1) ?? m
+        const id = typeof refused.meta?.mid === 'string' ? refused.meta.mid : refused.ts
+        return ctx.row(<>{card}<KiroProfileGoneChooser key={id} id={id} ts={refused.ts} /></>)
       },
     },
     // Replaces the SDK's `user` entry (same id) ONLY when the host asks for it:

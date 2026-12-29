@@ -9870,6 +9870,7 @@
         "retry_tools_not_ready": "Der Agent konnte nicht starten, weil seine integrierten Tools nicht rechtzeitig bereit waren. Deine Nachricht ist noch da – wieder aufnehmen, um es erneut zu versuchen. Wenn das wieder passiert, stehen die Details im Gateway-Protokoll.",
         "retry_backend_hiccup": "Der Agent hatte ein kurzes Problem – wieder aufnehmen, um an der Unterbrechung weiterzumachen.",
         "retry_kas_signed_in": "Bei Kiro angemeldet – wieder aufnehmen, um deine Nachricht erneut zu senden.",
+        "retry_kiro_profile_gone": "Dein Kiro-Profil ist nicht mehr verfügbar. Wähle unter Einstellungen → Kiro-Konto ein anderes und drücke dann „Wieder aufnehmen“.",
         "default_model": "Standardmodell ändern",
         "default_model_hint": "Einstellungen → Chat → Standardmodell öffnen. Neue Sitzungen starten mit diesem Wert.",
         "agent_harness": "Agent-Harness ändern",

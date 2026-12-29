@@ -12,6 +12,7 @@ refresh and the engine, which keeps the token it drew at its start, as KAS does.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -359,6 +360,70 @@ async def test_nothing_else_is_called_a_deleted_profile(
     slot, refresh = await _send(tmp_path, monkeypatch, _Kiro(set()), renewed)
     assert _notices(slot)[-1] == (None, "signed_in_refused")
     refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"profile_arn": _OTHER}, {"access_token": "at-2"}, None])
+async def test_a_sign_in_changed_while_the_list_was_read_is_not_blamed(vault, monkeypatch, change):
+    from kiro_crew.acp.kas_refused_profile import profile_gone
+
+    _company_vault(vault)
+    asked = _profiles(monkeypatch, _OTHER)
+
+    async def read(*_args, **_kwargs):
+        if change is None:
+            vault.delete("identity_center")
+        else:
+            vault.save(replace(vault.resolve(), **change))
+        return asked.return_value
+
+    asked.side_effect = read
+    assert await profile_gone(vault, token_digest("at-1")) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answered_by", "gone"), [("https://viewer", False), ("u", True)])
+async def test_a_list_of_the_relay_viewer_alone_proves_nothing(
+    vault, monkeypatch, answered_by, gone
+):
+    from kiro_crew.acp.kas_refused_profile import profile_gone
+
+    _company_vault(vault)
+    asked = _profiles(monkeypatch, _OTHER)
+    asked.return_value.url = answered_by
+    viewer = AsyncMock(return_value="https://viewer")
+    monkeypatch.setattr("kiro_crew.auth.service._relay_viewer_cps_url", viewer)
+    assert await profile_gone(vault, token_digest("at-1")) is gone
+
+
+@pytest.mark.asyncio
+async def test_one_deadline_covers_the_whole_check(vault, monkeypatch):
+    from kiro_crew.acp import kas_refused_profile
+
+    _company_vault(vault)
+    asked = _profiles(monkeypatch, _OTHER)
+
+    async def never() -> str:
+        await asyncio.Event().wait()
+        return ""
+
+    monkeypatch.setattr("kiro_crew.auth.service._relay_viewer_cps_url", never)
+    monkeypatch.setattr(kas_refused_profile, "CHECK_TIMEOUT_SECS", 0)
+    assert await kas_refused_profile.profile_gone(vault, token_digest("at-1")) is False
+    asked.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_profile_list_reads_the_proxy_off_the_event_loop(monkeypatch):
+    threads = []
+    session = MagicMock()
+    session.post.side_effect = aiohttp.ClientConnectionError()
+    monkeypatch.setattr(
+        control_plane, "resolve_proxy", lambda _url: threads.append(threading.current_thread())
+    )
+    with pytest.raises(aiohttp.ClientConnectionError):
+        await control_plane.list_available_profiles("t", region="us-east-1", session=session)
+    assert threads and threading.main_thread() not in threads
 
 
 @pytest.mark.asyncio

@@ -1004,7 +1004,8 @@ machine-mode, workload-identity or API-key engine keeps its error.
 A company sign-in's chosen profile can be deleted, and Kiro refuses that with the same
 sentence. So before any renewal `acp/kas_refused_profile.profile_gone` reads the sign-in's
 profile list, once per refused turn and for at most 10 s. A complete, non-empty list without
-the profile in use ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
+the profile in use, read from Kiro's own hosts while the stored sign-in and profile stayed the
+same, ends the turn with `KIRO_PROFILE_GONE_TEXT`, tagged `kiro_profile_gone`
 beside `signed_in_refused` (notice `kiro_profile_gone`). Any other answer proves nothing and
 the turn goes on below. The dashboard opens Settings > Kiro account's own chooser over that
 row by itself, once, for whoever may change the profile (`KiroProfileGoneChooser`); Resume

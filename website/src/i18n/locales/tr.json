@@ -11064,6 +11064,7 @@
         "retry_backend_hiccup": "Ajan kısa süreli bir sorunla karşılaştı — durduğu yerden ilerlemek için sürdürün.",
         "retry_connection_lost": "Bağlantı kesildi{{detail}} — durduğu yerden ilerlemek için sürdürün.",
         "retry_kas_signed_in": "Kiro oturumu açıldı — mesajınızı yeniden göndermek için sürdürün.",
+        "retry_kiro_profile_gone": "Kiro profiliniz artık kullanılamıyor. Ayarlar → Kiro hesabı bölümünden başka bir profil seçin, ardından Sürdür'e basın.",
         "retry_session_busy": "Oturum meşgul — durduğu yerden ilerlemek için sürdürün.",
         "retry_tool_stalled": "Araç takılmış görünüyor — durduğu yerden ilerlemek için sürdürün.",
         "retry_tools_not_ready": "Yerleşik araçları zamanında hazır olmadığı için ajan başlatılamadı. Mesajınız hâlâ burada — yeniden denemek için sürdürün. Sorun devam ederse ayrıntılar ağ geçidi günlüğündedir.",

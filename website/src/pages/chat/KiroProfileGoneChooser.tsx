@@ -16,14 +16,14 @@ const opened = new Set<string>()
  * shortcut: "just refused" compares the gateway's clock with the browser's, so with clocks
  * apart it may stay closed, or open once for an older row; carry the age if that matters.
  */
-export default function KiroProfileGoneChooser({ ts }: { ts: string | undefined }) {
+export default function KiroProfileGoneChooser({ id, ts }: { id: string | undefined; ts: string | undefined }) {
   const { data: status } = useKasLoginStatus()
   const [open, setOpen] = useState(false)
   const canChange = status?.can_change_profile === true
   useEffect(() => {
-    if (!canChange || !ts || opened.has(ts) || !(Date.parse(ts) >= PAGE_OPENED_AT)) return
-    opened.add(ts)
+    if (!canChange || !id || !ts || opened.has(id) || !(Date.parse(ts) >= PAGE_OPENED_AT)) return
+    opened.add(id)
     setOpen(true)
-  }, [canChange, ts])
+  }, [canChange, id, ts])
   return open ? <KiroProfileChange auto /> : null
 }
