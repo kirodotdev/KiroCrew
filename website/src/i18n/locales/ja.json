@@ -1560,7 +1560,7 @@
       "resolve_failed_title": "インポートは保存されましたが、両方を保持または私のものを置き換えは完了しませんでした。下からもう一度お試しください。",
       "your_existing_kirocrew_setup_will_not_be_affecte": "既存の {{productName}} セットアップは影響を受けません。",
       "came_over": "引き継いだもの",
-      "not_new": "新しくないもの",
+      "not_new": "{{productName}} が把握済みのもの",
       "not_brought_over": "引き継がなかったもの",
       "skills_came_over_other": "{{n}} 件のスキルを引き継ぎました。",
       "instructions_came_over": "{{tools}} の指示を引き継ぎました。",

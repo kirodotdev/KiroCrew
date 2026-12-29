@@ -1690,7 +1690,7 @@
       "resolve_failed_title": "Tu importación está guardada, pero Conservar ambos o Reemplazar la mía no se completó. Vuelve a intentarlo abajo.",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Tu configuración existente de {{productName}} no se verá afectada.",
       "came_over": "Traídos",
-      "not_new": "No nuevos",
+      "not_new": "Ya conocidos por {{productName}}",
       "not_brought_over": "No traídos",
       "skills_came_over_one": "Se trajo {{n}} habilidad.",
       "skills_came_over_many": "Se trajeron {{n}} habilidades.",

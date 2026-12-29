@@ -1657,7 +1657,7 @@
       "resolve_failed_title": "তোমার ইমপোর্ট সংরক্ষিত হয়েছে, কিন্তু দুটোই রাখুন বা আমারটি বদলে দিন সম্পন্ন হয়নি। নিচে আবার চেষ্টা করো।",
       "your_existing_kirocrew_setup_will_not_be_affecte": "আপনার বিদ্যমান {{productName}} সেটআপ প্রভাবিত হবে না।",
       "came_over": "আনা হয়েছে",
-      "not_new": "নতুন নয়",
+      "not_new": "{{productName}}-এর আগে থেকেই জানা",
       "not_brought_over": "আনা হয়নি",
       "skills_came_over_one": "{{n}}টি স্কিল আনা হয়েছে।",
       "skills_came_over_other": "{{n}}টি স্কিল আনা হয়েছে।",

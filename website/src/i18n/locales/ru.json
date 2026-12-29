@@ -1723,7 +1723,7 @@
       "resolve_failed_title": "Импорт сохранён, но действие Оставить оба или Заменить мою не выполнено. Попробуй ещё раз ниже.",
       "your_existing_kirocrew_setup_will_not_be_affecte": "Ваша существующая конфигурация {{productName}} не будет затронута.",
       "came_over": "Перенесено",
-      "not_new": "Не новое",
+      "not_new": "Уже известно {{productName}}",
       "not_brought_over": "Не перенесено",
       "skills_came_over_one": "{{n}} навык перенесён.",
       "skills_came_over_few": "{{n}} навыка перенесено.",
