@@ -355,6 +355,14 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         methods=ANY,
         held_in="kiro_crew.dashboard.crew_api_questions",
     ),
+    # The settings say which code and account the host runs with.
+    OwnerRule(
+        "gateway_settings.access",
+        Reason.SECURITY,
+        ("/v1/crew/owner/settings",),
+        methods=ANY,
+        held_in="kiro_crew.dashboard.crew_api_owner_settings",
+    ),
     # -- the owner's machine and accounts ----------------------------------------
     OwnerRule(
         "terminal.use", Reason.SECURITY, ("/api/terminal/**", "/api/ws/terminal/**"), methods=ANY

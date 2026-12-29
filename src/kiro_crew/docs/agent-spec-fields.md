@@ -937,14 +937,30 @@ pointer (`KRB5CCNAME`) and, when the agent's sandbox forwards your ssh-agent,
 (`type` `http` or `sse`) reach the server the same way: the snapshot holds its `url` and `headers`, and KAS starts
 the launcher as a local stdio server that relays each message to that url with
 the headers added and follows no redirect. Like KAS, it falls back to the older
-`sse` transport when the server refuses streamable HTTP. KAS starts any entry that carries a `command` as a local process, so a
+`sse` transport when the server refuses streamable HTTP. A remote entry can
+also name a `headersHelper`: a command whose stdout is a JSON object of headers,
+written as an argv list or as a string run with `/bin/sh -c` (a string is ignored
+on Windows). It never crosses the KAS wire. The bridge runs it on this machine,
+with `KIROCREW_MCP_TARGET_URL` set to the entry's configured `url`, before the
+first request and once more after a 401, then sends that request again once; the
+older `sse` transport does the same, though it posts to the message path the
+server names, which can differ from that `url`. Its headers are laid over the
+entry's own `headers`. An entry with a helper and no static `headers` is bridged
+too, so the plain-`http://` rule below applies to it as to one with `headers`:
+the helper's headers go in cleartext unless
+`agent.kas_refuse_plain_http_mcp_headers` is `true`.
+One run may take 20 seconds and print at most 16 KB, and its stderr is discarded.
+A failed run, or one header that cannot be sent as printed, refuses the request
+instead of sending it without them. On Windows a bare helper name is looked up on
+`PATH` only, never in the working folder. The project MCP approval card shows a
+helper the way it shows a command. KAS starts any entry that carries a `command` as a local process, so a
 remote entry (a `url` with a `type` of `http` or `sse`, or with a blank
 `command`) is sent without its `command`; the placeholder the agent schema
 requires, such as `"http"`, would otherwise start a program by that name, and
 its `headers` would not reach the bridge. KAS connects only to an `https://` url or `http://` on this machine
 (`localhost`, `127.0.0.1`, `::1`), so a plain `http://` url to another host with no
-`headers` does not run, and the session notice names it. One with `headers` still
-connects through Crew's bridge, which sends the headers in cleartext, unless
+`headers` and no `headersHelper` does not run, and the session notice names it. One
+with either still connects through Crew's bridge, which sends the headers in cleartext, unless
 `agent.kas_refuse_plain_http_mcp_headers` is `true` (off by default); then it does
 not run either, and the notice names it. With
 `agent.mcp_registry_mode` on, Crew withholds every server it did not author, and the

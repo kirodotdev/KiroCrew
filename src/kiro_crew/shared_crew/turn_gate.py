@@ -72,37 +72,41 @@ _ERROR_CLS = "msg msg-err"
 #: Turn outcomes (``metrics.turns.turn_outcome``) that settle the work ``failed``.
 _FAULT_OUTCOMES = frozenset({"error", "timeout", "stall_exhausted"})
 
-#: Slot or session key -> (principal, task) of a turn running outside admitted
-#: work (fair admission off). Admitted work is stopped through the admission
+#: Slot or session key -> (principal, task) of each turn running outside admitted
+#: work (fair admission off), the newest last. Admitted work is stopped through the admission
 #: service; this is how a removed person's unadmitted turn is found. In memory.
-_UNADMITTED_RUNNING: dict[str, tuple[str, asyncio.Task[Any] | None]] = {}
+_UNADMITTED_RUNNING: dict[str, list[tuple[str, asyncio.Task[Any] | None]]] = {}
 
 
 @contextlib.contextmanager
 def _running_unadmitted(slot_key: str, principal_id: str) -> Iterator[None]:
     entry = (principal_id, asyncio.current_task())
-    prior = _UNADMITTED_RUNNING.get(slot_key)
-    _UNADMITTED_RUNNING[slot_key] = entry
+    _UNADMITTED_RUNNING.setdefault(slot_key, []).append(entry)
     try:
         yield
     finally:
-        if _UNADMITTED_RUNNING.get(slot_key) is entry:
-            if prior is None:
-                _UNADMITTED_RUNNING.pop(slot_key, None)
-            else:
-                _UNADMITTED_RUNNING[slot_key] = prior
+        # Turns of one key can overlap and end in any order: each takes out only itself.
+        left = [e for e in _UNADMITTED_RUNNING.get(slot_key, ()) if e is not entry]
+        if left:
+            _UNADMITTED_RUNNING[slot_key] = left
+        else:
+            _UNADMITTED_RUNNING.pop(slot_key, None)
 
 
 def unadmitted_slots(principal_ids: Iterable[str]) -> list[str]:
     """The keys running a turn charged to one of *principal_ids* outside admitted work."""
     wanted = frozenset(principal_ids)
-    return [key for key, (pid, _t) in list(_UNADMITTED_RUNNING.items()) if pid in wanted]
+    return [
+        key
+        for key, running in list(_UNADMITTED_RUNNING.items())
+        if any(pid in wanted for pid, _t in running)
+    ]
 
 
 def cancel_unadmitted(key: str) -> bool:
-    """Cancel the turn under *key* that runs in no chat slot (a thread or side reply)."""
-    entry = _UNADMITTED_RUNNING.get(key)
-    task = entry[1] if entry else None
+    """Cancel the newest turn under *key* that runs in no chat slot (a thread or side reply)."""
+    running = _UNADMITTED_RUNNING.get(key)
+    task = running[-1][1] if running else None
     if task is None or task.done():
         return False
     task.cancel()

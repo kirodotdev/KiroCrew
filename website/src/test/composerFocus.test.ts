@@ -197,6 +197,51 @@ describe('focusComposerForOpenedSession — a quick-search surface opened a sess
     expect(document.activeElement).toBe(composer)
   })
 
+  /** A focused text field, with the clock the wait reads held at a fixed instant. */
+  const focusedField = () => {
+    vi.setSystemTime(1_000)
+    const field = document.body.appendChild(document.createElement('input'))
+    onTestFinished(() => { vi.useRealTimers(); field.remove() })
+    field.focus()
+    return field
+  }
+
+  it('waits for the surface to close when the switch lands first', async () => {
+    const field = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED))
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).toBe(field)
+    field.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).toBe(composer)
+  })
+
+  it('stops waiting after a second for a surface that stays open', async () => {
+    const field = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED))
+    await flushFrame()
+    vi.setSystemTime(3_000)
+    await flushFrame()
+    await flushFrame()
+    field.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
+  })
+
+  it('does not wait for a field the user went to after the choice', async () => {
+    const own = focusedField()
+    focusComposerForOpenedSession(Promise.resolve({ key: OPENED }), OPENED, storeOn(OPENED), document.createElement('input'))
+    await flushFrame()
+    await flushFrame()
+    own.remove()
+    await flushFrame()
+    await flushFrame()
+    expect(document.activeElement).not.toBe(composer)
+  })
+
   it('focuses nothing when the switch rejects — the unwind restored the origin — and does not leak the rejection', async () => {
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)

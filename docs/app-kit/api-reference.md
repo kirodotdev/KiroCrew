@@ -1786,6 +1786,8 @@ the dashboard draws that part.
   so you need no close button of your own.
 - Label the button that calls `next()` Next, and Done on the last step: the line of an
   agent's guide names them.
+- Call `next()` only from the person's press. A step that moves on by itself skips lines
+  the person never read, and on an agent's guide it skips the agent's steps too.
 - When a component throws while drawing, the dashboard draws that part itself, at the same
   step, until the page is loaded again. An error in your click handler is yours to catch.
 - Your look appears only while the control is on screen; otherwise the dashboard's card
@@ -3929,7 +3931,8 @@ Windows does not have), `build_failed` (the sessions archive could not be built)
 `nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
 were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
 `store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
-you can record it. Every call writes one Security Event Log row under your app. Delete an
+you can record it. `store_rejected_link` means the store's path holds a link the Gateway
+does not follow: one below the home, a home link that leads nowhere or links to itself or, on Windows, any link. Every call writes one Security Event Log row under your app. Delete an
 export once you have used it; the Gateway does not.
 
 ### Data home (`ctx.data_home`)

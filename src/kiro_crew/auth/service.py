@@ -512,6 +512,8 @@ class KasLoginService:
         # would put a credential back into a vault the user had just emptied.
         self._epoch = 0
         self._lock = asyncio.Lock()
+        # Revoke calls of finished sign-outs, held so they are not collected.
+        self._revokes: set[asyncio.Task[None]] = set()
 
     async def _http(self) -> aiohttp.ClientSession:
         # Lazy: constructing the session at gateway boot would bind it to a loop the
@@ -528,6 +530,8 @@ class KasLoginService:
             self._pending.clear()
         await _release_and_wait(entries)
         await portal.close_finished_listeners()
+        if self._revokes:
+            await asyncio.wait(set(self._revokes))
         if self._session is not None and not self._session.closed:
             await self._session.close()
         self._session = None
@@ -878,11 +882,32 @@ class KasLoginService:
                 logger.warning("authorized device poll rejected: %s", err)
                 await self._forget(login_id)
                 return {"status": "error"}
-            return await self._persist_and_finish(login_id, token)
+            result = await self._persist_and_finish(login_id, token)
+            if result["status"] == "authorized" and not data.get("expiresIn"):
+                await self._learn_lifetime(token, session)
+            return result
         # invalid_token and anything unrecognized: unrecoverable for this login_id.
         logger.warning("device poll returned status %r", status)
         await self._forget(login_id)
         return {"status": "error"}
+
+    async def _learn_lifetime(self, token: KasToken, session: aiohttp.ClientSession) -> None:
+        """Renew a saved code sign-in once, because its answer named no lifetime.
+
+        Until then its expiry is a guess (``DEFAULT_TOKEN_TTL_SECS``); a renewal's
+        answer names the real one. The sign-in is already saved and good, so any
+        failure keeps it as it is and leaves no "refused" mark.
+        """
+        try:
+            await ensure_fresh(
+                self._store,
+                token,
+                session=session,
+                rejected_access_token=token.access_token,
+                record_refusal=False,
+            )
+        except Exception as err:  # noqa: BLE001 - the saved sign-in stands whatever failed
+            logger.warning("could not learn the sign-in's lifetime: %s", type(err).__name__)
 
     async def _absorb_transport_failure(self, login_id: str, err: BaseException) -> bool:
         """Count one poll that never reached the issuer; True to answer ``pending``.
@@ -983,6 +1008,11 @@ class KasLoginService:
                 )
                 await self._forget(login_id)
                 return _lookup_failure_answer(err)
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                # The code is spent: a later poll would present it again and hide
+                # this cause behind the issuer's refusal.
+                await self._forget(login_id)
+                raise
             profiles = listing.profiles
             if not profiles:
                 # Everything needed to tell a wrong host or region from a real
@@ -1619,6 +1649,8 @@ class KasLoginService:
                 token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
+            except portal.AccountRefusedError:
+                raise
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
@@ -1686,13 +1718,18 @@ class KasLoginService:
         # Without a status nothing answered, and the text below names what did not.
         if isinstance(err, control_plane.ControlPlaneError) and err.status is not None:
             return _lookup_failure_answer(err)
+        if isinstance(err, portal.AccountRefusedError):
+            # The dashboard offers a code as usual, with the way to Support beside it.
+            return {"status": "error", "code": "account_refused"}
         if isinstance(err, portal.PortalAddressError):
             code = "loopback_wrong_address"
         elif isinstance(err, _LoopbackExchangeError):
             code = "loopback_exchange_failed"
         else:
             code = "loopback_failed"
-        return {"status": "error", "code": code, "error": str(err)}
+        # A timeout has no text of its own.
+        detail = str(err) or "The sign-in service did not answer in time."
+        return {"status": "error", "code": code, "error": detail}
 
     async def cancel(self, login_id: str) -> None:
         """Abandon a pending login, releasing its callback port if it holds one.
@@ -1726,7 +1763,13 @@ class KasLoginService:
         written after a sign-out reports success. A begin still talking to the
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
+
+        A Google or GitHub sign-in made in the browser is then also revoked at the
+        sign-in service (:func:`portal.revoke_sign_in`), in a task this does not wait for;
+        :meth:`close` does. One made with a code, or stored before the mark existed, is
+        only deleted (:data:`portal.BROWSER_SIGN_IN_EXTRA_KEY`).
         """
+        social: KasToken | None = None
         async with self._lock:
             self._epoch += 1
             entries = list(self._pending.values())
@@ -1744,10 +1787,11 @@ class KasLoginService:
                 raise ValueError(f"unknown identity kind: {identity!r}")
 
             def _delete_all_and_bump() -> None:
-                self._store.delete(identity)
-                for other in KNOWN_IDENTITIES:
-                    if other != identity:
-                        self._store.delete(other)
+                nonlocal social
+                for slot in (identity, *(o for o in KNOWN_IDENTITIES if o != identity)):
+                    removed = self._store.delete(slot)
+                    if slot == "social":
+                        social = removed
                 # Then tell every OTHER process on this host: a login pending in
                 # the gateway while this runs in a shell (or the reverse) compares
                 # this before it persists, and refuses. Deletes and bump sit under
@@ -1755,7 +1799,20 @@ class KasLoginService:
                 # slip a write between them.
                 self._store.bump_signout_generation()
 
-            await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            try:
+                await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+            finally:
+                # Also when a later step failed: this token is gone from here for good.
+                if (
+                    social is not None
+                    and social.refresh_token
+                    and isinstance(social.extra, dict)
+                    and social.extra.get(portal.BROWSER_SIGN_IN_EXTRA_KEY) is True
+                ):
+                    session = await self._http()
+                    task = asyncio.create_task(portal.revoke_sign_in(session, social.refresh_token))
+                    self._revokes.add(task)
+                    task.add_done_callback(self._revokes.discard)
             # Nothing may resolve after a sign-out. A slot that survived is a
             # failure to sign out, not a detail.
             if await asyncio.to_thread(self._store.resolve) is not None:

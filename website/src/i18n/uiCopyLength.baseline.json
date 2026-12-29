@@ -15,7 +15,6 @@
     "components.followUpCard.footer_worktree_start_sends",
     "components.instancesViewport.pane_port_unreachable",
     "components.issuePanel.jira_no_credentials",
-    "components.jobForm.chat_folder_needs_persistent_session",
     "components.jobForm.mode_advice_script",
     "components.kiroPrerequisiteGate.remedy_userns_denied",
     "components.kiroPrerequisiteGate.repair_rewrites_the_specs_kiro_crew_owns",
@@ -49,7 +48,6 @@
     "pages.chatPage.keep_this_chat_confirm_body_temporary",
     "pages.chatSidebar.stale_collapse_row_hint",
     "pages.chatSidebar.stale_collapse_row_hint_open",
-    "pages.developer.agentBackendTab.claude_uses_its_own_permissions",
     "pages.developer.featurePreviewsTab.bridge_approvals_desc",
     "pages.developer.featurePreviewsTab.decisions_browser_desc",
     "pages.developer.featurePreviewsTab.decisions_browser_images_desc",
@@ -145,12 +143,9 @@
     "pages.telemetryPanel.surface_col_tip",
     "pages.webhooksPage.credential_not_recoverable_bearer",
     "pages.webhooksPage.credentials_not_recoverable_signed",
-    "pages.webhooksPage.shown_once_signing_pair_warning",
     "sessionEnvironments.checkGitUnchecked",
-    "sessionEnvironments.computeSurvivesStopHint",
     "sessionEnvironments.spritesSetup2",
     "settings.chat.defaultMemoryMode.description",
-    "sharedCrew.people_unnamed_platform_body",
     "sharedCrew.people_unnamed_same_user_body",
     "sharedCrew.refused_containment"
   ]

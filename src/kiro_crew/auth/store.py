@@ -492,8 +492,12 @@ class TokenStore:
             return None
         return token
 
-    def delete(self, identity: str) -> None:
-        """Delete one identity's stored token. Propagates failures.
+    def delete(self, identity: str) -> KasToken | None:
+        """Delete one identity's stored token and return it. Propagates failures.
+
+        The token is read under the same lock as the delete, so what is returned is
+        what was removed, a renewal that just landed included. ``None`` when nothing
+        was stored or the entry could not be read.
 
         A logout that could not actually remove the credential must NOT report
         success — the caller (the logout handler) turns a raised ``TokenStoreError``
@@ -511,8 +515,11 @@ class TokenStore:
         """
         name = self._entry(identity)
         self._assert_unlinked()
+        removed: KasToken | None = None
 
         def _remove() -> None:
+            nonlocal removed
+            removed = self.load(identity)
             try:
                 self._vault.delete_sync(name)
             except (OSError, ValueError, TypeError, AttributeError) as err:
@@ -523,6 +530,7 @@ class TokenStore:
             self._clear_refresh_rejected_unlocked(identity)
 
         self._with_refresh_lock(identity, _remove)
+        return removed
 
     # ---- refresh-rejected marker ---------------------------------------------
     #

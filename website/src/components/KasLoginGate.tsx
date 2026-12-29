@@ -40,7 +40,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
-import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { openAuthTab, refusalReason, signInErrorText, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -60,7 +60,10 @@ const FELL_BACK_LINE = {
   loopback_wrong_address: 'components.kasLogin.loopback_fell_back_wrong_address',
   loopback_exchange_failed: 'components.kasLogin.loopback_fell_back_exchange_failed',
   loopback_failed: 'components.kasLogin.loopback_fell_back_failed',
+  account_refused: 'components.kasLogin.account_refused_body',
 } as const
+// Where Kiro sends a person whose account it refused.
+const KIRO_SUPPORT_URL = 'https://support.aws.amazon.com/#/contacts/kiro'
 // The begin error's DOM id, so the SSO field it names can point at it.
 const SSO_ERROR_ID = 'kas-sso-begin-error'
 const SSO_PREFILLED_ID = 'kas-sso-start-url-prefilled'
@@ -214,6 +217,11 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
     <ErrorNotice
       className={className}
       message={fellBack ? i18nT(FELL_BACK_LINE[fellBack]) : null}
+      footer={
+        fellBack === 'account_refused' ? (
+          <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
+        ) : undefined
+      }
       noHandoffReason="a sign-in is in progress on this screen and the agent may run as the very sign-in being set up or replaced; the code below is the way on"
       testId="kas-login-fell-back"
     />
@@ -760,7 +768,9 @@ function Chooser({
                 ? i18nT('components.kasLogin.sso_region_invalid')
                 : startUrlBad
                   ? i18nT('components.kasLogin.sso_start_url_invalid')
-                  : i18nT('components.kasLogin.could_not_start_sign_in')
+                  : beginErrorCode === 'proxy_unsupported'
+                    ? i18nT('components.kasLogin.proxy_unsupported_title')
+                    : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
         report={beginErrorReport}
@@ -1410,7 +1420,7 @@ function KasLoginFlow({
         pollQuery.data?.code === 'token_store_failed' ||
         session.provider === 'external_idp')
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
-      const detail = pollQuery.error?.message || pollQuery.data?.error || ''
+      const detail = (pollQuery.error ? signInErrorText(pollQuery.error) : '') || pollQuery.data?.error || ''
       // "The code expired" names the device flow's code; the organization
       // sign-in has none, so its timeout reads as a failed sign-in.
       const codeExpired = effective === 'expired' && session.provider !== 'external_idp'
