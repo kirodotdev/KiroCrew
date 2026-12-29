@@ -22,29 +22,57 @@ describe('joinSteerSplitConstructs', () => {
     ])
   })
 
-  it('hides a continuation that only finished the widget, keeping row indices', () => {
-    const rows = [a(HEAD), steer(), a(TAIL)]
-    const out = joinSteerSplitConstructs(rows)
+  it('keeps the closing row drawn, with its controls, when it only finished the widget', () => {
+    const last = { ...a(TAIL), meta: { turn_stats: { tokens: 1 }, file_changes: [{ path: 'a' }] } } as ChatMessage
+    const out = joinSteerSplitConstructs([a(HEAD), steer(), last])
     expect(out).toHaveLength(3)
     expect(out[0].content).toBe(HEAD + TAIL)
-    expect(isJoinedAway(out[2])).toBe(true)
-    expect(drawn(rows)).toEqual(['assistant:' + HEAD + TAIL, 'steer'])
+    expect(isJoinedAway(out[2])).toBe(false)
+    expect(out[2].content).toBe('')
+    expect(out[2].meta).toBe(last.meta)
   })
 
-  it('joins a code fence and a live streaming continuation', () => {
+  it('joins a code fence split by a steer', () => {
     const head = 'Run:\n```bash\npip install x\n'
-    expect(drawn([a(head), steer(), a('pip install y\n```\nDone.', 'streaming')])).toEqual([
+    expect(drawn([a(head), steer(), a('pip install y\n```\nDone.')])).toEqual([
       'assistant:' + head + 'pip install y\n```\n',
       'steer',
-      'streaming:Done.',
+      'assistant:Done.',
     ])
   })
 
-  it('keeps joining while the construct is still open', () => {
-    expect(drawn([a(HEAD), steer(), a('<div>row 2</div>\n', 'streaming')])).toEqual([
-      'assistant:' + HEAD + '<div>row 2</div>\n',
+  it('hides a middle row while the construct stays open across two steers', () => {
+    expect(drawn([a(HEAD), steer(), a('<div>row 2</div>\n'), steer('second'), a('</mcwidget>\nAfter.')])).toEqual([
+      'assistant:' + HEAD + '<div>row 2</div>\n</mcwidget>',
       'steer',
+      'steer',
+      'assistant:\nAfter.',
     ])
+  })
+
+  it('joins an automation steer too', () => {
+    const nudge = { role: 'nudge', content: 'note', cls: '' } as ChatMessage
+    expect(drawn([a(HEAD), nudge, a(TAIL)])[0]).toBe('assistant:' + HEAD + TAIL)
+  })
+
+  it.each([
+    ['a streaming continuation, whose link decisions are not in yet', { ...a(TAIL, 'streaming') }],
+    ['a continuation with blocked links', { ...a(TAIL), meta: { link_blocks: [{ url: 'x' }] } }],
+    ['a continuation with credential placeholders', { ...a(TAIL), meta: { redactions: [{ id: 1 }] } }],
+  ])('leaves %s where it is', (_name, last) => {
+    const rows = [a(HEAD), steer(), last as ChatMessage]
+    expect(joinSteerSplitConstructs(rows)).toBe(rows)
+  })
+
+  it('needs a steer between the rows', () => {
+    const plain = [a(HEAD), a(TAIL)]
+    expect(joinSteerSplitConstructs(plain)).toBe(plain)
+    const rows = [a(HEAD), steer(), a('<div>row 2</div>\n'), a(TAIL)]
+    expect(joinSteerSplitConstructs(rows)[3]).toBe(rows[3])
+    // A compaction notice is never a continuation, even after a steer.
+    const notice = { role: 'assistant', content: TAIL, cls: '', kind: 'compaction' } as unknown as ChatMessage
+    const noticed = [a(HEAD), steer(), notice]
+    expect(joinSteerSplitConstructs(noticed)).toBe(noticed)
   })
 
   it('joins an options marker split by a steer', () => {
@@ -73,6 +101,7 @@ describe('joinSteerSplitConstructs', () => {
     expect(drawn([a(HEAD), steer(), a(TAIL), steer('second'), a('Plain reply.')])).toEqual([
       'assistant:' + HEAD + TAIL,
       'steer',
+      'assistant:',
       'steer',
       'assistant:Plain reply.',
     ])
@@ -93,19 +122,22 @@ describe('joinSteerSplitConstructs', () => {
     expect(two[2]).toBe(one[2])
   })
 
-  it('draws the live stream whole when a steer lands inside a widget', () => {
+  it('draws the reply whole once the continuation settles', () => {
     let state = { ...reducer(undefined, { type: '@@INIT' }), activeSlot: 'A' }
     state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: HEAD, seq: 1 } as never))
     state = reducer(state, appendMessage({ role: 'user', content: 'steer', cls: 'msg msg-u', ts: 't1', meta: { steer: true, optimistic: true } }))
     state = reducer(state, sseChatMessage({ slot: 'A', role: 'chunk', content: TAIL + '\nAfter.', seq: 2 } as never))
     expect(state.messages.map(m => m.role)).toEqual(['assistant', 'user', 'streaming'])
-    expect(drawn(state.messages)).toEqual(['assistant:' + HEAD + TAIL, 'steer', 'streaming:\nAfter.'])
+    // Live, the halves stay as main draws them until the continuation settles.
+    expect(drawn(state.messages)).toEqual(['assistant:' + HEAD, 'steer', 'streaming:' + TAIL + '\nAfter.'])
+    state = reducer(state, sseChatMessage({ slot: 'A', role: '_segment' } as never))
+    expect(drawn(state.messages)).toEqual(['assistant:' + HEAD + TAIL, 'steer', 'assistant:\nAfter.'])
   })
 
   it('is applied by the chat grouping', () => {
     const { turns } = groupDisplayItems([steer('ask'), a(HEAD), steer(), a(TAIL)])
     const contents = JSON.stringify(turns)
     expect(contents).toContain(JSON.stringify(HEAD + TAIL).slice(1, -1))
-    expect(contents).not.toContain('"content":""')
+    expect(contents).not.toContain(JSON.stringify(HEAD).slice(1, -1) + '"')
   })
 })

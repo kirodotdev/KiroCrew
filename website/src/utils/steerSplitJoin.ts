@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types'
 import { parseBlocks } from '../hooks/useBlockAssembler'
+import { isSystemNoticeRow } from '../lib/systemNotice'
 import { findLastOptionMarker, optionMarkerOpenAtEnd } from '../app-sdk/protocol/optionMarker'
 
 /**
@@ -12,7 +13,8 @@ import { findLastOptionMarker, optionMarkerOpenAtEnd } from '../app-sdk/protocol
  * Either half alone parses to a broken block. The rows stay as they are saved;
  * this view moves the continuation's text up to where the construct closes, so
  * the construct renders whole above the steer and only the text after it stays
- * below. A continuation left with no text is not drawn (`isJoinedAway`).
+ * below. A middle continuation left with no text is not drawn (`isJoinedAway`);
+ * the closing one stays drawn for the controls it carries.
  *
  * Indices are kept: the result has one row per input row, so a caller's row
  * index still names the same saved row. The input array comes back unchanged
@@ -35,9 +37,34 @@ function endsOpen(text: string): boolean {
   return !!last && !last.complete
 }
 
+/** A steer: the person's (a user row marked `steer`) or automation's (`nudge`). */
+function isSteer(m: ChatMessage): boolean {
+  return (m.role === 'user' && !!m.meta?.steer) || m.role === 'nudge'
+}
+
 /** Rows a steer cut leaves between the two halves of one reply. */
 function liesBetween(m: ChatMessage): boolean {
-  return m.role === 'thinking' || (m.role === 'user' && !!m.meta?.steer)
+  return m.role === 'thinking' || isSteer(m)
+}
+
+/** Whether a steer follows row *i* before the next row that is not a steer or reasoning. */
+function steerFollows(messages: ChatMessage[], i: number): boolean {
+  for (let j = i + 1; j < messages.length && liesBetween(messages[j]); j++) {
+    if (isSteer(messages[j])) return true
+  }
+  return false
+}
+
+/** Whether *m* can be moved up as a continuation: a settled reply row, not a
+ *  notice, whose server records cannot be moved with its text. A streaming row
+ *  is still waiting on its link decisions, and a row with blocked links or
+ *  credential placeholders keeps them only on itself, so both are left as they
+ *  are; the join is drawn once such a row settles with no records. */
+function movable(m: ChatMessage): boolean {
+  if (m.role !== 'assistant' || typeof m.content !== 'string' || isSystemNoticeRow(m)) return false
+  const meta = m.meta as Record<string, unknown> | undefined
+  const filled = (v: unknown) => Array.isArray(v) && v.length > 0
+  return !filled(meta?.link_blocks) && !filled(meta?.redactions)
 }
 
 /** `closeOffset`'s answer when *next* does not continue *head*'s construct. */
@@ -78,20 +105,29 @@ export function joinSteerSplitConstructs(messages: ChatMessage[]): ChatMessage[]
   let out: ChatMessage[] | null = null
   for (let i = 0; i < messages.length; i++) {
     const head = messages[i]
-    if (head.role !== 'assistant' || typeof head.content !== 'string' || !endsOpen(head.content)) continue
+    // The steer is checked first, so a transcript with no steer parses nothing.
+    if (head.role !== 'assistant' || typeof head.content !== 'string' || !steerFollows(messages, i)) continue
+    if (!endsOpen(head.content)) continue
     // The rows that continue the construct, in order, up to the one that closes it.
     const parts: number[] = []
     let text = head.content
     let closedAt = -1
+    let steered = false
     for (let j = i + 1; j < messages.length; j++) {
       const m = messages[j]
-      if (liesBetween(m)) continue
-      if ((m.role !== 'assistant' && m.role !== 'streaming') || typeof m.content !== 'string') break
-      closedAt = closeOffset(text, m.content)
+      if (liesBetween(m)) {
+        steered ||= isSteer(m)
+        continue
+      }
+      // Every part must follow its own steer: a row the gateway cut for another
+      // reason (a tool call, a compaction) is not a steer's split.
+      if (!steered || !movable(m)) break
+      steered = false
+      closedAt = closeOffset(text, m.content as string)
       if (closedAt === NOT_A_CONTINUATION) break
       parts.push(j)
       if (closedAt >= 0) break
-      text += m.content
+      text += m.content as string
       // Closed exactly at this part's end: the rows after it are not ours.
       if (!endsOpen(text)) break
     }
@@ -107,7 +143,9 @@ export function joinSteerSplitConstructs(messages: ChatMessage[]): ChatMessage[]
       const rest = closedAt >= 0 ? lastText.slice(closedAt) : ''
       to = [{ ...head, content: joined }]
       for (const m of from.slice(1, -1)) to.push({ ...m, content: '', [JOINED_AWAY]: true } as Joined)
-      to.push(rest.trim() ? { ...last, content: rest } : ({ ...last, content: '', [JOINED_AWAY]: true } as Joined))
+      // The closing row stays drawn even when nothing is left of its text: it
+      // carries the turn's controls (file changes, statistics, Regenerate).
+      to.push({ ...last, content: rest.trim() ? rest : '' })
       joinedCache.set(head, { from, to })
     }
     out ??= messages.slice()
@@ -118,7 +156,7 @@ export function joinSteerSplitConstructs(messages: ChatMessage[]): ChatMessage[]
   return out ?? messages
 }
 
-/** Whether *m* is a continuation whose whole text was drawn in the row above. */
+/** Whether *m* is a middle continuation whose whole text was drawn in the row above. */
 export function isJoinedAway(m: ChatMessage): boolean {
   return (m as Joined)[JOINED_AWAY] === true
 }
