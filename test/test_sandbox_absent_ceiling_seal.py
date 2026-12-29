@@ -1076,7 +1076,7 @@ class TestTheMaskOverACreatedPolicyFile:
     LEAVES = ("security_policy.json", "app_admission.json")
 
     @pytest.fixture(autouse=True)
-    def _descriptor_paths_open(self, monkeypatch):
+    def _descriptor_paths_open(self, _floor_monkeypatch):
         """Where there is no procfs (macOS), open the file a descriptor path names.
 
         The launcher runs on Linux only and reads the pinned file back through
@@ -1089,7 +1089,7 @@ class TestTheMaskOverACreatedPolicyFile:
         def _open(path, *args, **kwargs):
             return real_open(_resolved(path), *args, **kwargs)
 
-        monkeypatch.setattr(os, "open", _open)
+        _floor_monkeypatch.setattr(os, "open", _open)
 
     @pytest.mark.parametrize("leaf", LEAVES)
     def test_the_file_is_masked_and_its_document_travels(self, crew_home, leaf):
