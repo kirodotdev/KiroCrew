@@ -364,12 +364,34 @@ jobs:
       # publish (nightly self-heals within a cycle; for stable, dispatch a
       # fresh release or move the alias manually with the imagetools
       # command below). Pinned by test_publish_docker_contract.py.
+      #
+      # A fresh build can also be a hotfix on an old line (0.17.1-rc.1 after
+      # 0.18.0-rc.2), so the feed guard decides here too: on hold the version
+      # tag is published and the aliases stay. Nightly has no tags to compare,
+      # so it always advances.
+      # shortcut: a byte promotion on an old line holds and then fails the
+      # reconciliation check below; revisit if that release is ever needed.
       - name: Update channel alias (and latest for stable)
         if: steps.existing.outputs.exists == 'false'
         run: |
           set -euo pipefail
           IMAGE="${{ steps.image.outputs.name }}"
           DIGEST="${{ steps.digest.outputs.value }}"
+          echo "DIGEST=${DIGEST}" >> "$GITHUB_ENV"
+          # awk drops the ^{} peel refs; an ls-remote failure aborts via pipefail.
+          git ls-remote --tags origin 'refs/tags/v*' \
+            | awk -F/ '$NF !~ /\^\{\}$/ {print $NF}' > "$RUNNER_TEMP/repo-tags.txt"
+          VERDICT=$(python3 scripts/check_feed_advance.py \
+            --new "${VERSION}" --channel "${CHANNEL}" \
+            --tags-file "$RUNNER_TEMP/repo-tags.txt" --self "${GITHUB_REF_NAME}" || true)
+          if [ "$VERDICT" = "hold" ]; then
+            echo "ALIAS_HELD=true" >> "$GITHUB_ENV"
+            echo "::notice::A newer ${CHANNEL} release is already tagged; ${IMAGE}:${CHANNEL} NOT moved (hotfix on an old line). The version tag is published."
+            exit 0
+          elif [ "$VERDICT" != "advance" ]; then
+            echo "::error::feed guard returned neither advance nor hold (got: '${VERDICT}')"
+            exit 1
+          fi
           # imagetools create points a new tag at an existing manifest by
           # digest — no rebuild, no byte movement, works for multi-arch
           # indexes. Alias written AFTER the version tag + attestation.
@@ -377,7 +399,6 @@ jobs:
           if [ "${CHANNEL}" = "stable" ]; then
             docker buildx imagetools create -t "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
           fi
-          echo "DIGEST=${DIGEST}" >> "$GITHUB_ENV"
 
       - name: Reconcile aliases (re-run)
         if: steps.existing.outputs.exists == 'true'
@@ -487,6 +508,9 @@ jobs:
             fi
             if [ "${{ steps.existing.outputs.exists }}" = "true" ]; then
               echo "- Note: version tag already existed (job re-run) — build skipped, provenance verified, channel alias NOT moved."
+            fi
+            if [ "${ALIAS_HELD:-}" = "true" ]; then
+              echo "- Note: a newer ${CHANNEL} release is already tagged — channel alias NOT moved."
             fi
             if [ "${{ inputs.require_public_access }}" = "true" ]; then
               echo "- Registry access: public (anonymous pull verified)"
