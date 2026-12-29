@@ -1293,7 +1293,8 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   entry marks the whole drained batch), and that counts as taken. It is never
   steered into a running turn (an unused steer is requeued without the mark); a
   busy or paused session leaves the cursor and the shim retries. So does a gateway
-  that stops or restarts, and one that has started and may still resume the turn the
+  that stops or restarts, from the start of an in-app restart on
+  (`_gateway_restart_in_progress`, then `SessionManager._closing`), and one that has started and may still resume the turn the
   restart cut in that chat (`deliver._restart_holds`, `restart_resume.resume_comes_first`):
   the stop frees the chat, and a message that started then would be its newest turn, so
   the cut request would never go on. The resumed turn runs first, then the message. Neither a live

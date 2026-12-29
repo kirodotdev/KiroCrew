@@ -53,13 +53,18 @@ def _rows(slot: Any) -> list[dict[str, Any]]:
     return [m for m in slot.messages if m.get("role") == "user"]
 
 
-async def test_a_message_waits_while_the_gateway_stops(chat: Any) -> None:
-    chat.state.sessions.final_drain_started = True
+@pytest.mark.parametrize(
+    "sign", ["_gateway_restart_in_progress", "_closing", "final_drain_started"]
+)
+async def test_a_message_waits_while_the_gateway_stops(chat: Any, sign: str) -> None:
+    """From the start of a restart on, where an idle chat is on no list to resume."""
+    owner = chat.state if sign == "_gateway_restart_in_progress" else chat.state.sessions
+    setattr(owner, sign, True)
     assert await chat.offer() is False
     assert await chat.offer(steer=True) is False
     assert _rows(chat.slot) == [] and not chat.slot._queue
 
-    chat.state.sessions.final_drain_started = False
+    setattr(owner, sign, False)
     assert await chat.offer() is True
     assert len(_rows(chat.slot)) == 1
 

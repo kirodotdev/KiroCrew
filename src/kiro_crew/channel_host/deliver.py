@@ -498,12 +498,18 @@ def _restart_holds(state: Any, slot: Any) -> bool:
     A stop ends the running turn, which would free the chat for this message: its row
     would then be the newest, so the next start would not go on with the turn that was cut.
     For the same reason it waits, after the start, until that turn has been resumed.
+    An in-app restart is under way (``_gateway_restart_in_progress``) before it refuses new
+    turns (``SessionManager._closing``), and both come before the stop itself: a turn that
+    started then would be refused halfway, on no list to resume, and never be answered.
     """
     from kiro_crew.dashboard.restart_resume import resume_comes_first
     from kiro_crew.session import process_shutdown_requested
 
-    stopping = process_shutdown_requested(getattr(state, "sessions", None))
-    return stopping or resume_comes_first(state, slot.key)
+    sessions = getattr(state, "sessions", None)
+    restarting = getattr(state, "_gateway_restart_in_progress", False) is True
+    if restarting or getattr(sessions, "_closing", False) is True:
+        return True
+    return process_shutdown_requested(sessions) or resume_comes_first(state, slot.key)
 
 
 def _yolo_holds(slot: Any) -> bool:
@@ -588,8 +594,8 @@ async def deliver_to_session(
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
-    While the gateway stops, and after a start until the turn a restart cut in this chat
-    has been resumed, every message is held (:func:`_restart_holds`).
+    While the gateway restarts or stops, and after a start until the turn a restart cut in
+    this chat has been resumed, every message is held (:func:`_restart_holds`).
     *nudge* (with *admit*) is a loop job's wake (``scheduling.loops``): ``cycle``,
     ``loop_id`` and ``shown``, the row's text. Its turn starts as that loop's own cycle
     (:func:`_start_loop_turn`), never queued.
