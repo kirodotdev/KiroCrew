@@ -308,6 +308,7 @@ def test_the_real_export_path_splits_the_scopes(tmp_path, monkeypatch):
                 "Entity": "artifacts.md",
                 "source": "curated",
                 "pick": "other",
+                "arm": "other",
             },
         )
     ]

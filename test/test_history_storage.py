@@ -438,15 +438,24 @@ class TestTailReads:
         assert called["n"] == 0
         assert got[-1]["content"] == "m19"
 
-    def test_exclude_last_n_uses_full_path(self, tmp_path):
-        """exclude_last_n is only handled by the full-read path (tail bypassed)."""
+    @pytest.mark.parametrize("exclude", [0, 1, 2, 500])
+    @pytest.mark.parametrize("roles", [None, {"user", "assistant"}])
+    def test_excluding_the_newest_rows_reads_the_tail(self, tmp_path, exclude, roles):
+        """The newest rows are left out before the role filter, as on the full read."""
         log = ConversationLog(base_dir=tmp_path)
-        for i in range(10):
-            log.append("t1", "user", f"m{i}")
+        for i in range(400):
+            log.append("t1", ("user", "tool", "assistant")[i % 3], f"m{i}")
+        log.append("t1", "tool", "a tool row last")
+        rows = [r for r in log._read_messages("t1")[: max(0, 401 - exclude)]]
+        rows = [r for r in rows if roles is None or r["role"] in roles][-5:]
         log._msg_cache.clear()
-        got = log.recent("t1", max_messages=3, exclude_last_n=2)
-        # Drops m8,m9 then takes last 3 of m0..m7 → m5,m6,m7
-        assert [m["content"] for m in got] == ["m5", "m6", "m7"]
+
+        def whole_file(*_args, **_kwargs):
+            raise AssertionError("the whole transcript was read")
+
+        log._read_messages = whole_file  # type: ignore[method-assign]
+        got = log.recent("t1", max_messages=5, roles=roles, exclude_last_n=exclude)
+        assert got == [{"role": r["role"], "content": r["content"]} for r in rows]
 
     def test_tail_reads_toggle_off(self, tmp_path):
         """Disabling _tail_reads forces the full-read path (behaviour identical)."""

@@ -18,6 +18,8 @@ transcript's head from its own handle, and the path head scan the facade passes 
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import math
 import os
@@ -26,12 +28,14 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
-from kiro_crew.history_search_query import logger
+from kiro_crew import history_patience
+from kiro_crew.history_search_query import logger, tiered_first_hit
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
     slack_title_text,
     stored_title_is_mrkdwn,
 )
+from kiro_crew.search_shown_text import WITHHELD, installed_text, shown_text
 from kiro_crew.shared_crew.attribution import creator_of_public, public_attribution_from_meta
 from kiro_crew.shared_crew.participants import other_participants_from_meta
 
@@ -70,6 +74,32 @@ def _catalog_title(key: str, title: str, *, cut: bool) -> str:
     return title[:_FALLBACK_TITLE_CHARS] if cut else title
 
 
+def same_chat(log: "ConversationLog", row: dict) -> bool:
+    """Whether the chat ranked as *row* is still the one under its key: a chat deleted and
+    made again there has another creation time."""
+    now = log.list_sessions(keys=(row["key"],))
+    return bool(now) and now[0].get("created") == row.get("created")
+
+
+def installed_snippet(log: "ConversationLog", key: str, tiers: list[list[str]]) -> str:
+    """``_content_snippet`` under the rules an installed edition adds: cut from the whole
+    matching message as the transcript holds it now. Withheld when the message there is
+    not the one that matched: the chat may have been made again under the same key."""
+    shown = WITHHELD
+    with contextlib.suppress(OSError):
+        places: list[int] = []
+        found = tiered_first_hit(log._snippet_texts(key), tiers, places)
+        if found is None:
+            return ""
+        raw = itertools.islice(log._iter_message_texts(key, raw=True), places[-1], None)
+        if shown_text(message := next(raw, "")) == found[0]:
+            shown = installed_text(message)
+    # A message that hides the query's words shows its start.
+    more = "\u2026" if len(shown) > _FALLBACK_TITLE_CHARS else ""
+    start = shown[: _FALLBACK_TITLE_CHARS - len(more)] + more
+    return log._catalog_projection._snippet_from([shown], tiers) or start
+
+
 #: Session files whose stat or read failed with an I/O error other than ENOENT, already
 #: warned about. One such file marks every listing incomplete, which keeps the
 #: dashboard's unread drain held for the process lifetime, so the warning must
@@ -89,7 +119,8 @@ class ListingRow(NamedTuple):
     """What :func:`listing_row` read from one transcript.
 
     ``status`` is ``"row"`` with a ``row``, or ``"gone"`` (absent), ``"unreadable"``
-    (stat failed) or ``"link"`` (a handoff alias, never listed) with ``row`` None.
+    (stat failed, or the file gives no answer) or ``"link"`` (a handoff alias, never
+    listed) with ``row`` None.
     ``volatile`` is True when a read failed with an I/O error, which the next listing
     retries, so a caller that keeps rows must not keep this one past the next
     listing. ``reusable`` is False when any read raised, a metadata line that does
@@ -98,6 +129,8 @@ class ListingRow(NamedTuple):
     what :meth:`ConversationLog.has_messages` answers for the file this row was read
     from, when the reads that titled the row settled it, else None: a row titled by
     its metadata, a head of 21 lines holding only metadata, or a failed read.
+    ``tab_id`` is the tab the metadata line names, ``""`` for none, and None when that
+    line is empty or was not read: the row's memory mode is then a default, not a fact.
     """
 
     status: str
@@ -106,6 +139,7 @@ class ListingRow(NamedTuple):
     stat: os.stat_result | None
     has_messages: bool | None
     reusable: bool
+    tab_id: str | None = None
 
 
 def _project_crew_fields(meta: dict, line: dict) -> None:
@@ -178,6 +212,8 @@ def _apply_metadata(meta: dict, line: dict, key: str) -> None:
         meta["mode"] = line["mode"]
     if line.get("folder_id"):
         meta["folder_id"] = line["folder_id"]
+    if line.get("pinned"):
+        meta["pinned"] = True
     if line.get("closed"):
         closed_at = _epoch_seconds(line.get("closed_at"))
         if closed_at is not None:
@@ -328,6 +364,7 @@ def listing_row(
     cached_meta = log._meta_cache.get(key)
     # The metadata line the title came from, read for its ``title_origin``.
     title_line: dict = {}
+    line_read = True
     if cached_meta and cached_meta[0] == identity and cached_meta[1] == log._cache_gen(key):
         _apply_metadata(meta, cached_meta[2], key)
         title_line = cached_meta[2]
@@ -336,7 +373,7 @@ def listing_row(
         # cache answers, the head from the same open handle.
         fill: dict | None = None
         try:
-            with open(path, encoding="utf-8") as f:
+            with history_patience.asked(path), open(path, encoding="utf-8") as f:
                 try:
                     fill = _parse_metadata_line(meta, f.readline().strip(), key)
                     # The metadata line the title came from, read for its ``title_origin``.
@@ -358,6 +395,10 @@ def listing_row(
         except FileNotFoundError:
             # Gone since its stat: skipped as the stat above skips a missing file.
             return ListingRow("gone", None, False, None, None, True)
+        except history_patience.NoAnswer:
+            # Not listed under a made-up title: a pass that met the silence itself
+            # (``read_each``) has no row for it either.
+            return ListingRow("unreadable", None, False, None, None, True)
         except Exception as exc:
             # Any failure keeps the scan's listing out of its memo. Only an I/O error
             # is retried by the next indexed listing: a line that does not parse reads
@@ -367,6 +408,7 @@ def listing_row(
             volatile = volatile or isinstance(exc, OSError)
             if isinstance(exc, OSError):
                 _warn_unreadable_session_file(path, exc, failed="read")
+        line_read = fill is not None
     meta.setdefault("memory_mode", "persistent")
     if (
         "title" in meta
@@ -420,4 +462,6 @@ def listing_row(
             meta["title"] = title
     if "title" not in meta:
         meta["title"] = key
-    return ListingRow("row", meta, volatile, stat, has_messages, reusable)
+    tab = title_line.get("tab_id")
+    tab_id = (tab if isinstance(tab, str) else "") if line_read else None
+    return ListingRow("row", meta, volatile, stat, has_messages, reusable, tab_id)

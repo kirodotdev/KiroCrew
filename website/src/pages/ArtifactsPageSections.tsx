@@ -1,6 +1,7 @@
 /** The two lists the Artifacts page shows beside its saved library: the
  *  unsaved documents from the user's chats (`SessionDocsGallery`) and a
- *  publish provider's remote artifacts (`RemoteBrowseSection`). */
+ *  publish provider's remote artifacts (`RemoteBrowseSection`). Also the wrapper
+ *  that hides the page's header and toolbar on scroll (`CollapsibleChrome`). */
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useInfiniteQuery, keepPreviousData } from '@tanstack/react-query'
@@ -15,6 +16,74 @@ import { timeAgo as _timeAgo } from '../utils/timeAgo'
 import type { PublishProviderDescriptor, RemoteArtifact, SessionDoc } from '../types'
 import { isoToTs, SessionDocStar, SessionDocPath } from '../components/library/LibraryTable'
 import { i18nT } from '../i18n/t'
+import { COLLAPSE_MS, CHROME_ATTR } from '../hooks/useCollapseOnScroll'
+
+/**
+ * Collapses its children to zero height when `collapsed`, freeing the space for
+ * whatever follows in the flex column.
+ *
+ * Animates an explicitly MEASURED height rather than interpolating
+ * `grid-template-rows` between `1fr` and `0fr`: that interpolation is not
+ * implemented uniformly across engines, and the scroll defect this serves was
+ * reported from WebKit — the same trap as shipping `overflow-clip-margin`, which
+ * WebKit does not implement, to fix a WebKit-only clipping bug.
+ *
+ * The height stays `auto` until the first measurement lands, so nothing is
+ * clipped on the first paint, and a ResizeObserver keeps the number honest when
+ * the toolbar rewraps (a rotation, a longer tag name, a locale change).
+ */
+export function CollapsibleChrome({ collapsed, outsetX = false, children }: { collapsed: boolean; outsetX?: boolean; children: React.ReactNode }) {
+  const inner = useRef<HTMLDivElement | null>(null)
+  const shell = useRef<HTMLDivElement | null>(null)
+  const [natural, setNatural] = useState<number | null>(null)
+
+  useEffect(() => {
+    const el = inner.current
+    if (!el) return
+    const measure = () => setNatural(el.offsetHeight)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // `inert` is not a typed React 18 prop, and it is what keeps a zero-height
+  // toolbar out of the tab order and off the accessibility tree instead of
+  // leaving invisible-but-focusable controls behind. Engines without it simply
+  // ignore the attribute.
+  useEffect(() => {
+    shell.current?.toggleAttribute('inert', collapsed)
+  }, [collapsed])
+
+  return (
+    <div
+      ref={shell}
+      {...{ [CHROME_ATTR]: '' }}
+      className="overflow-hidden transition-[height,opacity,margin] ease-out motion-reduce:transition-none"
+      // Duration comes from the hook's constant, not a Tailwind `duration-*`
+      // class: the settle window that stops the collapse from re-triggering is
+      // derived from the same number, and a hardcoded class here would let the
+      // two drift apart silently.
+      style={{
+        height: collapsed ? 0 : (natural ?? undefined),
+        // 4px of clip room so a focused control's outline is not cut off. The
+        // inline outset is opt-in: only a parent with a side gutter can absorb it
+        // without gaining a sideways scroll.
+        margin: outsetX ? (collapsed ? '0 -4px' : '-4px') : (collapsed ? '0' : '-4px 0'),
+        opacity: collapsed ? 0 : 1,
+        transitionDuration: `${COLLAPSE_MS}ms`,
+      }}
+    >
+      {/* `flow-root` is load-bearing, not cosmetic. Without it this wrapper is
+        * not a block-formatting context, so the last child's bottom margin
+        * (the toolbar's `mb-3`) collapses THROUGH it and is not counted in
+        * `offsetHeight` — the measured height then comes out 12px short, the
+        * shell clips exactly that margin, and the gap between the chrome and
+        * the section below it disappears. */}
+      <div ref={inner} className={`flow-root ${outsetX ? 'p-1' : 'py-1'}`}>{children}</div>
+    </div>
+  )
+}
 
 /** Unsaved session documents in the GALLERY view. The table and tree views
  * fold these into their rows (SessionDocRow) — but the gallery is the DEFAULT

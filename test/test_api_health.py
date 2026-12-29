@@ -253,6 +253,39 @@ async def test_ready_returns_503_after_bind_until_startup_complete() -> None:
 
 
 @pytest.mark.asyncio
+async def test_only_this_machine_is_told_that_a_page_can_open_before_ready(monkeypatch) -> None:
+    """The desktop app ends its wait on it. It says the home has saved chats, so nobody
+    reaching the gateway from elsewhere, through a proxy or with a forged Host is told."""
+    from kiro_crew.dashboard import page_open
+
+    state = MagicMock()
+
+    def _request(remote="127.0.0.1", headers=None, startup_complete=False):
+        req = _req_with_state(state, startup_complete=startup_complete)
+        req.remote = remote
+        req.headers = {**req.headers, **(headers or {})}
+        return req
+
+    async def _says(req) -> object:
+        resp = await core_mod.api_ready(req)
+        return resp.status, json.loads(resp.body).get("page_ready")
+
+    assert await _says(_request()) == (503, None)
+    monkeypatch.setattr(page_open, "_OPEN", {state})
+    assert await _says(_request()) == (503, True)
+
+    assert await _says(_request("203.0.113.9")) == (503, None)
+    assert await _says(_request(headers={"X-Forwarded-For": "203.0.113.9"})) == (503, None)
+    assert await _says(_request(headers={"Host": "attacker.example"})) == (503, None)
+    # A gateway that is ready needs no marker, and one that is stopping gets no page.
+    assert await _says(_request(startup_complete=True)) == (200, None)
+    stopping = asyncio.Event()
+    stopping.set()
+    with patch("kiro_crew.shutdown_event", stopping):
+        assert await _says(_request()) == (503, None)
+
+
+@pytest.mark.asyncio
 async def test_ready_returns_503_before_state_wired() -> None:
     """Before startup wiring completes, readiness is 503 so orchestrators wait."""
     resp = await core_mod.api_ready(_req_with_state(None))

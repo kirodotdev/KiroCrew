@@ -230,6 +230,20 @@ class TestSingleTransaction:
             assert kwargs["minimal_context"] is True
             assert kwargs["hide_in_chat"] is True
 
+    def test_strict_schedule_is_stored_on_the_new_job(self, home):
+        job = _stored_after_add(_ns(cron_expr="0 9 * * *", strict_schedule=True))
+        assert job.strict_schedule is True
+
+    def test_an_add_without_strict_schedule_keeps_the_call_shape(self, home):
+        with (
+            patch("kiro_crew.cli_commands.CronService") as svc_cls,
+            patch("kiro_crew.cli_commands.sel"),
+        ):
+            svc = svc_cls.return_value
+            svc.add_job.return_value = _mock_job()
+            _cron(_ns(cron_expr="0 9 * * *", strict_schedule=False))
+            assert "strict_schedule" not in svc.add_job.call_args.kwargs
+
     def test_agent_job_keeps_the_store_defaults(self, home):
         with (
             patch("kiro_crew.cli_commands.CronService") as svc_cls,

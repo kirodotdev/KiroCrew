@@ -8,6 +8,7 @@ import pytest
 
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.ssm import CommandResult
+from kiro_crew.cloud.ssm_handout import Handout
 from kiro_crew.instances import ssm_token_mint as sm
 from kiro_crew.instances.validation import SsmValidationError
 
@@ -26,16 +27,19 @@ class TestSsmMint:
     async def test_a_successful_run_returns_the_token_from_its_url(self, monkeypatch):
         sent = []
 
-        async def _send(target, remote_command, profile, region, run_as, timeout_secs):
+        async def _send(
+            target, remote_command, profile, region, run_as, timeout_secs, launchers, marker_port
+        ):
             sent.append((target, profile, region, run_as, timeout_secs))
-            return CommandResult(
+            result = CommandResult(
                 status="Success",
                 stdout="http://localhost:7777?token=eyJa.b\n",
                 stderr="",
                 exit_code=0,
             )
+            return Handout("eyJa.b", result, True)
 
-        monkeypatch.setattr(sm, "_send_over_ssm", _send)
+        monkeypatch.setattr(sm, "_handout_over_ssm", _send)
         token = await sm.mint_remote_token_ssm(
             f"  {_TARGET}  ", aws_region="us-west-2", ssm_run_as="ubuntu"
         )
@@ -51,7 +55,7 @@ class TestSsmMint:
         ],
     )
     async def test_a_dispatch_failure_becomes_a_token_mint_error(self, monkeypatch, exc, expected):
-        monkeypatch.setattr(sm, "_send_over_ssm", _send_raising(exc))
+        monkeypatch.setattr(sm, "_handout_over_ssm", _send_raising(exc))
         with pytest.raises(sm.TokenMintError) as excinfo:
             await sm.mint_remote_token_ssm(_TARGET)
         assert str(excinfo.value) == expected
@@ -60,9 +64,10 @@ class TestSsmMint:
     @pytest.mark.asyncio
     async def test_a_successful_run_without_a_token_says_so(self, monkeypatch):
         async def _send(*_a, **_k):
-            return CommandResult(status="Success", stdout="no url here\n", stderr="", exit_code=0)
+            result = CommandResult(status="Success", stdout="no url here\n", stderr="", exit_code=0)
+            return Handout("", result, False)
 
-        monkeypatch.setattr(sm, "_send_over_ssm", _send)
+        monkeypatch.setattr(sm, "_handout_over_ssm", _send)
         with pytest.raises(sm.TokenMintError) as excinfo:
             await sm.mint_remote_token_ssm(_TARGET)
         assert str(excinfo.value) == (

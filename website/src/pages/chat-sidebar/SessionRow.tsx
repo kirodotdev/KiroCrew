@@ -2,6 +2,7 @@
  *  ordered state resolver, the slot-scoped live state it subscribes to, its
  *  menus and its drag and keyboard gestures. The shell builds the row's `view`
  *  (./rows) and its one `actions` object; the row's memo compares both. */
+import { readsOffline } from '../../lib/offlineReading'
 import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
 import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
@@ -37,6 +38,7 @@ import { crewWorkCounts, useCrewWorkClock } from '../../lib/crewWork'
 import { attentionGlyph } from '../../lib/attentionIcon'
 import { isMemoryWait, queuedWaitText } from '../chat/subagentQueuedReason'
 import { focusSiblingSessionRow } from '../chat/sessionRowNav'
+import { StartNowButton } from '../chat/shared-crew/StartNowButton'
 import { fmtRelativeTime, slotActivityTs } from '../chat/sessionOrder'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useKeyboardLayout } from '../../hooks/useNavShortcutHint'
@@ -253,7 +255,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     rowMotionHeld, opensElsewhere, peerId, peerName,
   } = view
   // From the row-status store: only a row whose answer flips re-renders on a chat switch.
-  const { isActive, isSidebarActiveSlot, reclickPanel, isCrewParent, isUnread, nextIsActive, isForking } = useRowStatus(s, dividerNext)
+  const { isActive, isSidebarActiveSlot, reclickPanel, reclickHeld, isCrewParent, isUnread, nextIsActive, isForking } = useRowStatus(s, dividerNext)
   // No divider touches the open row: its highlight separates it.
   const showDivider = dividerNext !== null && !isActive && !nextIsActive
   // A Crew Mode root (stamped by the gateway, `crew_mode.stamp_rows`) is drawn as
@@ -305,6 +307,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
     guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
   } = view.shell
+  // A chat is read over HTTP, so a row opens while the page's first socket is still
+  // pending. What writes to the gateway stays refused until that socket is open.
+  const opens = connected || gatewayConnecting
   const guideTarget = isActive ? guideOnRowControl : undefined
   const {
     onNativeDragStart, onNativeDragEnd, onPinnedKeyboardReorder, onManualKeyboardReorder,
@@ -531,9 +536,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const manualOff = !isPinned && manualReorderOff === true
     // Shown on the rows a drag can place in the manual order.
     const manualHandle = manualSort && !isPinned && dndRow && pinnedReorderEnabled && !manualOff
-    // Alt+ArrowUp/Down moves a pinned row in every sort, and an unpinned row
-    // only under Manual: in another sort the chord stays the page's (the
-    // transcript's turn step), and a keystroke never switches the sort.
+    // Alt+ArrowUp/Down moves a pinned row in every sort (outside Manual the
+    // move switches the sort to Manual, as a drop does), and an unpinned row
+    // only under Manual: in another sort its chord stays the page's (the
+    // transcript's turn step).
     const keyboardMovable = dndRow && pinnedReorderEnabled && (isPinned || manualSort) && !manualOff
     const agentName = s.agent || defaultAgent || ''
     // What the row SHOWS, kept separate from `agentName` on purpose. That value
@@ -610,11 +616,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     const subagentApprovalLabel = i18nT('pages.chatSidebar.sub_agent_needs_approval', { count: subagentAwaiting })
     // Children accepted but not started, with none started: the session is
     // WAITING on them, not working, so the row says so without the running
-    // pulse. A memory wait names memory; a cap wait keeps the queued count.
+    // pulse. A memory wait names memory, a hold of the per-lane memory share
+    // the others that go first (no reading held it); a cap wait keeps the
+    // queued count.
     const subagentsOnlyQueued = subagentQueuedCount > 0 && subagentStarted === 0 && subagentAwaiting === 0
-    const subagentWaitingLabel = isMemoryWait(queuedReason)
-      ? i18nT('pages.chatSidebar.waiting_for_memory')
-      : subagentLabel
+    const subagentWaitingLabel = queuedReason?.cause === 'lane_share'
+      ? i18nT('pages.chatSidebar.waiting_for_turn')
+      : isMemoryWait(queuedReason)
+        ? i18nT('pages.chatSidebar.waiting_for_memory')
+        : subagentLabel
     const subagentWaitingTitle = queuedWaitText(queuedReason) ?? subagentLabel
     // Live dynamic-workflow activity for THIS slot (slot-scoped subscription
     // above). The label mirrors what the sidebar-wide map used to precompute:
@@ -1007,6 +1017,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           return (
             <div className={ROW_STATUS_LINE_ACCENT_CLS} title={text}>
               {queuedForAdmission ? <Clock size={ROW_ICON_PX} className="shrink-0" aria-hidden /> : <Loader size={ROW_ICON_PX} className="shrink-0 text-accent animate-spin" aria-hidden />}{text}
+              {queuedForAdmission && <StartNowButton slotKey={s.key} workId={s.admission_work_id} feedbackOverlay />}
             </div>
           )
         },
@@ -1274,13 +1285,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       <IconButtonGroup className={`absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 ${guideTarget || isForking ? '!opacity-100' : ''}`}>
         <DropdownMenu guideScope="menu:sessions.row-menu">
           <DropdownMenuTrigger asChild>
-            <IconButton aria-label={i18nT('pages.chatSidebar.more_options')} {...uiLocation('sessions.row-menu')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={12} /></IconButton>
+            <IconButton aria-label={i18nT('pages.chatSidebar.more_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.use_session_menus')) : {})} {...uiLocation('sessions.row-menu')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={12} /></IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
             <SessionActionsMenu variant="dropdown" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
           </DropdownMenuContent>
         </DropdownMenu>
-        <IconButton variant="accent" className={compactSessionCards && guideTarget !== 'sessions.row-duplicate' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={i18nT(isForking ? 'pages.chatSidebar.fork_in_progress' : 'pages.chatSidebar.duplicate')} aria-busy={isForking || undefined} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}>{isForking ? <Loader2 size={12} className="animate-spin" /> : <Split size={12} />}</IconButton>
+        <IconButton variant="accent" className={compactSessionCards && guideTarget !== 'sessions.row-duplicate' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={i18nT(isForking ? 'pages.chatSidebar.fork_in_progress' : 'pages.chatSidebar.duplicate')} aria-busy={isForking || undefined} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.fork_sessions')) : {})} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}>{isForking ? <Loader2 size={12} className="animate-spin" /> : <Split size={12} />}</IconButton>
         {/* No hover close control on an ADOPTED remote-crew row (#19958, ruling 4):
             a bare icon with no visible label read as a destructive "cut the chat
             off" and the reader would not click it (UX). Removal for an adopted row
@@ -1288,12 +1299,12 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             where the plain label and the hint are always visible. Ordinary local
             rows keep their red ✕ close. */}
         {!releaseLocally && (
-          <IconButton variant="danger" className={compactSessionCards && guideTarget !== 'sessions.row-close' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
+          <IconButton variant="danger" className={compactSessionCards && guideTarget !== 'sessions.row-close' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
         )}
       </IconButtonGroup>
     )) : null
     // `langGen` (read with `void` above) because the labels are i18nT strings, which re-translate on a catalog load.
-    ), [renamingHere, foreignRow, isMobile, compactSessionCards, guideTarget, rowMenuProps, onMenuCloseAutoFocus, onDuplicate, onCloseSession, closeReachLabel, releaseLocally, rowKey, scope, langGen, isForking])
+    ), [renamingHere, foreignRow, isMobile, compactSessionCards, guideTarget, rowMenuProps, onMenuCloseAutoFocus, onDuplicate, onCloseSession, closeReachLabel, releaseLocally, rowKey, scope, langGen, isForking, connected, gatewayConnecting])
     const rowContextMenuContent = useMemo(() => (void langGen, !foreignRow ? (
       <ContextMenuContent className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
         <SessionActionsMenu variant="context" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
@@ -1343,7 +1354,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         <ContextMenuStableTrigger content={rowContextMenuContent} disabled={isDragging}>
         <div ref={dndRow ? setNodeRef : undefined} {...(dndRow ? listeners : {})}
           data-draggable={(!isRenaming && !foreignRow).toString()}
-          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !connected ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !connected ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
+          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !opens ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !opens ? readsOffline() ? `${ROW_IDLE_CLS} cursor-not-allowed` : 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
           data-crew-root={crewRoot ? 'true' : undefined}
           data-crew-parent={isCrewParent ? 'true' : undefined}
           style={boostStyle as React.CSSProperties}
@@ -1352,7 +1363,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // opens elsewhere. Note the polarity: native HTML5 drag is enabled
             // precisely when dnd-kit is NOT, so gating `dndRow` alone would have
             // SWITCHED THIS ON rather than off.
-            (!dndRow && !isRenaming && !foreignRow) && (connected || isActive)
+            (!dndRow && !isRenaming && !foreignRow) && (opens || isActive)
           }
           title={
             // A peer-owned row OPENS THE SESSION, here, in the local pane: the
@@ -1372,14 +1383,15 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 ? i18nT('pages.chatSidebar.opens_on_members_page')
                 : reclickPanel && !isMobile ? reclickPanelTitle() : undefined
           }
-          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), undefined, gatewayConnecting)}
+          {...offlineProps(opens, i18nT('utils.offline.switch_sessions'))}
+          data-offline-readable=""
           role="button"
           tabIndex={0}
           data-session-row={rowIdentity}
           data-session-scope={navScope}
           data-session-container={holdContainer}
           aria-current={isActive ? 'true' : undefined}
-          aria-disabled={!connected}
+          aria-disabled={!opens}
           aria-keyshortcuts={keyboardMovable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
           onKeyDown={e => {
             if (keyboardMovable && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey
@@ -1427,7 +1439,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             }
             if ((e.target as HTMLElement) !== e.currentTarget) return // don't hijack inner buttons
             e.preventDefault()
-            if (!connected) return
+            if (!opens) return
             if (peerId) { onOpenPeerSession?.(peerId, s.key); return }
             if (onOpenElsewhere) { onOpenElsewhere(); return }
             dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true }))
@@ -1450,13 +1462,18 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           // to each one in turn defeats the gesture. Bound separately from
           // onClick because a middle press produces no click event.
           onAuxClick={onOpenSlotInNewTab ? (e => {
-            if (e.button !== 1 || !connected) return
+            if (e.button !== 1 || !opens) return
             e.preventDefault()
             if (foreignRow) return
             onOpenSlotInNewTab(s.key, { background: true })
           }) : undefined}
           onClick={e => {
-            if (reclickTogglesPanel(e, reclickPanel && !isMobile && connected && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
+            if (reclickTogglesPanel(e, reclickPanel && !isMobile && opens && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
+            // Settings turned that click off: a plain click on the open chat stays put
+            // rather than re-fetching its transcript. Modifier-clicks, the row's own
+            // controls and a chat the pane does not show (`reclickHeld` is false) go on below.
+            if (reclickHeld && !isMobile && opens && !foreignRow && !isRenaming && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+              && !(e.target as HTMLElement).closest?.('[data-fork], [data-close]')) { onSelectSlot?.(s.key); return }
             // A browser emits two click events before dblclick. Let the first
             // select an inactive session, but do not fetch it a second time
             // before the title's double-click handler opens rename.
@@ -1474,7 +1491,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // messages empty) showing "What can I do for you?". Closing/deleting
             // /forking still works — those are local ops (or short-circuit) that
             // don't depend on gateway state.
-            if (!connected) return
+            if (!opens) return
             // A peer-owned row has no local slot, so `switchSlot` would resolve
             // nothing and clear the transcript. It opens as a window onto the
             // peer's own slot instead (CrewChatWindow). (The federated
@@ -1507,7 +1524,11 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           {/* The root of the Crew Mode worker in the pane: said for readers too,
               not by the tint alone. */}
           {isCrewParent && <span className="sr-only" data-testid="crew-parent-hint">{i18nT('components.crewMode.parent_row_hint')}</span>}
-          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key && (
+          {/* An unpinned chat joining the pinned rows lands where it is
+              dropped only under Manual; another sort places the new pin
+              itself, so no line shows there. */}
+          {isPinnedDropOver && activeDraggedKey !== null && activeDraggedKey !== s.key
+            && (manualSort || !isPinned || activeDraggedPinnedIndex >= 0) && (
             <RowInsertionLine pinned={isPinned} joining={isPinned && activeDraggedPinnedIndex < 0}
               below={isPinned ? activeDraggedPinnedIndex < pinnedOrderIndex : activeDraggedDrawnIndex < drawnOrderIndex} />
           )}
@@ -1840,6 +1861,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             </>}>
             <div
               data-session-title
+              data-offline-readable=""
               className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)} ${agentLineInline ? AGENT_LINE_TITLE_CLS : ''}`}
               {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions'), undefined, gatewayConnecting))}
               // AFTER the spread, deliberately: `offlineProps` would otherwise

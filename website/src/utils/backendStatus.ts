@@ -36,6 +36,15 @@ export interface BackendUnavailableNotice {
   message: string
 }
 
+/** The notice of an enabled app whose own server does not run, or `null` while it runs. */
+export function serverDownNotice(appLabel: string, status: BackendStatus | null | undefined): BackendUnavailableNotice | null {
+  // A restart that worked runs again before its failed tries are cleared.
+  if (status?.running) return null
+  const repeated = restartExhaustedNotice(appLabel, status)
+  if (repeated || status?.running !== false) return repeated
+  return { title: i18nT('apps.backend.server_down'), message: i18nT('apps.backend.server_down_retry', { app: appLabel }) }
+}
+
 /**
  * The restart-exhausted banner copy for `appLabel`, or `null` when the backend is
  * not in that state. `appLabel` is the app's display name (what the user sees),

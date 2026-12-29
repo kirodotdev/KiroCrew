@@ -16,10 +16,12 @@ every name here; that module's comment lists the owners.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
 import time
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
@@ -31,9 +33,19 @@ from kiro_crew.mcp_discovery_probe_state import (
     _get_probe_timeout,
     _sanitize_probe_error,
     downgrade_protocol_version,
+    list_every_page,
+    listed_tool_names,
     negotiated_protocol_version,
 )
-from kiro_crew.mcp_discovery_server_info import McpServerInfo
+from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
+from kiro_crew.mcp_discovery_sse import (
+    MAX_STREAM_CHARS,
+    SSE_FALLBACK_STATUSES,
+    SseChannel,
+    answer_chunks,
+    note_transport,
+    open_sse_channel,
+)
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
 from kiro_crew.mcp_grant_kas import kas_grant_observed
@@ -44,6 +56,21 @@ logger = logging.getLogger("kiro_crew.mcp_discovery")
 _HEADERS_NOT_A_MAP_ERROR = (
     'headers must be an object of header names to values, like {"Authorization": "Bearer ..."}'
 )
+
+
+async def _hold_answer(resp: aiohttp.ClientResponse) -> None:
+    """Read the whole answer into *resp*, or raise once it is over :data:`MAX_STREAM_CHARS`.
+
+    ``text()`` and ``json()`` read an answer of any size, and a check runs in the
+    gateway's own process, so one server could take all of its memory.
+    """
+    body = bytearray()
+    async for chunk in answer_chunks(resp):
+        body += chunk
+        if len(body) > MAX_STREAM_CHARS:
+            raise ValueError(f"the server's answer is over {MAX_STREAM_CHARS // 1_000_000} MB")
+    # Where aiohttp keeps a body it has read: ``text()`` and ``json()`` decode it.
+    resp._body = bytes(body)
 
 
 async def _read_jsonrpc_response(resp: aiohttp.ClientResponse) -> dict:
@@ -287,20 +314,20 @@ async def _runtime_grant_present(
     ``has_headers``: a url entry with headers never reaches the engine as that url
     with those headers (Crew strips them or turns the entry into a local bridge),
     so the engine's key cannot be derived from the config. The KAS side then
-    answers ``None``, and such a row reads "Not verified" unless kiro-cli's cache
+    answers ``None``, and such a row reads "Not checked" unless kiro-cli's cache
     holds the grant.
 
     Three-valued on purpose. ``True``/``False`` are observations; **``None`` means
     the question could not be answered**, and the caller must not let that reach
     the payload as ``False``. The distinction is load-bearing: "no grant held" is
-    what makes "Sign-in required" honest, so a cache home that cannot be read at
+    what makes "Sign in needed" honest, so a cache home that cannot be read at
     all — a permission error, a broken mount — degrades to ``None``, and absence
-    from the payload renders as the safe "Not verified" instead.
+    from the payload renders as the safe "Not checked" instead.
 
     ``None`` does NOT cover artifact-layout drift, and it is worth being exact
     about that. If kiro-cli re-keys the paths this mirrors, the stat succeeds
     against a path that simply is not there, so ``grant_presence`` returns
-    ``False`` and an already-authorized server reads "Sign-in required". That row
+    ``False`` and an already-authorized server reads "Sign in needed". That row
     does NOT recover on its own, and a maintainer must not deprioritize the drift
     on the assumption that it does: a second sign-in mints artifacts under the
     NEW key while this keeps stat-ing the old one, so the row goes on asking for
@@ -326,7 +353,7 @@ async def _runtime_grant_present(
     """
     # ``audit_absence``: this caller reads once and renders the answer either way,
     # so an ABSENT grant is acted on just as much as a held one -- it is what turns
-    # the row into "Sign-in required". The mint's polling watcher keeps the
+    # the row into "Sign in needed". The mint's polling watcher keeps the
     # default, where only the acted-on TRUE is recorded.
     present = await grant_observed(mcp_url, audit_absence=True)
     if present is True:
@@ -343,8 +370,26 @@ async def _runtime_grant_present(
     return None
 
 
-async def _record_grant_presence(server: McpServerInfo) -> None:
-    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+async def _record_crew_custody(server: McpServerInfo) -> bool:
+    """Set the Crew-held sign-in fields when Crew holds *server*'s sign-in; whether it does.
+
+    Read whatever the handshake answered: a server that admits an anonymous
+    handshake and asks for OAuth only on tool calls still has its grant refused
+    by the provider, and only this record says so. A failed read leaves the
+    fields unset and returns False, so it never changes the probe's own result.
+    """
+    try:
+        return await _read_crew_custody(server)
+    except Exception:  # noqa: BLE001 -- a custody read never decides the probe status
+        server.auth_crew_held = False
+        server.auth_grant_present = None
+        server.auth_grant_refused = False
+        # By server NAME only: the url can carry a credential.
+        logger.debug("MCP probe [%s]: Crew sign-in custody not read", server.name, exc_info=True)
+        return False
+
+
+async def _read_crew_custody(server: McpServerInfo) -> bool:
     from kiro_crew.connections import crew_oauth
 
     # The owner key first: an owner server named for a yielding card's slug also
@@ -358,21 +403,109 @@ async def _record_grant_presence(server: McpServerInfo) -> None:
     )
     if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
         key = server.name
-    if key:
-        # Crew serves this server to KAS chats through its proxy, so kiro-cli's
-        # cache and the KAS vault are not where its grant lives.
-        server.auth_crew_held = True
-        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+    if not key:
+        return False
+    # Crew serves this server to KAS chats through its proxy, so kiro-cli's
+    # cache and the KAS vault are not where its grant lives.
+    server.auth_crew_held = True
+    server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
+    server.auth_grant_refused = await asyncio.to_thread(
+        crew_grant_refused, key, server.auth_grant_present
+    )
+    return True
+
+
+async def _record_grant_presence(server: McpServerInfo) -> None:
+    """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
+    if await _record_crew_custody(server):
         return
     server.auth_grant_present = await _runtime_grant_present(
         server.url, server.name, has_headers=bool(server.headers)
     )
 
 
+def _refused_reply(server: McpServerInfo, data: Mapping[str, Any], prefix: str = "") -> bool:
+    """Whether *data* is an error reply; the row then says what the server said."""
+    err = data.get("error")
+    if not err:
+        return False
+    server.status = "error"
+    # Answered, not unreachable: see the stdio probe's rule.
+    server.probe_mode = "refused"
+    server.error = prefix + (
+        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
+    )
+    return True
+
+
+def _take_tools(server: McpServerInfo, data: Mapping[str, Any]) -> bool:
+    """Put a ``tools/list`` reply's names on the row, or the reason it has none."""
+    if _refused_reply(server, data, "tools/list: "):
+        return False
+    result = data.get("result")
+    tools_data = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools_data, list):
+        # Same malformed-response rule as the stdio path: no tools
+        # LIST is a failed probe, not an empty server.
+        server.status = "error"
+        server.error = "tools/list: malformed response (no tools list)"
+        return False
+    server.tools = listed_tool_names(tools_data)
+    return True
+
+
+async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -> None:
+    """Put what a refused first request says on the row: a sign-in needed, or its status."""
+    # The CHALLENGE is recorded on both outcomes. A rejected
+    # static credential is still an OAuth server, and that is
+    # precisely the case where the user most needs to be told the
+    # token they pasted is the wrong kind of credential.
+    server.auth_challenge = _is_bearer_challenge(resp.headers.get("WWW-Authenticate", ""))
+    if _needs_authorization(resp.status, resp.headers, server.sent_headers or {}):
+        # A remote OAuth server answers a tokenless probe with
+        # 401 (or 403 + WWW-Authenticate). That is the expected
+        # reply, not a fault: the kiro-cli runtime holds the
+        # OAuth token and calls the server fine. The probe never
+        # sees that token (Kiro Crew keeps no credentials), so
+        # report "needs_auth" instead of a misleading error.
+        server.status = "needs_auth"
+        server.error = ""
+        if not server.auth_challenge and resp.status == 401:
+            server.auth_challenge = await advertises_protected_resource(server.url)
+        # The GRANT, unlike the challenge, is looked up only on
+        # this branch. Its sole reader gates on ``needs_auth``, so
+        # on an error row the stat would run -- and
+        # ``grant_observed`` could write a critical SEL event --
+        # for an observation nothing reads, against that helper's
+        # own rule that the access owing a trail is the one a
+        # caller ACTS on.
+        if server.auth_challenge:
+            await _record_grant_presence(server)
+    else:
+        server.status = "error"
+        server.error = _redirect_error(resp.status, resp.headers, server.url)
+
+
+async def _probe_over_sse(
+    server: McpServerInfo, channel: SseChannel, init_body: dict[str, Any], timeout: float
+) -> bool:
+    """The same handshake over the older transport. ``True`` when it listed its tools."""
+    async with asyncio.timeout(timeout):
+        reply = await channel.request(init_body)
+        params = init_body["params"]
+        if older := downgrade_protocol_version(reply, params["protocolVersion"]):
+            params = {**params, "protocolVersion": older}
+            reply = await channel.request({**init_body, "id": "retry", "params": params})
+        if _refused_reply(server, reply):
+            return False
+        await channel.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return _take_tools(server, await list_every_page(channel.request, timeout))
+
+
 async def _probe_remote(
     server: McpServerInfo, *, protocol_version: str = MCP_CLIENT_PROTOCOL_VERSION
 ) -> McpServerInfo:
-    """Probe a remote Streamable HTTP MCP server via POST."""
+    """Probe a remote MCP server: Streamable HTTP, or the older HTTP+SSE transport."""
     server.status = "probing"
     # Cleared for the reason the stdio probe clears it: the row arrives with the
     # cached error, and only a failing path below may write one.
@@ -387,6 +520,7 @@ async def _probe_remote(
     server.auth_challenge = False
     server.auth_grant_present = None
     server.auth_crew_held = False
+    server.auth_grant_refused = False
     # ``headers`` maps header names to values. A hand-edited entry can hold a
     # string such as ``"Authorization: Bearer ..."`` or a list there instead,
     # and the request below reads it by name, so without this the error would be
@@ -401,7 +535,14 @@ async def _probe_remote(
         logger.warning("MCP probe failed [%s]: headers is not an object", server.name)
         _cache_probe(server)
         return server
-    refusal = remote_header_secret_ref_error(server.headers)
+    # The one reference that IS resolved for a remote server: a Connections card's
+    # stored access token, at that card's own url. Any other is refused below.
+    from kiro_crew.connections.access_token import resolve_headers
+
+    declared_headers, card_tokens = await asyncio.to_thread(
+        resolve_headers, server.name, server.url, server.headers
+    )
+    refusal = remote_header_secret_ref_error(declared_headers)
     if refusal:
         # Not contacted: the header would reach the server as the literal
         # reference, and the authorization error that comes back names neither
@@ -457,12 +598,14 @@ async def _probe_remote(
         # the row because redaction must key on the values that actually left
         # the process (see McpServerInfo.redaction_headers).
         server.sent_headers, server.resolved_header_values = _expand_header_placeholders(
-            server.headers or {}
+            declared_headers or {}
         )
+        server.resolved_header_values += card_tokens
         hdrs = {
             **server.sent_headers,
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
+            "Accept-Encoding": "identity",  # its size is counted as it arrives
         }
 
         timeout = aiohttp.ClientTimeout(total=probe_timeout)
@@ -470,7 +613,7 @@ async def _probe_remote(
         # SNI still come from ``server.url`` (a public server's cert keeps
         # verifying), but the socket can only reach what the vet approved.
         async with aiohttp.ClientSession(
-            timeout=timeout, connector=pinned_connector(vetted)
+            timeout=timeout, connector=pinned_connector(vetted), auto_decompress=False
         ) as session:
             # Redirects are not followed, on every POST below. aiohttp would
             # follow a 307/308 with the body, and a Location naming an IP literal
@@ -481,55 +624,45 @@ async def _probe_remote(
             async with session.post(
                 server.url, json=init_body, headers=hdrs, allow_redirects=False
             ) as resp:
+                if resp.status in SSE_FALLBACK_STATUSES:
+                    # The older transport's servers refuse this POST and answer over
+                    # a stream; kiro-cli uses those servers, so the row must too.
+                    # The stream stays open while the messages are sent, and one
+                    # pinned connector allows one connection, so it has its own.
+                    resp.release()
+                    async with (
+                        aiohttp.ClientSession(
+                            timeout=timeout,
+                            connector=pinned_connector(vetted),
+                            auto_decompress=False,
+                        ) as streams,
+                        open_sse_channel(streams, session, server.url, hdrs) as opened,
+                    ):
+                        if isinstance(opened, SseChannel):
+                            note_transport(server.url, sse=True)
+                            if await _probe_over_sse(server, opened, init_body, probe_timeout):
+                                server.status = "ok"
+                                await _record_crew_custody(server)
+                        elif opened is not None:
+                            await _record_refusal(server, opened)
+                        if opened is not None:
+                            _cache_probe(server)
+                            return server
                 if resp.status != 200:
-                    # The CHALLENGE is recorded on both outcomes. A rejected
-                    # static credential is still an OAuth server, and that is
-                    # precisely the case where the user most needs to be told the
-                    # token they pasted is the wrong kind of credential.
-                    server.auth_challenge = _is_bearer_challenge(
-                        resp.headers.get("WWW-Authenticate", "")
-                    )
-                    if _needs_authorization(resp.status, resp.headers, server.sent_headers):
-                        # A remote OAuth server answers a tokenless probe with
-                        # 401 (or 403 + WWW-Authenticate). That is the expected
-                        # reply, not a fault: the kiro-cli runtime holds the
-                        # OAuth token and calls the server fine. The probe never
-                        # sees that token (Kiro Crew keeps no credentials), so
-                        # report "needs_auth" instead of a misleading error.
-                        server.status = "needs_auth"
-                        server.error = ""
-                        if not server.auth_challenge and resp.status == 401:
-                            server.auth_challenge = await advertises_protected_resource(server.url)
-                        # The GRANT, unlike the challenge, is looked up only on
-                        # this branch. Its sole reader gates on ``needs_auth``, so
-                        # on an error row the stat would run -- and
-                        # ``grant_observed`` could write a critical SEL event --
-                        # for an observation nothing reads, against that helper's
-                        # own rule that the access owing a trail is the one a
-                        # caller ACTS on.
-                        if server.auth_challenge:
-                            await _record_grant_presence(server)
-                    else:
-                        server.status = "error"
-                        server.error = _redirect_error(resp.status, resp.headers, server.url)
+                    await _record_refusal(server, resp)
                     _cache_probe(server)
                     return server
+                note_transport(server.url, sse=False)
                 # A stateful Streamable HTTP server issues a session id on
                 # initialize and requires it on every later request — without
                 # it, tools/list gets a 4xx/error and a HEALTHY server renders
                 # errored. Absent header = stateless server; nothing to carry.
                 mcp_session_id = resp.headers.get("Mcp-Session-Id", "")
+                await _hold_answer(resp)
                 data = await _read_jsonrpc_response(resp)
                 if fallback := downgrade_protocol_version(data, protocol_version):
                     return await _probe_remote(server, protocol_version=fallback)
-                if data.get("error"):
-                    server.status = "error"
-                    # Answered, not unreachable: see the stdio probe's rule.
-                    server.probe_mode = "refused"
-                    err = data["error"]
-                    server.error = (
-                        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                    )
+                if _refused_reply(server, data):
                     _cache_probe(server)
                     return server
 
@@ -554,42 +687,31 @@ async def _probe_remote(
                     server.name,
                 )
 
-            list_body = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-            async with session.post(
-                server.url, json=list_body, headers=hdrs, allow_redirects=False
-            ) as resp:
-                if resp.status != 200:
+            async def ask(request: dict[str, Any]) -> dict | None:
+                async with session.post(
+                    server.url, json=request, headers=hdrs, allow_redirects=False
+                ) as resp:
+                    if resp.status == 200:
+                        await _hold_answer(resp)
+                        return await _read_jsonrpc_response(resp)
                     # An initialize that succeeds and a tools/list that does
                     # not is a server no session can get a tool out of — the
                     # badge certifies "tools usable", so this is a failed probe.
                     server.status = "error"
                     server.error = f"tools/list: HTTP {resp.status}"
-                    _cache_probe(server)
-                    return server
-                data = await _read_jsonrpc_response(resp)
-                if data.get("error"):
-                    err = data["error"]
-                    server.status = "error"
-                    server.probe_mode = "refused"
-                    server.error = "tools/list: " + (
-                        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                    )
-                    _cache_probe(server)
-                    return server
-                result = data.get("result")
-                tools_data = result.get("tools") if isinstance(result, dict) else None
-                if not isinstance(tools_data, list):
-                    # Same malformed-response rule as the stdio path: no tools
-                    # LIST is a failed probe, not an empty server.
-                    server.status = "error"
-                    server.error = "tools/list: malformed response (no tools list)"
-                    _cache_probe(server)
-                    return server
-                server.tools = [
-                    name for t in tools_data if isinstance(t, dict) and (name := t.get("name", ""))
-                ]
+                    if _needs_authorization(resp.status, resp.headers, hdrs):
+                        # A server that asks for OAuth only on tool calls: a
+                        # refused Crew-held grant offers Sign in again here too.
+                        await _record_crew_custody(server)
+                    return None
+
+            data = await list_every_page(ask, probe_timeout)
+            if server.status == "error" or not _take_tools(server, data):
+                _cache_probe(server)
+                return server
 
         server.status = "ok"
+        await _record_crew_custody(server)
     except UnfurlRejected as exc:
         # Refused by the SSRF vet before contact. Logged by server NAME, never
         # the url: a user-typed url can carry a credential in its userinfo or
@@ -610,6 +732,22 @@ async def _probe_remote(
         logger.warning("MCP probe failed [%s]: timeout", server.name)
     except Exception as exc:
         server.status = "error"
+        os_error = getattr(exc, "os_error", None)
+        # A name with several addresses that failed in different ways, such as ``localhost`` in
+        # a container without IPv6, raises a bare OSError that lists each failure in its text.
+        # Windows numbers a refusal 1225 (overlapped connect) or 10061 (Winsock).
+        refusals = (f"[Errno {errno.ECONNREFUSED}]", "[WinError 1225]", "[WinError 10061]")
+        if isinstance(os_error, ConnectionRefusedError) or any(
+            refusal in str(os_error) for refusal in refusals
+        ):
+            # The library's own text names its internals. A url with a sign-in in it was refused above.
+            # The host and port are shown as the user typed them, so that they match the server's
+            # entry: a url without a port shows none.
+            address = urlsplit(server.url).netloc
+            exc = ConnectionError(
+                f"Nothing answers at {address}. "
+                "Check the address and that the server is running, then test again."
+            )
         server.error = _sanitize_probe_error(exc)
         logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
 

@@ -8,7 +8,7 @@ import { RowStatusContext, createRowStatusStore, rowStatusOf, useActiveRowAmong,
 import type { Slot } from './types'
 
 const status = (over: Partial<RowStatus> = {}): RowStatus => ({
-  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), forking: new Set(), ...over,
+  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, notShown: false, openingSlot: null, reclickOff: false, unread: new Set(), forking: new Set(), ...over,
 })
 const slots: Slot[] = Array.from({ length: 6 }, (_, i) => ({ key: `s${i}` } as Slot))
 
@@ -59,11 +59,22 @@ describe('row status', () => {
     expect(renders).toEqual({ s0: 0, s1: 0, s2: 0, s3: 0, s4: 2, s5: 0 })
   })
 
-  it('withholds the open-row reclick in Split View and after a failed open', () => {
+  it('withholds the open-row reclick in Split View, on a chat the pane does not show and when Settings turns it off', () => {
     const slot = slots[2]
     expect(rowStatusOf(status({ activeSlot: 's2' }), slot).reclickPanel).toBe(true)
     expect(rowStatusOf(status({ activeSlot: 's2', splitMode: true }), slot).reclickPanel).toBe(false)
-    expect(rowStatusOf(status({ activeSlot: 's2', openFailed: true }), slot).reclickPanel).toBe(false)
+    expect(rowStatusOf(status({ activeSlot: 's2', notShown: true }), slot).reclickPanel).toBe(false)
+    expect(rowStatusOf(status({ activeSlot: 's2', reclickOff: true }), slot).reclickPanel).toBe(false)
+    // The switch changes nothing else about the open row.
+    expect(rowStatusOf(status({ activeSlot: 's2', reclickOff: true }), slot).isActive).toBe(true)
+  })
+
+  it('marks the closed session that opens over the pane, not the chat being left', () => {
+    const active = (over: Partial<RowStatus>) => slots.filter(s => rowStatusOf(status({ activeSlot: 's2', ...over }), s).isActive).map(s => s.key)
+    expect(active({ notShown: true, openingSlot: 's4' })).toEqual(['s4'])
+    expect(active({ notShown: true, openingSlot: 'closed' })).toEqual([])
+    // A chat whose own open failed is still the one the pane is about.
+    expect(active({ notShown: true })).toEqual(['s2'])
   })
 
   it('keeps the raw active test when a crew window covers the pane', () => {

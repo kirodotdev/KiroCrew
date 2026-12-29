@@ -83,7 +83,7 @@ interface AskingApp {
 }
 
 /** The asking app's row, or empty details when the read fails or carries none. */
-async function readAskingApp(app: string): Promise<AskingApp> {
+export async function readAskingApp(app: string): Promise<AskingApp> {
   try {
     const row = await api.getApp(app)
     return { displayName: row?.displayName?.trim() || app, author: row?.manifest?.author?.trim() ?? '' }

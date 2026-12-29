@@ -1,0 +1,67 @@
+{
+  "formatVersion": 1,
+  "slug": "kiro-christmas",
+  "name": "Kiro Christmas",
+  "emoji": "🎄",
+  "level": 2,
+  "description": "The Kiro ghost in a Santa hat, in Christmas red, green and gold. A small scene plays beside the composer when there is room, and the full card shows when the theme is switched on and after 90 s idle. No sound. Motion stops under reduced motion.",
+  "branding": {
+    "logo": "logo.png",
+    "favicon": "favicon.png",
+    "welcome": "welcome.webp",
+    "splash": "splash.png",
+    "preview": "preview.png"
+  },
+  "codeTheme": {
+    "dark": "everforest-dark",
+    "light": "everforest-light"
+  },
+  "overlays": [
+    {
+      "id": "activate",
+      "src": "overlays/activate.html",
+      "position": "fullscreen",
+      "zIndex": 40,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "once",
+      "trigger": "activate"
+    },
+    {
+      "id": "idle-0",
+      "src": "overlays/idle-0.html",
+      "position": "fullscreen",
+      "zIndex": 40,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "continuous",
+      "trigger": "idle-90s"
+    },
+    {
+      "id": "idle-1",
+      "src": "overlays/idle-1.html",
+      "position": "fullscreen",
+      "zIndex": 41,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "continuous",
+      "trigger": "idle-90s"
+    },
+    {
+      "id": "idle-2",
+      "src": "overlays/idle-2.html",
+      "position": "fullscreen",
+      "zIndex": 42,
+      "pointerEvents": false,
+      "layer": "above",
+      "animation": "continuous",
+      "trigger": "idle-90s"
+    }
+  ],
+  "topbar": {
+    "dark": "topbar/dark.html",
+    "light": "topbar/light.html",
+    "height": "3px",
+    "hideOnMobile": true
+  }
+}

@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.members import (
     _teammate_admitted,
 )
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.dashboard_templates.manifest import wire_manifest
 from kiro_crew.members import MemberSlugError
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.security import refuses
@@ -781,7 +782,9 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
 
     ``html`` and ``manifest`` are the two keys carrying the stored template, and the
     body carries both RAW beside the composed page. Scrubbing only the composed one
-    would leave the same credential one key away in the same response.
+    would leave the same credential one key away in the same response. The manifest
+    is cut to its loaded fields first (:func:`wire_manifest`): a field past the
+    ceiling is sent by name only, as nothing in it was checked.
 
     Called through :func:`_run`: the scrub reads the whole page, which can be as large
     as :data:`kiro_crew.dashboard_frame.MAX_PAGE_BYTES`.
@@ -789,7 +792,7 @@ def _safe_body(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(body.get("html"), str):
         body["html"] = _template_text_safe(body["html"])
     if "manifest" in body:
-        body["manifest"] = _manifest_text_safe(body["manifest"])
+        body["manifest"] = _manifest_text_safe(wire_manifest(body["manifest"]))
     return body
 
 
@@ -1079,23 +1082,47 @@ async def api_member_dashboard_preview_apply(request: web.Request) -> web.Respon
     if isinstance(staged_ms, web.Response):
         return staged_ms
     session_id = await _run(lambda: _write_session(slug, member))
-    try:
-        record = await _run(
-            lambda: instance.apply_preview(
-                slug, session_id=session_id, expected_staged_ms=staged_ms
+    from kiro_crew.dashboard import page_refresh
+
+    # Commit and sync under one lock, so this reply counts this version's scripts.
+    async with page_refresh.transition(slug):
+        try:
+            record = await _run(
+                lambda: instance.apply_preview(
+                    slug, session_id=session_id, expected_staged_ms=staged_ms
+                )
             )
-        )
-    except instance.NothingStaged as exc:
-        return _bad("no_preview", str(exc), status=404)
-    except instance.PreviewChanged as exc:
-        return _bad("preview_changed", str(exc), status=409)
-    except Exception as exc:
-        return _refusal(exc)
-    state = request.app.get("state")
+        except instance.NothingStaged as exc:
+            return _bad("no_preview", str(exc), status=404)
+        except instance.PreviewChanged as exc:
+            return _bad("preview_changed", str(exc), status=409)
+        except Exception as exc:
+            return _refusal(exc)
+        state = request.app.get("state")
+        # The kept page replaces the one in force, so its refresh jobs follow it: a
+        # template carries none, and the released package's jobs go. Synced before the
+        # frame below, so a tab that refetches on it finds the new scripts written.
+        refresh: dict[str, Any] = {}
+        try:
+            refresh = await page_refresh.sync(
+                getattr(state, "crons", None), slug, member, member, held=True
+            )
+        except Exception as exc:
+            # The kept page stands; the cleanup failure is said apart from it, and the
+            # next sync (the scheduler's start, the next apply) finishes it.
+            logger.warning("dashboard: %s's refresh jobs could not be synced", slug, exc_info=True)
+            refresh = {
+                "error": f"the page is kept, but its old refresh scripts were not removed: {exc}"
+            }
     if state is not None:
         state.broadcast_ws("dashboard_instance_changed", {"slug": slug})
     return web.json_response(
-        {"ok": True, "instance_version": record.instance_version, "template_id": record.template_id}
+        {
+            "ok": True,
+            "instance_version": record.instance_version,
+            "template_id": record.template_id,
+            "refresh": refresh,
+        }
     )
 
 
@@ -1594,44 +1621,25 @@ def _nothing_to_serve(slug: str, package_slug: str) -> web.Response:
     )
 
 
-async def _serve_package(
-    request: web.Request,
+async def _load_package(
     slug: str,
     member: str,
     package_slug: str,
-    locale: str,
     *,
-    asked_for: bool = True,
-    pinned: instance.PinnedPackage | None = None,
-    teammate: bool = False,
-) -> web.Response:
-    """Serve the ``kind="dashboard"`` artifact *package_slug* as this crewmate's page.
+    asked_for: bool,
+    pinned: instance.PinnedPackage | None,
+) -> tuple[dict[str, Any], int] | web.Response:
+    """``(parsed package, applied version)`` for *package_slug*, or the refusal to return.
 
-    *pinned* is the page the crewmate's instance record put in force, read from the
-    gateway's snapshot (``instance.pinned_package``); ``None`` keeps the older rule for
-    a record written before packages could be pinned -- the newest version a person cut.
-
-    *asked_for* is whether a CALLER named this slug. False means it came from the
-    crewmate's own binding, and it changes one answer: a package with nothing to serve
-    renders the frame's empty state rather than a code, because nobody asked a question
-    for the code to answer. See :func:`_nothing_to_serve`.
-
-    THE BINDING IS CHECKED, not looked up. The tab names the package it is opening and
-    this asks whether that package is THIS crewmate's -- which is the question that
-    matters, and the one a scan of the artifact library would answer less directly. A
-    package bound elsewhere is refused rather than rendered, because a page carries the
-    binding's own fold values and rendering it here would show one crewmate's work
-    under another's name.
-
-    Arming the live page is part of serving it: the first paint and every later patch
-    come from one :class:`~kiro_crew.dashboard.handlers.member_dashboard_fields.LivePage`,
-    so the version the body carries is the one the first patch is checked against.
+    The page-in-force half of :func:`_serve_package`, factored out so the cron read door
+    (``agent_panel_read_door``) resolves a Bot's page by the very same kind, linked-source,
+    record-identity, parse and binding checks the tab does. It reads and checks; it arms
+    nothing.
     """
     from kiro_crew.artifact_store.dashboard_package import (
         DASHBOARD_KIND,
         binding_refusal,
         parse_package,
-        subscribed_fields,
     )
     from kiro_crew.artifacts import ArtifactError, get_default_store
 
@@ -1745,6 +1753,50 @@ async def _serve_package(
     refused = await _run(lambda: binding_refusal(package.get("bound_to"), crew=member))
     if refused:
         return _bad("dashboard_not_bound", refused, status=403)
+    return package, version
+
+
+async def _serve_package(
+    request: web.Request,
+    slug: str,
+    member: str,
+    package_slug: str,
+    locale: str,
+    *,
+    asked_for: bool = True,
+    pinned: instance.PinnedPackage | None = None,
+    teammate: bool = False,
+) -> web.Response:
+    """Serve the ``kind="dashboard"`` artifact *package_slug* as this crewmate's page.
+
+    *pinned* is the page the crewmate's instance record put in force, read from the
+    gateway's snapshot (``instance.pinned_package``); ``None`` keeps the older rule for
+    a record written before packages could be pinned -- the newest version a person cut.
+
+    *asked_for* is whether a CALLER named this slug. False means it came from the
+    crewmate's own binding, and it changes one answer: a package with nothing to serve
+    renders the frame's empty state rather than a code, because nobody asked a question
+    for the code to answer. See :func:`_nothing_to_serve`.
+
+    THE BINDING IS CHECKED, not looked up. The tab names the package it is opening and
+    this asks whether that package is THIS crewmate's -- which is the question that
+    matters, and the one a scan of the artifact library would answer less directly. A
+    package bound elsewhere is refused rather than rendered, because a page carries the
+    binding's own fold values and rendering it here would show one crewmate's work
+    under another's name.
+
+    Arming the live page is part of serving it: the first paint and every later patch
+    come from one :class:`~kiro_crew.dashboard.handlers.member_dashboard_fields.LivePage`,
+    so the version the body carries is the one the first patch is checked against.
+    """
+    from kiro_crew.artifact_store.dashboard_package import subscribed_fields
+
+    loaded_package = await _load_package(
+        slug, member, package_slug, asked_for=asked_for, pinned=pinned
+    )
+    if isinstance(loaded_package, web.Response):
+        return loaded_package
+    package, version = loaded_package
     state = request.app["state"]
     pages = _live_pages(request)
     # KEYED BY (crewmate, package), because one crewmate can have two packages open and

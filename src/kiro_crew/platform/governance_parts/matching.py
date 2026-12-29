@@ -2,7 +2,7 @@
 
 The enforcer-owned registries the governance model never reads from a policy or profile
 document: ``_ORDINAL_SCALES`` (each ordinal's strictness order) and ``_MATCHERS`` (the
-eight match strategies, extended only through ``register_matcher``). Beside them, the
+match strategies, extended only through ``register_matcher``). Beside them, the
 item normalization the ``path`` matcher applies (``_norm_item``) and the host the
 ``host`` matcher tests (``_url_host``). A new match strategy goes here.
 
@@ -247,8 +247,9 @@ def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False
 
     An allow list makes only the as-written comparison (``_path_allowed``), so the fold
     admits nothing. The pattern is matched as written, by the anchored item twice. Once
-    with its loopback-share prefix folded to its drive, so ``\\\\localhost\\C$\\x`` meets a
-    rule naming ``C:\\x``, a relative item under a share CWD included. Once as written,
+    with the prefix of a share on this machine folded to its drive, so
+    ``\\\\localhost\\C$\\x`` or ``\\\\MYHOST\\C$\\x`` meets a rule naming ``C:\\x``, a relative
+    item under a share CWD included. Once as written,
     the comparison made without that fold, so a rule naming the share
     (``\\\\*\\C$\\x\\**``) meets everything it met before: the fold only adds matches.
     The share prefix is folded before anchoring as well: Win32 ``abspath`` reads a
@@ -259,15 +260,15 @@ def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False
     from Win32.
     """
     from kiro_crew.security.paths_resolver import (
-        _WIN_LOOPBACK_ADMIN_SHARE_RE,
         _fold_loopback_admin_share,
+        _local_admin_share,
     )
 
     spelling, norm = forms
     pre = _fold_loopback_admin_share(spelling)
     if pre != spelling:
         folded = _norm_expanded(pre)
-    elif _WIN_LOOPBACK_ADMIN_SHARE_RE.match(spelling):
+    elif _local_admin_share(spelling):
         folded = norm
     else:
         folded = _fold_loopback_admin_share(norm)
@@ -323,6 +324,16 @@ def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
 def _match_host(item: str, pattern: str) -> bool:
     """Case-insensitive fnmatch for network egress hosts / globs (DNS is CI)."""
     return fnmatch.fnmatch(item.strip().casefold(), pattern.strip().casefold())
+
+
+def _match_denied_host(item: str, pattern: str) -> bool:
+    """A deny's host match: the host as written and without its trailing root dots.
+
+    ``example.test.`` is the fully qualified spelling of ``example.test`` and a fetch
+    to either reaches the same server, so a deny of one refuses both readings.
+    """
+    bare = item.strip().rstrip(".")
+    return _match_host(item, pattern) or (bare != item.strip() and _match_host(bare, pattern))
 
 
 def _match_mcp(item: str, pattern: str) -> bool:
@@ -453,6 +464,16 @@ def _match_ip(item: str, pattern: str) -> bool:
         return _match_identifier(item, pattern)
 
 
+def _match_mcp_server(item: str, pattern: str) -> bool:
+    """An MCP server's address, package or command (``platform.mcp_identity``).
+
+    Imported on use: an MCP helper process loads this module and never asks the scope.
+    """
+    from kiro_crew.platform.mcp_identity import match_mcp_server
+
+    return match_mcp_server(item, pattern)
+
+
 # Match-strategy registry.  A ScopedRuleset names its matcher; permits() looks
 # it up here.  Adding a domain = (optionally) one new entry, not evaluator code.
 _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
@@ -461,6 +482,7 @@ _MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "path": _match_path,
     "host": _match_host,
     "mcp": _match_mcp,
+    "mcp_server": _match_mcp_server,
     "origin": _match_origin,
     "ip": _match_ip,
     "exact": _match_exact,
@@ -473,6 +495,7 @@ _DEFAULT_MATCHER = "identifier"
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
     "command": _match_denied_command,
     "path": _match_denied_path,
+    "host": _match_denied_host,
 }
 
 

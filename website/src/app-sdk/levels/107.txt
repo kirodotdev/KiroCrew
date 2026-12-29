@@ -1,0 +1,2 @@
+#57348
+`ctx.pods.cli_required()` and `ctx.pods.cli(args, *, timeout, expected_checkout=None)`: on a Linux host whose pods are detached processes, the gateway runs the pod CLI calls an app makes (ls, status, logs, down, up, restart), outside the sandbox.

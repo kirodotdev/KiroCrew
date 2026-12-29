@@ -15,6 +15,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard.handlers import change_cards_goal_guard
 
 #: A fingerprint value no live cron job can ever produce (``cron_job_revision``
 #: returns a 16-char hex digest). Armed when an Undo issues a cron DELETE for
@@ -44,6 +45,9 @@ def _arm_card_undo_cron_guard(
     A ``folder.steering`` Apply or Undo carries the list it replaces: the
     folder's list before the card for Apply, the list the card wrote for Undo.
 
+    A ``crewmate.goal`` or ``crewmate.key_results`` Apply or Undo has the raw record
+    compared again (:mod:`change_cards_goal_guard`).
+
     Only the owner-authed card step carries these keys; no public HTTP
     parameter is added.
     """
@@ -57,6 +61,7 @@ def _arm_card_undo_cron_guard(
     )
 
     kind = rec["kind"]
+    change_cards_goal_guard.arm(request, rec, op)
     if kind == catalog.KIND_MEMORY_SEND and op == catalog.OP_UNDO:
         from kiro_crew.dashboard.handlers.memory_copy_jobs import REQ_CARD_MEMORY_SEND_UNDO
 

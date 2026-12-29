@@ -96,6 +96,9 @@ class _Sessions:
     def first_turn_history_owed_pending(self, key: str) -> bool:
         return False
 
+    def rotation_replay_owed(self, key: str) -> int:
+        return 0
+
     def restoring_start_in_flight(self, key: str) -> bool:
         return False
 

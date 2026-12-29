@@ -145,6 +145,7 @@ vi.mock('../../components/ChatPane', async () => {
       slotKey,
       onSessionOpen,
       onOpenCrewWorkLog,
+      onOpenCapabilities,
       openSideChat,
       onFileOpen,
       threads,
@@ -152,6 +153,7 @@ vi.mock('../../components/ChatPane', async () => {
       slotKey: string
       onSessionOpen?: (k: string) => void
       onOpenCrewWorkLog?: () => void
+      onOpenCapabilities?: (member: string, fix: 'capabilities' | 'member' | 'profile' | 'harness') => void
       openSideChat?: (slot: string) => boolean
       onFileOpen?: (path: string) => void
       threads?: { onOpen?: (mid: string) => void }
@@ -161,6 +163,10 @@ vi.mock('../../components/ChatPane', async () => {
         <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
         <ClosedSessionProbe />
         <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
+        {/* An error card's fixes: this bot's harness, another member's Capabilities. */}
+        <button onClick={() => onOpenCapabilities?.(slotKey.replace('member-', ''), 'profile')}>Open bot harness</button>
+        <button onClick={() => onOpenCapabilities?.('reviewer', 'capabilities')}>Open other capabilities</button>
+        <button onClick={() => onOpenCapabilities?.('', 'harness')}>Open agent harness setting</button>
         <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
         <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
         {/* A reply's thread footer, offered only while reply threads are on. */}
@@ -466,6 +472,22 @@ describe('MembersPage Profile card Schedules tab', () => {
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/schedule'))
   })
 
+  it('an error card\'s harness fix opens this bot\'s Profile tab in place; another fix leaves', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Open bot harness' }))
+    const card = await screen.findByTestId('crew-profile-panel')
+    expect(within(card).getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
+    // The Profile tab's settings load lazily, then open the harness page; wait for
+    // that page so every lazy resolution lands inside the test.
+    await within(card).findByTestId('crew-profile-setting-page-acp_backend', {}, { timeout: 5000 })
+    expect(navigateSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open other capabilities' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/capabilities?tab=crews&crew=reviewer&pane=capabilities', { state: undefined }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open agent harness setting' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/agent', { state: undefined }))
+  })
+
   it('reopens Sessions when its quiet-chat link is used again from another card tab', async () => {
     await openCrewmate()
     fireEvent.click(screen.getByRole('button', { name: 'Open quiet sessions' }))
@@ -699,7 +721,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // remount destroys typed work, the switch asks first.
     await openDraft('oncall', ['scribe'])
     const pickScribe = async () => {
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       const list = await screen.findByTestId('crewmate-switcher-list')
       fireEvent.click(within(list).getByRole('option', { name: /scribe/ }))
     }
@@ -814,7 +836,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
     await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
 
@@ -836,7 +858,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     }))
     fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
     await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
     await screen.findByRole('dialog')
 
@@ -1263,7 +1285,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
 
   it.each(['goal', 'milestone'] as const)('keeps the %s draft on a declined member switch', async kind => {
     const input = await openGoalsDraft(kind)
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: /scout/i }))
     await answer('Cancel')
     expect(input).toHaveValue(draftText)

@@ -598,7 +598,7 @@ Two legs cover it, and neither costs a PR any minutes: both live in
 | Leg | Job | Script | What only a real install shows |
 | --- | --- | --- | --- |
 | Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>`, and the beacon stamp names THIS format |
-| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/health`, and that a silent uninstall removes the registration, the install-info key and the tree |
+| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/ready`, and that a silent uninstall removes the registration, the install-info key and the tree |
 
 The Windows leg is gated on the build job's `artifact_uploaded` output rather
 than on `needs` alone: publish runs build Windows under `continue-on-error`
@@ -628,11 +628,9 @@ so the file on disk still says `KiroCrew` while the artifact says otherwise.
 
 There is no `PATH` edit to assert. The `nsis` block in
 `website/electron/package.json` declares no PATH handling and
-`website/electron/build/installer.nsh` touches only shortcuts, the
-electron-updater cache and installed files too deep for the previous
-uninstaller to move (`KiroClearUnmovableFiles`), so a desktop install puts no
-`kirocrew` on `PATH`. The
-bundled CLI is exercised at its packaged path
+`website/electron/build/installer.nsh` touches only the install folder,
+shortcuts, its registry keys and the electron-updater cache, so a desktop install
+puts no `kirocrew` on `PATH`. The bundled CLI is exercised at its packaged path
 (`resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`) as its own new
 process instead, which is the path
 [windows-install.md](../guides/windows-install.md) describes and the one the
@@ -649,10 +647,21 @@ installs it silently, and runs
 The script starts the just-installed bundled interpreter against an isolated data
 home and requires `/api/ready` within 50 seconds, so an artifact that installs
 but cannot boot fails at review time.
-It also plants an over-budget bytecode cache and an over-budget ordinary file in
-the installed tree and re-runs the installer over each: the cache must be deleted
-and the update go through, and the other file must stop the installer with exit
-code 2 before any file is moved.
+It then re-runs the installer over the install in the ways an update meets it
+([installer-switch.nsh](../../website/electron/build/installer-switch.nsh)): over a
+file too deep for a plain path, with no registration left, over a file another
+program holds open and over a folder that a person uses for something else by now (each
+must end with exit code 2 and an unchanged tree), over an install with the
+`EXTERNALLY-MANAGED` marker (as the app starts it, `--updated` and `--prepare`, it must
+end with exit code 2 or 3 and an unchanged tree; as a person or a packager starts it, it
+must install), after a run that was killed while it unpacked, prepared with
+`--prepare` while the app is opened again after a quit, which must keep running, and
+then switched in under 20 seconds, over the running app with a shell in the install,
+and beside a running sibling install, which must keep running. No run may leave one of
+its `.0` to `.9` folders behind. After the uninstall it installs once more for one person
+and then for all users. Setup removes the person's own install only when it was started
+without administrator rights. The job has them, so the first install must stay whole,
+also after an update for all users, which must replace the other one.
 
 Its backend payload is a real python-build-standalone runtime carrying the wheel
 `build-wheel` produced (the job `needs` it, so the bundled bytes are the ones
@@ -779,6 +788,11 @@ first line. Every module sharing `_booted` gets that for free
 becomes ready fails in the wait, carrying the gateway's own body and
 diagnostics, rather than at whichever line happened to write first.
 
+**Nor is it "every chat is back".** Ready comes with the chats on screen. A test that
+restarts a gateway and then needs all of its saved chats waits until `/api/ready` no longer
+carries `restoring`; one that opens a chat by its key needs no wait of its own, because that
+request waits for the chat.
+
 **A restart re-enters the window.** `handle.restart()` boots a second gateway on
 the same `KIROCREW_HOME`, so a client built from the new handle is back before
 recovery — and it does not come from `_booted`, so nothing waits for it.
@@ -835,6 +849,14 @@ the module costs one boot however many operations it covers. The callers are
 the machine owner (a session minted through `/api/token/local`), an app the
 owner approved through local authorization, a call with no credential and a
 call with a credential the gateway did not sign.
+
+That gateway leaves the `bot_messaging` Feature Preview off, its default, so the
+bot messaging operations' `CASES` read the off answers (404 `not_found`). The
+module boots a second gateway with the preview on in its overlay and, once its
+chat server listens, runs the `ON_CASES` in
+`test/e2e/crew_api_contract_bot_messaging_on.py`: a read, a write, and an
+unknown id that answers 404, for every bot messaging operation. A 204 the spec
+documents with no body passes only when the answer has none.
 
 To cover an operation, add
 `test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
@@ -1162,7 +1184,7 @@ release and a release failure never hides a scenario result. `workflow_dispatch`
 on the workflow makes it runnable on a branch -- but the workflow also PUBLISHES,
 so a branch dispatch is not how a Windows change gets validated. The suite is not
 a default PR gate on any OS; a Windows PR opts into it with the `ci:pod-scenarios`
-label; completed hosted Windows runs are recorded
+label, and a PR touching the pod runtime or the suite runs it on Windows without one; completed hosted Windows runs are recorded
 under
 [What has actually run on hosted Windows](#what-has-actually-run-on-hosted-windows)
 below.
@@ -1251,7 +1273,7 @@ Two different things run on `windows-latest`, and they must not be conflated:
 | Lane | Workflow / job | What runs | Cadence |
 |---|---|---|---|
 | Boot canary | `ci.yml` -> `pod-boot-windows` (`Pod Boot Canary (Windows)`) | `test/test_pod_windows_boot.py`, 3 tests, anchored `3 passed` grep | every PR and every push to `main` |
-| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | only a `pull_request` carrying the `ci:pod-scenarios` label |
+| Full suite, opt-in | the same `pod-boot-windows` job, extra steps gated on `env.POD_SCENARIOS == 'true'` | the boot canary above PLUS `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep, against a real Vite-built SPA | a `pull_request` carrying the `ci:pod-scenarios` label, or touching `src/kiro_crew/pod/**` or `test/e2e/scenarios/**` |
 | Full suite | `nightly.yml` -> `pod-scenarios` (`windows-latest` leg) | `test/e2e/scenarios/`, 55 tests, anchored `55 passed` grep | nightly |
 
 The default job is boot-only on purpose. It boots the pod against a ONE-FILE SPA
@@ -1271,8 +1293,14 @@ The job evaluates one expression once, into a job-level env var:
 
 ```yaml
 env:
-  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') }}
+  POD_SCENARIOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') || needs.changes.outputs.pod_scenarios == 'true') }}
 ```
+
+The label is not the only way in. A pull request whose diff touches
+`src/kiro_crew/pod/**` or `test/e2e/scenarios/**` (the `pod_scenarios` filter
+of the `changes` job) runs the suite with no label, because the label was a
+rule people forgot: the 2026-12-19 and 2026-12-24 Nightly reds on Windows both
+came from unlabelled pod PRs.
 
 Every step the label pays for carries the identical `if: env.POD_SCENARIOS ==
 'true'`: `actions/setup-node` (the repo's pinned SHA, `.nvmrc` major, npm cache
@@ -1304,6 +1332,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
 - Re-running a completed run, in whole or failed-jobs-only, replays that run's
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
+
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
 
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and

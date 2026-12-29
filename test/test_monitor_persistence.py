@@ -146,7 +146,7 @@ def test_monitor_creation_surface_is_durable_and_legacy_records_fail_closed() ->
     assert monitor_state_from_dict(legacy).creation_surface is MonitorCreationSurface.UNKNOWN
 
 
-@pytest.mark.parametrize("cadence_secs", [0, -1, True, "300"])
+@pytest.mark.parametrize("cadence_secs", [0, -1, True, "300", 86_401, 10**400])
 def test_structured_monitor_cadence_must_be_a_positive_integer(cadence_secs) -> None:
     """Structured monitors cannot inherit legacy unlimited or malformed cadence values."""
     with pytest.raises(ValueError):
@@ -883,6 +883,43 @@ def test_oversized_monitor_timestamp_is_quarantined_without_data_loss(tmp_path) 
     assert restored.monitor.stopped_reason == "invalid_monitor_record"
     serialized_monitor = service._serialize_state()["loops"][0]["monitor"]
     assert serialized_monitor == malformed_monitor
+
+
+@pytest.mark.parametrize("cadence_secs", [86_401, 10**400])
+def test_oversized_monitor_cadence_is_quarantined_without_data_loss(tmp_path, cadence_secs) -> None:
+    """A stored cadence past the API maximum would overflow ``now + cadence`` at the first tick."""
+    monitor = monitor_state_to_dict(
+        MonitorState(
+            kind="github_pull_request",
+            target="owner/repo#123",
+            objective="review_ready",
+            created_ts=1_000.0,
+        )
+    )
+    monitor["cadence_secs"] = cadence_secs
+    store = {
+        "version": 1,
+        "loops": [
+            {
+                "id": "huge-cadence",
+                "slot_key": "chat-1-123",
+                "message": "keep checking",
+                "idle_secs": 300,
+                "active": True,
+                "monitor": monitor,
+            }
+        ],
+    }
+    (tmp_path / "autonudge.json").write_text(json.dumps(store), encoding="utf-8")
+    service = AutoNudgeService(base_dir=tmp_path)
+
+    service._load()
+
+    restored = service._loops["huge-cadence"]
+    assert not restored.active
+    assert restored.monitor is not None
+    assert restored.monitor.stopped_reason == "invalid_monitor_record"
+    assert service._serialize_state()["loops"][0]["monitor"] == monitor
 
 
 def test_non_finite_monitor_timestamp_is_quarantined_without_dropping_loop(tmp_path) -> None:

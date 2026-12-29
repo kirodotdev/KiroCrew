@@ -550,51 +550,44 @@ def _prepared_orchestrator() -> Any:
     return orch
 
 
+def _bound_to(port: int, state: Any) -> AsyncMock:
+    """A server start that says, as it accepts, on which port."""
+    runner = MagicMock()
+
+    async def _start(**kwargs: Any) -> tuple[Any, Any]:
+        kwargs["on_serving"](runner, state, port)
+        return runner, state
+
+    return AsyncMock(side_effect=_start)
+
+
 class TestDashboardPortSelection:
-    """``--port`` override + ephemeral bound-port read-back."""
+    """``--port`` override, and the port the listener was given."""
 
     @pytest.mark.asyncio
-    async def test_ephemeral_port_is_read_back_from_runner(self):
+    async def test_an_ephemeral_port_is_the_one_the_listener_was_given(self):
         orch = _prepared_orchestrator()
         orch._port_override = "auto"
-        runner = MagicMock()
-        runner.addresses = [("127.0.0.1", 54321)]
         ds = _mock_dashboard_state()
         with patch.object(gw, "LessonStore", MagicMock()):
-            with patch.object(gw, "start_dashboard", AsyncMock(return_value=(runner, ds))) as start:
+            with patch.object(gw, "start_dashboard", _bound_to(54321, ds)) as start:
                 await orch._init_dashboard()
         assert start.await_args.kwargs["port"] == 0
         assert orch._dashboard_port == 54321
         assert ds.no_crons is True
 
     @pytest.mark.asyncio
-    async def test_ephemeral_port_is_the_reserved_one_whatever_the_runner_lists_first(self):
-        """Other listeners first on the runner: the port is still the gateway's own."""
-        orch = _prepared_orchestrator()
-        orch._port_override = "auto"
-        runner = SimpleNamespace(
-            app={"served_port": 54321},
-            addresses=[("127.0.0.1", 8443), ("::1", 8443, 0, 0), ("127.0.0.1", 54321)],
-        )
-        ds = _mock_dashboard_state()
-        with patch.object(gw, "LessonStore", MagicMock()):
-            with patch.object(gw, "start_dashboard", AsyncMock(return_value=(runner, ds))):
-                await orch._init_dashboard()
-        assert orch._dashboard_port == 54321
-
-    @pytest.mark.asyncio
     async def test_literal_port_override_is_used_verbatim(self):
         orch = _prepared_orchestrator()
         orch._port_override = "8123"
-        runner = MagicMock()
-        runner.addresses = [("127.0.0.1", 999)]
         with patch.object(gw, "LessonStore", MagicMock()):
             with patch.object(
-                gw, "start_dashboard", AsyncMock(return_value=(runner, _mock_dashboard_state()))
+                gw,
+                "start_dashboard",
+                AsyncMock(return_value=(MagicMock(), _mock_dashboard_state())),
             ) as start:
                 await orch._init_dashboard()
         assert start.await_args.kwargs["port"] == 8123
-        # A non-zero request means the runner's bound address is never consulted.
         assert orch._dashboard_port == 8123
 
     @pytest.mark.asyncio
@@ -616,7 +609,10 @@ class TestDashboardPortSelection:
         kind, title, body = ds.notify.call_args.args
         assert kind == "skills"
         params = {"name": "widgets", "path": str(backup)}
-        assert ds.notify.call_args.kwargs == {"i18n": {"id": "skill_set_aside", "params": params}}
+        assert ds.notify.call_args.kwargs == {
+            "i18n": {"id": "skill_set_aside", "params": params},
+            "waits_on_person": True,  # the copy is not loaded until they rename it
+        }
         copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
         assert title == copy["systemNote"]["skill_set_aside_title"].replace("{{name}}", "widgets")
         assert body == (
@@ -626,16 +622,12 @@ class TestDashboardPortSelection:
         )
 
     @pytest.mark.asyncio
-    async def test_api_server_ephemeral_port_is_read_back(self):
+    async def test_an_ephemeral_api_server_port_is_the_one_the_listener_was_given(self):
         orch = _prepared_orchestrator()
         orch._port_override = "auto"
-        runner = MagicMock()
-        runner.addresses = [("127.0.0.1", 45454)]
         ds = _mock_dashboard_state()
         with patch.object(gw, "LessonStore", MagicMock()):
-            with patch(
-                "kiro_crew.dashboard.start_api_server", AsyncMock(return_value=(runner, ds))
-            ) as start:
+            with patch("kiro_crew.dashboard.start_api_server", _bound_to(45454, ds)) as start:
                 await orch._init_api_server()
         assert start.await_args.kwargs["port"] == 0
         assert orch._dashboard_port == 45454
@@ -645,12 +637,10 @@ class TestDashboardPortSelection:
     async def test_api_server_literal_port_override(self):
         orch = _prepared_orchestrator()
         orch._port_override = "9100"
-        runner = MagicMock()
-        runner.addresses = [("127.0.0.1", 1)]
         with patch.object(gw, "LessonStore", MagicMock()):
             with patch(
                 "kiro_crew.dashboard.start_api_server",
-                AsyncMock(return_value=(runner, _mock_dashboard_state())),
+                AsyncMock(return_value=(MagicMock(), _mock_dashboard_state())),
             ) as start:
                 await orch._init_api_server()
         assert start.await_args.kwargs["port"] == 9100
@@ -959,7 +949,9 @@ class TestNotifyNudgeExpired:
         assert expected in body
         assert forbidden not in body
         assert loop.monitor.target in body
-        assert meta is None
+        # What still waits on the user names its loop, whose restart ends the wait.
+        waits = outcome is not MonitorOutcome.SUCCESS
+        assert meta == ({"loop_waits": loop.slot_key} if waits else None)
         # Only a merge needs nothing from the user; every other stop rings.
         assert priority == ("passive" if reason == "pull_request_merged" else None)
 
@@ -1600,7 +1592,7 @@ class TestNotifyNudgeExpired:
         body = ds.notify.call_args.args[2]
         assert title == "Monitoring loop stopped — its cycles kept failing"
         assert "cycle cap" not in body
-        assert "restart the loop" in body
+        assert "restart the loop" in body and "wait for the limit to reset" in body
 
     def test_model_refused_names_its_own_remedy(self):
         """A refused cycle is reported as a refusal, with the refusal's remedies.

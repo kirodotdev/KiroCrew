@@ -1,0 +1,2 @@
+#26967
+`ctx.require_owner(request, operation, host_only=True)`: the owner gate for an action that only the machine's owner may take. A Shared Crew teammate, who passes the gate without it, is refused the same 403 `owner_only`.

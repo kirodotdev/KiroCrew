@@ -100,6 +100,11 @@ STOP_LAPSE_SECS = 600.0
 #: entry cannot hold a turn longer than a built-in model can.
 MAX_TIMEOUT_MS = 5000
 
+#: The most requests an entry may declare it takes at once: the browser's realtime
+#: loop keeps at most this many in flight to one provider, and a hosted built-in
+#: model declares the same.
+MAX_IN_FLIGHT = 8
+
 _HIDDEN = DecisionModelOffer(DECISION_MODEL_HIDDEN)
 
 #: The clock the answers are timed with, bound here so a test can set it.
@@ -164,8 +169,8 @@ def validate_registry(registry: "DecisionModelRegistry") -> None:
     Raises ``PlatformCompositionError`` when an entry's id is not a slug, is a
     built-in decision model's id or is registered twice; when its label,
     description or consent text is empty; when ``policy_endpoint`` is not an
-    ``https://`` address with a host; when ``model``, ``position`` or
-    ``timeout_ms`` is out of range; when ``provider`` or ``check`` is not
+    ``https://`` address with a host; when ``model``, ``position``,
+    ``timeout_ms``, ``latency_ms`` or ``max_in_flight`` is out of range; when ``provider`` or ``check`` is not
     callable; or when the registry cannot be read at all. Imports nothing from the
     decisions package.
     """
@@ -205,6 +210,13 @@ def validate_registry(registry: "DecisionModelRegistry") -> None:
             raise _refuse(
                 f"entry {entry_id!r} timeout_ms must be a whole number, 1-{MAX_TIMEOUT_MS}"
             )
+        # The declared speed is what a caller paces itself by, so a value outside the
+        # entry's own budget would promise answers its timeout cuts off. An entry that
+        # declares none is one no caller paces itself by, whatever its budget.
+        for name, most in (("latency_ms", timeout_ms), ("max_in_flight", MAX_IN_FLIGHT)):
+            speed = getattr(entry, name, None)
+            if speed is not None and (type(speed) is not int or not 1 <= speed <= most):
+                raise _refuse(f"entry {entry_id!r} {name} must be a whole number, 1-{most}")
         for field in ("provider", "check"):
             if not callable(getattr(entry, field, None)):
                 raise _refuse(f"entry {entry_id!r} {field} is not callable")

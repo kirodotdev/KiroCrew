@@ -101,7 +101,11 @@ export function useColumnResize(
   // mobile paths deliberately do not touch that flag, so no affordance could
   // ever open it again.
   const collapsedEffective = !!collapse && (narrowMode ? !openedWhileNarrow : collapsed)
-  const width = collapse && collapsedEffective ? collapse.width : openWidth
+  // `max` may shrink below the stored width (a caller that caps the column by
+  // the room its container has). The column then paints at `max`, and a drag
+  // or arrow key starts from that painted width, while the stored preference
+  // stays as it was until the user moves the grip.
+  const width = collapse && collapsedEffective ? collapse.width : Math.min(openWidth, max)
 
   // Leaving the narrow viewport drops the override, so returning to it starts
   // from the strip again instead of the width a previous phone visit opened.
@@ -190,7 +194,20 @@ export function useColumnResize(
     onEnd: ({ dx }) => {
       draggingRef.current = false
       setDragging(false)
-      persist(apply(sign * dx))
+      const next = apply(sign * dx)
+      // A drag that ends where it started (a press with no movement, or a push
+      // against a clamp) writes nothing: on a column painted below its stored
+      // width (a capped `max`), persisting would replace the stored preference
+      // with the painted width.
+      // "Where it started" is a zero-delta drag under the CURRENT bounds, so a
+      // cap that shrank mid-gesture (a terminal docking beside the column)
+      // counts as no move either.
+      const still = resolve(0)
+      const unchanged = next.collapsed === still.collapsed && next.openWidth === still.openWidth
+      // The gesture's moves already set the open width to the painted one; put
+      // the remembered width back so the column regrows when room returns.
+      if (unchanged) setOpenWidth(startOpenRef.current)
+      else persist(next)
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
     },
@@ -234,6 +251,8 @@ export function useColumnResize(
   // resolved from the CURRENT width rather than a drag origin, so repeated
   // presses accumulate the way held-arrow behaviour is expected to.
   const nudge = useCallback((dx: number) => {
+    // A pointer drag owns the width until release, so keyboard nudges must not persist it.
+    if (draggingRef.current) return
     // `dx` is a grip movement, like the drag's: on a left-edge grip a positive
     // step (ArrowRight) narrows the column, matching the pointer.
     const d = sign * dx
@@ -250,12 +269,15 @@ export function useColumnResize(
       persist(next)
       return
     }
-    const raw = live.openWidth + d
+    const raw = Math.min(live.openWidth, max) + d
     // Shrinking past the minimum collapses, matching the drag's snap rather
     // than stopping dead at a wall the keyboard can never get past.
     const next = collapse && raw < min
       ? { openWidth: live.openWidth, collapsed: true }
       : { openWidth: clamp(raw), collapsed: false }
+    // An arrow press against a clamp moves nothing, so it keeps the stored
+    // width too (see the drag's onEnd).
+    if (!next.collapsed && next.openWidth === Math.min(live.openWidth, max)) return
     if (narrowMode) setOpenedWhileNarrow(!next.collapsed)
     else setCollapsed(next.collapsed)
     setOpenWidth(next.openWidth)

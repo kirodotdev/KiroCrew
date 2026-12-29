@@ -504,13 +504,16 @@ describe('WebAppArtifactCard', () => {
 
   // ------------------------------------------------------------- redesign
 
-  const stubPreviewFetch = (remoteFramable: boolean) =>
+  const LIVE_URL = 'https://d2nzmpzyp0popu.cloudfront.net/kanban/'
+  const stubPreviewFetch = (remoteFramable: boolean, remoteUrl: string = LIVE_URL) =>
     vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
       ok: true,
       status: 200,
       json: async () =>
         String(url).includes('/app-preview')
-          ? { available: false, remote_framable: remoteFramable }
+          ? remoteFramable
+            ? { available: false, remote_framable: true, remote_url: remoteUrl }
+            : { available: false, remote_framable: false }
           : { profiles: [], default: '' },
     }) as unknown as Response))
 
@@ -525,6 +528,53 @@ describe('WebAppArtifactCard', () => {
     // Sandboxed, no top-navigation escape.
     expect(frame.getAttribute('sandbox')).not.toContain('allow-top-navigation')
     expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+    vi.unstubAllGlobals()
+  })
+
+  it('frames the vetted URL when the saved public_url only differs by surrounding whitespace', async () => {
+    // The gateway strips the stored URL before it probes and answers.
+    stubPreviewFetch(true)
+    const artifact = makeArtifact()
+    artifact.webapp_metadata!.deploy_target.public_url = `${LIVE_URL} `
+    renderWithClient(<WebAppArtifactCard artifact={artifact} />)
+    const frame = (await screen.findByTitle('Live preview: kanban-demo')) as HTMLIFrameElement
+    expect(frame.src).toBe(LIVE_URL)
+    vi.unstubAllGlobals()
+  })
+
+  it('asks the gateway again when the deployment URL changes', async () => {
+    const NEXT = 'https://d1next000000.cloudfront.net/kanban/'
+    let answer = LIVE_URL
+    const fetchMock = vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes('/app-preview')
+          ? { available: false, remote_framable: true, remote_url: answer }
+          : { profiles: [], default: '' },
+    }) as unknown as Response)
+    vi.stubGlobal('fetch', fetchMock)
+    const first = makeArtifact()
+    const { rerender } = renderWithClient(<WebAppArtifactCard artifact={first} />)
+    await screen.findByTitle('Live preview: kanban-demo')
+    answer = NEXT
+    const second = makeArtifact()
+    second.webapp_metadata!.deploy_target.public_url = NEXT
+    rerender(<WebAppArtifactCard artifact={second} />)
+    await waitFor(() => {
+      const frame = screen.getByTitle('Live preview: kanban-demo') as HTMLIFrameElement
+      expect(frame.src).toBe(NEXT)
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('frames nothing when the gateway vetted a different URL than the card shows', async () => {
+    // The gateway answers for the host this install deployed; a public_url the
+    // agent rewrote afterwards to another *.cloudfront.net host is not framed.
+    stubPreviewFetch(true, 'https://d1other00000.cloudfront.net/kanban/')
+    renderWithClient(<WebAppArtifactCard artifact={makeArtifact()} />)
+    expect(await screen.findByText(/Preview unavailable for this host/)).toBeInTheDocument()
+    expect(screen.queryByTitle('Live preview: kanban-demo')).toBeNull()
     vi.unstubAllGlobals()
   })
 

@@ -45,6 +45,14 @@ describe('resolveSessionControls', () => {
     expect(c.allowedEvents).toEqual(['notification'])
   })
 
+  it('leaves out an event the owner has not approved', () => {
+    const events = ['notification', 'test-app:changed']
+    const manifest = { ...app().manifest, permissions: { events } }
+    const of = (approvedGrants?: { events: string[] }) => resolveSessionControls([app({ manifest, approvedGrants })])[0].allowedEvents
+    expect(of({ events: ['notification'] })).toEqual(['notification'])
+    expect(of()).toEqual(events)
+  })
+
   it('falls back to the id when no label is declared', () => {
     const [c] = resolveSessionControls([app({}, [ctl({ label: undefined })])])
     expect(c.label).toBe('scope')

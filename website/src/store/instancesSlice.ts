@@ -25,6 +25,7 @@ import type { InstanceDraft, InstanceFormValues } from '../types/instanceForm'
 import type { RemoteCrewAddLink } from '../lib/remoteCrewAddLink'
 import type { PaneRelayCrew } from '../lib/paneRelayCrews'
 import type { CrewIconKey } from '../components/crewIcons'
+import type { NotificationDnd } from '../hooks/useNotificationDnd'
 
 export interface WarmConn {
   port: number
@@ -180,6 +181,10 @@ export interface HostModel {
    *  unless that storage holds an explicit choice (`loadChatCompleteNotify`).
    *  An older parent sends none, read as `false`. */
   chatCompleteNotify: boolean
+  /** The parent gateway's Do Not Disturb, which keeps the pane's routine sounds,
+   *  banners and toasts off (`hooks/hostDnd.ts`): the pane plays them on the
+   *  parent's computer. Absent from an older host or before the parent has read it. */
+  dnd?: NotificationDnd
   /** The host opens its Remote Crews window on `mc-open-remote-crews`. False from an older host. */
   crewActions?: boolean
 }

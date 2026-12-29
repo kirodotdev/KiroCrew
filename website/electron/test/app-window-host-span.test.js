@@ -21,6 +21,8 @@ const { MAX_SPAN_INBOX, clampBox, sanitizeDragBox } = require("../app-window-spa
 const { placeBesideAnchor } = require("../app-window-placement");
 
 const BACKEND = "http://127.0.0.1:5476";
+/** On every Space and over full-screen apps, the process type unchanged (app-window-host.test.js). */
+const ON_EVERY_SPACE = ["allWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }];
 const LEFT = { id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, workArea: { x: 0, y: 25, width: 1000, height: 775 } };
 const RIGHT = { id: 2, bounds: { x: 1000, y: 0, width: 1000, height: 800 }, workArea: { x: 1000, y: 0, width: 1000, height: 800 } };
 
@@ -65,7 +67,7 @@ function fakeElectron() {
     setIgnoreMouseEvents(ignore) { this.ignore.push(ignore); }
     setFocusable() {}
     setContentProtection(v) { this.calls.push(["contentProtection", v]); }
-    setVisibleOnAllWorkspaces(v) { this.calls.push(["allWorkspaces", v]); }
+    setVisibleOnAllWorkspaces(v, opts) { this.calls.push(["allWorkspaces", v, opts]); }
     setAlwaysOnTop(v, level) { this.calls.push(["alwaysOnTop", v, level]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
     show() { this.visible = true; this.calls.push(["show"]); }
@@ -155,7 +157,7 @@ async function started(rows, overrides = {}, cursor = null, displays = null) {
   if (displays) fake.setDisplays(displays);
   const clock = fakeTimers();
   const state = { rows, now: 1_000_000 };
-  const calls = { sessions: [], links: [] };
+  const calls = { sessions: [], links: [], routes: [] };
   const lines = [];
   const host = createAppWindowHost({
     electron: fake.electron,
@@ -169,6 +171,7 @@ async function started(rows, overrides = {}, cursor = null, displays = null) {
     timers: clock.timers,
     showDashboardSession: (slot) => { calls.sessions.push(slot); return true; },
     openExternal: (url) => calls.links.push(url),
+    openDashboardRoute: (route) => { calls.routes.push(route); return true; },
     ...overrides,
   });
   await host.start();
@@ -413,7 +416,11 @@ test("a panel opened beside an anchor places its card there and says which side"
     x: expected.rect.x - 32, y: expected.rect.y - 32, width: 384, height: 404,
   });
   assert.strictEqual(panel.opts.hasShadow, false, "a transparent panel draws its own shadow");
-  assert.ok(panel.calls.some((c) => c[0] === "allWorkspaces"), "it follows the avatar across workspaces");
+  assert.deepStrictEqual(
+    panel.calls.filter((c) => c[0] === "allWorkspaces"),
+    [ON_EVERY_SPACE],
+    "it follows the avatar across workspaces",
+  );
   ready(fake, panel);
   assert.ok(panel.calls.some((c) => c[0] === "focus"), "a user opened it, so it takes focus");
   assert.deepStrictEqual(sentOn(panel, CHANNELS.placed), [[{ side: "left" }]]);
@@ -715,6 +722,41 @@ test("only a window the user is acting in may raise the dashboard or open an htt
   assert.deepStrictEqual(calls.links, ["https://petdex.dev/path?q=1", "https://example.com/pressed"]);
 });
 
+test("only a window the user is acting in may bring the dashboard to a page, one per press", async (t) => {
+  const { host, fake, calls, lines } = await started([appRow("pets", COMPANION)]);
+  t.after(() => host.stop());
+  const [left] = windowsOf(fake, "pets", "pet");
+  const [brain] = windowsOf(fake, "pets", "brain");
+  ready(fake, left);
+  ready(fake, brain);
+  const open = fake.ipc[CHANNELS.openRoute];
+  open(fromWindow(left), "/settings/no-press");
+  press(left);
+  open(fromWindow(left), "/settings/chat/models?highlight=key%3Ax");
+  open(fromWindow(left), "/settings/second-of-one-press");
+  press(brain);
+  open(fromWindow(brain), "/settings/background");
+  // A frame inside the page, and a sender the host did not create.
+  press(left);
+  open({ sender: left.webContents, senderFrame: { sub: true } }, "/settings/frame");
+  open({ sender: { id: 999, getURL: () => "", mainFrame: null } }, "/settings/stranger");
+  assert.deepStrictEqual(calls.routes, ["/settings/chat/models?highlight=key%3Ax"]);
+
+  // The host checks the address itself, whatever the preload let through.
+  for (const bad of [undefined, 7, { route: "/chat" }, "https://example.com/", "//example.com/settings", "/go/x", "/api/sessions", "/settings?secretly=hunter2"]) {
+    press(left);
+    open(fromWindow(left), bad);
+  }
+  assert.strictEqual(calls.routes.length, 1);
+  assert.strictEqual(lines.filter((l) => l.includes("pets: refused a dashboard link")).length, 8);
+  assert.ok(lines.some((l) => l.endsWith("pets: refused a dashboard link: unknown parameter secretly")), "names the parameter, never its value");
+
+  press(left);
+  host.suspend();
+  open(fromWindow(left), "/settings/suspended");
+  assert.strictEqual(calls.routes.length, 1);
+});
+
 test("a background page opens a window without taking the user's focus, and without an anchor", async (t) => {
   const { host, fake } = await started([appRow("pets", COMPANION)]);
   t.after(() => host.stop());
@@ -733,6 +775,32 @@ test("a background page opens a window without taking the user's focus, and with
   ready(fake, panel);
   assert.deepStrictEqual(sentOn(panel, CHANNELS.placed), []);
   assert.ok(!panel.calls.some((c) => c[0] === "allWorkspaces"));
+});
+
+test("a panel open with no anchor goes on every Space when an anchor first places it", async (t) => {
+  const { host, fake } = await started([appRow("pets", COMPANION)]);
+  t.after(() => host.stop());
+  const [brain] = windowsOf(fake, "pets", "brain");
+  ready(fake, brain);
+  fake.ipc[CHANNELS.open](fromWindow(brain), "panel");
+  await settle();
+  const [panel] = windowsOf(fake, "pets", "panel");
+  ready(fake, panel);
+  assert.deepStrictEqual(panel.calls.filter((c) => c[0] === "allWorkspaces"), []);
+  const dock = [];
+  fake.electron.app = {
+    setActivationPolicy: (policy) => dock.push(policy),
+    dock: { show: () => dock.push("dock.show"), hide: () => dock.push("dock.hide") },
+  };
+  const [left] = windowsOf(fake, "pets", "pet");
+  ready(fake, left);
+  press(left);
+  fake.ipc[CHANNELS.open](fromWindow(left), "panel", { anchor: { x: 10, y: 100, width: 64, height: 64 } });
+  assert.deepStrictEqual(windowsOf(fake, "pets", "panel"), [panel], "brought forward, not rebuilt");
+  assert.deepStrictEqual(panel.calls.filter((c) => c[0] === "allWorkspaces"), [ON_EVERY_SPACE]);
+  assert.ok(panel.calls.some((c) => c[0] === "focus"), "a user brought it forward, so it takes focus");
+  assert.deepStrictEqual(sentOn(panel, CHANNELS.placed), [[{ side: "right" }]]);
+  assert.deepStrictEqual(dock, [], "the process type never changed, so there is nothing to put back");
 });
 
 test("a drag box and a clamp are what the page may ask for", () => {

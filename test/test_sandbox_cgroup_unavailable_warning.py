@@ -54,6 +54,47 @@ def test_on_a_posix_host_the_rlimit_clause_stays(
     assert "Job object" not in line
 
 
+def test_on_linux_the_warning_names_the_session_the_tree_stays_in(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    line = _warning(caplog, monkeypatch)
+    # No scope wrapper means no cgroup move, so the line says where the tree stays.
+    assert "Agent subprocesses also stay in the cgroup of the process that spawned them" in line
+    assert "logind and polkit count them as part of that session" in line
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_off_linux_the_warning_names_no_login_session(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    # macOS and Windows have no cgroup and no logind session scope to stay in.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+    line = _warning(caplog, monkeypatch)
+    assert "login session" not in line
+    assert "cgroup of the process that spawned them" not in line
+
+
+def test_the_mid_run_loss_warning_names_the_session_too(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A flip only happens where the probe once passed, which is Linux.
+    monkeypatch.setattr(sandbox_cgroup, "_CGROUP_WARNED", False)
+    with caplog.at_level(logging.WARNING, logger=sandbox_cgroup.logger.name):
+        sandbox_cgroup._log_cgroup_scope_transition((False, "no reachable user manager"))
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == sandbox_cgroup.logger.name and "became unavailable" in r.getMessage()
+    ]
+    assert len(lines) == 1, lines
+    assert "(no reachable user manager)" in lines[0]
+    assert "Agent subprocesses also stay in the cgroup of the process that spawned them" in lines[0]
+    assert "logind and polkit count them as part of that session" in lines[0]
+
+
 def test_the_warning_is_still_emitted_once(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

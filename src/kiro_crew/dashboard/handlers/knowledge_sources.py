@@ -15,6 +15,7 @@ import logging
 import os
 import subprocess
 import sys
+import weakref
 from functools import partial
 from os.path import normcase
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -22,20 +23,31 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
+from kiro_crew import _sqlite_compat, platform_compat
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
     string_field_error,
 )
-from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _probe_busy_response, _run_path_probe
+from kiro_crew.dashboard.handlers.files import (
+    _path_probe_stall_key,
+    _PathProbeBusy,
+    _probe_busy_response,
+    _run_path_probe,
+)
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
     _sel_log,
     _store,
     _task_registry,
     _track_scan_task,
+    audience_bot_choices,
+    audience_bot_names,
+    caller_hides_source,
+    caller_scope,
+    hidden_source_refusal,
+    requested_audience,
 )
 from kiro_crew.dashboard.handlers.knowledge_sync import (
     DocIngestHostsUnavailable,
@@ -56,11 +68,19 @@ from kiro_crew.knowledge.folder_watcher import (
 )
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.kiroignore import MAX_RULES
+from kiro_crew.knowledge.partial_index import partial_documents, partial_sources
 from kiro_crew.knowledge.readers import FileReader
-from kiro_crew.knowledge.spend import source_spend
+from kiro_crew.knowledge.spend import (  # noqa: F401 -- the knowledge facade serves source_spend
+    source_progress,
+    source_spend,
+)
 from kiro_crew.knowledge.store import AUTO_REGISTRATION_RETIRED_PROP
 from kiro_crew.knowledge.url_fetch import url_fetch_refusal
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import as_written_refusal, is_sensitive_path
+from kiro_crew.shared_crew.teammate_access import (
+    REQ_UNSCANNED_SOURCE_ONLY,
+    source_awaits_first_scan,
+)
 
 if TYPE_CHECKING:
     # Type-only: importing the module at runtime would load boto3 at gateway
@@ -119,6 +139,17 @@ def _reclaim_rowless_attestations(store, consent_mod, recorded) -> int:
     return reclaimed
 
 
+def _taken_for_other_readers() -> web.Response:
+    """409 for a uri another reader's source holds, naming neither the row nor its uri."""
+    return web.json_response(
+        {
+            "error": "This place is already a source here. It cannot be added again.",
+            "code": "source_exists_for_other_reader",
+        },
+        status=409,
+    )
+
+
 def _source_exists_response(source_type: str, source_id: str) -> web.Response:
     """The 409 for a uri that already has a row: same code and id for every type.
 
@@ -172,17 +203,31 @@ def _folder_source_row(store, spellings: list[str]) -> dict | None:
     return next((dict(r) for r in rows if normcase(r["uri"]) in wanted), None)
 
 
-def _set_file_state(store, source_id: str, file_path: str, status: str) -> None:
+def _set_file_state(store, source_id: str, file_path: str, status: str) -> bool:
     """Reset one scanned file to *status* and clear its error, in one off-loop take.
 
     One take per logical write, for the reason ``_set_sync_status`` documents.
+    A ``scanning`` row is left alone and answers ``False``: the read owns it
+    until its terminal write, which would overwrite this one.
     """
-    store.db.execute(
-        "UPDATE folder_file_state SET status = ?, error_message = NULL "
-        "WHERE source_id = ? AND file_path = ?",
-        (status, source_id, file_path),
-    )
-    store.db.commit()
+    store.db.execute("BEGIN IMMEDIATE")
+    try:
+        row = store.db.execute(
+            "SELECT status FROM folder_file_state WHERE source_id = ? AND file_path = ?",
+            (source_id, file_path),
+        ).fetchone()
+        written = row is None or row["status"] != "scanning"
+        if written:
+            store.db.execute(
+                "UPDATE folder_file_state SET status = ?, error_message = NULL "
+                "WHERE source_id = ? AND file_path = ?",
+                (status, source_id, file_path),
+            )
+        store.db.execute("COMMIT")
+    except BaseException:
+        _sqlite_compat.rollback_if_open(store.db)
+        raise
+    return written
 
 
 def _resolved_filter(uri_filter: str) -> str:
@@ -298,6 +343,100 @@ def _mark_bedrock_searchable(sources: list[dict]) -> None:
             source["searchable_reason"] = "unknown"
 
 
+#: How long the Sources list waits for its cost estimates before it answers
+#: without the ones still running. Healthy folders stat in milliseconds.
+_SPEND_ESTIMATE_WAIT_SECS = 5.0
+
+_Owed = list[tuple[str, tuple[list[tuple[str, float]], int]]]
+_Estimate = tuple[asyncio.Task[None], dict[str, int | None]]
+
+#: The latest estimate for each stall key, per event loop, with the results it
+#: has so far. A read that finds one running waits on it instead of starting
+#: another, so this route never holds more than one probe under one key; a read
+#: that finds it finished starts the next and answers from it if the next is late.
+_running_estimates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Estimate]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def _wait_for_estimates(tasks: list[asyncio.Task[None]]) -> None:
+    """Wait for *tasks* until they finish or the estimate deadline passes."""
+    await asyncio.wait(tasks, timeout=_SPEND_ESTIMATE_WAIT_SECS)
+
+
+async def _estimate_in_turn(
+    members: _Owed, uris: dict[str, str], results: dict[str, int | None]
+) -> None:
+    """Fill *results* with each member's estimate, one probe at a time."""
+    for sid, (paths, headroom) in members:
+        try:
+            cost = await _run_path_probe(
+                partial(estimate_scan_cost, paths, max_files=headroom),
+                stall_path=uris.get(sid, ""),
+            )
+        except (_PathProbeBusy, TimeoutError):
+            results[sid] = None
+        else:
+            results[sid] = cost["llm_calls"]
+
+
+async def _spend_estimates(
+    owed: dict[str, tuple[list[tuple[str, float]], int]],
+    uris: dict[str, str],
+    *,
+    prune: bool,
+) -> dict[str, int | None]:
+    """The requests-left estimate per source in *owed*, or None where it could not run.
+
+    The size stat per outstanding file touches the source's folder, which can sit on
+    a mount that never answers. On the shared default executor each list read would
+    park one of its workers there. Here the estimates run on the bounded path-probe
+    pool, keyed to the folder, one probe at a time per stall key across all reads:
+    a dead mount holds one probe worker however often the list is read, and a slow
+    healthy share is never charged two probes at once, so its own estimate cannot
+    make the pool refuse that share. The wait is bounded: an estimate not finished
+    at the deadline runs on, and the list answers with the mount's last finished
+    estimate, or None when there is none or the pool refused the probe.
+    """
+    running = _running_estimates.setdefault(asyncio.get_running_loop(), {})
+    groups: dict[str, _Owed] = {}
+    for sid, args in owed.items():
+        key = _path_probe_stall_key((uris.get(sid, ""),)) or f"source:{sid}"
+        groups.setdefault(key, []).append((sid, args))
+    estimates: list[_Estimate] = []
+    found: dict[str, int | None] = {}
+    for key, members in groups.items():
+        last = running.get(key)
+        if last is not None and not last[0].done():
+            estimates.append(last)
+            continue
+        # The next estimate starts from the last finished one, so every read that
+        # joins it before its probes finish still answers the last known figure.
+        # A filtered read carries every finished value forward, since it cannot
+        # tell a removed source from one it was not shown.
+        results: dict[str, int | None] = {}
+        if last is not None and not last[0].cancelled() and last[0].exception() is None:
+            ids = {sid for sid, _ in members}
+            results.update(
+                (sid, value) for sid, value in last[1].items() if sid in ids or not prune
+            )
+        task = asyncio.ensure_future(_estimate_in_turn(members, uris, results))
+        running[key] = (task, results)
+        estimates.append(running[key])
+    # A read of every source (*prune*) keeps a finished estimate only for the mounts
+    # it owes; a filtered read sees too little to judge. A running one stays, since
+    # its probe still holds a worker under that key.
+    for key in [k for k, (task, _) in running.items() if prune and task.done() and k not in groups]:
+        del running[key]
+    if estimates:
+        await _wait_for_estimates([task for task, _ in estimates])
+    for task, results in estimates:
+        if task.done():
+            task.result()
+        found.update(results)
+    return {sid: found.get(sid) for sid in owed}
+
+
 async def list_sources(request: web.Request) -> web.Response:
     """GET /api/knowledge/sources.
 
@@ -317,16 +456,30 @@ async def list_sources(request: web.Request) -> web.Response:
     # the dashboard polling rather than leave stale counts marked as finished.
     scanning = folder_watcher.scanning_source_ids() if folder_watcher else set()
     rows = await asyncio.to_thread(_source_rows, store, request.query.get("uri"))
-    sources = [dict(r) for r in rows]
-    # Aggregate scans plus a size stat per outstanding file, and the dashboard polls
-    # this list while a source is syncing -- offloaded so a large folder cannot stall
-    # chat and heartbeat processing on the event loop.
-    spend = await asyncio.to_thread(source_spend, store, sources)
+    # An app or a tool sees Global sources and its own bot's, never another bot's.
+    scope = await caller_scope(request)
+    hidden = await asyncio.to_thread(lambda: scope.source_ids(store.db))
+    sources = [dict(r) for r in rows if r["id"] not in hidden]
+    # Aggregate scans, and the dashboard polls this list while a source is syncing
+    # -- offloaded so a large folder cannot stall chat and heartbeat processing on
+    # the event loop.
+    counters, owed = await asyncio.to_thread(source_progress, store, sources)
+    spend: dict[str, dict[str, int | None]] = {sid: dict(c) for sid, c in counters.items()}
+    uris = {s["id"]: str(s.get("uri") or "") for s in sources}
+    whole = not request.query.get("uri") and not hidden
+    for sid, estimate in (await _spend_estimates(owed, uris, prune=whole)).items():
+        spend[sid]["estimated_llm_calls_remaining"] = estimate
+    cut = await asyncio.to_thread(partial_sources, store)
     # Reads the consent store from disk, so off the loop like the spend scan.
     await asyncio.to_thread(_mark_bedrock_searchable, sources)
+    bots = await asyncio.to_thread(audience_bot_names)
     for source in sources:
+        # Who reads it: null is Global, else the bot's name (its id is ``audience``).
+        source["audience_bot"] = bots.get(source.get("audience") or "")
         source["scanning"] = source["id"] in scanning
         source["spend"] = spend.get(source["id"], {})
+        # Null unless it holds a document the chunker cut (partial_sources).
+        source["partial"] = cut.get(source["id"])
         # Whether POST /sources/{id}/sync can do anything for this row. The
         # Sources list offers Sync from this flag, so the button and the 409
         # source_not_syncable refusal in _sync_source_body share one rule.
@@ -449,6 +602,14 @@ def _probe_local_uri(uri: str) -> _LocalUriProbe:
     resolved = Path(uri).resolve()
     canonical = str(resolved)
     if is_sensitive_path(canonical):
+        return _LocalUriProbe(canonical, True, False, False)
+    # The canonical path is what is stored and swept, so also judge the spelling as given. A
+    # folder that only holds a store is refused where the two differ: the sweep then reads the
+    # store under a path no rule names. Where they are one path, the sweep's check of each
+    # file refuses the store, and the folder is served as at the default place.
+    handed = os.path.abspath(uri)
+    moved = os.path.normcase(canonical) != os.path.normcase(handed)
+    if as_written_refusal(canonical, pre_resolved=True, handed=handed, contains=moved):
         return _LocalUriProbe(canonical, True, False, False)
     return _LocalUriProbe(canonical, False, resolved.is_file(), resolved.is_dir())
 
@@ -741,6 +902,16 @@ async def add_source(request: web.Request) -> web.Response:
 
     if not source_type:
         return web.json_response({"error": "source_type required"}, status=400)
+    # Global (None) or one bot. A remote KB is searched live for every reader,
+    # so it is always Global.
+    audience, audience_err = await requested_audience(request, body)
+    if audience_err is not None:
+        return audience_err
+    if audience is not None and source_type == "bedrock_kb":
+        return web.json_response(
+            {"error": "A remote knowledge base is always Global.", "code": "invalid_audience"},
+            status=400,
+        )
 
     if source_type == "bedrock_kb":
         # Owner action, like the consent grant it rides: validation below
@@ -882,6 +1053,8 @@ async def add_source(request: web.Request) -> web.Response:
 
     # Check for existing source with same URI
     existing = await asyncio.to_thread(store.get_source_by_uri, uri)
+    if existing and await caller_hides_source(request, existing["id"]):
+        return _taken_for_other_readers()
     if existing:
         return _source_exists_response(source_type, existing["id"])
 
@@ -896,6 +1069,8 @@ async def add_source(request: web.Request) -> web.Response:
     if source_type in ("local_folder", "obsidian_vault") and probe is not None and probe.is_dir:
         spellings = _folder_spellings(str(Path(uri)), os.sep, os.altsep)
         same = await asyncio.to_thread(_folder_source_row, store, spellings)
+        if same and await caller_hides_source(request, same["id"]):
+            return _taken_for_other_readers()
         if same:
             logger.warning(
                 "Folder source %s is already registered as %s; not adding it again",
@@ -988,6 +1163,7 @@ async def add_source(request: web.Request) -> web.Response:
             name=stored_name,
             uri=uri,
             properties=properties,
+            **({"audience": audience} if audience else {}),
         )
         if not created:
             return _source_exists_response(source_type, sid)
@@ -1024,6 +1200,7 @@ async def add_source(request: web.Request) -> web.Response:
             name=stored_name,
             uri=uri,
             properties=properties,
+            **({"audience": audience} if audience else {}),
         )
     if not created:
         return _source_exists_response(source_type, sid)
@@ -1047,11 +1224,13 @@ async def delete_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.delete")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     row = await asyncio.to_thread(_source_row, store, source_id)
     if not row:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     # The registration is the sealed attestation under this id, not the row's
     # ``source_type``: that column lives in the agent-writable knowledge.db,
     # so an agent can re-label a registered row, and a delete that trusted
@@ -1105,11 +1284,30 @@ async def delete_source(request: web.Request) -> web.Response:
         # BEGIN IMMEDIATE takes the write lock eagerly and the connection's
         # busy_timeout is 10s, so a concurrent ingestion writer could park this
         # call for that long -- never on the event loop.
-        await _audited_write(
-            partial(store.delete_source_cascade, source_id),
-            event="source.delete",
-            fields={"source_id": source_id},
-        )
+        if request.get(REQ_UNSCANNED_SOURCE_ONLY):
+            # A teammate takes back a source nobody confirmed. Asked again under the
+            # write lock, and the library's other unreferenced entities are kept.
+            def _take_back() -> bool:
+                # One worker take for both: a cancelled request drops no audit line.
+                deleted = store.delete_source_cascade(
+                    source_id,
+                    only_if=lambda _row: source_awaits_first_scan(store, source_id),
+                    prune="own",
+                )
+                if deleted:
+                    _sel_log("source.delete", source_id=source_id)
+                return deleted
+
+            if not await asyncio.to_thread(_take_back):
+                return web.json_response(
+                    {"error": "this source is in use now", "code": "source_changed"}, status=409
+                )
+        else:
+            await _audited_write(
+                partial(store.delete_source_cascade, source_id),
+                event="source.delete",
+                fields={"source_id": source_id},
+            )
     except Exception:
         logger.exception("delete_source failed: source_id=%s", source_id)
         return web.json_response({"error": "internal server error"}, status=500)
@@ -1127,11 +1325,13 @@ async def rename_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.rename")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     row = await asyncio.to_thread(_source_row, store, source_id)
     if not row:
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     body, body_err = await read_bounded_json(request, max_bytes=None)
     if body_err is not None:
         return body_err
@@ -1285,13 +1485,15 @@ async def confirm_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.confirm")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     outcome, row, props = await asyncio.to_thread(
         _adopt_source, store, source_id, event="source.confirm"
     )
     if outcome == "missing":
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     if outcome == "denied":
         return web.json_response({"error": "Path is restricted for security reasons"}, status=403)
     # Trigger scan
@@ -1319,10 +1521,12 @@ async def pause_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.pause")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     if not await asyncio.to_thread(_pause_source_row, store, source_id):
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     return web.json_response({"status": "paused"})
 
 
@@ -1331,13 +1535,15 @@ async def resume_source(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.resume")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     outcome, row, props = await asyncio.to_thread(
         _adopt_source, store, source_id, event="source.resume"
     )
     if outcome == "missing":
-        return web.json_response({"error": "not found"}, status=404)
+        return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     if outcome == "denied":
         return web.json_response({"error": "Path is restricted for security reasons"}, status=403)
     # Trigger scan to pick up remaining files
@@ -1365,7 +1571,7 @@ def _folder_file_rows(store, source_id: str) -> list:
     thread gets its own connection.
     """
     return store.db.execute(
-        "SELECT file_path, status, error_message, mtime, content_hash, item_ids, last_seen "
+        "SELECT file_path, status, error_message, mtime, content_hash, text_hash, item_ids, last_seen "
         "FROM folder_file_state WHERE source_id = ? ORDER BY last_seen DESC",
         (source_id,),
     ).fetchall()
@@ -1376,9 +1582,13 @@ async def list_source_files(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.files.read")
     if owner_denied is not None:
         return owner_denied
+    # A hidden source lists like an absent one: no files.
+    if await caller_hides_source(request, request.match_info["id"]):
+        return web.json_response({"files": [], "total": 0, "done": 0, "failed": 0, "skipped": 0})
     store = _store(request)
     source_id = request.match_info["id"]
     rows = await asyncio.to_thread(_folder_file_rows, store, source_id)
+    cut = await asyncio.to_thread(partial_documents, store, source_id)
     files = [
         {
             "file_path": r["file_path"],
@@ -1386,6 +1596,8 @@ async def list_source_files(request: web.Request) -> web.Response:
             "error_message": _redact(r["error_message"]) if r["error_message"] else None,
             "mtime": r["mtime"],
             "item_count": len(json.loads(r["item_ids"] or "[]")),
+            # Only on a file the chunker cut: indexed_lines and document_lines.
+            **cut.get(r["text_hash"] or r["content_hash"], {}),
         }
         for r in rows
     ]
@@ -1400,11 +1612,40 @@ async def list_source_files(request: web.Request) -> web.Response:
     )
 
 
+async def _write_file_state(
+    store, source_id: str, file_path: str, status: str, event: str
+) -> web.Response:
+    """``_set_file_state`` and its audit line in one worker take, as ``_audited_write`` does.
+
+    A refused write audits ``<event>_refused`` and answers 409 ``file_being_read``.
+    """
+
+    def _write_and_audit() -> bool:
+        written = _set_file_state(store, source_id, file_path, status)
+        if written:
+            _sel_log(event, source_id=source_id)
+        else:
+            _sel_log(f"{event}_refused", source_id=source_id, reason="file_being_read")
+        return written
+
+    if await asyncio.to_thread(_write_and_audit):
+        return web.json_response({"status": status})
+    return web.json_response(
+        {
+            "error": "This file is being read now. Try again once the read ends.",
+            "code": "file_being_read",
+        },
+        status=409,
+    )
+
+
 async def retry_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/files/retry -- reset file to pending."""
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.file_retry")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     body, body_err = await read_bounded_json(request, max_bytes=None)
@@ -1427,12 +1668,7 @@ async def retry_file(request: web.Request) -> web.Response:
     if restricted:
         _sel_log("source.file.retry_denied", source_id=source_id, reason="sensitive_path")
         return web.json_response({"error": "path is restricted"}, status=403)
-    await _audited_write(
-        partial(_set_file_state, store, source_id, file_path, "pending"),
-        event="source.file.retry",
-        fields={"source_id": source_id},
-    )
-    return web.json_response({"status": "pending"})
+    return await _write_file_state(store, source_id, file_path, "pending", "source.file.retry")
 
 
 async def skip_file(request: web.Request) -> web.Response:
@@ -1440,6 +1676,8 @@ async def skip_file(request: web.Request) -> web.Response:
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.file_skip")
     if owner_denied is not None:
         return owner_denied
+    if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:
+        return unseen
     store = _store(request)
     source_id = request.match_info["id"]
     body, body_err = await read_bounded_json(request, max_bytes=None)
@@ -1458,12 +1696,7 @@ async def skip_file(request: web.Request) -> web.Response:
     if restricted:
         _sel_log("source.file.skip_denied", source_id=source_id, reason="sensitive_path")
         return web.json_response({"error": "path is restricted"}, status=403)
-    await _audited_write(
-        partial(_set_file_state, store, source_id, file_path, "skipped"),
-        event="source.file.skip",
-        fields={"source_id": source_id},
-    )
-    return web.json_response({"status": "skipped"})
+    return await _write_file_state(store, source_id, file_path, "skipped", "source.file.skip")
 
 
 # ---------- Config ----------
@@ -1499,5 +1732,7 @@ async def get_config(request: web.Request) -> web.Response:
             # where the add form says that nothing can be fetched yet. None when
             # the list cannot be read, which the form shows as an error.
             "url_allowed_hosts": await _url_allowed_hosts_or_none(),
+            # The bots a source can be for, for the page's audience picker.
+            "audience_bots": await asyncio.to_thread(audience_bot_choices),
         }
     )

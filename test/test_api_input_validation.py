@@ -10,6 +10,7 @@ assert 400-not-500 for the exact reproduction payloads plus enum/length bounds.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -108,6 +109,7 @@ class TestLessonsCreateTypeValidation:
         ):
             resp = await api_lessons_create(request)
         assert resp.status == 400
+        assert json.loads(resp.body)["code"] == "validation_error"
 
     @pytest.mark.asyncio
     async def test_rule_dict_returns_400(self):

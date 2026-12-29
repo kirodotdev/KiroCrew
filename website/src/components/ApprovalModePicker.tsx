@@ -1,30 +1,29 @@
-import { useContext, useEffect, useId, useRef, useState, type FocusEvent, type SyntheticEvent } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
-import { QueryClientContext, useQuery } from '@tanstack/react-query'
-import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck, Info } from 'lucide-react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu'
 import { Popover, PopoverAnchor, PopoverContent } from './ui/popover'
 import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
-import { queryClient as dashboardQueryClient } from '../api/queryClient'
-import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { useCanSetApprovalModes, useChatYoloGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
-import { InstantTip, useInstantTip } from './InstantTip'
-import { lastInputIsPointer } from '../lib/quietFocusReturn'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { pickRefusalNotice, slotTrustIsScoped } from '../utils/slotApprovalMode'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
-import { YoloUnlockedDenyRulesNote } from './yoloConfirmation'
 import TrustDefaultTip from './TrustDefaultTip'
 import { recordManualTrustPick } from './trustDefaultTipRecord'
+import { APPROVAL_MODES_ANCHOR } from './approvalModeLinks'
+
 /** Single source of truth for approval-mode presentation.
  *
  *  Only the language-INDEPENDENT metadata (key, icon, colour) lives at module
@@ -42,18 +41,6 @@ export const APPROVAL_SEGMENTS = [
 ]
 
 export type ApprovalModeKey = (typeof APPROVAL_SEGMENTS)[number]['key']
-
-/** The caveats the Approve for me row lists under its description, in order. */
-function approveForMeDetails(): string[] {
-  return [
-    i18nT('components.approvalModePicker.approve_for_me_detail_skip'),
-    i18nT('components.approvalModePicker.approve_for_me_detail_direct'),
-    i18nT('components.approvalModePicker.approve_for_me_detail_kept'),
-    i18nT('components.approvalModePicker.approve_for_me_detail_blocked'),
-    i18nT('components.approvalModePicker.approve_for_me_detail_off'),
-    i18nT('components.approvalModePicker.approve_for_me_detail_logged'),
-  ]
-}
 
 /** Localized label / tooltip / description for a segment, read at call time.
  *  Static literal keys (no runtime assembly) keep the dead-key and dynamic-key
@@ -89,117 +76,59 @@ function segmentText(key: ApprovalModeKey): { label: string; desc: string } {
   }
 }
 
-const stopAtMark = (e: SyntheticEvent) => { e.stopPropagation() }
+/** The one short line under a mode's name. The full text of each mode lives in
+ *  Settings > Security > How approvals work, which the menu links to. */
+function segmentLine(key: ApprovalModeKey): string {
+  switch (key) {
+    case 'trust_reads': return i18nT('components.approvalModePicker.reads_line')
+    case 'approve_for_me': return i18nT('components.approvalModePicker.approve_for_me_line')
+    case 'trust': return i18nT('components.approvalModePicker.trust_line')
+    case 'yolo': return i18nT('components.approvalModePicker.yolo_line')
+    case 'normal':
+    default: return i18nT('components.approvalModePicker.normal_line')
+  }
+}
 
-/** One mode row: icon, name, the check when picked, and an info mark.
- *
- *  The description is not row text. The row is described by a `hidden` copy
- *  that is always in the DOM, and the same words open in a bubble at the mark
- *  while the row has keyboard focus, while a mouse rests on the mark, or once
- *  a finger taps it. The mark is not a control: Tab does not move inside a
- *  menu, and a button in a menu item is a control inside a control. A release
- *  or click on it stops at the mark, so it never picks the row.
- *
- *  Approve for me lists its caveats under its description, so every one of
- *  them is read with the row and shows on the same three gestures.
- *
- *  A row the policy blocks takes no pointer, so it has no mark: its reason
- *  stays row text. */
-function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
+/** One mode row: icon, name, the check when picked, and one short line under
+ *  the name, with the icon centred on both lines. The line is row text, so it
+ *  is read with the row. A row the policy blocks says why in place of the line. */
+function ModeRow({ segment, selected, blocked, locked = false, offline = false, onSelect }: {
   segment: (typeof APPROVAL_SEGMENTS)[number]
   selected: boolean
   blocked: boolean
   /** Whole-gateway YOLO holds every chat: the row is shown, not picked. */
   locked?: boolean
+  /** The pane went offline with the menu open: the row dims and names why. */
+  offline?: boolean
   onSelect: (e: Event) => void
 }) {
   const t = segmentText(segment.key)
-  const descId = useId()
-  const markRef = useRef<HTMLSpanElement>(null)
-  // The menu focuses the row a mouse moves onto. That focus is not the keyboard's.
-  const mouseMovedOn = useRef(false)
-  const { tip, tipHandlers, tipId } = useInstantTip({ openOnTouchRelease: true })
-  // The spaces keep the lines apart where the description is read as one string.
-  const description = (
-    <>
-      {t.desc}
-      {segment.key === 'yolo' && <>{' '}<YoloUnlockedDenyRulesNote className="mt-1" /></>}
-      {segment.key === 'approve_for_me' && (
-        <ul className="mt-1 list-disc space-y-0.5 pl-4">
-          {approveForMeDetails().map(line => <li key={line}>{' '}{line}</li>)}
-        </ul>
-      )}
-    </>
-  )
+  const accent = segment.key === 'yolo' ? 'text-danger' : 'text-accent'
   return (
-    <>
-      <DropdownMenuItem
-        disabled={blocked || locked}
-        onSelect={onSelect}
-        // flex-1: the row shares its line with the All chats pill.
-        className="flex-1 min-w-0"
-        aria-describedby={blocked || locked ? undefined : descId}
-        // Only a focus the keyboard gave: a press focuses the row too, and so
-        // does a mouse moving onto it, and the bubble must not follow the
-        // mouse down the rows. Opened at the mark, not at the row: a bubble
-        // that starts at the row's left edge lies over the rows next to it.
-        onPointerMove={e => { mouseMovedOn.current = e.pointerType === 'mouse' }}
-        onFocus={() => {
-          const mark = markRef.current
-          const byMouse = mouseMovedOn.current || lastInputIsPointer()
-          if (mark && !byMouse) tipHandlers.onFocus({ currentTarget: mark } as FocusEvent<HTMLElement>)
-        }}
-        onBlur={() => { mouseMovedOn.current = false; tipHandlers.onBlur() }}
-      >
-        <span className={segment.key === 'approve_for_me' || segment.key === 'yolo' ? `shrink-0 ${segment.color}` : 'shrink-0'}>{segment.icon}</span>
+    <DropdownMenuItem
+      disabled={blocked || locked}
+      {...(offline ? offlineProps(false, i18nT('utils.offline.change_approval_modes')) : {})}
+      offline={offline || undefined}
+      onSelect={onSelect}
+      data-testid={`approval-mode-row-${segment.key}`}
+    >
+      {/* The row's own spacing lives on this wrapper, not the item: the item keeps
+          its py-1.5, and py-0.5 here makes the two-line row's 8px. */}
+      <span className="flex w-full min-w-0 items-center gap-2.5 py-0.5">
+        {/* Plain like the other rows; only YOLO keeps its color here. The footer
+            trigger still shows Approve for me in its own color. */}
+        <span className={`shrink-0 ${segment.key === 'yolo' ? segment.color : ''}`}>{segment.icon}</span>
         <span className="flex flex-col min-w-0 flex-1">
-          <span className={`font-medium ${segment.key === 'yolo' ? 'text-danger' : selected ? 'text-accent' : ''}`}>{t.label}</span>
-          {blocked && (
-            <span className="text-[11px] font-normal text-muted leading-snug">
-              {i18nT('components.approvalModePicker.mode_disabled_by_policy')}
-            </span>
-          )}
-        </span>
-        {selected && <Check size={12} className={`shrink-0 ${segment.key === 'yolo' ? 'text-danger' : 'text-accent'}`} />}
-        {!blocked && !locked && (
-          // As tall as the row and wider than the glyph, so a finger can hit it.
-          // The release and the click stop here, so neither picks the row. The
-          // press goes on up: the menu's outside-press check has to see it end.
-          <span
-            ref={markRef}
-            role="presentation"
-            data-testid="approval-mode-info"
-            className="-my-1.5 -mr-3 flex shrink-0 items-center self-stretch pl-1.5 pr-3 text-muted"
-            onPointerEnter={tipHandlers.onPointerEnter}
-            onPointerDown={tipHandlers.onPointerDown}
-            onPointerUp={e => { tipHandlers.onPointerUp(e); stopAtMark(e) }}
-            onMouseEnter={tipHandlers.onMouseEnter}
-            onMouseLeave={tipHandlers.onMouseLeave}
-            onClick={stopAtMark}
-          >
-            <Info size={12} aria-hidden="true" />
+          <span className="flex items-center gap-1.5">
+            <span className={`font-medium ${segment.key === 'yolo' ? 'text-danger' : selected ? 'text-accent' : ''}`}>{t.label}</span>
+            {selected && <Check size={12} className={`shrink-0 ${accent}`} />}
           </span>
-        )}
-      </DropdownMenuItem>
-      {!blocked && !locked && (
-        <>
-          <div id={descId} hidden>{description}</div>
-          <InstantTip tip={tip} tipId={tipId} arrow className="w-max max-w-[min(18rem,calc(100vw-1rem))] whitespace-normal break-words">
-            {/* The bubble itself takes no pointer, so a press on it would land
-                on what lies under it: another row, or the page, which closes
-                the menu. This layer takes the press and leaves focus alone;
-                the hint stays open for a press inside its own bubble. */}
-            <div
-              role="presentation"
-              className="pointer-events-auto -mx-2.5 -my-1.5 px-2.5 py-1.5"
-              onMouseDown={e => e.preventDefault()}
-            >
-              {description}
-            </div>
-          </InstantTip>
-        </>
-      )}
-    </>
+          <span className="text-[11.5px] font-normal text-muted leading-snug">
+            {blocked ? i18nT('components.approvalModePicker.mode_disabled_by_policy') : segmentLine(segment.key)}
+          </span>
+        </span>
+      </span>
+    </DropdownMenuItem>
   )
 }
 
@@ -210,9 +139,10 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
  *  itself. Radix supplies positioning, outside-click + Escape dismiss,
  *  arrow-key roving and focus return.
  *
- *  A row sets this chat's mode. The row's All chats pill (the owner's, local
- *  chats only) sets the mode for every chat with no pick of its own and for new
- *  chats (`dashboard.default_approval_mode`); the pill of that mode is filled.
+ *  A row sets this chat's mode, and only this chat's. The mode new chats start
+ *  on (`dashboard.default_approval_mode`) is set in Settings > Chat > Sessions,
+ *  which the "Change default mode" link at the bottom opens (the owner's, local
+ *  chats only). "View mode details" opens the full text of every mode.
  *
  *  YOLO is set in Settings > Security. Per chat, a red YOLO row under a
  *  separator turns it on for this chat (Settings already asked the YOLO
@@ -280,6 +210,7 @@ export default function ApprovalModePicker(props: ApprovalModePickerProps) {
 
 function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onNudgeDismiss, onNudgeHide, onPicked, remote, approveForMe }: ApprovalModePickerProps) {
   const policyRefusedId = useId()
+  const paneOnline = usePaneOnline()
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
@@ -304,21 +235,15 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // YOLO is never one of these rows: per chat it has its own row below.
   const isModeVisible = (k: string) => k !== 'yolo' && (k !== 'approve_for_me' || (!remote && (approveForMe !== undefined || mode === k)))
     && (!remote || mode !== 'yolo') && (!isModeBlocked(k) || k === mode)
-  // The owner's controls: the All chats pills and the per-chat YOLO row, shown
-  // once the gateway confirms the owner. Anyone else's press would be refused.
-  const { owner } = useViewerIsNotOwner(dashboardQueryClient)
-  const ownerControls = !remote && owner
-  // The All chats mode: the new-chat default, the one store the pill writes.
-  const allChatsQuery = useQuery<{ default_approval_mode?: string }>({
-    queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: ownerControls,
-  }, dashboardQueryClient)
-  const allChatsMode = allChatsQuery.data?.default_approval_mode
-  // A failed read is said in the menu: the pills would otherwise all read as unpicked.
-  const allChatsLoadFailed = ownerControls && allChatsQuery.isError
-  const allChatsLoadFailedId = useId()
+  // The "Change default mode" link and the per-chat YOLO row: the same gate as
+  // the Default Approval Mode setting (`useCanSetApprovalModes`).
+  const ownerControls = useCanSetApprovalModes(!!remote)
+  // A Shared Crew teammate in a session gets this chat's own YOLO row too.
+  const gate = useChatYoloGate(!!remote, slotKey)
+  const gateCheckFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
-  const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
+  const chatYoloOffered = gate.can && yoloScope === 'chat' && !isModeBlocked('yolo')
   // Absent outside a QueryClientProvider (a bare picker in a test): nothing to refresh.
   const queryClient = useContext(QueryClientContext)
   // Set when the gateway refuses a pick with 403 `mode_disabled_by_policy`.
@@ -326,9 +251,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // `disabled_approval_modes` is still undefined and every mode renders: without
   // this the click does nothing at all, silently.
   const [policyRefused, setPolicyRefused] = useState('')
-  // Why a pick failed (Approve for me on a running turn, the All chats pill, this
-  // chat's YOLO, the network): shown in the menu, which re-opens, so the click
-  // never does nothing.
+  // Why a pick failed (Approve for me on a running turn, this chat's YOLO, the
+  // network): shown in the menu, which re-opens, so the click never does nothing.
   const [pickFailed, setPickFailed] = useState('')
   const pickFailedId = useId()
   const [open, setOpen] = useState(false)
@@ -375,8 +299,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const scopedTrust = mode === 'trust' && (remote ? remote.trustScoped : slotTrustIsScoped(slot))
   const scopedTooltip = scopedTrust ? i18nT('components.approvalModePicker.trust_scope_tooltip') : ''
 
+  // Settings > Chat > Sessions, its Default Approval Mode row highlighted.
+  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', highlight: 'key:dashboard.default_approval_mode' })) }
+
   const onOpenChange = (o: boolean) => {
     setOpen(o)
+    // A teammate's access check that failed is read again on each open.
+    if (o && gate.checkFailed) void gate.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.
@@ -394,6 +323,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   }
 
   const pick = (m: ApprovalModeKey) => {
+    // A menu left open as the pane went offline: the trigger is marked, its rows
+    // are not, so refuse the write here.
+    if (!paneOnline) return
     setPolicyRefused('')
     setPickFailed('')
     if (remote) {
@@ -455,23 +387,6 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     onOpenChange(false)
   }
 
-  // The All chats pill: this mode for every chat with no pick of its own, for
-  // new chats, and for this chat.
-  const pressAllChats = (m: 'normal' | 'trust_reads' | 'approve_for_me' | 'trust') => {
-    setPolicyRefused('')
-    setPickFailed('')
-    api.chatAllChatsMode(m, slotKey).then(() => {
-      void dashboardQueryClient.invalidateQueries({ queryKey: ['dashboardConfig'] })
-      if (approveForMe !== undefined) void queryClient?.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
-    }, (e: unknown) => {
-      if (failureCode(e) === 'mode_disabled_by_policy') setPolicyRefused(m)
-      else setPickFailed(i18nT('components.approvalModePicker.all_chats_failed'))
-      onOpenChange(true)
-    })
-    closingFromPickRef.current = true
-    onOpenChange(false)
-  }
-
   return (
     // B2 callout: a Radix Popover anchored to the picker, portalled and
     // collision-clamped by Radix itself (the composer's scrollable control
@@ -479,7 +394,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     // re-derive the clamping Radix already owns — this component already
     // trusts the same machinery for its own menu).
     <>
-    <TrustDefaultTip anchorRef={triggerBtnRef} slotKey={slotKey} remote={!!remote} busy={open || !!nudge} onOpen={() => setOpen(true)} />
+    <TrustDefaultTip anchorRef={triggerBtnRef} slotKey={slotKey} remote={!!remote} busy={open || !!nudge} onOpen={openDefaultMode} />
     <Popover open={!!nudge && !open}>
       <PopoverAnchor asChild>
         <div className="inline-flex shrink-0">
@@ -488,7 +403,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         {/* Chrome type ("Normal" / "Reads" / "Trust" / "YOLO" are labels), so no
             `font-mono` — that pinned `var(--mono)`, which the Font Family
             setting never writes. */}
-        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
+        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_approval_modes')))} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
           <span className={`shrink-0 ${display.color}`}>{display.icon}</span>
           {!compact && <span className={display.key === 'yolo' ? 'text-danger' : ''}>{displayText.label}</span>}
         </button>
@@ -531,46 +446,23 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         )}
         {APPROVAL_SEGMENTS.filter(s => isModeVisible(s.key)).map(s => {
           const blocked = isModeBlocked(s.key)
-          const allChats = s.key === allChatsMode
-          const label = segmentText(s.key).label
           return (
-          <div key={s.key} className="flex items-center gap-1">
             <ModeRow
+              key={s.key}
               segment={s}
               selected={s.key === mode}
               blocked={blocked}
               locked={gatewayLocked}
+              offline={!paneOnline}
               onSelect={e => {
                 // Belt-and-braces with `disabled`: a denied mode must never reach
                 // `pick()`, whose PUT the gateway answers with 403.
-                if (blocked || gatewayLocked) { e.preventDefault(); return }
+                if (blocked || gatewayLocked || !paneOnline) { e.preventDefault(); return }
                 pick(s.key)
               }}
             />
-            {ownerControls && !blocked && !gatewayLocked && s.key !== 'yolo' && (
-              <DropdownMenuItem
-                data-testid={`approval-mode-all-chats-${s.key}`}
-                aria-label={allChats
-                  ? i18nT('components.approvalModePicker.all_chats_pill_current_aria', { mode: label })
-                  : i18nT('components.approvalModePicker.all_chats_pill_aria', { mode: label })}
-                className="shrink-0"
-                onSelect={() => pressAllChats(s.key as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
-              >
-                <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] ${allChats ? 'border-accent bg-accent-subtle text-accent font-medium' : 'border-border text-muted'}`}>
-                  {allChats && <Check size={11} className="lucide-inline" aria-hidden="true" />}
-                  {i18nT('components.approvalModePicker.all_chats_pill')}
-                </span>
-              </DropdownMenuItem>
-            )}
-          </div>
           )
         })}
-        {/* All chats is on Approve for me, which this chat cannot hold. */}
-        {ownerControls && allChatsMode === 'approve_for_me' && approveForMe === undefined && (
-          <div className="px-2 py-1.5 text-[11px] text-muted" data-testid="approval-mode-afm-unavailable">
-            {i18nT('components.approvalModePicker.all_chats_afm_unavailable')}
-          </div>
-        )}
         {chatYoloOffered && (
           <>
             <DropdownMenuSeparator />
@@ -578,8 +470,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               segment={APPROVAL_SEGMENTS[APPROVAL_SEGMENTS.length - 1]}
               selected={mode === 'yolo'}
               blocked={false}
+              offline={!paneOnline}
               onSelect={e => {
-                if (mode === 'yolo') { e.preventDefault(); return }
+                if (mode === 'yolo' || !paneOnline) { e.preventDefault(); return }
                 pick('yolo')
               }}
             />
@@ -606,18 +499,25 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
             />
           </>
         )}
-        {allChatsLoadFailed && (
+        {gate.checkFailed && (
           <>
             <ErrorNotice
-              id={allChatsLoadFailedId}
+              id={gateCheckFailedId}
               variant="inline"
               className="px-2 py-1.5"
-              message={i18nT('components.approvalModePicker.all_chats_load_failed')}
+              message={i18nT('components.approvalModePicker.access_check_failed')}
             />
+            {/* The same retry Settings offers; the menu stays open for its answer. */}
+            <DropdownMenuItem
+              aria-describedby={gateCheckFailedId}
+              onSelect={event => { event.preventDefault(); void gate.retry() }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </DropdownMenuItem>
             <ErrorNoticeMenuItem
               Item={DropdownMenuItem}
-              message={i18nT('components.approvalModePicker.all_chats_load_failed')}
-              describedBy={allChatsLoadFailedId}
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+              describedBy={gateCheckFailedId}
             />
           </>
         )}
@@ -634,6 +534,29 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               message={pickFailed}
               describedBy={pickFailedId}
             />
+          </>
+        )}
+        {/* The full text of every mode, and the mode new chats start on, live in
+            Settings. Remotely both belong to the other machine. */}
+        {!remote && (
+          <>
+            <DropdownMenuSeparator />
+            <div className="flex items-center justify-between gap-2">
+              <DropdownMenuItem
+                data-testid="approval-mode-how-link"
+                onSelect={() => { navigate(`${settingsPath({ tab: 'security', sub: 'approvalFlow' })}#${APPROVAL_MODES_ANCHOR}`) }}
+              >
+                <span className="text-[12px] text-accent underline underline-offset-2">{i18nT('components.approvalModePicker.how_approvals_work_link')}</span>
+              </DropdownMenuItem>
+              {ownerControls && (
+                <DropdownMenuItem
+                  data-testid="approval-mode-default-link"
+                  onSelect={openDefaultMode}
+                >
+                  <span className="text-[12px] text-accent underline underline-offset-2">{i18nT('components.approvalModePicker.change_default_mode_link')}</span>
+                </DropdownMenuItem>
+              )}
+            </div>
           </>
         )}
       </DropdownMenuContent>

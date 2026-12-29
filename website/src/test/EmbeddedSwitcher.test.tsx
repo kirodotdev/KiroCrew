@@ -403,8 +403,9 @@ describe('EmbeddedHostBridge (option B relay)', () => {
     const store = createTestStore()
     renderWithProviders(<EmbeddedHostBridge />, { store })
 
-    // Announces readiness so the parent (re)sends the model.
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'mc-embedded-ready' }), '*')
+    // Announces readiness so the parent (re)sends the model, and that it answers
+    // lease pings, so the parent holds it to the lease.
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'mc-embedded-ready', lease: 1 }), '*')
 
     // A message from the parent updates the store + applies the traffic-light inset.
     act(() => {

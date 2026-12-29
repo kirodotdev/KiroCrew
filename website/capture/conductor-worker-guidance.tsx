@@ -22,7 +22,7 @@ import { initI18n } from '../src/i18n/all'
 import { sseSlots } from '../src/store/dashboardSlice'
 import ConductorModeCrewPanel from '../src/pages/chat/command-center/ConductorModeCrewPanel'
 import { ContextBreakdownTab } from '../src/pages/ContextBreakdownPanel'
-import { PREVIEW_CONDUCTOR_WORKER_GUIDANCE } from '../src/utils/previewFlags'
+import { noteFeaturePreviewLockKnown } from '../src/utils/editionLocks'
 import '../src/index.css'
 
 // The reveal request exists only on builds that have it; a glob over a missing
@@ -33,7 +33,8 @@ const requestSteeringReveal = Object.values(revealModules)[0]?.requestSteeringRe
 const params = new URLSearchParams(location.search)
 const steeringScene = params.get('scene') === 'steering'
 document.documentElement.setAttribute('data-theme', params.get('theme') === 'light' ? 'light' : 'dark')
-localStorage.setItem(PREVIEW_CONDUCTOR_WORKER_GUIDANCE, '1')
+// The guidance chips draw where conductor mode is offered, known once the edition lock is.
+noteFeaturePreviewLockKnown()
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 const BOARD = {

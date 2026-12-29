@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
 import { ChatFolder } from '../types'
 import { pressMouse } from './mousePress'
+import { api } from '../api/client'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -36,6 +37,13 @@ function open(props: Partial<React.ComponentProps<typeof FolderConfigModal>> = {
     />
   )
   return { onSubmit, onClose, ...utils }
+}
+
+/** Click Save and let the save finish. The click calls onSubmit, and the modal clears
+ *  `saving` when it answers: awaited inside act() so that lands in the test, not after. */
+async function save(onSubmit: ReturnType<typeof vi.fn>, button = screen.getByTestId('folder-config-submit')) {
+  fireEvent.click(button)
+  await act(async () => { await Promise.resolve(onSubmit.mock.results.at(-1)?.value).catch(() => {}) })
 }
 
 /* The agent picker is a SearchableSelect (Radix Popover), not a native
@@ -98,20 +106,20 @@ describe('FolderConfigModal', () => {
     expect(dest.querySelector('input,select,button')).toBeNull()
   })
 
-  it('blocks submit until a name is entered', () => {
+  it('blocks submit until a name is entered', async () => {
     const { onSubmit } = open()
     const submit = screen.getByTestId('folder-config-submit') as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Payments' } })
     expect(submit.disabled).toBe(false)
-    fireEvent.click(submit)
+    await save(onSubmit, submit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Payments' }))
   })
 
-  it('trims the name before submitting', () => {
+  it('trims the name before submitting', async () => {
     const { onSubmit } = open()
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: '  Spaced  ' } })
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ name: 'Spaced' }))
   })
 
@@ -121,19 +129,19 @@ describe('FolderConfigModal', () => {
     expect((screen.getByTestId('folder-config-submit') as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('submits with no color by default', () => {
+  it('submits with no color by default', async () => {
     const { onSubmit } = open()
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Plain' } })
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ color: '' }))
   })
 
-  it('picks a color from the palette', () => {
+  it('picks a color from the palette', async () => {
     const { onSubmit } = open()
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Redteam' } })
     // The palette is always visible — no trigger to click first.
     fireEvent.click(screen.getByLabelText('Set color to Red'))
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ color: '#ef4444' }))
   })
 
@@ -149,11 +157,11 @@ describe('FolderConfigModal', () => {
     expect(screen.getByTestId('folder-config-color-reset')).toBeTruthy()
   })
 
-  it('submits a typed emoji as the icon', () => {
+  it('submits a typed emoji as the icon', async () => {
     const { onSubmit } = open()
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Rockets' } })
     fireEvent.change(screen.getByTestId('folder-config-icon'), { target: { value: '🚀' } })
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ icon: '🚀', regenerateIcon: false }))
   })
 
@@ -181,7 +189,7 @@ describe('FolderConfigModal', () => {
     // Escape dismisses the popup alone; the modal beneath must survive it.
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'retired-agent' }))
   })
 
@@ -287,7 +295,7 @@ describe('FolderConfigModal', () => {
     await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
     await pickAgent('Inherit (kirocrew)')
     expect(agentTrigger()).toHaveTextContent('Inherit (kirocrew)')
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       defaultAgent: '', touched: ['defaultAgent'],
     }))
@@ -339,7 +347,7 @@ describe('FolderConfigModal', () => {
       await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
       expect(agentTrigger()).toHaveTextContent('gpu-autosde-analyzer')
       fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Payments' } })
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'gpu-autosde-analyzer' }))
     })
   })
@@ -362,9 +370,9 @@ describe('FolderConfigModal', () => {
       await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
     }
 
-    function submit(onSubmit: ReturnType<typeof vi.fn>) {
+    async function submit(onSubmit: ReturnType<typeof vi.fn>) {
       fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Jira Tickets' } })
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       return onSubmit
     }
 
@@ -384,7 +392,7 @@ describe('FolderConfigModal', () => {
       fireEvent.keyDown(box, { key: 'Enter' })
       await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
       expect(agentTrigger()).toHaveTextContent('jira-ticket · Custom agents')
-      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
+      expect(await submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
     })
 
     it('names the mate in the closed picker after it is picked', async () => {
@@ -396,13 +404,13 @@ describe('FolderConfigModal', () => {
     it('saves the mate key when the mate row is picked', async () => {
       const { onSubmit } = open({ installedAgents: PAIR })
       await pick('Bots')
-      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'Jira ticket' }))
+      expect(await submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'Jira ticket' }))
     })
 
     it('saves the template name when the custom agent row is picked', async () => {
       const { onSubmit } = open({ installedAgents: PAIR })
       await pick('Custom agents')
-      expect(submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
+      expect(await submit(onSubmit)).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'jira-ticket' }))
     })
 
     it('finds a mate by its key in the filter', async () => {
@@ -429,7 +437,7 @@ describe('FolderConfigModal', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => expect(screen.queryByRole('option')).toBeNull())
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Payments' } })
-    fireEvent.click(screen.getByTestId('folder-config-submit'))
+    await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ defaultAgent: 'kirocrew' }))
   })
 
@@ -514,6 +522,7 @@ describe('FolderConfigModal', () => {
       fireEvent.click(btn)
       expect(onSubmit).toHaveBeenCalledTimes(1)
       release?.()
+      await waitFor(() => expect(btn.disabled).toBe(false))
     })
 
     it('clears a previous error when the retry succeeds', async () => {
@@ -931,20 +940,20 @@ describe('FolderConfigModal', () => {
       expect(agentTrigger()).toHaveTextContent('kirocrew-dev')
     })
 
-    it('reset clears the color back to default', () => {
+    it('reset clears the color back to default', async () => {
       const withColor = { ...existing, color: '#3b82f6' }
       const { onSubmit } = open({ mode: 'edit', folder: withColor, folders: [withColor] })
       // "No color" is the leading swatch in the always-visible palette row.
       fireEvent.click(screen.getByTestId('folder-config-color-reset'))
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       // '' is a real instruction on the color pipe: PATCH color:'' clears it.
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ color: '', touched: expect.arrayContaining(['color']) }))
     })
 
-    it('clearing the project dir submits an empty string, restoring inheritance', () => {
+    it('clearing the project dir submits an empty string, restoring inheritance', async () => {
       const { onSubmit } = open({ mode: 'edit', folder: existing, folders: [existing] })
       fireEvent.change(screen.getByTestId('folder-config-project-dir'), { target: { value: '' } })
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ projectDir: '' }))
     })
   })
@@ -968,7 +977,6 @@ describe('FolderConfigModal', () => {
   it('opens the project picker from Browse', async () => {
     open()
     fireEvent.click(screen.getByTestId('folder-config-browse'))
-    const { api } = await import('../api/client')
     await waitFor(() => expect(api.recentProjects).toHaveBeenCalled())
   })
 
@@ -982,7 +990,6 @@ describe('FolderConfigModal', () => {
     fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Payments' } })
     // Arm the steering target, then close the picker without selecting.
     fireEvent.click(screen.getByTestId('folder-config-steering-add'))
-    const { api } = await import('../api/client')
     await waitFor(() => expect(api.browseDirs).toHaveBeenCalled())
     fireEvent.keyDown(document.body, { key: 'Escape' })
     // Now open Project Browse and commit a path.
@@ -1049,7 +1056,7 @@ describe('FolderConfigModal', () => {
       expect(screen.getByTestId('folder-config-tags-empty')).toBeTruthy()
     })
 
-    it('a dangling persisted tag id is filtered out of the seed', () => {
+    it('a dangling persisted tag id is filtered out of the seed', async () => {
       // A failed best-effort folder strip during tag deletion can leave a
       // deleted id on the folder. Seeding it into the draft would make every
       // save 400 (tags_invalid) — the folder becomes permanently uneditable
@@ -1059,7 +1066,7 @@ describe('FolderConfigModal', () => {
       expect(tagCheckbox('t1')).toBeChecked()
       // Touch the selection: the submitted list must not carry the dangler.
       fireEvent.click(tagCheckbox('t2'))
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
         tags: ['t1', 't2'], touched: expect.arrayContaining(['tags']),
       }))
@@ -1181,14 +1188,14 @@ describe('FolderConfigModal', () => {
       expect(tagCheckbox('t1')).not.toBeChecked()
     })
 
-    it('toggling a chip updates the draft and submits the selected ids', () => {
+    it('toggling a chip updates the draft and submits the selected ids', async () => {
       const { onSubmit } = open({ availableTags: TAGS })
       fireEvent.change(screen.getByTestId('folder-config-name'), { target: { value: 'Tagged' } })
       fireEvent.click(tagCheckbox('t1'))
       fireEvent.click(tagCheckbox('t2'))
       // Second click on t1 removes it — toggle, not add-only.
       fireEvent.click(tagCheckbox('t1'))
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
         tags: ['t2'], touched: expect.arrayContaining(['tags']),
       }))
@@ -1233,7 +1240,6 @@ describe('FolderConfigModal', () => {
     // clicking its "Select" button commits a path we can assert on.
     const addDir = async (path: string) => {
       fireEvent.click(screen.getByTestId('folder-config-steering-add'))
-      const { api } = await import('../api/client')
       await waitFor(() => expect(api.browseDirs).toHaveBeenCalled())
       // Type an absolute path into the picker's combobox and commit it.
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
@@ -1261,7 +1267,7 @@ describe('FolderConfigModal', () => {
       await addDir('/org/standards')
       await waitFor(() =>
         expect(screen.getByTestId('folder-config-steering-dir-0').textContent).toContain('/org/standards'))
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
         steeringDirs: ['/org/standards'],
         touched: expect.arrayContaining(['steeringDirs']),
@@ -1275,7 +1281,7 @@ describe('FolderConfigModal', () => {
       // /std/a removed, /std/b shifts to index 0.
       await waitFor(() =>
         expect(screen.getByTestId('folder-config-steering-dir-0').textContent).toContain('/std/b'))
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
         steeringDirs: ['/std/b'],
         touched: expect.arrayContaining(['steeringDirs']),
@@ -1287,7 +1293,7 @@ describe('FolderConfigModal', () => {
       const { onSubmit } = open({ mode: 'edit', folder: f, folders: [f] })
       fireEvent.click(screen.getByTestId('folder-config-steering-dir-remove-0'))
       await waitFor(() => expect(screen.queryByTestId('folder-config-steering-dirs')).toBeNull())
-      fireEvent.click(screen.getByTestId('folder-config-submit'))
+      await save(onSubmit)
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
         steeringDirs: [],
         touched: expect.arrayContaining(['steeringDirs']),
@@ -1383,7 +1389,6 @@ describe('FolderConfigModal', () => {
       const f = folder('f1', { name: 'Payments', steering_dirs: ['/std/a'] })
       const { onSubmit } = open({ mode: 'edit', folder: f, folders: [f] })
       fireEvent.click(screen.getByTestId('folder-config-steering-add'))
-      const { api } = await import('../api/client')
       await waitFor(() => expect(api.browseDirs).toHaveBeenCalled())
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
       fireEvent.change(combo, { target: { value: '/never/picked' } })

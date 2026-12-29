@@ -96,7 +96,7 @@ describe('RemoteFilesPanel', () => {
     wrap(panel('chat-1', CODER))
     expect(await screen.findByText('Files on Coder MicroVM')).toBeInTheDocument()
     await open(u, /src/, /main\.py/)
-    expect(read).toHaveBeenCalledWith('chat-1', 'src/main.py')
+    expect(read).toHaveBeenCalledWith('chat-1', 'src/main.py', expect.any(AbortSignal))
     expect(await openedEditor()).toHaveValue('print("hi")\n')
     expect(save()).toBeDisabled()
   })
@@ -512,11 +512,11 @@ describe('RemoteGitPanel', () => {
     expect(copied).toHaveTextContent('orig inal.md → copy of.md')
     await u.click(renamed)
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent('diff --git a/docs/new name.md')
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/new name.md', 'docs/old name.md')
-    expect(git).not.toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/old name.md')
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/new name.md', 'docs/old name.md', expect.any(AbortSignal))
+    expect(git).not.toHaveBeenCalledWith('chat-1', 'git_diff', 'docs/old name.md', undefined, expect.any(AbortSignal))
     // A copy's source still exists, so its diff is the copy's own.
     await u.click(copied)
-    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'copy of.md'))
+    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'copy of.md', undefined, expect.any(AbortSignal)))
   })
 
   it('shows a mode-only diff as its header, not as no difference', async () => {
@@ -599,12 +599,12 @@ describe('RemoteGitPanel', () => {
     expect(opened).toHaveAttribute('aria-controls', screen.getByTestId('remote-git-diff').id)
     rerender(<RemoteGitPanel slot="chat-b" name="Remote" />)
     const row = await screen.findByRole('button', { name: 'Modified shared.py' })
-    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-b', 'git_status'))
+    await waitFor(() => expect(git).toHaveBeenCalledWith('chat-b', 'git_status', undefined, undefined, expect.any(AbortSignal)))
     expect(row).toHaveAttribute('aria-expanded', 'false')
     expect(row).not.toHaveAttribute('aria-controls')
     expect(screen.queryByTestId('remote-git-diff')).not.toBeInTheDocument()
     expect(screen.queryByTestId('patch')).not.toBeInTheDocument()
-    expect(git).not.toHaveBeenCalledWith('chat-b', 'git_diff', 'shared.py')
+    expect(git).not.toHaveBeenCalledWith('chat-b', 'git_diff', 'shared.py', undefined, expect.any(AbortSignal))
   })
 
   it.each([
@@ -745,7 +745,7 @@ describe('RemoteGitPanel', () => {
     expect(await screen.findByText('first commit', {}, { timeout: 5000 })).toBeInTheDocument()
     await u.click(screen.getByRole('button', { name: `Modified ${filename}` }))
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent(`diff --git a/${filename}`)
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', filename)
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', filename, undefined, expect.any(AbortSignal))
   })
 
   it('renders the addition patch for an untracked row', async () => {
@@ -759,7 +759,7 @@ describe('RemoteGitPanel', () => {
     await u.click(await screen.findByRole('button', { name: 'Untracked new.txt' }))
     // The status row selection enables the addition-diff query.
     expect(await screen.findByTestId('patch', {}, { timeout: 5000 })).toHaveTextContent('+entirely new content')
-    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'new.txt')
+    expect(git).toHaveBeenCalledWith('chat-1', 'git_diff', 'new.txt', undefined, expect.any(AbortSignal))
     expect(screen.queryByText('No changes in this file.')).not.toBeInTheDocument()
   })
 

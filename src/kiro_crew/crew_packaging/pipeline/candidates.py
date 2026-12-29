@@ -9,6 +9,7 @@ reason it can never be included.
 from __future__ import annotations
 
 import json
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -363,6 +364,20 @@ def mcp_candidates(agent_spec: dict) -> list[Candidate]:
             )
             continue
         leaks = _scan.scan_text(canonical, f"mcp/{name}")
+        # Each option in ``args`` is read once more with the word after it, in the two
+        # spellings ``spec._clean_mcp_server`` reads at build time (its docstring says why
+        # each is needed): a server the build will refuse must not be listed here as
+        # includable.
+        args = spec.get("args")
+        if isinstance(args, list):
+            words = [str(element) for element in args]
+            for flag, word in zip(words, words[1:]):
+                if flag.startswith("-") and "=" not in flag:
+                    pairs = [json.dumps(f"{flag}={word}", ensure_ascii=False)]
+                    if any(char.isspace() for char in word):
+                        pairs.append(f"{flag} {shlex.quote(word)}")
+                    for pair in pairs:
+                        leaks = leaks or _scan.scan_text(pair, f"mcp/{name}/args")
         blocked = f"contains a credential -- {leaks[0].render()}" if leaks else ""
         out.append(
             Candidate(

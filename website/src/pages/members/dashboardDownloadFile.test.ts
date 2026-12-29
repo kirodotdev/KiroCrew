@@ -182,7 +182,7 @@ describe('applyPushedRead', () => {
   })
 
   it('keeps an in-order patch\'s stale_after, and adds none when the patch has none', () => {
-    // Preview `dashboard_stale_fields`: the bootstrap's mergePatch keeps the patch's map,
+    // An out-of-date read: the bootstrap's mergePatch keeps the patch's map,
     // so a page saved after a patch still marks its out-of-date fields.
     const at = { open: '2030-01-01T00:00:00+00:00' }
     expect(applyPushedRead(HELD, { ...patch(3, { open: 7 }), stale_after: at }).stale_after).toEqual(at)

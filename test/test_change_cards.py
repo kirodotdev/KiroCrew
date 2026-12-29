@@ -1030,6 +1030,36 @@ def test_a_connect_card_names_a_server_that_asked_no_sign_in(tmp_path, poll, cod
     assert rec["error"]["message"] == "not completed"
 
 
+def _poll_a_connect_card(tmp_path, poll: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A ``connection.connect`` card whose mint poll answered *poll*, and the step verdict."""
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "notion"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    body = {"slug": "notion", "token": "t", **poll}
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, body)
+    return rec, store.record_success(rec, op="apply", index=1, evidence=evidence)
+
+
+def test_a_connect_card_whose_sign_in_was_not_saved_does_not_connect(tmp_path):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", "not_saved": True})
+    assert verdict == "done"
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == "mint_sign_in_not_saved"
+    assert rec["error"]["message"] == "signed in, but the sign-in was not saved"
+    assert rec["evidence"] == []
+
+
+@pytest.mark.parametrize("mark", [{}, {"not_saved": False}, {"not_saved": "true"}])
+def test_a_connect_card_whose_sign_in_was_saved_completes(tmp_path, mark):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", **mark})
+    assert verdict == "done"
+    assert rec["status"] == "applying" and rec["error"] is None
+    assert rec["evidence"][1] == {"state": "granted"}
+
+
 def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json", clock=Clock())
     _propose(store)

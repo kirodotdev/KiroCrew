@@ -31,6 +31,7 @@ import type { MembersPageSidePanelState } from './MembersPageSidePanel'
 import { shownWithin, useTrackpadSwipe } from '../../hooks/useTrackpadSwipe'
 import { useSidePanelSwipe } from '../../hooks/useSidePanelSwipe'
 import { beginPanelSlide, retirePanelSlide } from '../../utils/panelSlide'
+import { useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** How long a drawer pick waits for the router to report the pop of the
  *  drawer's duplicate entry. Past it the pick is dropped, never run on the
@@ -53,6 +54,8 @@ export function useMembersPageDrawers({
   teamsRead, layout, navigate, location, activeName, createOpen, navigationType, active,
 }: MembersPageDrawersOptions) {
   const { activeTeam } = teamsRead
+  // An open bot messaging channel is a screen of its own on a phone, as a chat is.
+  const channelOpen = useOpenChannel() !== null
   const { isMobile, overlayOpen } = layout
   /**
    * Phone: the roster as a LEFT drawer over the open chat, the chat page's
@@ -350,7 +353,7 @@ export function useMembersPageDrawers({
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [isMobile])
-  const rosterDrawerAvailable = isMobile && !!(activeName || activeTeam) && !createOpen
+  const rosterDrawerAvailable = isMobile && !!(activeName || activeTeam || channelOpen) && !createOpen
   const sidePanelSwipeAvailable = isMobile && !!active && !createOpen
   /** The roster aside's home: the drawer while it is the roster's place, the
    *  page otherwise. Nothing renders while the drawer is closed — the chat is

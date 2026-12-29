@@ -170,6 +170,8 @@ to custom agents, needs an explicit owner decision.
   ones outside it, with who adds one
   (`src/kiro_crew/dashboard/handlers/worker_capabilities.py`,
   `_worker_skill_keys`). Keys only; no skill is loaded into the conductor.
+  When its own `skill_search` finds nothing, that answer names
+  `worker_capabilities`, so a miss is not reported as "not installed".
   For a skill the user names that the conductor cannot load itself, it asks
   first. When the answer shows the worker can load the skill, it writes the
   name in the brief with what the user said about using it, never the skill's

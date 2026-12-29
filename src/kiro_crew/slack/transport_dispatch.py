@@ -31,6 +31,7 @@ from kiro_crew.dashboard.chat_utils import (
     mint_options_token,
     remember_slack_options,
 )
+from kiro_crew.dashboard.host_sandbox_refusal import channel_text
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -182,8 +183,12 @@ def _transport_error_text(exc: BaseException) -> str:
     message can still quote a host path or a credential from the backend, so it
     goes through the same redaction and length cap as the ``UnknownMemoryStore``
     refusal. Every other failure, including an unclassified ``AcpError``, keeps
-    the generic retry text, because its message is internal detail.
+    the generic retry text, because its message is internal detail. A host that
+    can start no agent gets its fixed text (``channel_text``).
     """
+    host_text = channel_text(exc)
+    if host_text is not None:
+        return host_text
     if isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout)):
         return _redacted_error_detail(exc)
     if is_user_worded_failure(exc):
@@ -1265,14 +1270,19 @@ async def handle_message_transport(
         if hook_turn is not None:
             # The hooks match the sender's text as the turn sends it.
             hook_turn.prompt = text
+
+        def _yolo_live() -> bool:
+            """Slack's own YOLO (a dashboard-only CLI grant does not reach Slack) or this
+            channel's own (``channel_yolo``), read per request: an expiry or ``/yolo off``
+            stops it mid-turn."""
+            return is_yolo_mode() or channel_yolo.live(channel)
+
         driver = TurnDriver(
             client,
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
-            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack),
-            # or this channel's own (``channel_yolo``), read per request.
-            soft_confirm_yolo=lambda: is_yolo_mode() or channel_yolo.live(channel),
+            soft_confirm_yolo=_yolo_live,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
@@ -1283,11 +1293,12 @@ async def handle_message_transport(
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the
             # remaining tools in the same turn. The grant is the owner's: a shared
-            # user's turn in a trusted thread still asks.
-            # This channel's own YOLO is read here too, per request, so its
-            # expiry or ``/yolo off`` stops it mid-turn.
-            auto_approve_session=lambda: channel_yolo.live(channel)
+            # user's turn in a trusted thread still asks. A live YOLO answers here
+            # too, so the driver records its yes as YOLO's.
+            auto_approve_session=lambda: _yolo_live()
             or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
+            # On a shared user's turn a first AWS account and role stays with a person.
+            owners_turn=not is_shared_listed(user_id),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (
@@ -1314,6 +1325,8 @@ async def handle_message_transport(
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a

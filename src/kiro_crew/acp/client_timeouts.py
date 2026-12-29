@@ -43,7 +43,7 @@ _MAX_CONSECUTIVE_EMPTY = 5
 
 
 # Timeouts for session initialization steps
-_INIT_TIMEOUT = 240.0  # 4 min — MCP servers can be slow to initialize
+_INIT_TIMEOUT = 4 * 60.0  # MCP servers can be slow to initialize
 # Scope admission's share of the ``initialize`` window, by the runtime's rule
 # (``runtime_spawn_launch._SCOPE_ADMISSION_RESERVE``): a scoped spawn has no agent
 # until the user systemd manager has moved its pid into the scope, and that wait
@@ -200,7 +200,7 @@ _CONCURRENT_STEER_GRACE_SECS = 2.0
 # How long a steer that ran a loop of its own is waited for after its cancel, so
 # none of that loop's frames reach the next turn.
 _CONCURRENT_STEER_CANCEL_SECS = 5.0
-# At most this many such steers per turn, each at most this long. A steer past
+# At most this many such steers held by a turn, each at most this long. A steer past
 # either bound takes the caller's queue path instead.
 _MAX_CONCURRENT_STEERS = 16
 _MAX_CONCURRENT_STEER_CHARS = 64_000
@@ -267,7 +267,7 @@ _EOF_EXIT_GRACE_SECS = 2.0
 # per-call deadline resets on every received frame (so a long session/load
 # replay that streams the whole transcript as notifications is not killed),
 # but never extends past this hard ceiling.
-_WAIT_RESPONSE_MAX_TIMEOUT = 600.0  # 10 min absolute ceiling
+_WAIT_RESPONSE_MAX_TIMEOUT = 10 * 60.0
 # Upper bound on the offloaded ACP-layer SEL audit emit. Auditing is best-effort
 # and must never gate tool dispatch, so a wedged SEL backend is abandoned (the
 # worker thread may leak, which is survivable) after this timeout.

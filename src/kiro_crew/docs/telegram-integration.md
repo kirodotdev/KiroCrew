@@ -199,7 +199,8 @@ failing silently.
 
 When the agent wants to run something that needs your say-so, you get three
 buttons: **Approve** this one, **Deny** it, or **Trust this conversation** —
-which auto-approves the rest of this conversation's tools. The prompt shows the
+which auto-approves the rest of this conversation's tools, except a cloud command that
+cannot be undone, which asks each time. The prompt shows the
 tool's actual arguments, so "approve bash?" becomes "approve `rm -rf
 /tmp/build`?", which is the difference between a decision and a guess. These
 prompts appear only while `agent.approval_mode` is `interactive`; under the
@@ -216,7 +217,11 @@ Only the owner (the same person `/yolo` names) answers these prompts. A turn
 someone else on `allowed_user_ids` started gets no prompt, so a tool that needs
 approval is denied, and their press on Approve or Trust counts as Deny. The same
 holds while the owner's `/yolo` grant is on or the conversation is trusted: neither
-approves a tool for someone else on the list. Teams and Webex keep the same owner
+approves a tool for someone else on the list. A sub-agent their turn or `/spawn`
+starts, continues or steers, and every run under it, gets neither grant nor
+`hooks.auto_approve_subagent_spawn`: its start asks, and only the owner answers.
+A Task Runner run their turn or `/task run` starts gets neither grant either.
+Teams and Webex keep the same owner
 rule but still post the prompt, in the chat the turn runs in, and anyone else's
 press there counts as Deny.
 

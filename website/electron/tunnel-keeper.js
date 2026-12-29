@@ -204,6 +204,13 @@ function createTunnelKeeper({
     const state = report.state === "connected" ? "up" : "down";
     paneState.set(panePort, state);
     settlePane(panePort, state);
+    // A refused forward is not held by the keeper any more, so it is not "asked"
+    // either: the next request for the port sends `forward` and waits for a fresh
+    // answer. A `down` report is a forward still retrying and stays cached.
+    if (report.state === "refused") {
+      paneAsked.delete(panePort);
+      paneState.delete(panePort);
+    }
   }
 
   function writeToKeeper(line) {

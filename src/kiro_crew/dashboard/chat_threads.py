@@ -39,9 +39,10 @@ from kiro_crew.agent_sdk.drivers.acp import (
     claude_adapter_honours_session_options,
     goose_side_home_supported,
 )
-from kiro_crew.agent_sdk.host_auth import signed_out_message
+from kiro_crew.agent_sdk.host_auth import signs_in_separately
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
     drop_records_without_placeholders,
@@ -50,7 +51,9 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
+from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.ws import broadcast_thread_reply
@@ -337,7 +340,7 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
     if log is None:
         return _visible(list(slot.messages))
     await _reconcile_slot_window(state, slot)
-    older = slot._disk_older_count
+    older = chained_older(slot)
     if older <= 0:
         return _visible(list(slot.messages))
     key = slot_history_key(slot)
@@ -350,20 +353,40 @@ async def _transcript(state: DashboardState, slot: _ChatSlot) -> list[dict[str, 
 
 
 async def _lookup_parent(
-    state: DashboardState, slot: _ChatSlot, mid: str
+    state: DashboardState, slot: _ChatSlot, mid: str, *, with_context: bool = True
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]] | None:
     """:func:`_find_parent` over :func:`_transcript`, then over the rows a size
     rotation moved into the archive placed before them: slot detail still pages
     those rows in, so a thread on one opens. The archive is read only on a miss,
-    since a Bot's archive grows for its whole life. ``None`` means the archive
-    could not be read, which the routes answer as unavailable, not as gone.
+    since a Bot's archive grows for its whole life. A parent near the start of
+    the live rows, with fewer rows before it than the context holds, takes them
+    from slot detail's corpus; when that cannot be read the context stays short.
+    A caller that shows only the parent passes ``with_context=False`` and reads no
+    archive for a live one.
+    ``None`` means the archive could not be read for a missing parent, which the
+    routes answer as unavailable, not as gone.
     """
     rows = await _transcript(state, slot)
     parent, context = _find_parent(rows, mid)
     log = state.conversation_log
-    if parent is not None or log is None:
+    if log is None or (
+        parent is not None and (not with_context or len(context) >= _CONTEXT_BEFORE_PARENT)
+    ):
         return parent, context
     key = slot_history_key(slot)
+    if parent is not None:
+        # The rows before a parent near the start of the live rows: slot detail's
+        # corpus holds them in order, each chain member's archive before its rows.
+        try:
+            found, fuller = await asyncio.to_thread(
+                lambda: _find_parent(_visible(log.read_messages_chained_full(key)), mid)
+            )
+        except Exception:
+            logger.warning("read_messages_chained_full failed for %s", key, exc_info=True)
+            return parent, context
+        if found is not None and len(fuller) > len(context):
+            return found, fuller
+        return parent, context
     try:
         rotated = await asyncio.to_thread(log.read_rotated_messages_chained, key)
     except Exception:
@@ -577,6 +600,10 @@ async def api_chat_threads_summary(request: web.Request) -> web.Response:
     if not await threads_enabled():
         return _feature_off()
     state: DashboardState = request.app["state"]
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.threads_summary"
     )
@@ -598,13 +625,17 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     mid = request.match_info["mid"]
     if not _valid_mid(mid):
         return web.json_response({"error": "invalid mid", "code": "invalid_mid"}, status=400)
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.thread_detail"
     )
     if refused is not None:
         return refused
     assert slot is not None
-    found = await _lookup_parent(state, slot, mid)
+    found = await _lookup_parent(state, slot, mid, with_context=False)
     if found is None:
         return _unavailable()
     parent, _ = found
@@ -687,6 +718,8 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
             },
             status=413,
         )
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot, refused = _resolve_slot(request, state, slot_key, "chat.thread_reply")
     if refused is not None:
         return refused
@@ -1241,26 +1274,27 @@ async def _thread_turn_body(
             file_reads_available=not goose_thread,
             searches_available=not strands_thread,
         )
+        turn_t0 = time.monotonic()
         try:
+            streamed = await stream_and_collect(
+                provider,
+                message,
+                approval_policy=approval_policy,
+                hooks=hooks,
+                session_key=session_key,
+                agent=slot_agent or "kirocrew",
+                app=slot._app or "",
+                on_chunk=_on_chunk,
+                # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                spec_hooks=SessionSpecGate(provider, session_key),
+            )
+            # Billed before the answer is stored, so a cancel during the write is an interruption.
+            await persist_side_turn_usage(provider, session_key, slot, kiro_agent, turn_t0)
             # The main chat's credential pass: the text is ``redact(raw)`` byte for
             # byte (both splice one plan), with the record each placeholder needs.
             # A line that only quotes a directive tool's marker is protocol, not the answer.
             response_text, redactions, reveals = _redact_answer(
-                slot,
-                strip_quoted_markers(
-                    await stream_and_collect(
-                        provider,
-                        message,
-                        approval_policy=approval_policy,
-                        hooks=hooks,
-                        session_key=session_key,
-                        agent=slot_agent or "kirocrew",
-                        app=slot._app or "",
-                        on_chunk=_on_chunk,
-                        # The spec PreToolUse hooks, asked first as on a Side Chat turn.
-                        spec_hooks=SessionSpecGate(provider, session_key),
-                    )
-                ),
+                slot, strip_quoted_markers(streamed)
             )
         except PromptBusyExhaustedError:
             logger.warning("Thread turn aborted (prompt busy): slot=%s mid=%s", slot.key, mid)
@@ -1366,12 +1400,15 @@ async def _thread_turn_body(
     except Exception as exc:
         if _is_auth_required(exc):
             # A signed-out harness is actionable: say what to do, and latch the
-            # readiness service signed-out as the main chat does.
+            # readiness service signed-out as the main chat does, unless the
+            # harness signs in on its own.
             logger.warning("Thread turn auth required: slot=%s mid=%s", slot.key, mid)
             from kiro_crew.dashboard.chat_runner import _mark_kiro_signed_out
 
-            _mark_kiro_signed_out(state)
-            _final(signed_out_message(backend or ""), is_error=True)
+            if not signs_in_separately(getattr(exc, "backend", "")):
+                _mark_kiro_signed_out(state)
+            # The error's own text: it can also name the credential mask.
+            _final(str(exc), is_error=True)
         else:
             logger.exception("Thread turn failed: slot=%s mid=%s run_id=%s", slot.key, mid, run_id)
             _final(_FAILED_FALLBACK, is_error=True)

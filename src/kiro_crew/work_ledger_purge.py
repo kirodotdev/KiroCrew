@@ -26,8 +26,8 @@ from kiro_crew.work_ledger_records import (
     MAX_RECORD_BYTES,
     TERMINAL_ITEM_STATES,
     WorkLedgerError,
-    _parse_iso,
     logger,
+    parse_stamp,
 )
 from kiro_crew.work_ledger_store import (
     _CONDUCTOR_FILE,
@@ -176,11 +176,10 @@ def census_items(directory: Path) -> ItemCensus:
         elif state in TERMINAL_ITEM_STATES:
             closed += 1
             closed_at = raw.get("closed_at")
-            parsed = _parse_iso(closed_at) if isinstance(closed_at, str) else None
-            if parsed is not None and parsed.tzinfo is None:
-                # A naive stamp beside an offset-bearing one would make the ``>``
-                # below raise TypeError out of a function that must not.
-                parsed = parsed.astimezone()
+            # Aware whatever the stamp: a naive one beside an offset-bearing one would
+            # make the ``>`` below raise, and a naive calendar-edge sentinel would
+            # raise out of ``astimezone`` (``parse_stamp`` reads it as UTC).
+            parsed = parse_stamp(closed_at) if isinstance(closed_at, str) else None
             if (
                 isinstance(closed_at, str)
                 and parsed is not None
@@ -209,9 +208,9 @@ def _newest_activity(directory: Path, census: ItemCensus) -> datetime | None:
     lock against the window the caller passes.
     """
     candidates: list[datetime] = []
-    parsed = _parse_iso(census.newest_closed_at) if census.newest_closed_at else None
+    parsed = parse_stamp(census.newest_closed_at) if census.newest_closed_at else None
     if parsed is not None:
-        candidates.append(parsed.astimezone() if parsed.tzinfo is None else parsed)
+        candidates.append(parsed)
     # The newest write under ``items/`` by mtime, readable or not: the one
     # reading that sees a crash-torn item the census could not stamp. See
     # ``ItemCensus.newest_write_at``.

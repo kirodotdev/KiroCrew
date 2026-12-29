@@ -867,7 +867,12 @@ def _manager_with_populated_pool(*, memory_enabled: bool, backend: str = ACP_BAC
 class TestWarmPoolMemoryMode:
     @pytest.fixture(autouse=True)
     def personal_crew(self, _floor_monkeypatch):
+        from kiro_crew.acp import kas_background_jobs
+
         _floor_monkeypatch.setattr(kas_memory, "crew_reachable_by_others", lambda: False)
+        # A KAS chat that gets background jobs cold-starts too; with agent-started turns
+        # off it gets none, so each case here sees only the memory mode's choice.
+        _floor_monkeypatch.setattr(kas_background_jobs, "started_turns_on", lambda cfg=None: False)
         bind_session_execution(
             OWNER_CHAT, ExecutionContext(None, MemoryStoreRef("default"), "template", "kirocrew")
         )

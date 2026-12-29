@@ -1,30 +1,35 @@
 ---
 title: MCP resource subscriptions -- wake a session when an MCP resource it subscribed to changes
-status: draft
+status: accepted
 author: unstablebrainiac
 created: 2026-10-13
 last-audited: 2026-11-20
 audited-at: 0c5d8bd5f3
 doc-pr: null
 implementation-prs: [24713, 34124]
-tracking-issues: [19694]
+tracking-issues: [19694, 58471]
 supersedes: []
 superseded-by: []
 ---
 
 # RFC: MCP resource subscriptions
 
-- Status: draft. No acceptance is recorded, but Phase 1's test (#24713) and
+- Status: accepted. Maintainer @bolichen97 accepted the RFC with its 2026-12-24
+  amendment (§4.11, remote Streamable HTTP servers, off by default) on 2026-12-27, at
+  `d7656f2e27`: [review on #58498](https://github.com/kirodotdev/KiroCrew/pull/58498#pullrequestreview-6522703338).
+  Phase 1's test (#24713) and
   Phases 2 to 4 ([#34124](https://github.com/kirodotdev/KiroCrew/pull/34124), merged 2026-11-20: the holder,
   `mcp_gateway/resource_subscription_store.py`, and `resource_subscribe` on
   `kirocrew-core`) are on main (checked at `0c5d8bd5f3`). Code facts in §1 to §8 are measured at
   `de2d143dc`. The 2026-10-27 amendments (§4.9, §4.10) are measured at
-  `8a518e121b`.
+  `8a518e121b`. The 2026-12-24 amendment (§4.11) is measured at `5ca954bf7b`.
 - Author: unstablebrainiac
 - Tracking issue: [#19694](https://github.com/kirodotdev/KiroCrew/issues/19694)
 - Amended 2026-10-27: Phases 3 and 4 ship without waiting for the webhook RFC
   (§4.9), which answers open question 1. Phase 0's verdicts are recorded under
   §9, and the holder is attributed by an inline caller instead of a claim (§4.10).
+- Amended 2026-12-24: remote Streamable HTTP servers (§4.11, Phase 5,
+  [#58471](https://github.com/kirodotdev/KiroCrew/issues/58471)), measured at `5ca954bf7b`. Not built.
 - Related: [rfc-webhook-subscriptions.md](rfc-webhook-subscriptions.md) (this RFC
   adds a source to it and moves onto its buffer, subscription and wake once
   they land),
@@ -113,9 +118,12 @@ Goals:
 Not a goal:
 
 - Carrying resource contents in the wake. The wake names the URI, and the session
-  reads what it needs with its own tools.
-- MCP servers the gateway does not front. Without a pooled backend there is
-  nothing for a holder to attach to.
+  reads what it needs with its own tools. The one exception is a server that
+  opens the server-text channel itself (§4.9.2, "Server-written text"): its own
+  redacted text, at most 64,000 characters, reaches the wake.
+- MCP servers the gateway does not front, other than remote Streamable HTTP
+  servers (§4.11). A legacy `sse` entry, and a remote server that sends updates
+  only on POST response streams, stay out.
 - Sessions without a dashboard slot, in the first version. `dashboard_slot_key`
   returns an empty string for them (`src/kiro_crew/dashboard/chat_utils_slots.py`).
 - Changing how kiro-cli's own subscriptions behave.
@@ -282,7 +290,7 @@ decisions below are the same either way:
 | source | `mcp` |
 | kind | `resources/updated` |
 | key | `<server name> <uri>` |
-| data | nothing beyond the URI |
+| data | nothing beyond the URI, except a server that declares `capabilities.experimental["kirofiles.comment-delta"]`: its own redacted text from `params._meta["kirocrew/text"]`, at most 64,000 characters (§4.9.2) |
 
 The subscription is a webhook subscription on one built-in `mcp` source. It gets
 that RFC's consumer, coalescing, budget, pause and approval posture unchanged. Its
@@ -434,9 +442,10 @@ started with `_directive_user_origin=False`, `_synthetic_payload=True` and
 linked channel as the person's words.
 
 **Coalescing.** The holder keeps one in-memory coalescer per
-(session, server, URI). The first update opens a 60 s window (§4.6). Later
-updates inside the window fold into it. When the window closes, one wake is
-delivered. While a wake for that key is still queued, a new update folds into
+(session, server, URI). An update with no wake for its key in the last 60 s
+window (§4.6) is delivered at once and opens a new window. Later updates inside
+that window fold into it. When the window closes, one wake is delivered for
+them, and the next window starts at that wake. While a wake for that key is still queued, a new update folds into
 the queued entry rather than adding a second one. A full queue leaves the wake
 owed. An owed wake opens a fresh window on its own, with no new update needed,
 and is tried again when that window closes. It stays owed until it is delivered,
@@ -486,6 +495,54 @@ Instruction: <the instruction the session wrote>
   its section to `docs/system-specs/common/injected-messages.md`. The webhook
   RFC's PR 1 then finds both in place and reuses them.
 
+**Server-written text.** A server whose `initialize` result declares
+`capabilities.experimental["kirofiles.comment-delta"]` (an object) sends, in each
+`notifications/resources/updated`, the finished message for what is new since its
+previous update under `params._meta["kirocrew/text"]`. The holder reads that text
+only from such a server (`resource_holder.DELTA_TEXT_CAPABILITY`, read again on
+every `initialize`); from any other server it is ignored and nothing changes. For
+such a server:
+
+- Each text reaches the wake layer with its update (`ResourceEvent.text`). An
+  update held while its subscribe is answered (the holder's pending URI, or the
+  service's unsaved subscribe) keeps every text, in order, and each is replayed
+  as its own update; a bare update held beside them is replayed too. Each hold
+  keeps at most 20 texts and 64,000 characters per URI (`hold_text`); past
+  either the rest are dropped and the URI gets a "may have changed". Bare
+  updates never count as a loss.
+- The reconnect gap is still reported, as for any server. Suppressing it needs
+  the gateway to attribute a server's replay to the one subscriber it belongs
+  to, which it cannot do yet.
+- An update the gateway routes by URI keeps its `kirocrew/text` and
+  `kirofiles/delta` meta only on a server without caller identity and only for a
+  single stub (`backend_routing._routed_update`): otherwise text meant for one
+  caller cannot be attributed, so each target gets the URI-only update.
+- The wake is a `[Resource update]` frame instead of the envelope below: the
+  server label and subscription id, a line saying the text is the server's own
+  untrusted data with nothing to fetch, a `[Server text]` ... `[End of server
+  text]` block holding only the window's texts (redacted, every delimiter of the
+  frame and the envelope neutralized), then `Instruction: <the session's
+  instruction>` (`none` when it wrote none) and `[End of resource update]`. One
+  wake keeps at most 64,000 characters of text (`DELTA_MAX_CHARS`). A dropped
+  text, an update in the window without text, or any Crew-side loss the server
+  cannot replay (a liveness or budget pause, an unresolved slot, a delivery that
+  raised) adds one line asking the session to read the resource once.
+- It is delivered on the queued path like any resource wake: queued behind a
+  busy turn, or started as its own turn on an idle session. Its queue entry
+  carries `commands_off` (as every resource wake's now does), `outsideText`, so
+  its turn takes no chat mode, and `resourceDelta`. A URI-only update never
+  folds into a queued server-text wake, which says nothing needs fetching; a
+  text never folds into a queued wake; one that arrives while a wake is
+  delivered stays owed; each wake is charged against the daily budget. Steering
+  it into a running turn is left to the per-subscription steer path.
+- Only the server can open this channel, by declaring the capability. There is
+  no owner setting and no session setting for it, and a server that does not
+  declare it is unchanged. The limit is 64,000 characters of text per wake and
+  per held URI, and every text is redacted before it reaches the model.
+- Acceptance: the maintainer accepted this channel as it is, with no owner
+  setting, in a sign-off on the implementing pull request (#58432, comment
+  8073070185). That sign-off is the acceptance of this section.
+
 **What replaces it.** When the webhook RFC's PR 2 lands, the holder writes
 events into its buffer (§4.5) and its `session` consumer delivers them. The
 `resource` origin, the `resource_wake` queue kind, the in-memory coalescer and
@@ -517,6 +574,9 @@ caller with `mcp_core.require_strict_session_key` and acts only on that key.
 | `pinned_backends` | The subscribe would pin one more backend than `max_pinned_backends` (§4.6) |
 | `uri_too_long` | The URI is over `_RESOURCE_URI_MAX_LEN` (§4.6) |
 | `server_refused` | The server answered the subscribe with an error, which is returned |
+| `transport_unsupported` | The server is a `url` entry whose transport the remote holder does not speak: `type: "sse"`, a scheme other than `http(s)`, plain `http` to a non-loopback host, an entry with `headers`, or a url that fails the address vet (§4.11) |
+| `not_signed_in` | The server is a `url` entry and neither an edition provider nor its `headersHelper` gives a bearer for its url (§4.11.5) |
+| `remote_disabled` | The server is a `url` entry and `mcp_gateway.resource_subscriptions.remote_enabled` is false (§4.11) |
 
 An id that belongs to another session is answered `not_found` by
 `resource_unsubscribe`, and never appears in `resource_subscriptions`. A session
@@ -570,6 +630,154 @@ and shows a pid claim retargeting another session's tokenless stub. The Phase 1
 test shows the survivor checks keep the shared grant through the kiro-cli stub's
 unsubscribe, claim rekey and detach.
 
+### 4.11 Amendment (2026-12-24): remote Streamable HTTP servers
+
+Tracking issue [#58471](https://github.com/kirodotdev/KiroCrew/issues/58471). Measured at
+`5ca954bf7b`. The sign-in parts (§4.11.3 to §4.11.5) are as amended by section 11
+of [rfc-mcp-events.md](rfc-mcp-events.md) (section 11.5 there lists them); the
+text below already reads that way. Implementation:
+[#58519](https://github.com/kirodotdev/KiroCrew/pull/58519).
+
+#### 4.11.1 Why the holder of §4.1 cannot serve a `url` entry
+
+The holder is a stub on the gateway daemon (§4.1). A `url` entry has no daemon
+backend: the stub rewriter skips every non-stdio entry
+(`dashboard/handlers/mcp_gateway_stubs.py`, reason `cannot_stub`), shareability
+excludes it as `not_stdio` (`mcp_gateway/shareability.py`), and the session's
+engine dials the url itself. `describe-session` has no stub to describe, so a
+subscribe is refused `server_not_attached` before any request is sent.
+
+#### 4.11.2 Shape
+
+A second holder kind, `RemoteResourceHolder`, in a new module
+`mcp_gateway/resource_holder_http.py`. It has the surface of `ResourceHolder`
+(`start`, `wait_ready`, `subscribe`, `unsubscribe`, `close`, `uris`, `is_live`,
+the pause reason and code) and reports to the same `HolderListener`. Everything
+after the listener (events, coalescer, budget, pause notices,
+`session_deliver.deliver`) is shared and unchanged. It runs in the Kiro Crew
+server process beside the stdio holders and speaks MCP Streamable HTTP
+(2025-03-26) with `aiohttp`; it needs no daemon backend. The service still
+starts with the broker (§4.9.2): the broker runs when any server on the gateway
+is routed (`mcp_gateway.stub_servers`), and the service when
+`mcp_gateway.resource_subscriptions.enabled` is on. Backend sharing
+(`mcp_gateway.enabled`) is not needed, and the routed server need not be one the
+subscribing session uses. `remote_enabled` is the remote-only switch.
+
+The service picks the kind from the record. A record for a remote server stores
+`transport: "http"`, its `url` and its sign-in key (§4.11.5), and has no
+`register` or `initialize` key on disk. Remote records are kept in their own
+file, `remote-subscriptions.json`, beside the stdio store; a write touches only
+the file whose record changed. No header value and no token is stored.
+
+#### 4.11.3 One upstream session per (url, sign-in)
+
+A hosted server may cap MCP sessions per person (one such server allows 8, and
+every chat using it holds one). So remote holders do not each open a session.
+Each borrows a link from a process registry keyed on the normalized url and the
+sign-in key (§4.11.5). One link is one upstream MCP session and one GET
+stream:
+
+- `resources/subscribe` goes upstream once per URI per link, refcounted across
+  the holders that track it; `resources/unsubscribe` goes upstream only when the
+  last holder drops the URI. This is the same idea as the daemon's coalesced
+  lease per URI (§4.4).
+- An update fans out to every holder on the link that tracks the URI.
+- `pin_id` for a remote record is `remote:` plus a digest of the link key, so a
+  link counts once against `max_pinned_backends`, like a pooled backend.
+
+Sessions share a link only when they present the same sign-in (§4.11.5), so
+sharing a link grants no session anything it did not have.
+
+#### 4.11.4 Subscribe, wire and liveness
+
+At subscribe, for a server the calling session's own agent spec names as a
+`url` entry, the service builds the record itself instead of calling
+`describe-session`:
+
+1. The entry is the session's effective MCP array element, as its engine is
+   given it: project trust, the `tools` allowlist and switch-offs applied, read
+   for the session's own checkout. No such element: `server_not_attached`, as
+   today. A session on any engine may have one: the holder reads no engine's
+   sign-in (§4.11.5).
+2. `remote_disabled` unless `mcp_gateway.resource_subscriptions.remote_enabled`
+   (default false).
+3. `transport_unsupported` for `type: "sse"`, a scheme other than `http(s)`,
+   plain `http` to a host that is not loopback, or an entry with `headers`
+   (§4.11.5). The url is vetted with `link_unfurl.vet_unfurl_url` exactly as
+   remote discovery vets it (`mcp_discovery_remote.py`: any port, a loopback or
+   private address allowed, a link-local or metadata address refused), on every
+   connect, and the connection is pinned to the vetted address.
+4. `denied` when any of the server's tools is switched off for the session
+   (`disabledTools`), before anything is sent.
+5. `not_signed_in` when neither an edition provider nor the entry's
+   `headersHelper` gives a bearer for the url (§4.11.5).
+
+The holder's own `initialize` carries `protocolVersion`
+`2025-03-26`, `capabilities: {}` (no elicitation, sampling or roots) and
+`clientInfo.name` `kirocrew-resource-holder`. No `resources.subscribe` in the
+result: `not_subscribable`, as today.
+
+On the wire: `POST initialize` with `Accept: application/json,
+text/event-stream`; the `Mcp-Session-Id` answer is sent on every later request
+with `MCP-Protocol-Version`; `notifications/initialized`; then the listen
+stream, `GET` with `Accept: text/event-stream`. Notifications that answer no
+request arrive only on that stream, so it stays open. Answers to a `POST` are
+read as JSON or as an event stream. Server-to-client requests are answered
+`-32601`, except `ping` (`{}`). Only `notifications/resources/updated` for a
+tracked URI is acted on; every other message is dropped. An SSE event over the
+pool's read limit is skipped. Redirects are never followed.
+
+| Failure | Noticed by | What happens |
+|---|---|---|
+| The server ends the session (idle limit, lifetime, restart) | `404` on any request with the session id, or the GET stream ending followed by a `404` | Initialize again, open the GET stream, re-subscribe every tracked URI, one gap per URI (as §4.3) |
+| Network loss, a `5xx` other than `503` | request error, GET stream ends | Reconnect with the §4.3 backoff, one gap per URI |
+| `429`, `503` | status, `Retry-After` | Wait (at most 300 s, as the stdio `capacity` wait), reconnect, gap; no pause |
+| Access token expired, `401` | the bearer's expiry, the status | Mint one fresh bearer (§4.11.5) and retry once; refused again, pause `sign_in_required` |
+| A new sign-in | the next `resource_subscribe` with the same arguments, or a Crew restart | The paused holder starts again with the newer sign-in, one gap (a liveness pause is cleared this way, §4.9.3) |
+| `405` on GET, or no `resources.subscribe` | GET status, `initialize` result | Pause `not_subscribable` |
+| Crew restart | service start | A record restores, one gap per URI, only when its session's agent spec (stored agent and work directory) still resolves the same url entry with the switch on; otherwise it stays dormant, with no pin and no connection, until the session subscribes again |
+| The session's entry is gone, changes url or names another sign-in | every bearer read (connect, ping, admission) and the next `resource_subscribe` | That session's holder leaves the link and pauses `sign_in_required` (saved before anything else reaches it); a new URI is refused. A chat that is open with no live runtime is not a change |
+| A tool of the server is switched off for the session | the same reads | Pause, refused `denied` until the tools are on again |
+
+An MCP `ping` every 60 s (§4.3) keeps the session inside a server's idle limit
+and presents the current bearer; a server that adopts the latest bearer per
+request then keeps the session alive across fresh mints.
+
+#### 4.11.5 Sign-in
+
+Section 11.2 of [rfc-mcp-events.md](rfc-mcp-events.md) sets the credential; in
+short:
+
+- The holder reads no KAS grant vault entry and never an engine's OAuth tokens.
+  Its bearer comes only from an edition's sign-in provider on the
+  `PlatformContext.remote_sign_in` seam (one that serves the url under that
+  name), or from the url entry's own `headersHelper`. With neither, the
+  subscribe is refused `not_signed_in`.
+- The sign-in key names which one: `edition:<provider name>`, or `helper:` plus
+  a digest of the helper argv, agent and checkout. It is stored on the record
+  and keys the link (§4.11.3) and its pin.
+- A bearer is kept until it expires. After a `401` the holder mints one fresh
+  bearer and retries once; a second refusal pauses `sign_in_required`. A mint
+  that fails backs off instead of pausing.
+
+**The holder never refreshes.** A server may rotate refresh tokens on every use
+and revoke the whole family when a spent one is presented again (the OAuth 2.1
+reuse rule; one hosted server measured does exactly this). A provider or helper
+mints a fresh bearer; no refresh token is ever presented.
+
+Entries with `headers` are refused (`transport_unsupported`) in this version:
+resolving `${VAR}` headers is a separate reader of the user's environment.
+
+#### 4.11.6 Not in this amendment
+
+- `type: "sse"` servers, and servers that send updates only on POST response
+  streams.
+- Holder-side refresh (§4.11.5).
+- A remote subscription without the broker: the service starts with it
+  (§4.11.2), so a gateway that routes no server serves no remote subscription.
+- A planned overlap rotation before a server's absolute session lifetime: the
+  lifetime end is a `404`, handled as a session end with one gap.
+
 ## 5. Phases
 
 | Phase | Delivers | Exit criteria | Blocked on |
@@ -579,6 +787,7 @@ unsubscribe, claim rekey and detach.
 | 2 | `describe-session`, the holder, its store and its liveness, behind the config flag. The holder carries the session's own session key and `channel_id` as an inline caller (§4.10), so its grant caller equals the stub's | `test/fake_pool_mcp_server.py` is extended to accept a subscribe and send a scripted update. The update reaches the holder after (1) the session's kiro-cli stub detaches, (2) the backend process is killed, and (3) the daemon restarts. A changed launch approval pauses the subscription with a reason. A subscribe that would pin one more backend than `max_pinned_backends` is refused with a reason. A holder registered with an inline caller and no ancestor pids is not retargeted by a tokenless or a tokened `claim` on the server's pid, which pins the §4.10 property that no claim can reach it | Phase 0 (a), Phase 1 |
 | 3 | Holder updates coalesced per (session, server, URI) and delivered through `session_deliver.deliver` with a `resource` origin, in the `[Webhook wake]` envelope, with the 48-a-day budget and pause (§4.9.2). Moves onto the event buffer and the `session` consumer when rfc-webhook-subscriptions PR 2 lands | One update produces one `[Webhook wake]` per coalescing window, with the URI only inside the framed excerpt. A wake for a busy session queues behind its turn and folds later updates into the queued entry. A wake for a stopped session starts its kiro-cli. The 49th wake in a UTC day pauses the subscription and reports it once. After a daemon restart one wake per URI arrives, inside the budget | Phase 2 |
 | 4 | `resource_subscribe`, `resource_subscriptions` and `resource_unsubscribe` on `kirocrew-core`, and `kirocrew resource-subs list` and `remove` (§4.9.3). Absorbed by `webhook_subscribe` and `kirocrew webhook sub` when rfc-webhook-subscriptions PR 3 lands (§4.9.4) | A session can subscribe, list and remove its own resource subscriptions. Each refusal in §4.9.3 is returned with its reason. Another session's id is answered `not_found` and never listed | Phase 3 |
+| 5 | The remote holder of §4.11 behind `mcp_gateway.resource_subscriptions.remote_enabled` (default false): the link registry, the sign-in (§4.11.5), the new refusals and the `sign_in_required` pause | A loopback fake Streamable HTTP server takes a subscribe and pushes an update on its GET stream, which reaches the `RecordingSink` once; an update for an untracked URI is dropped. A `404` on the session id yields a new session, a re-subscribe and one gap per URI. Two sessions on one URI send one upstream subscribe, and the last unsubscribe sends `resources/unsubscribe`. `429` waits `Retry-After` and never pauses; `405` on GET pauses `not_subscribable`. A redirect is not followed. The bearer appears in no log line, store file, event or pause reason. A `401` mints one fresh bearer and retries once. Real-machine: a session on a scratch gateway subscribes on a hosted server and a comment arrives as a wake | Phase 4 |
 
 Phases 1 to 4 need nothing from the webhook RFC. Phase 1 asserts a property of the existing
 checks rather than changing them: two connections of one session that present the
@@ -591,6 +800,15 @@ is set and a session subscribes. Sharing a grant between a session's connections
 is unchanged: the survivor checks keep comparing the whole `CallerContext`, and a
 holder shares the session's grant by presenting the same caller.
 
+§4.11 adds optional fields to the stored holder record (`transport`, `url`, the
+sign-in key). A record without them is a stdio record, as before. Remote records
+are written only to `remote-subscriptions.json` (§4.11.2), a file an older build
+never opens: its writes replace `subscriptions.json` alone, so a downgrade
+neither reads nor erases them. The remote subscriptions are inactive on the
+older build, and after an upgrade each resumes if it passes the restore checks
+of §4.11.4. The switch is off by default, so only an operator who turned it on
+can produce one.
+
 ## 7. Security considerations
 
 - **No new trust path.** The daemon already accepts a Register that names a
@@ -601,9 +819,15 @@ holder shares the session's grant by presenting the same caller.
   `channel_id` as an inline caller, which `_caller_from_register` reads the way
   it reads a claim (§4.10). The holder carries no session token, so none reaches
   a third-party backend's grant caller (§4.4).
-- **The server controls only a URI.** An update carries a URI the server chose. It
-  reaches the model only redacted and inside the webhook RFC's framed excerpt,
-  never as an instruction. The subscription's instruction, which the session
+- **The server controls only a URI, unless it opens the server-text channel.** An
+  update carries a URI the server chose. It reaches the model only redacted and
+  inside the webhook RFC's framed excerpt, never as an instruction. A server
+  that declares `capabilities.experimental["kirofiles.comment-delta"]` also
+  controls its own text in `params._meta["kirocrew/text"]`; only the server can
+  open that channel, and no owner setting gates it. That text is redacted, kept
+  to 64,000 characters, and placed in a `[Server text]` block with every frame
+  and envelope delimiter neutralized; its turn runs with commands, `$` skill
+  expansions and chat mode off, and the text is marked as injected (§4.9.2). The subscription's instruction, which the session
   wrote, is the only part of a wake that instructs.
 - **A server cannot subscribe a session.** Subscriptions come only from the
   session's own tool call, and the existing routing drops an update for a URI no
@@ -612,6 +836,21 @@ holder shares the session's grant by presenting the same caller.
   (webhook RFC §7.6) and never inherits trust from an interactive turn.
 - **Flooding.** Coalescing and the daily budget bound the wakes a server can
   cause, and the inbox drain bounds the holder's memory.
+- **Remote holder: its bearer (§4.11.5).** It reads no grant vault and no
+  engine's tokens. The bearer comes from an edition provider or the entry's own
+  `headersHelper` (rfc-mcp-events section 11.2, which also carries the helper's
+  launch rules), is kept in memory only until it expires, and is sent only as
+  `Authorization: Bearer` to that url's origin. No token or header value reaches
+  the store, a log line, an error, an event, a pause reason or a wake.
+- **Remote holder: outbound connections (§4.11.4).** Only to the url of an
+  entry in the session's own agent spec, which the engine already dials, after
+  the same vet remote discovery applies, pinned to the vetted address, https
+  unless loopback, no redirects. Nothing else is dialed: no
+  discovery, no token endpoint.
+- **Remote holder: untrusted stream content.** Only `params.uri` of a
+  `notifications/resources/updated` is read, and only when it equals a URI the
+  holder tracks; every other message is dropped, each SSE event is size-bound,
+  and server requests are declined. No new listener or port is opened.
 
 ## 8. Alternatives considered
 

@@ -29,6 +29,7 @@ from handlers_memory_coverage_helpers import (  # noqa: F401 -- the autouse fixt
 )
 
 import kiro_crew.dashboard.handlers.memory as mem_mod
+from kiro_crew.memory_undecodable import UndecodableMemoryFiles
 from kiro_crew.testing.wait import await_until
 
 _MOD = "kiro_crew.dashboard.handlers.memory"
@@ -48,6 +49,10 @@ class TestStatsMigrateImport:
         with (
             patch(f"{_MOD}.KiroCrewConfig.load", return_value=cfg),
             patch("kiro_crew.memory.legacy_memory_present", return_value=True),
+            patch(
+                "kiro_crew.memory_undecodable.undecodable_memory_files",
+                return_value=UndecodableMemoryFiles(["preferences.md"], 3),
+            ),
         ):
             body = _body(await mem_mod.api_memory_stats(_make_request(state)))
         assert body == {
@@ -55,6 +60,8 @@ class TestStatsMigrateImport:
             "embedding_provider": "llama_cpp",
             "migrated": True,
             "has_legacy_memory": True,
+            "undecodable_files": ["preferences.md"],
+            "undecodable_files_more": 3,
         }
 
     @pytest.mark.asyncio

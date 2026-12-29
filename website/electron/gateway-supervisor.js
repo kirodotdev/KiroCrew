@@ -14,6 +14,7 @@ const {
   buildGatewayEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
+  withoutAppImageMount,
 } = require("./gateway-env");
 const { readSystemProxyEnvironment } = require("./system-proxy-env");
 const {
@@ -39,6 +40,7 @@ const {
   postShutdown,
   probePortBinding,
 } = require("./gateway-stop");
+const { gatewayFetch } = require("./gateway-socket");
 const {
   windowsGatewayExecutablePaths,
   windowsProcessCommand,
@@ -49,6 +51,7 @@ const {
   isLiveSpawnedTimeout,
   gatewayWaitTimeoutMs,
   waitForGateway,
+  isConnectionRefused,
   readLogTail,
   rotateLaunchLog,
   isPortInUse,
@@ -58,6 +61,7 @@ const { readBakedEdition } = require("./edition");
 // Read once: the edition is part of the build, not of any one launch.
 const BAKED_EDITION = readBakedEdition();
 const { createLivenessMonitor, createBackendProbe } = require("./gateway-liveness");
+const { createStallDeadlineReader } = require("./gateway-stall-deadline");
 const {
   chooseRecoveryStrategy,
   revealWindowForConnect,
@@ -98,9 +102,17 @@ const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/re
 // An LTS gateway's exit after a sign-in on its sign-in screen: start it again.
 // Mirrors SIGNED_IN_RESTART_EXIT_CODE in src/kiro_crew/lts_signin_gateway.py.
 const SIGNED_IN_RESTART_EXIT_CODE = 79;
+// Mirror DESKTOP_RESTART_EXIT_CODE and DESKTOP_RESTARTS_ENV in
+// src/kiro_crew/platform_compat_runtime.py.
+const RESTART_EXIT_CODE = 80;
+const DESKTOP_RESTARTS_ENV = "KIROCREW_DESKTOP_RESTARTS";
+// How long a gateway that was started again at once has to serve before its
+// next death is answered at once too (see restartsAtOnce).
+const RESTART_SETTLED_MS = 60_000;
 const { createUserRestart } = require("./runtime/gateway/user-restart");
 const { createFallbackPageRestart } = require("./runtime/gateway/fallback-restart");
-const { fadeLoadingScreen: fadeBootReveal } = require("./boot-reveal");
+const { createEarlyPage } = require("./runtime/gateway/early-page");
+const { ownsSpawnedGateway } = require("./computer-use-grant");
 const {
   createConnectedComputersHost,
   instancesFromStore,
@@ -119,6 +131,10 @@ const PRUNED_STATUS = "Some app files are missing. Use Quit in the dialog, then 
 // while it runs, so the reason is the caller's to name.
 const RESTARTING_FOR_LOCAL_GATEWAY_STATUS = "Restarting Kiro Crew to start a local gateway…";
 const POLL_INTERVAL_MS = 500;
+// The boot poll of the gateway this app spawned: it comes up once, and what the
+// poll rounds up is time the person waits. One probe runs at a time, and off
+// Windows a refused loopback dial costs well under a millisecond.
+const OWN_CHILD_POLL_INTERVAL_MS = 25;
 // The failure dialog's actions that go on to start or reconnect a gateway.
 const RETRY_ACTIONS = new Set(["retry", "force-retry", "enable-retry", "configure-remote"]);
 // loadFile query that tells loading.html it is being painted by a reconnect
@@ -148,7 +164,6 @@ function createGatewaySupervisor({
   nativeTheme,
   dialog,
   shell,
-  ipcMain,
   port,
   backendUrl = `http://localhost:${port}`,
   home,
@@ -264,6 +279,13 @@ function createGatewaySupervisor({
   //   reused-service  adopted service process; allow a manager rebind grace
   let gatewayOwnership = "none";
   let livenessMonitor = null;
+  // Stands for the main window's latest connect (runtime/gateway/connect-flow.js).
+  let connectInProgress = null;
+  // When the main window last connected to its own gateway, and whether a dead
+  // one was started again at once since a gateway last served for a while (see
+  // restartsAtOnce).
+  let servingSince = 0;
+  let restartedAtOnce = false;
   // Terminal exit of the child we spawned. Only primary own-port boot waits
   // consult this record; connection windows must never observe cross-talk.
   let gatewayStartFailure = null;
@@ -286,6 +308,10 @@ function createGatewaySupervisor({
   // whenever one reaches handoff, and whenever a monitored backend answers
   // again, so each incident gets its own budget.
   let reresolveAttempts = 0;
+  // While the main window's splash loads: the last status line sent meanwhile.
+  // One sent to the page being replaced is lost, so it is held until the load
+  // ends (paintLoadingScreen). null when no such load is in flight.
+  let heldStatus = null;
   // Set when a packaged Windows app refuses the PATH fallback after a
   // stale-bundle incident: the backend tree it ran from was removed, so the
   // dialog says to quit and reopen rather than to wait for an install. Kept
@@ -371,11 +397,7 @@ function createGatewaySupervisor({
     resolveBin: resolveGatewayBin,
     // Built per spawn, not here: recovering the launchd PATH shells out, and
     // a launch whose crew never opted in must not pay for it.
-    getEnv: () => {
-      const { KIROCREW_PORT: _unused, ...tunnelEnv } = processObj.env;
-      const recovered = recoverLaunchdPath(tunnelEnv.PATH || "");
-      return recovered ? { ...tunnelEnv, PATH: recovered.path } : tunnelEnv;
-    },
+    getEnv: sshHelperEnv,
     isWindows: IS_WIN,
     log: glog,
     setTimeoutFn,
@@ -415,8 +437,10 @@ function createGatewaySupervisor({
     });
   }
 
-  function connectedComputersHostEnv() {
-    const { KIROCREW_PORT: _unused, ...hostEnv } = processObj.env;
+  // The environment of both ssh helpers. ssh runs the user's own programs
+  // (ProxyCommand, askpass), so an AppImage's mount entries are dropped.
+  function sshHelperEnv() {
+    const { KIROCREW_PORT: _unused, ...hostEnv } = withoutAppImageMount(processObj.env);
     const recovered = recoverLaunchdPath(hostEnv.PATH || "");
     return recovered ? { ...hostEnv, PATH: recovered.path } : hostEnv;
   }
@@ -425,7 +449,7 @@ function createGatewaySupervisor({
     enabled: readConnectedComputersPreview,
     spawn,
     resolveBin: resolveGatewayBin,
-    getEnv: connectedComputersHostEnv,
+    getEnv: sshHelperEnv,
     getInstances: () => instancesFromStore(store),
     onState: (state) => onConnectedComputersState(state),
     supported: processObj.platform === "linux",
@@ -481,7 +505,9 @@ function createGatewaySupervisor({
     waitForPortFree,
     waitForIncumbentExit,
   });
-  const { fetchRemoteToken, mintLocalToken, ownsLocalListener } = createTokenSources({
+  const {
+    fetchRemoteToken, mintLocalToken, mintLocalTokenAtBoot, ownsLocalListener, loopbackNameUncovered,
+  } = createTokenSources({
     store,
     port: PORT,
     backendUrl: BACKEND_URL,
@@ -496,6 +522,8 @@ function createGatewaySupervisor({
     getGatewayProcess: () => gatewayProcess,
     psPpid,
     holdsHomeGatewayLock,
+    gatewayStarting: async () => (await fetchGatewayReadiness(undefined, { noAnswer: "starting" })) === "starting",
+    setTimeoutFn,
   });
   const { promptRemoteCrew } = createRemoteCrewPrompt({ BrowserWindow, nativeTheme, isWindows: IS_WIN });
 
@@ -616,10 +644,15 @@ function createGatewaySupervisor({
     isInstallingUpdate: () => installingUpdate,
     getGatewayProcess: () => gatewayProcess,
     getSecret: () => readInternalSecret(BACKEND_URL),
-    fetchFn, log: glog,
+    // Over TCP a Linux gateway can fail to identify this app and refuse all three asks.
+    fetchFn: (url, init) => gatewayFetch(url, init, {
+      home: KIROCREW_HOME, fetchFn, httpMod: http, fsMod: fs, pathMod: path, platform: processObj.platform,
+    }),
+    log: glog,
   });
 
   function sendStatus(message) {
+    if (heldStatus) { heldStatus.line = message; return; }
     // A WebContents can exist and still be destroyed -- that is the state of
     // the main window while its renderer is in a crash loop -- and `send` on
     // it throws. Several callers reach here from async paths with no catch, so
@@ -690,8 +723,13 @@ function createGatewaySupervisor({
   // Host-capability IPC may verify only this launch's primary gateway. Keep the
   // port out of the public call shape so an untrusted renderer cannot turn the
   // supervisor's process inspection into an arbitrary-port probe.
-  function probePrimaryPortOwner() {
-    return probeGatewayPortOwner(PORT);
+  // A gateway that reports its other loopback family held elsewhere shares
+  // `localhost` with that holder, so the port is not ours whatever the pids say.
+  async function probePrimaryPortOwner() {
+    if (loopbackNameUncovered(BACKEND_URL)) return "foreign";
+    const verdict = await probeGatewayPortOwner(PORT);
+    // Asked again: a listener can be lost while the pid probe runs.
+    return loopbackNameUncovered(BACKEND_URL) ? "foreign" : verdict;
   }
 
   // The LISTEN socket, not an HTTP answer, is the mutex. A wedged process or
@@ -712,7 +750,9 @@ function createGatewaySupervisor({
 
   // `isStale` is the respawn owner's view of whether an update install was
   // dispatched since this launch began; the spawn checks it after the probes.
-  function startGateway({ isStale = () => false } = {}) {
+  // `portWasOurs` says this app's own gateway held the port until a moment ago, so
+  // nobody is looked for on it: on Windows alone the first refused connect takes 2s.
+  function startGateway({ isStale = () => false, portWasOurs = false } = {}) {
     reresolveAttempts = 0;
     glog(`launch: port=${PORT} home=${KIROCREW_HOME} packaged=${app.isPackaged} resourcesPath=${processObj.resourcesPath || "(none)"} log=${gatewayLogPath()}`);
     sendStatus("Checking if gateway is running…");
@@ -720,7 +760,8 @@ function createGatewaySupervisor({
       // Both the silent-port and takeover branches funnel through this gate, so
       // client-only mode cannot be honored on one path and ignored on another.
       // `foreignHolders` is what the owner probe found on a silent port that no
-      // Kiro Crew process holds; a spawn that then exits names them.
+      // Kiro Crew process holds, or null when it was not asked; a spawn that
+      // then exits names them (nameSkippedHolders asks for the null ones).
       const spawnUnlessClientOnly = (foreignHolders = []) => {
         // Selection targets a crew's port on purpose, so that a live tunnel there
         // is found and adopted. Reaching here means nothing answered, and binding
@@ -814,13 +855,7 @@ function createGatewaySupervisor({
           // No `canStartHere`: the dialog decides the button from
           // canOfferLocalStart, and with no crew on this port that answer is
           // unconditional, so a copy of it here would be state nobody reads.
-          // `isWindows` picks the command the message gives for ending a holder.
-          gatewayStartFailure = {
-            port: PORT,
-            localStartBlocked: "foreign-holder",
-            holders: outcome.foreignHolder,
-            isWindows: IS_WIN,
-          };
+          gatewayStartFailure = foreignHolderFailure(outcome.foreignHolder);
           resolve(false);
           return;
         }
@@ -845,10 +880,11 @@ function createGatewaySupervisor({
 
       // Nothing answered. Only a stuck gateway for this data folder changes
       // the answer from spawning; every other holder keeps today's path.
-      const recoverOrSpawn = async () => {
+      const recoverOrSpawn = async (probeError) => {
         let outcome = "spawn";
         const foreignHolders = [];
-        try { outcome = await resolveUnresponsiveHolder({ holders: foreignHolders }); }
+        const refused = isConnectionRefused(probeError);
+        try { outcome = await resolveUnresponsiveHolder({ holders: foreignHolders, refused }); }
         catch (error) {
           glog(`stuck gateway: holder check failed (${error && error.message}) — spawning as before`);
         }
@@ -862,9 +898,13 @@ function createGatewaySupervisor({
           failStop("the gateway that is not responding", outcome.stopFailed);
           return;
         }
-        spawnUnlessClientOnly(foreignHolders);
+        spawnUnlessClientOnly(refused && !foreignHolders.length ? null : foreignHolders);
       };
 
+      if (portWasOurs) {
+        spawnUnlessClientOnly(null);
+        return;
+      }
       ensureManagedTunnel()
         .then(() => checkBackend())
         .then(adoptOrSpawn, recoverOrSpawn)
@@ -895,9 +935,9 @@ function createGatewaySupervisor({
       resolve(false);
       return;
     }
-    // The gateway owns its data root. Create it before deriving the redirected
-    // bytecode cache, honoring an explicit KIROCREW_HOME without touching the
-    // deprecated legacy directory on a clean install.
+    // The gateway owns its data root. Create it, honoring an explicit
+    // KIROCREW_HOME without touching the deprecated legacy directory on a clean
+    // install.
     const kirocrewDir = processObj.env.KIROCREW_HOME || canonicalHome();
     try {
       fs.mkdirSync(kirocrewDir, { recursive: true, mode: 0o700 });
@@ -975,11 +1015,12 @@ function createGatewaySupervisor({
     const gatewayPath = recoverLaunchdPath(cleanEnv.PATH || "");
 
     // Built per spawn, not at module load: reading the system proxy shells
-    // out (one bounded scutil round-trip), and gateway-env.js skips it
-    // entirely whenever the inherited environment already names any standard
-    // proxy variable. The gateway — not the short-lived `stop`/`gateway-pid`
-    // helpers — is the process whose whole child tree talks to the model
-    // backend, so this is the one spawn that discovers it (issue #19821).
+    // out (one bounded scutil or reg.exe round-trip), and gateway-env.js
+    // skips it entirely whenever the inherited environment already names any
+    // standard proxy variable. The gateway — not the short-lived
+    // `stop`/`gateway-pid` helpers — is the process whose whole child tree
+    // talks to the model backend, so this is the one spawn that discovers it
+    // (issue #19821).
     const discoverGatewayProxyEnv = () =>
       readSystemProxyEnvironment({ execFileSync, platform: processObj.platform });
 
@@ -1053,6 +1094,9 @@ function createGatewaySupervisor({
         // SIGNED_IN_RESTART_EXIT_CODE once signed in, so this app starts it
         // again (lts_signin_gateway.DESKTOP_GATEWAY_ENV).
         KIROCREW_DESKTOP_GATEWAY: "1",
+        // Windows only: this gateway hands its restarts to this app (RESTART_EXIT_CODE).
+        // An exec there starts a process this app does not own and cannot stop at quit.
+        ...(IS_WIN ? { [DESKTOP_RESTARTS_ENV]: String(processObj.pid) } : {}),
         // Windows only: where the gateway sends its stdout/stderr (see above).
         ...childLogEnv,
         ...overnightNotice,
@@ -1062,11 +1106,7 @@ function createGatewaySupervisor({
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
         }),
-        ...gatewayBytecodeEnvironment(
-          processObj.platform,
-          path.join(kirocrewDir, "cache", "pycache"),
-          app.isPackaged,
-        ),
+        ...gatewayBytecodeEnvironment(processObj.platform, app.isPackaged),
       }, { bundled, platform: processObj.platform, discoverProxyEnv: discoverGatewayProxyEnv }),
     });
     setOwnedChild(child);
@@ -1164,8 +1204,7 @@ function createGatewaySupervisor({
       notifyOwnedGatewayChange();
       const exitMessage = `gateway child exited code=${code} signal=${signal}`;
       const currentChild = gatewayProcess === child;
-      const expectedExit = !currentChild || quitting() || installingUpdate || switchingToRemote
-        || restartingGateway;
+      const expectedExit = !currentChild || endsGatewayOnPurpose();
       if (currentChild && !expectedExit && code === SIGNED_IN_RESTART_EXIT_CODE) {
         // An LTS sign-in screen that got its sign-in: start the gateway again.
         glog(`${exitMessage} — signed in on the sign-in screen; starting the gateway again`);
@@ -1173,8 +1212,21 @@ function createGatewaySupervisor({
         setOwnedChild(null);
         // The sign-in screen starts no coordinator, so its bell entry goes to the gateway started next.
         returnNoticeEnvironment(store, overnightNotice);
-        void continueAfterSignIn()
+        // The person is looking at this window, having just signed in, so the
+        // reconnect raises it as a cold start does.
+        void restartExitedGateway({ reconnect: false })
           .catch((error) => glog(`signed in: restart failed: ${error && error.message}`));
+        return;
+      }
+      if (currentChild && !expectedExit && code === RESTART_EXIT_CODE) {
+        // The dashboard's own restart, which on macOS and Linux keeps the process: the
+        // page is left alone, waits for the gateway itself and reloads. The liveness
+        // monitor stays armed and takes over if the new gateway does not answer.
+        glog(`${exitMessage} — the gateway restarts; starting it again`);
+        spawnedExecutablePaths = [];
+        setOwnedChild(null);
+        void respawnGateway({ portWasOurs: true })
+          .catch((error) => glog(`gateway restart: starting it again failed: ${error && error.message}`));
         return;
       }
       if (expectedExit) glog(exitMessage);
@@ -1191,28 +1243,41 @@ function createGatewaySupervisor({
         // the dialog names the holder, as it does for one that answers. A signal
         // never came from that refusal, so it keeps its own diagnosis.
         if (!gatewayStartFailure) {
-          gatewayStartFailure = foreignHolders.length && !signal
-            ? { port: PORT, localStartBlocked: "foreign-holder", holders: foreignHolders, isWindows: IS_WIN }
-            : { code, signal, bundled };
+          gatewayStartFailure = foreignHolders?.length && !signal
+            ? foreignHolderFailure(foreignHolders)
+            : { code, signal, bundled, ...(!foreignHolders && !signal ? { holdersSkipped: true } : {}) };
         }
         setOwnedChild(null);
       };
       if (recoverStaleBackend({ exitCode: code, giveUp })) return;
       giveUp();
+      if (!expectedExit && restartsAtOnce(code, signal)) {
+        restartedAtOnce = true;
+        glog("the gateway died while the dashboard was open; starting a new one now");
+        void restartExitedGateway({ reconnect: true })
+          .catch((error) => glog(`restart after exit failed: ${error && error.message}`));
+      }
     });
     resolve(true);
   }
 
   // userStop: true only for a Quit the user chose; restart: the app relaunches next.
+  // Resolves once this app may end. On Windows the gateway ends with it, in the middle
+  // of its own stop (Node puts a child in a job that dies with the parent), and what that
+  // stop had not saved yet is lost: so not before the gateway is gone.
+  // Elsewhere it outlives the app, and one that accepted the stop finishes it alone.
   function stopGatewayOnQuit({ userStop = false, restart = false } = {}) {
     tunnelKeeper.stop();
-    stopGatewayGracefully({ userStop, restart })
-      .catch((error) => console.error("Gateway stop failed:", error?.message));
+    return new Promise((resolve) => {
+      stopGatewayGracefully({ userStop, restart, ...(IS_WIN ? {} : { onAccepted: resolve }) })
+        .catch((error) => console.error("Gateway stop failed:", error?.message))
+        .finally(resolve);
+    });
   }
 
-  // How long the BOOT poll waits for one answer. The poll runs every
-  // POLL_INTERVAL_MS, so a slow answer here only means "poll again" — unlike
-  // the post-handoff liveness probe, whose run of misses force-kills the gateway
+  // How long the BOOT poll waits for one answer. The poll runs again right
+  // after, so a slow answer here only means "poll again". That is unlike the
+  // post-handoff liveness probe, whose run of misses force-kills the gateway
   // and which therefore carries its own, wider LIVENESS_PROBE_TIMEOUT_MS.
   const BOOT_PROBE_TIMEOUT_MS = 2000;
 
@@ -1222,22 +1287,50 @@ function createGatewaySupervisor({
     return createBackendProbe({ httpMod: http, url: healthUrl, timeoutMs: BOOT_PROBE_TIMEOUT_MS })();
   }
 
-  function waitForBackend(targetWindow, healthUrl = HEALTH_URL, { watchSpawn = false } = {}) {
+  // The record of a port another program holds. `isWindows` picks the command
+  // the message gives for ending a holder.
+  function foreignHolderFailure(holders) {
+    return { port: PORT, localStartBlocked: "foreign-holder", holders, isWindows: IS_WIN };
+  }
+
+  // A start after a refused health check does not look for a port holder first,
+  // and a program on another address of this machine refuses that check too. So
+  // when that gateway has exited, look once, and name the program in the record.
+  async function nameSkippedHolders(failure) {
+    if (!failure.holdersSkipped) return failure;
+    const holders = [];
+    await probeGatewayPortOwner(PORT, { holders });
+    if (!holders.length) return failure;
+    const named = foreignHolderFailure(holders);
+    if (gatewayStartFailure === failure) gatewayStartFailure = named;
+    return named;
+  }
+
+  /** Whether this app is ending its own gateway: its exit is then no failure. */
+  function endsGatewayOnPurpose() {
+    return quitting() || installingUpdate || switchingToRemote || restartingGateway;
+  }
+
+  // `overrides` are waitForGateway's own options, for a wait with the page up.
+  function waitForBackend(targetWindow, healthUrl = HEALTH_URL, { watchSpawn = false, ...overrides } = {}) {
+    const ownChild = watchSpawn && gatewayOwnership === "spawned";
     return waitForGateway({
       checkBackend: () => checkBackend(healthUrl),
       // Only primary own-port boot watches the child. A connection window points
       // at a process this supervisor never spawned and must not see shared state.
       getFailure: watchSpawn ? (() => gatewayStartFailure) : (() => null),
+      completeFailure: nameSkippedHolders,
       isWindowAlive: () => !targetWindow?.isDestroyed(),
       onStatus: (message) => {
         try { targetWindow?.webContents?.send("status", message); }
         catch { /* window gone */ }
       },
       maxWaitMs: gatewayWaitTimeoutMs({
-        watchSpawn: watchSpawn && gatewayOwnership === "spawned",
+        watchSpawn: ownChild,
         edition: BAKED_EDITION,
       }),
-      pollIntervalMs: POLL_INTERVAL_MS,
+      pollIntervalMs: ownChild ? OWN_CHILD_POLL_INTERVAL_MS : POLL_INTERVAL_MS,
+      ...overrides,
     });
   }
 
@@ -1245,8 +1338,11 @@ function createGatewaySupervisor({
     return dashboardUrlFor(targetBackendUrl, initialPath);
   }
 
-  // The boot-reveal handshake (boot-reveal.js).
-  const fadeLoadingScreen = (webContents, timeoutMs) => fadeBootReveal(ipcMain, webContents, timeoutMs);
+  /** Tell the splash its wait is over. Nobody waits for the fade: the dashboard loads under it. */
+  function fadeLoadingScreen(webContents) {
+    try { webContents.send("boot-ready"); }
+    catch { /* the page died; the load below replaces it */ }
+  }
 
   /** Start or replace the primary own-port post-handoff liveness monitor. */
   function startLivenessMonitor(window) {
@@ -1261,6 +1357,8 @@ function createGatewaySupervisor({
       // Not checkBackend(): that is the boot poll's 2s probe. The post-handoff
       // probe has its own, wider budget — see LIVENESS_PROBE_TIMEOUT_MS.
       probe: createBackendProbe({ httpMod: http, url: HEALTH_URL }),
+      gatewayHasTime: createStallDeadlineReader({ fs, path, home: KIROCREW_HOME, log: (message) => glog(`liveness: ${message}`),
+        childPid: () => (gatewayOwnership === "spawned" && gatewayProcess ? gatewayProcess.pid : null) }),
       isWindowAlive: () => !!window && !window.isDestroyed(),
       onUnresponsive: () => {
         if (livenessMonitor) {
@@ -1285,17 +1383,36 @@ function createGatewaySupervisor({
       clearIntervalFn,
     });
     livenessMonitor.start();
+    servingSince = Date.now();
     // A dashboard load that got the gateway's fallback page instead (#46885).
     fallbackRestart.watch(window);
     try { onOwnGatewayServing(); } catch { /* a listener's re-check never breaks the connect */ }
   }
 
   /**
-   * The LTS sign-in screen's gateway exited after a sign-in: start the gateway
-   * again and reconnect the main window, as Settings' restart does. The exit was
-   * meant, so the liveness monitor is stopped first and no start failure is filed.
+   * Whether the exit of the gateway this app spawned is answered with a new one
+   * at once. An armed liveness monitor means the dashboard was open and no
+   * connect, recovery or restart is under way.
+   *
+   * A clean exit, SIGTERM or SIGINT is a stop somebody asked for. The liveness
+   * monitor decides those, as it does a gateway that dies again within a minute
+   * of the restart, so one that keeps dying is not restarted in a tight loop.
    */
-  async function continueAfterSignIn() {
+  function restartsAtOnce(code, signal) {
+    if (code === 0 || signal === "SIGTERM" || signal === "SIGINT") return false;
+    const window = mainWindow();
+    if (!livenessMonitor || !window || window.isDestroyed()) return false;
+    if (Date.now() - servingSince >= RESTART_SETTLED_MS) restartedAtOnce = false;
+    return !restartedAtOnce;
+  }
+
+  /**
+   * The gateway this app spawned has exited: start it again and reconnect the
+   * main window, as Settings' restart does. Nothing is left to kill, so the
+   * liveness monitor is stopped and the exit's start failure dropped first.
+   * With `reconnect` the window is not raised: nobody asked for this one.
+   */
+  async function restartExitedGateway({ reconnect }) {
     if (livenessMonitor) {
       livenessMonitor.stop();
       livenessMonitor = null;
@@ -1305,9 +1422,7 @@ function createGatewaySupervisor({
     if ((await respawnGateway()) === RESPAWN_SUPERSEDED) return;
     const window = mainWindow();
     if (!window || window.isDestroyed() || quitting()) return;
-    // The person is looking at this window, having just signed in, so the
-    // reconnect raises it as a cold start does.
-    await showLoadingThenConnect(window, BACKEND_URL, { reconnect: false });
+    await showLoadingThenConnect(window, BACKEND_URL, { reconnect });
   }
 
   /**
@@ -1389,23 +1504,43 @@ function createGatewaySupervisor({
     });
   }
 
-  // The splash whose default line reads "Starting gateway…". Recovery paints it
-  // while it waits for a port to free, then showLoadingThenConnect paints it
-  // again for the connect itself. Settles once the page has loaded, or once a
-  // later navigation, a closed window or a dead page ended the load.
+  /** The splash page and its query, for whoever paints it into a view. */
+  function splashPage(window, { reconnect = false } = {}) {
+    return {
+      file: path.join(dirname, "loading.html"),
+      query: splashQuery(window, { reconnect, accent: currentThemeAccent() }),
+    };
+  }
+
+  /** The dashboard page that starts beside the gateway (early-page.js); the launch starts it. */
+  const earlyPageFor = (host) => createEarlyPage({
+    ...host, app, store, backendUrl: BACKEND_URL, splashPage, paintLoadingScreen, log: glog, mainWindow,
+    ownGatewayServes: () => ownsSpawnedGateway(getGatewayOwnership, ownsLocalListener),
+  });
+
+  // The splash whose default line reads "Starting gateway…". The app's launch
+  // paints it before it starts the gateway and hands the paint to the connect;
+  // recovery paints it while it waits for a port to free, then
+  // showLoadingThenConnect paints it again for the connect itself. Settles once
+  // the page has loaded, or once a later navigation, a closed window or a dead
+  // page ended the load.
   async function paintLoadingScreen(window, { reconnect = false } = {}) {
     if (!window || window.isDestroyed()) return;
+    const held = { line: "" };
+    if (window === mainWindow()) heldStatus = held;
     try {
-      await window.webContents.loadFile(path.join(dirname, "loading.html"), {
-        query: splashQuery(window, { reconnect, accent: currentThemeAccent() }),
-      });
+      const { file, query } = splashPage(window, { reconnect });
+      await window.webContents.loadFile(file, { query });
     } catch { /* replaced by a later navigation, or the window or its page is gone */ }
+    if (heldStatus !== held) return;
+    heldStatus = null;
+    if (held.line) sendStatus(held.line);
   }
 
   async function showLoadingThenConnect(
     window,
     targetBackendUrl = BACKEND_URL,
-    { reconnect = false, hidden = false, initialPath = "", beforeNavigate } = {},
+    { reconnect = false, hidden = false, initialPath = "", beforeNavigate, splash, early } = {},
   ) {
     return require("./runtime/gateway/connect-flow").showLoadingThenConnect({
       get appImageBundledCliPath() { return appImageBundledCliPath; },
@@ -1413,6 +1548,7 @@ function createGatewaySupervisor({
       get canOfferLocalStart() { return canOfferLocalStart; },
       get classifyAuthBlock() { return classifyAuthBlock; },
       get classifyStartFailure() { return classifyStartFailure; },
+      get connectInProgress() { return connectInProgress; }, set connectInProgress(value) { connectInProgress = value; },
       get currentAttemptLog() { return currentAttemptLog; },
       get dashboardEntryUrl() { return dashboardEntryUrl; },
       get defaultedPort() { return defaultedPort; },
@@ -1420,7 +1556,9 @@ function createGatewaySupervisor({
       get describeSpawnedGatewayTimeout() { return describeSpawnedGatewayTimeout; },
       get dialog() { return dialog; },
       get dirname() { return dirname; },
+      get endsGatewayOnPurpose() { return endsGatewayOnPurpose; },
       get fadeLoadingScreen() { return fadeLoadingScreen; },
+      get fetchGatewayReadiness() { return fetchGatewayReadiness; },
       get fetchRemoteToken() { return fetchRemoteToken; },
       get forceStopGatewayPort() { return forceStopGatewayPort; },
       get fs() { return fs; },
@@ -1441,9 +1579,10 @@ function createGatewaySupervisor({
       get loadDashboardWithToken() { return loadDashboardWithToken; },
       get localStartPortBusy() { return localStartPortBusy; }, set localStartPortBusy(value) { localStartPortBusy = value; },
       get localStartRelaunchFailed() { return localStartRelaunchFailed; }, set localStartRelaunchFailed(value) { localStartRelaunchFailed = value; },
+      get localStartWaitMs() { return gatewayWaitTimeoutMs({ watchSpawn: true, edition: BAKED_EDITION }); },
       get localStartUnverifiable() { return localStartUnverifiable; }, set localStartUnverifiable(value) { localStartUnverifiable = value; },
       get mainWindow() { return mainWindow; },
-      get mintLocalToken() { return mintLocalToken; },
+      get mintLocalTokenAtBoot() { return mintLocalTokenAtBoot; },
       get paintLoadingScreen() { return paintLoadingScreen; },
       get path() { return path; },
       get PORT() { return PORT; },
@@ -1509,8 +1648,10 @@ function createGatewaySupervisor({
   return Object.freeze({
     start: startGateway,
     connect: showLoadingThenConnect,
+    paintLoadingScreen,
+    earlyPageFor,
     mintLocalToken,
-    ownsLocalListener, getGatewayOwnership,
+    ownsLocalListener, getGatewayOwnership, loopbackNameUncovered,
     fetchRemoteToken,
     entryUrl: dashboardEntryUrl,
     probePrimaryPortOwner,

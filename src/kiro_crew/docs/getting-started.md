@@ -1,8 +1,8 @@
 # Getting Started with Kiro Crew
 
 Kiro Crew is an autonomous AI agent layer that runs on your own machine on top of
-a Kiro agent engine: by default KAS, kiro-cli's v3 engine, reached through
-kiro-cli. It adds persistent memory, scheduled jobs,
+a Kiro agent engine: by default KAS, Kiro Crew's own pinned `@kiro/agent`
+engine. It adds persistent memory, scheduled jobs,
 background subagents, self-learning, and multi-session orchestration, and you
 talk to it from a web dashboard, from the terminal, or from messaging channels
 like Slack, Discord, and Telegram.
@@ -13,7 +13,6 @@ like Slack, Discord, and Telegram.
 |-------------|------------|-------|
 | **Python** + pip | Backend | `>= 3.12` |
 | **Node.js** + npm | Building the dashboard from source | `>= 22.12` (24 LTS recommended) |
-| **`kiro-cli`** | Driving the LLM | On your `PATH`, unless you run Kiro Crew's own engine (`kirocrew kas install`) |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the macOS DMG,
 and the Linux AppImage all ship the dashboard already bundled, so if you install
@@ -54,8 +53,6 @@ umask 022
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
@@ -88,7 +85,7 @@ AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
 
 ```bash
 umask 022                       # see the umask note above
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras
@@ -101,7 +98,7 @@ build` does both steps plus a `.venv`.
 ### Agent backend: KAS
 
 The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
-own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+own bundled engine; a saved `kiro` runs on it too.
 Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
@@ -110,13 +107,15 @@ kirocrew kas login
 
 On the first dashboard launch, the Set up Kiro page walks through the sign-in.
 
-To run without kiro-cli, `kirocrew kas install` downloads Kiro Crew's own
-pinned engine and Node runtime, and `agent.kas_bundle: true` makes the `kas`
-backend use it; `kirocrew kas route` prints which program owns the sign-in.
+The gateway downloads Kiro Crew's pinned engine and its Node runtime in the
+background when it starts, and a chat that finds it still missing installs it;
+`kirocrew kas install` does it by hand, and
+`kirocrew kas route` prints which program owns the sign-in.
 
-**Where to sign in on the Kiro Agent (KAS) harness.** Where kiro-cli cannot run
-(not installed, or not signed in), KAS chats run on Kiro Crew's own engine and use
-Kiro Crew's own Kiro sign-in. Sign in from the dashboard's **Kiro account**
+**Where to sign in on the Kiro Agent (KAS) harness.** KAS chats always run on
+Kiro Crew's own engine and use Kiro Crew's own Kiro sign-in by default (or a
+Kiro API key, below), never kiro-cli's.
+Sign in from the dashboard's **Kiro account**
 settings tab (a chat that needs it
 offers the same sign-in above the message box), or in a terminal on the gateway host with
 `kirocrew kas login`. A chat error saying "Not signed in to Kiro" or "Access
@@ -156,6 +155,12 @@ on the old sign-in. A save that leaves your sign-in first changes nothing for th
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
+
+On a host with no dashboard, `kirocrew kas login --api-key-stdin` saves a key the
+same way: it reads one line from standard input (`< keyfile`, or a pipe) and, on a
+terminal, asks for the key without showing it. A remote crew you launch can sign
+in with the key you saved on this computer, with no device code: the launch hands
+it to the new machine sealed, so AWS never stores it.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
@@ -205,7 +210,7 @@ an account check runs in between, so prefer **Switch account** when sub-agents
 are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
-what carries over (agents, MCP servers, steering, your login), why a Crew chat
+what carries over (agents, MCP servers, steering), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
 Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
 says what Kiro Crew adds around it and how to run Claude Code as the harness.
@@ -216,7 +221,7 @@ says what Kiro Crew adds around it and how to run Claude Code as the harness.
 kirocrew setup
 ```
 
-This interactive wizard detects `kiro-cli` on your PATH, saves the project
+This interactive wizard says whether Kiro is signed in, saves the project
 directory so Kiro Crew works from any working directory, installs the agent
 config to `~/.kiro/agents/kirocrew.json`, and walks through the workspace
 directory, timezone, dashboard URL, and the `http://kirocrew.localhost:5476`
@@ -285,7 +290,8 @@ kirocrew chat --list                     # your recent terminal chats
 ```
 
 Lightweight mode: no messaging channels, no dashboard, just a terminal
-conversation.
+conversation. The agent works in a folder of its own, whatever folder you start
+the chat in. The interactive chat names it at the start.
 
 ## Verifying Your Setup
 
@@ -293,8 +299,8 @@ conversation.
 kirocrew doctor
 ```
 
-Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
-and login state, the project directory, the agent config and its MCP entries,
+Reports, among other checks, the resolved platform edition, the KAS engine
+and the Kiro sign-in, the project directory, the agent config and its MCP entries,
 confinement and the sandbox, services, channels and access, workload, Slack
 credentials, gateway status, and the embedding runtime and model. It repairs
 missing MCP entries where it can, and prints a specific fix hint for anything it

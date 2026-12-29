@@ -1,0 +1,2 @@
+-11
+Removes the profile-folder held-root predicate and takes it and the profile-folder refusal out of the facade export tables: nothing outside paths.py called them, and as_written_refusal reads the held roots directly, so what is refused does not change.
