@@ -168,6 +168,11 @@ COMPACTION_RECOVERY_PREFIX = "[Context compacted — automatic recovery]"
 MANUAL_RESUME_RECOVERY_PREFIX = "[Continue — requested by the user]"
 
 
+# Prefix on the same continuation when no person asked for it: the resume after a
+# restart, an agent's session_retry. Body: _AUTO_RESUME_MSG in chat_utils_turn_recovery.
+AUTO_RESUME_RECOVERY_PREFIX = "[Continue — automatic]"
+
+
 # Prefix on the continuation injected when a content-filter refusal landed AFTER
 # the turn had already dispatched tool calls and agent.refusal_fallback_model
 # names a different model. The user's message is NOT replayed there -- the
