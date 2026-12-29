@@ -540,10 +540,14 @@ from typing import TYPE_CHECKING  # noqa: E402
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.session_directive_apply_monitor import (  # noqa: F401
+        _EVENTS_NOT_SET_UP,
         _STOP_NOT_APPLIED,
+        EVENTS_WATCH_EVENT,
+        EVENTS_WATCH_SERVER,
         _binding,
         _default_cycle_cap,
         _keeps_stopped_loop,
+        _monitor_watch_events,
         _no_loop_message,
         _StaleWakeStopGuard,
         _stop_resolved_loop,

@@ -379,12 +379,22 @@ function smoothstepCurve(from: number, to: number): Float32Array {
   })
 }
 
+/** Move `gain` through a smoothstep, as ramps and not as `setValueCurveAtTime`: a curve
+ *  whose start has passed when the call lands is moved to now, and the browser throws
+ *  once it then reaches into the next event. A ramp that is late only ends at once. */
+function rampSmoothly(gain: AudioParam, from: number, to: number, start: number, duration: number): void {
+  smoothstepCurve(from, to).forEach((value, i) => {
+    gain.linearRampToValueAtTime(value, start + (duration * i) / (CURVE_POINTS - 1))
+  })
+}
+
 function scheduleEnvelope(gain: AudioParam, start: number, duration: number, peak: number): void {
   const floor = peak * ENVELOPE_FLOOR_RATIO
   const releaseStart = start + duration - RELEASE_DURATION
-  gain.setValueCurveAtTime(smoothstepCurve(0, peak), start, ATTACK_DURATION)
+  gain.setValueAtTime(0, start)
+  rampSmoothly(gain, 0, peak, start, ATTACK_DURATION)
   gain.exponentialRampToValueAtTime(floor, releaseStart)
-  gain.setValueCurveAtTime(smoothstepCurve(floor, 0), releaseStart, RELEASE_DURATION)
+  rampSmoothly(gain, floor, 0, releaseStart, RELEASE_DURATION)
 }
 
 /** The steps and output trim a choice plays, or null when it plays nothing (a

@@ -194,6 +194,8 @@ The shortcut works differently depending on state:
 | Listening | Sends what was heard. |
 | A run or Plan turn is live | Stops it. |
 
+**As built:** while only sub-agents of the run work, the chat's own turn being over, the first press opens the panel with its field and Stop, and the next one stops. People do ask for something else then, and nothing on screen said where. While the chat's own turn acts, one press stops, as recorded.
+
 ### 3. Panel
 
 The panel loads a compact single-chat route from the dashboard SPA, next to the existing `/popout/chat/:slug?` route. It holds:

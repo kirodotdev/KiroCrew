@@ -158,6 +158,10 @@ def test_a_file_another_handle_holds_on_windows_is_busy(tmp_path, monkeypatch, h
             _winapi.CloseHandle(handle)
 
     try:
+        assert platform_compat.file_held_open_elsewhere(target) is True
+        # Only the holder that shares nothing refuses a read.
+        refused = platform_compat.file_held_open_elsewhere(target, refuses_reads=True)
+        assert refused is (holder == "no_sharing")
         outcome = verified_replace_file_nolink(
             str(target), "AFTER", _sha("BEFORE"), max_bytes=1_000_000, within_root=str(tmp_path)
         )

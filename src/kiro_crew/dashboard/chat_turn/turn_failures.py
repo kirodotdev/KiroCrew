@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
 from kiro_crew.dashboard.host_sandbox_refusal import row_meta as host_sandbox_row_meta
 from kiro_crew.dashboard.host_sandbox_refusal import row_text as host_sandbox_row_text
+from kiro_crew.dashboard.mate_limited_reports import note_limit_refusal
 from kiro_crew.dashboard.slot_queue_repository import PROMPT_HOOKS_RAN_META
 from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.security import redact
@@ -527,6 +528,8 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             and not _stop_pressed(turn)
         ):
             _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
+        # A limit that refuses a wake carrying worker reports leaves them owed.
+        note_limit_refusal(state, slot, _unentitled_meta or {})
         slot.append(
             "error",
             _card_text,

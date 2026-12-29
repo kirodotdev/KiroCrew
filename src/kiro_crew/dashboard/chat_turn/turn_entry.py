@@ -718,7 +718,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn._kas_observe = False
     # Set when this agent-started turn is one KAS began for a background job
     # (``dashboard.background_tasks``), and from the open for a job's wake Kiro Crew
-    # started itself (``interrupted_job_turns``); read by the approval gate.
+    # started itself (``dispatch_hidden_turn``); read by the approval gate.
     turn._kas_wake = turn._job_wake is True
     # A typed turn's mark of the wakes already taken, in a Bot's chat only.
     turn._kas_wake_mark = None

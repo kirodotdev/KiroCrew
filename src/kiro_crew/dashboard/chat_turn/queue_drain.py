@@ -589,6 +589,10 @@ _RECOVERED_WAKE_KEY = "_recovered_wake"
 #: unsent card. Never persisted: a kinded entry is not durable.
 _RESTORED_RETRY_KEY = "_restored_retry"
 
+#: Process-local key on a synthetic-recovery queue entry that a background job's wake Kiro
+#: Crew started queued for itself: the retry runs with ``_job_wake`` too. Never persisted.
+_JOB_WAKE_RETRY_KEY = "_job_wake_retry"
+
 
 def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
     """Whether an injector may start the queued head of an idle *slot* now.
@@ -1894,6 +1898,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:
             _run_kwargs["_replays_completion"] = True
+        if len(consumed) == 1 and consumed[0].get(_JOB_WAKE_RETRY_KEY) is True:
+            _run_kwargs["_job_wake"] = True
         if len(consumed) == 1 and isinstance(consumed[0].get(RECOVERY_SENDER_KEY), str):
             _run_kwargs["_recovery_sender"] = consumed[0][RECOVERY_SENDER_KEY]
     # Read only while the entry is still the recovery or the wake: a person's edit

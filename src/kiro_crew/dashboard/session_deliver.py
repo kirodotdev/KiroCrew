@@ -51,6 +51,9 @@ ORIGIN_PEER = "peer"
 #: (``channel_host.deliver.deliver_to_session``). Reserved: a client that could write
 #: it would make a message that never ran read as taken.
 DELIVERY_ID_META_KEY = "inboxDeliveryId"
+#: The row meta of a wake-up: the row is not the person's words, and ``envelope`` says where
+#: the gateway's own words sit in it (``channel_host.wake_receiver.row_meta``).
+WAKE_META_KEY = "wake"
 
 #: What :func:`deliver` did with the text.
 DELIVERED_TURN = "turn"
