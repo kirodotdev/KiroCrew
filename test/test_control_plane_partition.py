@@ -139,7 +139,8 @@ async def test_a_govcloud_sign_in_never_asks_the_relay_viewers_control_plane(mon
 
     async def _listing(url, *_args, **_kwargs):
         asked.append(url)
-        profiles = [cps.KiroProfile(arn=_GOV_ARN, profile_name="Gov")]
+        arn = _COMMERCIAL_ARN if url == _SET_CPS else _GOV_ARN
+        profiles = [cps.KiroProfile(arn=arn, profile_name="P")]
         return cps.ProfileListing(profiles=profiles, url=url, pages=1)
 
     monkeypatch.setattr(cps, "_list_profiles_at", _listing)
@@ -154,6 +155,36 @@ async def test_a_govcloud_sign_in_never_asks_the_relay_viewers_control_plane(mon
         "at", region="us-east-1", session=session, viewer_cps_url=_SET_CPS
     )
     assert asked == [_SET_CPS]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "viewer_arns, chosen, hosts",
+    [
+        # Only the other partition's profile: the built-in hosts are asked.
+        ([_GOV_ARN], "arn:built-in", "all"),
+        # One of each: the sign-in's own is kept, and the viewer's answer is final.
+        ([_GOV_ARN, _COMMERCIAL_ARN], _COMMERCIAL_ARN, "viewer"),
+    ],
+)
+async def test_a_listed_profile_of_another_partition_is_dropped(
+    monkeypatch, viewer_arns, chosen, hosts
+):
+    asked: list[str] = []
+
+    async def _listing(url, *_args, **_kwargs):
+        asked.append(url)
+        arns = viewer_arns if url == _SET_CPS else ["arn:built-in"]
+        profiles = [cps.KiroProfile(arn=arn, profile_name="P") for arn in arns]
+        return cps.ProfileListing(profiles=profiles, url=url, pages=1)
+
+    monkeypatch.setattr(cps, "_list_profiles_at", _listing)
+    listing = await cps.list_available_profiles(
+        "at", region="us-east-1", session=object(), viewer_cps_url=_SET_CPS
+    )
+    assert [p.arn for p in listing.profiles] == [chosen]
+    built_in = cps.control_plane_urls("us-east-1") if hosts == "all" else []
+    assert asked == [_SET_CPS, *built_in]
 
 
 def test_the_relay_viewer_sends_a_govcloud_sign_in_to_its_own_host():

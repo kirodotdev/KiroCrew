@@ -42,7 +42,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import aiohttp
 
@@ -288,6 +288,8 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next. The viewer host is asked only in the token Region's partition.
+    A profile whose ARN is in the other partition is dropped from every host's answer,
+    so a viewer that lists only such profiles counts as listing none.
 
     *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
     External IdP token).
@@ -321,8 +323,11 @@ async def _profiles_of_every_host(
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
-            listing = await _list_profiles_at(
-                viewer_cps_url, access_token, session, limited, token_type=token_type
+            listing = _in_partition(
+                await _list_profiles_at(
+                    viewer_cps_url, access_token, session, limited, token_type=token_type
+                ),
+                region,
             )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
@@ -344,8 +349,16 @@ async def _profiles_of_every_host(
         if url.rstrip("/") == viewer_cps_url.rstrip("/"):
             continue  # already asked above
         try:
-            listing = await _list_profiles_at(
-                url, access_token, session, limited, listed=bool(found), token_type=token_type
+            listing = _in_partition(
+                await _list_profiles_at(
+                    url,
+                    access_token,
+                    session,
+                    limited,
+                    listed=bool(found),
+                    token_type=token_type,
+                ),
+                region,
             )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
@@ -366,6 +379,19 @@ async def _profiles_of_every_host(
         url=", ".join(listing.url for listing in empty),
         pages=sum(listing.pages for listing in empty),
     )
+
+
+def _in_partition(listing: ProfileListing, region: str) -> ProfileListing:
+    """*listing* without the profiles whose ARN is outside *region*'s AWS partition."""
+    govcloud = kiro_cps_hosts.is_govcloud(region)
+    kept = [p for p in listing.profiles if kiro_cps_hosts.is_govcloud_arn(p.arn) == govcloud]
+    if len(kept) < len(listing.profiles):
+        logger.warning(
+            "ListAvailableProfiles at %s: dropped %d profile(s) of another AWS partition",
+            listing.url,
+            len(listing.profiles) - len(kept),
+        )
+    return replace(listing, profiles=kept)
 
 
 def _deduped(

@@ -623,7 +623,8 @@ uses the commercial default: the OIDC token key is shared with Builder ID, so
 missing metadata does not distinguish it from an unknown Identity Center sign-in. An
 organization sign-in follows the Region the person typed, `us-east-1` when they typed none.
 While the relay viewer is on, its own host is asked before a commercial sign-in's, and a listing
-there with any profile is final. Each host's listing reads every page (`nextToken`,
+there with any profile is final. A listed profile whose ARN is in the other partition is dropped,
+at every host, so a viewer that lists only such profiles counts as listing none. Each host's listing reads every page (`nextToken`,
 at most `_MAX_PAGES`), and the result is every profile read, deduped by ARN in
 first-seen order, so its first entry is the first profile of the first host that lists one.
 Before any profile has been read, a host that refuses or sends an unreadable answer is
