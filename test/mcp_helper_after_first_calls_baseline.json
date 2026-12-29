@@ -108,6 +108,7 @@
    "kiro_crew.agent_parts.spec_upgrades",
    "kiro_crew.agent_scratch",
    "kiro_crew.agent_scratch_build_output",
+   "kiro_crew.agent_scratch_inherited_env",
    "kiro_crew.agent_scratch_tool_caches",
    "kiro_crew.agent_scratch_users",
    "kiro_crew.agent_sdk",

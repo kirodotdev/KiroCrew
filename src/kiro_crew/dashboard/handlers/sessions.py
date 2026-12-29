@@ -201,6 +201,7 @@ if TYPE_CHECKING:
         _remove_browser_recordings,
         _remove_session_crew_logs,
         _remove_slot_for_history_key,
+        _retire_deleted_scratch_binding,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
         _STACKED_PREFIX_DEPTH,
