@@ -440,8 +440,8 @@ class TestGitPushEnforcement:
         """The fresh reading applies only when the line outside its fresh bodies is
         plain. With any other expansion or substitution there, the answer is the
         same with and without the fresh reading, so it is main's answer."""
-        from kiro_crew.security import argv_floor
-        from kiro_crew.security.shell_normalizer_walk import _plain_outside_fresh_bodies
+        from kiro_crew.security import deny_gate
+        from kiro_crew.security.shell_commands import _plain_line_split
 
         others = (
             "$x",
@@ -481,34 +481,24 @@ class TestGitPushEnforcement:
                     f'git commit -m "x $(date)" && {PUSH} origin {target} {other}',
                 ]
         for line in lines:
-            assert not _plain_outside_fresh_bodies(line), line
+            assert _plain_line_split(line) is None, line
         with_fresh = [is_denied(line) for line in lines]
-        first = argv_floor._shell_payload_sources
-        monkeypatch.setattr(
-            argv_floor,
-            "_shell_payload_sources",
-            lambda text, *, fresh_quoted=False: first(text),
-        )
+        monkeypatch.setattr(deny_gate, "_plain_line_split", lambda text: None)
         assert [is_denied(line) for line in lines] == with_fresh
         for plain in (
             f'git commit -m "x $(date)" && {PUSH} origin feature/x',
             f'echo "$(date)"; {PUSH} origin feature/x',
         ):
-            assert _plain_outside_fresh_bodies(plain), plain
+            assert _plain_line_split(plain) is not None, plain
 
     def test_the_fresh_reading_keeps_the_first_readings_gated_tags(
         self, captured_sel_events, monkeypatch
     ) -> None:
         """The fresh reading decides only the ungated tag: even when it finds no
         push at all, a protected push the first reading found stays refused."""
-        from kiro_crew.security import argv_floor
+        from kiro_crew.security import deny_gate
 
-        first = argv_floor._shell_payload_sources
-        monkeypatch.setattr(
-            argv_floor,
-            "_shell_payload_sources",
-            lambda text, *, fresh_quoted=False: [] if fresh_quoted else first(text),
-        )
+        monkeypatch.setattr(deny_gate, "_plain_line_split", lambda text: [])
         denial = is_denied(f'echo "$(date)"; {PUSH} origin main') or ""
         assert "git-publish-push-protected-branch-name" in denial, denial
 

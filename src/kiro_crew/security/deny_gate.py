@@ -53,9 +53,13 @@ from .deny_gate_narrowing import (
 )
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
-from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
+from .shell_commands import (
+    _double_quoted_substitution_spans,
+    _plain_line_split,
+    heredoc_text_spans,
+    sharing_views,
+)
 from .shell_normalizer_escapes import escape_views
-from .shell_normalizer_walk import _plain_outside_fresh_bodies
 from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
@@ -1094,27 +1098,24 @@ def is_denied(
             floor_tags |= _argv._git_publish_floor_tags(
                 publish_source, posix_shell, posix_shell_only
             )
-        if (
-            _rules._GIT_PUBLISH_UNGATED in floor_tags
-            and '"' in lower
-            and "$(" in lower
-            and _plain_outside_fresh_bodies(lower)
-        ):
+        if _rules._GIT_PUBLISH_UNGATED in floor_tags and '"' in lower and "$(" in lower:
             # Bash runs a double-quoted ``$( )`` body as a new command line, so it
             # ends at its own ``)``; the shared walk runs it to the end of the line
-            # and fuses the next command into it. Re-read with each such body closed,
-            # only when the rest of the line is plain (no other expansion or
-            # substitution, see _plain_outside_fresh_bodies); that reading decides
-            # only the ungated tag, every gated tag read above is kept.
+            # and fuses the next command into it. On a line that is plain outside
+            # such bodies (_plain_line_split), read the rest and each body apart;
+            # that reading decides only the ungated tag, every gated tag read above
+            # is kept, and any other line keeps the refusal read above.
             try:
-                fresh = _argv._shell_payload_sources(lower, fresh_quoted=True)
-                floor_tags = (floor_tags - {_rules._GIT_PUBLISH_UNGATED}).union(
-                    *(
-                        _argv._git_publish_floor_tags(source, posix_shell, posix_shell_only)
-                        for source in fresh
-                        if _argv._is_git_publish(source)
+                split = _plain_line_split(lower)
+                fresh = [s for part in split or () for s in _argv._shell_payload_sources(part)]
+                if split is not None:
+                    floor_tags = (floor_tags - {_rules._GIT_PUBLISH_UNGATED}).union(
+                        *(
+                            _argv._git_publish_floor_tags(source, posix_shell, posix_shell_only)
+                            for source in fresh
+                            if _argv._is_git_publish(source)
+                        )
                     )
-                )
             except Exception:  # the gate never raises; keep the refusal read above
                 pass
         # The ungated tag denies regardless of opt-out: it marks a command whose

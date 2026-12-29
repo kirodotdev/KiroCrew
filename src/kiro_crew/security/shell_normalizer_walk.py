@@ -324,14 +324,11 @@ def _is_message_flag_command(text: str) -> bool:
     return True
 
 
-def _substitution_bodies(
-    text: str, *, raw_source: bool = False, fresh_quoted: bool = False
-) -> "list[str]":
+def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     """Return substitution bodies, not the unrelated commands after their closers.
 
     Shared closers track quotes, nesting, comments and case arms; an unproven span
-    yields the whole remainder. *fresh_quoted* walks a double-quoted ``$( )`` body
-    unquoted, as bash does (the git-publish floor only). In *raw_source*, a message-flag command
+    yields the whole remainder. In *raw_source*, a message-flag command
     (:func:`_is_message_flag_command`) whose every opener sits inside single quotes
     has no bodies, as in bash. That holds only for text with no ``$`` anywhere,
     no ``#``, ``<<``, backslash or control byte (a newline, or a sentinel a caller
@@ -386,14 +383,12 @@ def _substitution_bodies(
     quote_at: "dict[int, tuple[int, bool]] | None" = None
     i = 0
     while i < len(text):
-        # PROCESS substitutions (``cat <(kirocrew token)``) run their body as a command too.
+        # PROCESS substitutions run their body as a command just as a command
+        # substitution does -- ``cat <(kirocrew token)`` executes the inner command and
+        # feeds its output through a pipe.  Same paren-nesting walk.
         if text.startswith(("<(", ">(", "$("), i):
             quote_at = quote_at or _quote_states(text)
-            fresh_end = _fresh_body_end(text, i, quote_at) if fresh_quoted else None
-            if fresh_end is None:
-                end, proven = _matching_close_paren(text, i + 2, quote_at[i + 2])
-            else:
-                end, proven = fresh_end, True
+            end, proven = _matching_close_paren(text, i + 2, quote_at[i + 2])
             bodies.append(text[i + 2 : end - 1] if proven else text[i + 2 :])
             i = end
             continue
@@ -409,41 +404,6 @@ def _substitution_bodies(
         else:
             i += 1
     return bodies
-
-
-def _fresh_body_end(text: str, i: int, quote_at: "dict[int, tuple[int, bool]]") -> "int | None":
-    """Just past the ``)`` of the double-quoted ``$(`` at *i*, walked unquoted as bash
-    does, or None when the fresh reading does not apply. Only a ``$(`` is walked fresh:
-    the flat quote walk does not resume after a fresh body, so a ``<(`` or ``>(`` keeps
-    the long body. A body holding a quote or backslash keeps it too: it inverts the
-    flat walk, so the text after it is misread (both fail closed)."""
-    if not text.startswith("$(", i) or quote_at[i + 2][0] != 2:
-        return None
-    end, proven = _matching_close_paren(text, i + 2, (0, False))
-    return end if proven and not any(c in text[i + 2 : end - 1] for c in "'\"\\") else None
-
-
-# Outside its fresh bodies, a line the git-publish floor re-reads holds none of these:
-# an expansion, substitution, other quote, escape, glob, brace, comment, redirect, pipe,
-# or a character PowerShell or cmd reads as syntax (``@``, ``%``, ``^``, ``,``).
-_NOT_PLAIN = frozenset("$`\\'{}()<>|!~*?[]#@%^,")
-
-
-def _plain_outside_fresh_bodies(text: str) -> bool:
-    """True when every ``$(`` in *text* is one :func:`_fresh_body_end` closes and the
-    text left once those bodies are cut out is plain printable ASCII (``_NOT_PLAIN``).
-    The git-publish floor drops its "cannot be verified" refusal only for such a line;
-    any other line keeps the answer main gives."""
-    quote_at = _quote_states(text)
-    rest: "list[str]" = []
-    i = 0
-    while i < len(text):
-        end = _fresh_body_end(text, i, quote_at) if text.startswith("$(", i) else None
-        if text.startswith("$(", i) and end is None:
-            return False
-        rest.append(text[i] if end is None else "")
-        i = i + 1 if end is None else end
-    return all(" " <= c <= "~" and c not in _NOT_PLAIN for c in "".join(rest))
 
 
 _BACKTICK_BODY_ESCAPE_RE = re.compile(r"\\([\\`$])")

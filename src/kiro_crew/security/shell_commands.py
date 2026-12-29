@@ -1032,6 +1032,29 @@ def _double_quoted_substitution_spans(text: str) -> "list[tuple[int, int, bool]]
     return spans
 
 
+# Outside its double-quoted ``$( )`` bodies, a line the git-publish floor re-reads holds
+# none of these: an expansion, substitution, other quote, escape, glob, brace, comment,
+# redirect, pipe, or a character PowerShell or cmd reads as syntax (``@``, ``%``, ``^``, ``,``).
+_NOT_PLAIN = frozenset("$`\\'{}()<>|!~*?[]#@%^,")
+
+
+def _plain_line_split(text: str) -> "list[str] | None":
+    """*text* with each double-quoted ``$( )`` body (:func:`_double_quoted_substitution_spans`)
+    cut out, then each body, which bash runs as a command line of its own. None unless every
+    body is proven and holds no quote or backslash, and the rest is printable ASCII with
+    nothing in ``_NOT_PLAIN``: the git-publish floor re-reads only such a line, and any
+    other line keeps the answer the shared walk gives."""
+    spans = _double_quoted_substitution_spans(text)
+    bodies = [text[at + 2 : end - 1] for at, end, _proven in spans]
+    if not spans or not all(p for *_, p in spans) or any(set("'\"\\") & set(b) for b in bodies):
+        return None
+    starts, ends = [0] + [end for _at, end, _p in spans], [at for at, _e, _p in spans] + [len(text)]
+    rest = "".join(text[s:e] for s, e in zip(starts, ends))
+    if not all(" " <= c <= "~" and c not in _NOT_PLAIN for c in rest):
+        return None
+    return [rest, *bodies]
+
+
 def _proven_body_spans(text: str) -> "dict[int, int]":
     """Start -> end of each proven double-quoted ``$( )`` body outside heredoc text."""
     if "$(" not in text:
