@@ -43,10 +43,20 @@ def _hermetic(tmp_path, _floor_monkeypatch):
     # No execution record is on disk for a test key; the scope then reads verified.
     mp.setattr("kiro_crew.execution_context.read_session_execution", lambda key: None)
     mp.setattr("kiro_crew.dashboard.token_auth_sessionless.sys.platform", "linux")
+    # The link routes reach their handlers; the Slack post itself is stubbed.
+    mp.setattr(
+        "kiro_crew.dashboard.chat_slack.link_slot_to_slack", AsyncMock(return_value={"ok": True})
+    )
 
 
-def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> web.Application:
-    """``mode``: ``internal`` (secret, no app), ``owner`` (cookie) or ``app``."""
+def _app(
+    state, *, mode: str, on_host: bool = False, attested: bool = True, link_param: str = "slot"
+) -> web.Application:
+    """``mode``: ``internal`` (secret, no app), ``owner`` (cookie) or ``app``.
+
+    *link_param* names the Slack and mirror link templates' slot parameter: both
+    ``{slot}`` and ``{name}`` are registered in the gateway, and either may match.
+    """
     from kiro_crew.dashboard.chat import (
         api_chat,
         api_chat_slot_agent,
@@ -57,6 +67,9 @@ def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> w
         api_chat_slot_stop,
         api_chat_slot_workspace,
     )
+    from kiro_crew.dashboard.chat_mirror import api_chat_slot_mirror_link
+    from kiro_crew.dashboard.chat_slack import api_chat_slot_slack_link
+    from kiro_crew.dashboard.handlers.side import api_side_stop
 
     @web.middleware
     async def _auth(request: web.Request, handler):
@@ -84,7 +97,10 @@ def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> w
     app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
     app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
     app.router.add_post("/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt)
+    app.router.add_post("/api/chat/slots/{slot}/side/stop", api_side_stop)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
+    app.router.add_post(f"/api/chat/slots/{{{link_param}}}/slack-link", api_chat_slot_slack_link)
+    app.router.add_post(f"/api/chat/slots/{{{link_param}}}/mirror-link", api_chat_slot_mirror_link)
     return app
 
 
@@ -121,6 +137,11 @@ def _user_row(slot) -> dict:
 def _seed(state):
     s1 = state.get_or_create_slot("s1")
     s1._titled = True
+    # Opened by the agent session the sandboxed sends here name, so ``POST /api/chat``
+    # admits them to it (``chat_target_refusal``; its own cases are in
+    # test_sandboxed_caller_own_target_b.py).
+    s1._created_by = "dashboard:other"
+    sic.note_opened(state, s1, "dashboard:other")
     return s1
 
 
@@ -431,12 +452,25 @@ _ROUTES = [
     ("POST", "/api/chat/slots/{k}/fork", {}),
     ("POST", "/api/chat/slots/{k}/stop", {}),
     ("POST", "/api/chat/slots/{k}/interrupt", {}),
+    ("POST", "/api/chat/slots/{k}/side/stop", {}),
     ("DELETE", "/api/chat/slots/{k}", None),
+    ("POST", "/api/chat/slots/{k}/slack-link", {"channel": "C1"}),
+    ("POST", "/api/chat/slots/{k}/mirror-link", {}),
+]
+
+#: The link routes' ``{name}`` templates, run through the router by
+#: :func:`test_a_name_template_link_route_is_held_by_the_middleware`.
+_NAME_LINK_ROUTES = [
+    ("POST", "/api/chat/slots/{k}/slack-link", {"channel": "C1"}),
+    ("POST", "/api/chat/slots/{k}/mirror-link", {}),
 ]
 
 
 def test_the_route_table_matches_the_routes_tested():
-    assert {(m, p.replace("{k}", "{slot}")) for m, p, _ in _ROUTES} == set(sic.OWN_SLOT_ROUTES)
+    tested = {(m, p.replace("{k}", "{slot}")) for m, p, _ in _ROUTES} | {
+        (m, p.replace("{k}", "{name}")) for m, p, _ in _NAME_LINK_ROUTES
+    }
+    assert tested == set(sic.OWN_SLOT_ROUTES)
 
 
 async def _call(app, method, path, body, headers) -> tuple[int, dict]:
@@ -503,6 +537,34 @@ async def test_sandboxed_caller_reaches_its_own_slot(tmp_path, method, path, bod
             {"X-Session-Key": "dashboard:mine"},
         )
     assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _NAME_LINK_ROUTES)
+@pytest.mark.parametrize(
+    ("target", "headers", "code"),
+    [
+        ("victim", {"X-Session-Key": "dashboard:mine"}, "owner_only"),
+        ("victim", {}, "session_required"),
+        ("mine", {"X-Session-Key": "dashboard:mine"}, None),
+    ],
+)
+async def test_a_name_template_link_route_is_held_by_the_middleware(
+    tmp_path, method, path, body, target, headers, code
+):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal", link_param="name"),
+            method,
+            path.format(k=target),
+            body,
+            headers,
+        )
+    if code is None:
+        assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+    else:
+        assert (status, data.get("code")) == (403, code)
 
 
 @pytest.mark.asyncio
@@ -763,6 +825,36 @@ async def test_owner_and_host_callers_are_untouched(tmp_path, mode, method, path
     with _placed(True):
         status, data = await _call(app, method, path.format(k="victim"), body, {})
     assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+# ── the side stop, with a side turn in flight ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "stopped"),
+    [("victim", False), ("mine", True)],
+    ids=["another-chat", "its-own-chat"],
+)
+async def test_a_sandboxed_caller_stops_a_side_turn_only_in_its_own_chat(tmp_path, target, stopped):
+    from kiro_crew.dashboard.side_state import SideState
+
+    state, _ = _state_with_slots(tmp_path)
+    slot = state._slots[target]
+    turn = asyncio.ensure_future(asyncio.Event().wait())
+    slot._side = SideState(open=True, last_run_id="run-1", is_complete=False, task=turn)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/{target}/side/stop",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == ((200, None) if stopped else (403, "owner_only"))
+    assert turn.cancelled() is stopped
+    assert (slot._side.task is turn) is not stopped
+    turn.cancel()
 
 
 # ── a slot rebound after the checkpoint admitted the caller ──

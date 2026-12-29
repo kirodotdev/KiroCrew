@@ -364,6 +364,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         # notification writes
         ("DELETE", "/api/notifications"),
         ("POST", "/api/notifications/clear"),
+        ("POST", "/api/notifications/inbox/dismiss"),
         ("POST", "/api/notifications/ack"),
         ("POST", "/api/notifications/unack"),
         ("POST", "/api/notifications/ack-all"),
@@ -1115,6 +1116,8 @@ ELSEWHERE: dict[tuple[str, str], str] = {
     ("POST", "/api/notifications/push/unsubscribe"): "stricter owner check",
     ("POST", "/api/notifications/own/ack"): "stricter owner check on its dashboard leg; an "
     "app acks only its own notes",
+    ("POST", "/api/notifications/feedback"): "stricter owner check",
+    ("DELETE", "/api/notifications/bot-rules"): "stricter owner check",
     # The machine owner alone: teammates are refused too.
     ("GET", "/api/security/credential-redaction"): "the machine owner alone",
     ("GET", "/api/ws/terminal/{session_id}"): "the machine owner alone",

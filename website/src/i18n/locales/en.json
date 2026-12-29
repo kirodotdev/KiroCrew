@@ -158,6 +158,12 @@
       "app_off": "This app is turned off, so it can't show the browser. Turn it on in Apps to see the page again.",
       "actions": "What the Bot did"
     },
+    "chatDelete": {
+      "asked_by": "The app {{app}} asks to delete this chat and its whole history. This cannot be undone.",
+      "confirm": "Delete chat",
+      "running": "This chat is still answering. Deleting it stops the answer.",
+      "title": "Delete “{{title}}”?"
+    },
     "browserSites": {
       "add_title": "Allow a new browsing site?",
       "add_asked_by": "{{app}} asks to add the site below to the pages its own agent may browse.",
@@ -173,6 +179,8 @@
   },
   "apps": {
     "backend": {
+      "server_down": "Server not running",
+      "server_down_retry": "To retry now, disable and re-enable {{app}}.",
       "restart_exhausted_title": "{{app}} keeps failing to restart",
       "restart_exhausted_message_one": "{{app}} has failed to restart {{count}} time in a row and will keep retrying every few minutes. To retry now, disable and re-enable {{app}}.",
       "restart_exhausted_message_other": "{{app}} has failed to restart {{count}} times in a row and will keep retrying every few minutes. To retry now, disable and re-enable {{app}}."
@@ -266,6 +274,7 @@
       "deleteHistory": {
         "confirm": "Delete",
         "desc": "This permanently deletes all conversation history and starts a new session. Cannot be undone.",
+        "failed": "Could not delete the chat history. Try again.",
         "title": "Delete chat history?"
       },
       "editor": {
@@ -437,6 +446,9 @@
         "cancel": "Cancel",
         "confirm": "Reset",
         "desc": "Full reset: clears conversation, activity log, screenshots, and all learned preferences. “{{name}}” starts completely fresh.",
+        "failed": "Could not reset “{{name}}”. The chat was not deleted. Try again.",
+        "history_kept": "Everything else was cleared, but the chat was not deleted. Press “Reset” to delete the chat too.",
+        "owner_only": "Only the owner of this Crew can reset “{{name}}”.",
         "title": "Reset “{{name}}”?"
       },
       "settingsPanel": {
@@ -1213,8 +1225,7 @@
       "split_right": "Split right",
       "split_right_d": "Split right ({{shortcut}})",
       "type_to_filter": "Type to filter…",
-      "preparing_catch_up": "Preparing your catch-up…",
-      "read_only_kept_answer": "Unsent draft in {{name}}'s chat"
+      "preparing_catch_up": "Preparing your catch-up…"
     },
     "cliPanel": {
       "copy_selection": "Copy selection"
@@ -1823,47 +1834,6 @@
       "row_menu": "More actions for {{name}}",
       "unstar_failed": "Couldn't remove this bot from the sidebar."
     },
-    "mcpBrowserModal": {
-      "add_server": "Add Server",
-      "and_enable_it_there_to_start_using_it": "and enable it there to start using it.",
-      "back_to_results": "Back to results",
-      "deprecated": "deprecated",
-      "install": "Install",
-      "install_plan": "Install plan",
-      "installed": "Installed",
-      "installed_disabled": "Installed (disabled)",
-      "installed_disabled_review_the_entry_in_the_serve": "Installed disabled. Review the entry in the servers table",
-      "installing": "Installing...",
-      "installs_disabled_you_review_and_enable_it_from": "Installs disabled — you review and enable it from the servers table.",
-      "loading_details": "Loading details...",
-      "mcp_server_search_results": "MCP server search results",
-      "name_in_use": "Name in use",
-      "no_description_available": "No description available.",
-      "requires_environment_variables": "Requires environment variables",
-      "select_a_server_to_preview": "Select a server to preview",
-      "set_these_in_the_server_config_before_enabling_i": "Set these in the server config before enabling it.",
-      "source": "Source",
-      "v": "v",
-      "popular_mcp_servers": "Popular MCP servers"
-    },
-    "mcpCustomServerModal": {
-      "args": "args",
-      "cancel": "Cancel",
-      "command": "command",
-      "enable_immediately": "Enable immediately",
-      "env": "env",
-      "headers": "headers",
-      "loading_current_spec": "Loading current spec…",
-      "mcpservers": "mcpServers",
-      "otherwise_added_disabled_enable_in_the_table": "(otherwise added disabled — enable in the table)",
-      "paste_config_hint": "Paste an <servers/> block from a README, a <map/> map, or a single spec. Specs take <command/>/<args/>/<env/> (stdio) or <url/>/<headers/> (remote).",
-      "saving_keeps_the_server_s_enabled_disabled_state": "Saving keeps the server's enabled/disabled state.",
-      "server_name": "server-name",
-      "server_name_2": "Server name",
-      "that_looks_like_a_single_server_spec_give_it_a_n": "That looks like a single server spec — give it a name:",
-      "url": "url",
-      "will_add": "Will add"
-    },
     "messageErrorBoundary": {
       "message_failed_to_render": "Message failed to render"
     },
@@ -1944,6 +1914,11 @@
         "retry": "Retry"
       },
       "notificationInbox": {
+        "crew_and_bot": "{{crew}} · {{bot}}",
+        "crew_off": "Smart notification is off on {{crew}}, so what waits on you there isn't listed here.",
+        "crew_old": "{{crew}} needs an update before what waits on you there can be listed here.",
+        "crew_failed": "Couldn't read what waits on you on {{crew}}. Open that crew to check.",
+        "remote_answer_failed": "Couldn't confirm that {{crew}} got your answer. Check that it's connected, then try again.",
         "title": "Waiting on you",
         "empty": "Nothing is waiting on you",
         "open_chat": "Open chat",
@@ -1956,6 +1931,14 @@
         "done_unknown": "Couldn't check whether you can take this off the list. The button shows once that check works.",
         "chat_only": "This can only be answered in its chat.",
         "chat_only_options": "Some options can only be answered in the chat.",
+        "remove_item": "Take off this list",
+        "clear_list": "Remove all from list",
+        "clear_list_note": "Removing an item answers nothing. Its chat still waits.",
+        "removed": "Removed.",
+        "removed_waits": "Removed. Still waiting in the chat.",
+        "clear_items_one": "Remove {{count}}? The chat still waits",
+        "clear_items_other": "Remove {{count}}? Chats still wait",
+        "show_read_count": "Show read ({{count}})",
         "waiting_title": "Waiting for your reply",
         "row_meta": "{{chat}} · {{time}}",
         "bell_count_one": "{{count}} item waiting on you",
@@ -1970,8 +1953,26 @@
         "approve_leads_to": "Approve once: this one call runs now. The next call that needs approval asks again.",
         "approve_request_leads_to": "Approve: the request above runs now. A later request that needs approval asks again.",
         "approve_session_leads_to": "{{button}}: the request above runs now. Later requests of the same kind run without asking until this session ends.",
+        "clear_full": "Some items are still here: at most 500 waiting items can be off this list. Answer a few of them, then try again.",
         "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
+      },
+      "noteFeedback": {
+        "next_time": "Next time",
+        "answer_group": "How notes like this reach you next time",
+        "sooner": "Sooner",
+        "later": "Later",
+        "not_needed": "Not needed",
+        "rule_line_now": "From now on, {{source}} notes from {{bot}} ring.",
+        "rule_line_digest": "From now on, {{source}} notes from {{bot}} land quietly.",
+        "rule_line_silent": "From now on, {{source}} notes from {{bot}} stay silent.",
+        "tag_now": "Raised by your rule",
+        "tag_digest": "Held by your rule",
+        "tag_silent": "Silenced by your rule",
+        "undo": "Undo",
+        "answer_failed": "Couldn't save your answer. Try again.",
+        "undo_failed": "Couldn't undo the rule. Try again.",
+        "read_failed": "Couldn't load the answer buttons for Bot notes. Try again."
       }
     },
     "onboardingChapterShell": {
@@ -2306,7 +2307,8 @@
       "reference_in_chat": "Reference in chat",
       "rename": "Rename",
       "reveal_in_sidebar": "Reveal in sidebar",
-      "tags": "Tags…"
+      "tags": "Tags…",
+      "save_as_favorite": "Save as favorite"
     },
     "newFolderMoveDialog": {
       "cancel": "Cancel",
@@ -3540,19 +3542,7 @@
       "system_created": "{{by}} created #{{channel}}",
       "system_added": "{{by}} added {{member}} to #{{channel}}",
       "system_removed": "{{by}} removed {{member}} from #{{channel}}",
-      "add_reaction": "React",
-      "working_transcript": "Working transcript",
-      "back_to_messages": "Back to messages",
-      "unread_count_one": "{{count}} unread message",
-      "unread_count_other": "{{count}} unread messages",
-      "retry": "Retry",
-      "needs_answer": "Answer {{name}}",
-      "home_open_failed": "Couldn't open {{name}}'s messages. Showing its working transcript instead.",
-      "stop": "Stop",
-      "unanswered_here": "{{name}} hasn't replied here.",
-      "unanswered_transcript": "See the working transcript.",
-      "home_ready": "{{name}}'s messages are ready.",
-      "open_home": "Open"
+      "add_reaction": "React"
     },
     "agentsPage": {
       "failed": "Failed"
@@ -4375,6 +4365,7 @@
         "announced_no_action_continuing": "announced but not done · continuation sent automatically",
         "approval_answered_no": "Rejected",
         "approval_answered_yes": "Approved",
+        "approval_card_closed": "Approval card closed",
         "backend_error_continuing": "backend error · continuation sent automatically",
         "cancelled_continuing": "stalled tool call cancelled · continuation sent automatically",
         "command_finished": "Command finished",
@@ -4535,6 +4526,10 @@
         "throttle_resuming": "Requests are being throttled — finishing this answer…"
       },
       "gatewayNotice": {
+        "bot_chat_not_saved": "New messages in this chat are not saved. Copy what you want to keep.",
+        "chat_not_saved": "New messages in this chat are not saved. Start a new chat to write messages that are saved.",
+        "context_overflow_compacting": "This chat got too big to send. It is compacted to continue.",
+        "context_overflow_removing_images": "This chat got too big to send. Images are removed to continue.",
         "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",
         "terminal_output_waiting": "The agent gets this command's output with your next message.",
         "turn_limit_minutes_one": "{{count}}-minute",
@@ -4563,6 +4558,12 @@
         "crew_turn_no_permit": "This crew's turn never started: it waited for a free background-turn slot and gave up. Nothing ran and nothing was rolled back. The crew gets another turn on its next signal or idle cycle; raise `dashboard.max_background_turns` if the fleet is queueing at the cap.",
         "turn_interrupted_restart": "This turn was interrupted when the app restarted. Review the partial output above, then resume to continue.",
         "turn_interrupted_close": "This turn was interrupted when its chat was closed. Review the partial output above, then resume to continue.",
+        "turn_interrupted_restart_recovered": "This turn was interrupted when the app restarted.",
+        "turn_interrupted_close_recovered": "This turn was interrupted when its chat was closed.",
+        "session_busy_recovered": "The session was busy.",
+        "turn_stalled_recovered": "The turn stalled.",
+        "tool_stalled_recovered": "A tool appeared stalled.",
+        "tools_not_ready_recovered": "The agent could not start because its built-in tools were not ready in time.",
         "capability_tool_limits_unsupported": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick another agent harness, then send your message again.",
         "capability_tool_limits_unsupported_named": "{{setting}} can’t apply this bot’s tool limits. In this bot’s settings, pick {{harnesses}}, then send your message again.",
         "capability_tool_limits_unsupported_picked": "{{setting}} can’t apply this bot’s tool limits. Pick another agent harness, then start a new chat.",
@@ -4598,6 +4599,7 @@
         "image_history_restarting": "The model service kept an image it can no longer process — restarting the model session without image history and continuing…",
         "conversation_rejected_restarting": "The model service keeps rejecting this conversation — restarting the model session and retrying (this chat's messages are kept; the model rebuilds its working context from them)…",
         "compaction_retrying": "Compaction failed — retrying…",
+        "compaction_failed_turn_ended": "Send a message to continue. Compaction failed and ended this turn.",
         "session_reset_continuing": "Session reset — running the next message with this chat's history",
         "auto_continue_cancelled_superseded": "Auto-continue cancelled — your message takes over.",
         "auto_continue_cancelled_rebound": "Auto-continue cancelled — this chat moved to another session, nothing was run.",
@@ -4677,7 +4679,10 @@
         "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
         "terminal_output_not_queued_full": "Paste the command's output into your message if the agent needs it.",
         "terminal_output_not_queued_secret": "Paste the output yourself if the agent needs it. It looked like a password or key.",
-        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again."
+        "program_wake_failed": "This bot failed your program's request (ref: {{ref}}) and won't retry. Check what it already did, then have your program send it again.",
+        "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. It was one of the background tasks using the most memory ({{mb}} MB).",
+        "queue_removal_unsaved": "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.",
+        "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
       },
       "userMessage": {
         "cancel": "Cancel",
@@ -5298,7 +5303,9 @@
       "show_sessions_count_one": "Show {{n}} session",
       "show_sessions_count_other": "Show {{n}} sessions",
       "hide_sessions_count_one": "Hide {{n}} session",
-      "hide_sessions_count_other": "Hide {{n}} sessions"
+      "hide_sessions_count_other": "Hide {{n}} sessions",
+      "new_chat_with_favorite": "New chat with favorite",
+      "manage_favorites": "Manage favorites…"
     },
     "contextBreakdown": {
       "axis_turn_n": "Turn {{n}}",
@@ -6741,7 +6748,17 @@
         "off_failed": "{{source}} refresh was switched off after it failed",
         "off_failed_updated": "{{source}} refresh was switched off after it failed · updated {{ago}}",
         "not_recording": "Refreshes are paused: Crew isn't recording page data right now.",
-        "bot_paused": "Refreshes are paused while this Bot is paused."
+        "bot_paused": "Refreshes are paused while this Bot is paused.",
+        "summary_off": "“{{source}}” summary is off",
+        "summary_off_teammate": "“{{source}}” summary is off · the Crew's owner turns it on",
+        "summary_turn_on": "Turn on",
+        "summary_on": "“{{source}}” summary is on",
+        "summary_turn_off": "Turn off",
+        "summary_definition": "Reads {{sources}}: “{{prompt}}”",
+        "summary_refused": "“{{source}}” summary is blocked by the security policy and not running",
+        "summary_cost": "Uses model credits only after a change in {{sources}}, at most {{calls}} calls an hour.",
+        "summary_turn_on_tip": "Writes a short text about them on this page.",
+        "summary_remove_approval": "Remove approval"
       }
     },
     "migrationPage": {
@@ -6882,35 +6899,13 @@
         "change_directory_hint": "The workspace will read its memory, lessons, history and knowledge base from the new folder. Nothing is moved."
       },
       "mcpTab": {
-        "actions": "Actions",
-        "add_custom": "Add Custom",
-        "add_server": "Add Server",
         "apply": "Apply",
-        "apply_commits_to_kirocrew_mcp_json_provider_glob": "— Apply commits to mcp.json (in ~/.kiro/crew by default) + provider globals as opted-in.",
         "applying": "Applying…",
-        "clear_search": "Clear search",
         "discard": "Discard",
-        "edit_the_server_s_json_spec": "Edit the server's JSON spec",
         "filter_servers_or_tools": "Filter servers or tools…",
-        "globals": "Globals",
-        "kiro": "Kiro",
         "kirocrew": "{{productName}}",
-        "last_probed": "Last probed",
-        "name": "Name",
         "no_matching_servers": "No matching servers",
-        "no_mcp_servers_configured": "No MCP servers configured",
-        "pending_change_one": "{{count}} pending change",
-        "pending_change_other": "{{count}} pending changes",
-        "probe_mcp_servers": "Probe MCP servers",
-        "status": "Status",
-        "tool_list_read_from_the_package_s_declaration_th": "Tool list read from the package's declaration; the server was not spawned to verify it starts.",
-        "tools": "Tools",
-        "undo": "Undo",
-        "uninstall": "Uninstall",
-        "declared": "Declared",
-        "mcp_deny_spared": "This is one of {{productName}}'s own servers, so on {{name}} turning off one tool here stops only that tool.",
-        "tools_count_one": "{{n}} tool",
-        "tools_count_other": "{{n}} tools"
+        "mcp_deny_spared": "This is one of {{productName}}'s own servers, so on {{name}} turning off one tool here stops only that tool."
       },
       "memoryGraphTab": {
         "loading_graph_data": "Loading graph data…",
@@ -8074,7 +8069,31 @@
         "default_session_folder_none": "None (unfiled)",
         "default_session_folder_deleted": "Deleted folder",
         "default_session_folder_save_failed": "The default folder could not be saved. Try again.",
-        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here."
+        "default_session_folder_load_failed": "Your sidebar folders could not be loaded, so they are not listed here.",
+        "session_favorites": "Favorite sessions",
+        "session_favorites_hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
+        "session_favorites_empty": "No favorites yet. Add one here, or use Save as favorite in a session's menu.",
+        "session_favorites_add": "Add favorite",
+        "session_favorites_full": "At most {{max}} favorites. Remove one to add another.",
+        "session_favorites_agent": "Agent or Bot",
+        "session_favorites_default_agent": "Default agent",
+        "session_favorites_default_model": "Default model",
+        "session_favorites_kind_bot": "Bot",
+        "session_favorites_kind_template": "Agent template",
+        "session_favorites_model": "Model",
+        "session_favorites_effort": "Reasoning effort",
+        "session_favorites_memory_mode": "Memory mode",
+        "session_favorites_label": "Name in the menu",
+        "session_favorites_label_ph": "Optional",
+        "session_favorites_sets_nothing": "Pick an agent, a model, an effort or a memory mode: with none, this would start the same chat as New.",
+        "session_favorites_save": "Save favorite",
+        "session_favorites_cancel": "Cancel",
+        "session_favorites_save_failed": "The favorites could not be saved.",
+        "session_favorites_move_up": "Move favorite up",
+        "session_favorites_move_down": "Move favorite down",
+        "session_favorites_edit": "Edit favorite",
+        "session_favorites_remove": "Remove favorite",
+        "session_favorites_more": "More actions for {{favorite}}"
       },
       "computerUsePanel": {
         "more_title": "More",
@@ -8391,6 +8410,8 @@
         "category_all_smart_note": "Smart notification is on, so only Interrupted dictation plays this sound. Silent here also silences Knock.",
         "smart_notification_hint": "The bell lists only what waits on you from every chat, such as approvals, questions and choices. You can answer most of them there. What a scheduled job itself sends to a chat app still arrives.",
         "smart_notification_hides": "Hides and silences everything that needs nothing from you, including failed scheduled jobs and failed tasks. Failures still show on the Schedule and Task Runner pages, and turning this off shows the hidden notifications again.",
+        "smart_notification_remote": "Include remote crews",
+        "smart_notification_remote_hint": "Each crew needs its own Smart notification on.",
         "smart_notification_save_failed": "Couldn't change Smart notification. Try again.",
         "app": "app",
         "channel_member": "Bot messages",
@@ -8444,6 +8465,19 @@
         "priority_passive": "Passive",
         "dnd_until_off": "Until I turn it off",
         "dnd_on_manual": "On until you turn it off"
+      },
+      "notificationsLearnedRules": {
+        "title": "Learned rules",
+        "toggle_label": "Learn when to ping from my answers",
+        "toggle_hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+        "rule_now": "Rings",
+        "rule_digest": "Lands quietly",
+        "rule_silent": "Stays silent",
+        "empty": "Give two notes from one Bot and source the same answer to make a rule.",
+        "load_failed": "Couldn't load your learned rules. Try again.",
+        "save_failed": "Couldn't save this setting. Try again.",
+        "switch_load_failed": "Couldn't load this setting. Try again.",
+        "owner_check_failed": "Couldn't confirm this is your Crew. Undo stays hidden until it does."
       },
       "postureDisclosure": {
         "unavailable": "unavailable",
@@ -8526,7 +8560,7 @@
         "loading_governance_policy": "Loading governance policy…",
         "loading_security_posture": "Loading security posture…",
         "no_enterprise_policy_in_effect": "No enterprise policy in effect",
-        "no_policy_author_ceiling": "No policy or host profile limits the host surface. App and task profiles can still limit their own scopes. To set a ceiling, write <policy/> and per-surface <profiles/>.",
+        "no_policy_author_ceiling": "No policy or host profile limits the host surface. App and task profiles can still limit their own scopes. To set a ceiling, write <policy/> and per-surface <profiles/>. A policy change shows up after the next restart.",
         "not_restricted": "Not restricted",
         "off": "off",
         "optional_why_shown_to_the_agent_when_this_rule_fir": "Optional: why. Shown to the agent when this rule fires",
@@ -9071,6 +9105,7 @@
         "launch_cancelled_same_settings": "Cancelled. To start a crew with the same settings, choose Launch another crew.",
         "launch_done": "Done — your new crew is ready and now appears in My Crews.",
         "launch_done_unsigned": "The crew is ready and appears in My Crews, but Kiro is not signed in on it yet. Finish the sign-in above.",
+        "launch_denied_policy": "An AWS administrator can also attach the whole launcher policy, not only the denied action, to the user, role or IAM Identity Center permission set behind this launch's AWS profile ({{profile}}).",
         "launch_failed_title": "Launch failed",
         "launch_failed_check_crews": "The launch did not finish. Check My Crews before launching again.",
         "launch_failed_crew_listed": "The launch did not finish. Its crew is listed in My Crews, where you can fix or delete it.",
@@ -9234,7 +9269,8 @@
       },
       "webhooksPanel": {
         "inbound_webhooks": "Inbound webhooks",
-        "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running"
+        "could_not_read_webhook_status": "Could not read webhook status — check that the gateway is running",
+        "still_needed": "Still needed: {{name}}"
       },
       "watchesSection": {
         "new_watch": "New watch",
@@ -9247,15 +9283,19 @@
         "last_check_failed": "The last check failed",
         "paused_needs_access": "It needs your sign-in or permission",
         "paused_target_gone": "Its chat, Bot or agent is gone",
-        "paused_kept_failing": "Its checks kept failing",
+        "paused_by_hand": "Paused by hand",
+        "paused_after_failures": "Paused after failures",
+        "failed_not_found": "What it checks was not found",
+        "failed_invalid": "Its settings do not work",
+        "failed_rate_limited": "The service asked to slow down",
         "delete": "Delete",
         "delete_confirm": "Delete “{{name}}”?",
         "could_not_read": "Could not read your watches. Check that the gateway is running",
         "could_not_create": "Could not create the watch",
         "test_failed": "The test failed",
-        "already_there": "Already there, will not wake the agent: {{total}}",
-        "there_now": "Found now: {{total}}",
-        "new_since": "New since the last check: {{total}}",
+        "already_there": "Already there: {{total}}",
+        "new_items": "New: {{total}}",
+        "partial": "Some older open requests are not tracked. The first change to one of them will not wake the agent.",
         "what": "What to watch",
         "wake": "Wake",
         "to": "Wakes {{name}}",
@@ -9931,6 +9971,13 @@
     "cancel_conflict_ended": "Not cancelled: it already ended.",
     "cancel_failed": "Cancel failed.",
     "cancel_work": "Cancel",
+    "start_now": "Start now",
+    "start_now_cost": "Runs this turn past the Crew limit. Other queued turns keep their place. Up to two can start early at once.",
+    "start_now_label": "Start this queued message now",
+    "start_now_limit": "Two turns already started early. Try again when one ends.",
+    "start_now_memory": "The host cannot confirm enough memory is available. Try again soon.",
+    "start_now_failed": "Start now failed.",
+    "started_ahead": "The Crew owner started a turn ahead of the queue.",
     "created_by": "Created by {{name}}",
     "created_by_with_login": "Created by {{name}} ({{login}})",
     "filter_counts": "{{shown}} matching · {{hidden}} hidden by this filter",
@@ -10245,6 +10292,13 @@
       "state_failed": "Could not reach {{productName}}",
       "allow_mic": "Allow microphone in Settings",
       "busy": "Still working on the last request",
+      "not_taken": "Wait until this chat is free, then send again.",
+      "not_taken_editor": "Finish editing the waiting message in the chat, then send again.",
+      "not_taken_stopping": "Wait a moment, then send again.",
+      "not_taken_paused": "Resume the crew in {{productName}}, then send again.",
+      "not_taken_sign_in": "Sign in, then send the waiting message from the chat page.",
+      "activity_read_failed": "Open this to ask again. {{productName}} lost track of its helpers, and they can no longer click or type.",
+      "activity_read_failed_open": "Ask again to continue. {{productName}} lost track of its helpers, and they can no longer click or type.",
       "computer_use_off": "Turn on Computer Use in Settings",
       "send_failed": "Could not send. Try again.",
       "action_failed": "Could not do that. Try again.",
@@ -10273,7 +10327,12 @@
       "live_voice_stopped": "Live conversation stopped. Start listening again to use the speech-to-text in Settings → Voice.",
       "listening_ended": "Listening stopped",
       "status_speaking": "Reading aloud",
-      "voice_failed": "Voice failed"
+      "voice_failed": "Voice failed",
+      "context": "Goes with your request",
+      "context_selection": "Selected text",
+      "context_selection_cut": "Start of selected text",
+      "context_selection_too_long": "Selection left out: text too large",
+      "context_leave_out": "Leave out {{name}}"
     },
     "step": {
       "an_app": "an app",
@@ -10287,7 +10346,20 @@
       "press_a_key": "Press a key in {{app}}",
       "set_value": "Fill in a field in {{app}}",
       "scroll": "Scroll in {{app}}",
-      "perform_action": "Use a control in {{app}}"
+      "perform_action": "Use a control in {{app}}",
+      "read_file": "Read a file",
+      "edit_file": "Change a file",
+      "run_command": "Run a command",
+      "search_web": "Search the web",
+      "read_page": "Read a web page",
+      "browser": "Use the browser",
+      "helper": "Work with a helper",
+      "reminder": "Use reminders",
+      "memory": "Use memory",
+      "draw": "Draw on the screen",
+      "own": "Use {{productName}}",
+      "connector": "Use {{app}}",
+      "tool": "Use a tool"
     },
     "shortcut": {
       "error_reserved": "Another shortcut already uses this",

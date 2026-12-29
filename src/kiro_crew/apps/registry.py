@@ -52,7 +52,7 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from kiro_crew import platform_compat
+from kiro_crew import env_wsl, platform_compat
 from kiro_crew.release_channel import distribution_name as _distribution_name
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -206,7 +206,11 @@ async def _run_app_build(
         # Resolve to a full path, mirroring the pip branch below: on Windows npm
         # is ``npm.CMD``, which shutil.which finds but CreateProcess cannot spawn
         # by the bare name "npm".
-        npm = shutil.which("npm")
+        # On WSL the appended Windows PATH would run Windows node.exe outside the sandbox.
+        build_env["PATH"] = env_wsl.path_without_windows_drives(build_env.get("PATH", ""))
+        npm = await asyncio.to_thread(
+            shutil.which, "npm", path=env_wsl.path_without_windows_drives()
+        )
         if not npm:
             # Off PATH, the backend's lookup finds both, and its node goes on npm's
             # PATH. Imported here: backend imports this module. Off the loop: the
@@ -992,7 +996,6 @@ if _typing.TYPE_CHECKING:
         is_reserved_app_name,
         registry_source_repository,
         repository_bound_grant_denied,
-        set_app_provenance,
         trusted_app_repository,
         unknown_permissions_warnings,
         update_app,
@@ -1039,8 +1042,6 @@ if _typing.TYPE_CHECKING:
         _roll_back_post_script_refusal,
         _set_aside_new_layout_files,
         _unpoison_rejected_checkout,
-        app_record_lock,
-        read_bytes_with_retry,
     )
     from kiro_crew.apps.registry_pipeline.manifests import (  # noqa: F401
         _REGISTRY_ROW_KEYS,
@@ -1236,6 +1237,7 @@ if _typing.TYPE_CHECKING:
         anonymous_git_env,
         contextlib,
         isolated_git_home,
+        isolated_user_config,
         mkdtemp,
         os,
         resolve_ssh_auth_sock,

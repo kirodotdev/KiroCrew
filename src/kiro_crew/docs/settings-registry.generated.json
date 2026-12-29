@@ -966,7 +966,7 @@
       "label": "Default Approval Mode",
       "tab": "chat",
       "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.",
+      "hint": "New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.",
       "configKey": "dashboard.default_approval_mode",
       "guidable": false
     },
@@ -1058,6 +1058,14 @@
       "route": "/settings/chat/models?highlight=key%3Aagent.fallback_model",
       "hint": "Used when your model stays rate-limited after its retries. Auto picks an available model, and Disabled turns this off. The chat announces the switch, and the chat keeps the fallback model until your model recovers.",
       "configKey": "agent.fallback_model",
+      "guidable": true
+    },
+    {
+      "id": "chat.favorite-sessions",
+      "label": "Favorite sessions",
+      "tab": "chat",
+      "route": "/settings/chat/favorite-sessions?highlight=chat.favorite-sessions",
+      "hint": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu. Each one starts on its own agent or Bot, model, reasoning effort and memory mode.",
       "guidable": true
     },
     {
@@ -1837,10 +1845,25 @@
       "guidable": false
     },
     {
+      "id": "connections.connections",
+      "label": "Connections",
+      "tab": "connections",
+      "route": "/settings/connections/connections?highlight=connections.connections",
+      "guidable": false
+    },
+    {
+      "id": "connections.mcp-servers",
+      "label": "MCP Servers",
+      "tab": "connections",
+      "route": "/settings/connections/mcp-servers?highlight=connections.mcp-servers",
+      "description": "Tool servers your agent connects to, and how they are shared across chats",
+      "guidable": false
+    },
+    {
       "id": "connections.oauth-client-github",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-github",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-github",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1848,7 +1871,7 @@
       "id": "connections.oauth-client-asana",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-asana",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-asana",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1856,7 +1879,7 @@
       "id": "connections.oauth-client-slack",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-slack",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-slack",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1864,7 +1887,7 @@
       "id": "connections.oauth-client-google",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-google",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-google",
       "description": "One Google OAuth client for Gmail, Drive, Calendar, Sheets, Docs and Slides",
       "guidable": false
     },
@@ -1872,7 +1895,7 @@
       "id": "connections.remember-mcp-sign-ins-across-sessions",
       "label": "Remember MCP sign-ins across sessions",
       "tab": "connections",
-      "route": "/settings/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
+      "route": "/settings/connections/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
       "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "guidable": false
@@ -2055,6 +2078,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
       "hint": "Slack under Messaging Channels is one Slack app that all bots share; this gives each bot its own.",
+      "guidable": true
+    },
+    {
+      "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
+      "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
       "guidable": true
     },
     {
@@ -2614,6 +2645,13 @@
       "guidable": true
     },
     {
+      "id": "instances.phone-access",
+      "label": "Phone access",
+      "tab": "instances",
+      "route": "/settings/instances?highlight=instances.phone-access",
+      "guidable": false
+    },
+    {
       "id": "instances.remote-control",
       "label": "Remote Control",
       "tab": "instances",
@@ -2705,11 +2743,29 @@
       "guidable": true
     },
     {
+      "id": "notifications.include-remote-crews",
+      "label": "Include remote crews",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.smart_notification_remote_crews",
+      "hint": "Each crew needs its own Smart notification on.",
+      "configKey": "dashboard.smart_notification_remote_crews",
+      "guidable": true
+    },
+    {
       "id": "notifications.sound-category-dictation",
       "label": "Interrupted dictation",
       "tab": "notifications",
       "route": "/settings/notifications/percategory?highlight=notifications.sound-category-dictation",
       "description": "Plays a sound when dictation stops before you end it",
+      "guidable": true
+    },
+    {
+      "id": "notifications.learn-when-to-ping-from-my-answers",
+      "label": "Learn when to ping from my answers",
+      "tab": "notifications",
+      "route": "/settings/notifications/sources?highlight=key%3Adashboard.note_feedback",
+      "hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+      "configKey": "dashboard.note_feedback",
       "guidable": true
     },
     {

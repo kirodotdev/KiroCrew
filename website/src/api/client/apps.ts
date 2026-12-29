@@ -37,6 +37,10 @@ export interface InstallStreamResult {
    * proof (`updateApp(name, 'registry:' + name, trustRepository)`).
    */
   trustRepository?: string
+  /** What the new version gains at once (`updateAsk.ts`), when the update waits for a yes to it. */
+  version?: string
+  added?: unknown
+  consent?: string
   /** On a `git_unavailable` refusal: git's download page for the gateway host's OS. */
   downloadUrl?: string
   needsClientInstall?: boolean
@@ -204,6 +208,7 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     }).then(j),
     // Takes approved `agentTools` entries out; owner only, and it does not enable the app.
     revokeAgentTools: (name: string, entries: string[]) => post('/api/apps/' + encodeURIComponent(name) + '/enable', { agentToolsRevoke: entries }).then(j),
+    // Turns the whole app off and pauses its grant, so its Bots ask again too.
     disableApp: (name: string) => post('/api/apps/' + encodeURIComponent(name) + '/disable').then(j),
     /** `POST /api/browser/recipe-watch-off`: takes back one watch recipe's run-by-itself yes (owner only). */
     stopAppRecipeWatch: (name: string, recipe: string) => post('/api/browser/recipe-watch-off', { app: name, recipe }).then(j) as Promise<{ ok: boolean; removed?: boolean; error?: string }>,
@@ -227,9 +232,10 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     // `trustRepository` is the consent proof from an `app_trust_local_only`
     // refusal, sent with `source: registry:<name>` to switch the app's local-only
     // grant to that repository for this update (the server puts it back on failure).
-    updateApp: (name: string, source?: string, trustRepository?: string) => post(
+    // `permissionsConsent` is the yes to what the new version adds (`updateAsk.ts`).
+    updateApp: (name: string, source?: string, trustRepository?: string, permissionsConsent?: string) => post(
       '/api/apps/' + encodeURIComponent(name) + '/update',
-      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}) },
+      { ...(source ? { source } : {}), ...(trustRepository ? { trustRepository } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) },
     ).then(j),
     migrateCleanup: (name: string) => del('/api/apps/' + encodeURIComponent(name) + '/migrate-cleanup').then(j),
     // apps is intentionally `any[]`: each page (AppsPage/MigrationPage/AppDetailPage)
@@ -261,12 +267,13 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       agentToolsConsent?: string[],
       // The `pods`, `api`, `hosts` and `ownerActions` entries the same card listed (`listedGrantsConsent`).
       grantsConsent?: Record<string, string[]>,
+      permissionsConsent?: string,
     ): Promise<InstallStreamResult> => {
       const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)
       const res = await fetch('/api/apps/registry/install-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ..._sk },
-        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}) }),
+        body: JSON.stringify({ name, ...(agentToolsConsent?.length ? { agentToolsConsent } : {}), ...(listed ? { grantsConsent } : {}), ...(permissionsConsent ? { permissionsConsent } : {}) }),
         signal,
       })
       if (!res.ok) {

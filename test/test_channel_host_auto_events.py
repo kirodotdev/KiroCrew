@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -682,7 +683,7 @@ def test_home_placeholders_expand_and_loader_keys_go_inside(monkeypatch: Any) ->
 
     monkeypatch.setenv("HOME", "/home/someone")
     entry = {
-        "command": "/bin/sh",
+        "command": sys.executable,
         "args": ["${HOME}/srv.py"],
         "env": {"PYTHONPATH": "${HOME}/lib", "B": "2"},
     }
@@ -770,7 +771,7 @@ async def test_declared_env_survives_the_wrap(monkeypatch: Any) -> None:
     import kiro_crew.sandbox_rlimit as sandbox_rlimit
 
     monkeypatch.setattr(sandbox_rlimit, "create_subprocess_limited", spawn)
-    entry = {"command": "/bin/sh", "env": {"AWS_REGION": "declared"}}
+    entry = {"command": sys.executable, "env": {"AWS_REGION": "declared"}}
     with pytest.raises(OSError):
         await mcp_stdio.McpStdioClient(entry)._spawn()
     assert seen["AWS_REGION"] == "declared"
@@ -1224,7 +1225,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
     allowed = {"gh": True}
     audited: list[bool] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append(allowed[server])
         return allowed[server]
@@ -1243,7 +1244,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
 async def test_a_rebound_chat_gets_its_own_first_audit(monkeypatch: Any, tmp_path: Path) -> None:
     audited: list[tuple[str, str]] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append((agent, app))
         return True
@@ -1299,7 +1300,7 @@ def test_a_governance_row_carries_its_app_in_metadata(monkeypatch: Any) -> None:
     import kiro_crew.sel as sel_module
 
     events: list[Any] = []
-    log = sel_module.SecurityEventLog.__new__(sel_module.SecurityEventLog)
+    log = object.__new__(sel_module.SecurityEventLog)
     monkeypatch.setattr(
         log, "log", lambda event, critical=False: events.append(event), raising=False
     )
@@ -1490,7 +1491,7 @@ async def test_the_request_deadline_covers_the_write() -> None:
 @pytest.mark.asyncio
 async def test_the_audited_answer_is_the_one_acted_on(monkeypatch: Any, tmp_path: Path) -> None:
     # The ceiling denies between the plain read and the audited one.
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         return not audit
 
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)

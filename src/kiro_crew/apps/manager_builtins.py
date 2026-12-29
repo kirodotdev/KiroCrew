@@ -410,6 +410,8 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
     if not isinstance(mcp_servers, dict):
         return None
     gateway_port = int(os.environ.get("KIROCREW_PORT", "5476"))
+    # Where the gateway really listens, ``--port`` too (dashboard/server_runtime/listener.py).
+    bound_port = os.environ.get("KIROCREW_BOUND_PORT", "")
     for server_cfg in mcp_servers.values():
         if not isinstance(server_cfg, dict):
             continue
@@ -436,9 +438,11 @@ def resolve_mcp_backend_url(mcp_servers: Any) -> str | None:
             # Non-IP host, unparsable port, or any other malformed component.
             logger.warning("Refusing unusable backend URL %s: %s", url, exc)
             continue
-        if port_num == gateway_port:
+        if port_num == gateway_port or str(port_num) == bound_port:
             logger.warning("Refusing self-referential backend URL %s", url)
             continue
+        if ":" in host:
+            host = f"[{host}]"  # an IPv6 literal keeps its brackets
         return f"{parsed.scheme}://{host}:{port_num}"
     return None
 
@@ -536,13 +540,14 @@ def builtin_approved_grants(
     the copy's other ``hostData`` entries are approved by shipping, and that one only
     where *owner_approved* holds it and the copy still declares it. The tuple is read at
     each call, so it has one owner. An ``api`` entry in *owner_held_api*, the entries the
-    copy's own ``host_grants`` row holds for its owner
-    (``builtin_host_grants.owner_held_api_entries``), follows it too.
+    pin row's frozen host grants hold for its owner
+    (``builtin_host_grants.frozen_owner_held_api_entries``), follows it too.
     """
     # Deferred, as ``manager_records`` defers it: the ``manager`` facade imports this
     # module on the MCP servers' listing path.
     from kiro_crew.apps import host_data_grants  # noqa: PLC0415
     from kiro_crew.apps.builtin_adoption_checks import OWNER_HELD_FAMILIES  # noqa: PLC0415
+    from kiro_crew.apps.crew_api_grant import without_unshown_bot_entries  # noqa: PLC0415
 
     def owner_entries(family: str) -> set[str]:
         # The string entries the stored set holds for *family*; any other shape holds none.
@@ -554,6 +559,7 @@ def builtin_approved_grants(
         if held_family in approved:
             owners = owner_entries(held_family)
             approved[held_family] = [e for e in approved[held_family] if e in owners]
+    approved = without_unshown_bot_entries(approved, owner_approved)
     family = host_data_grants.GRANT_KEY
     if family in approved:
         only_owner = host_data_grants.OWNER_ONLY_ENTRIES
@@ -605,9 +611,6 @@ def register_builtin_apps() -> int:
        companion contributes its feature apps).  ADD-only: the hardcoded list
        and the package's own builtins still take precedence on name collision.
     """
-    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
-    from kiro_crew.apps.builtin_host_grants import owner_held_api_entries  # noqa: PLC0415
-
     # Merge hardcoded list with auto-discovered builtins + edition-contributed
     # builtins (PlatformContext).  Standalone contributes nothing extra
     # (manifest_sources == []), so ``discovered`` is exactly the package's
@@ -884,11 +887,24 @@ def register_builtin_apps() -> int:
                     builtin_approved_grants(
                         grant_source(app_data),
                         _read_approved_grants(name),
-                        owner_held_api_entries(name),
                     ),
                 )
                 _write_installed(name, existing)
             else:
+                from kiro_crew.apps.manager_lookup import _record_absent
+
+                if not _record_absent(dest / INSTALLED_META_FILENAME):
+                    # The record is there and did not read. It may be the owner's own app
+                    # of this name, whose agents the built-in's manifest does not declare.
+                    from kiro_crew.apps.agent_copies import install_id
+                    from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+                    try:
+                        keep_agent_edits_over_repair(
+                            name, earlier_install=install_id(name), source="builtin"
+                        )
+                    except Exception:  # noqa: BLE001 - it registers either way
+                        logger.warning("could not copy agent files of %r", name, exc_info=True)
                 # Use defaultEnabled from definition (defaults to True for backward compat)
                 default_enabled = app_data.get("defaultEnabled", True)
                 # Governance chokepoint. enable_app() normally enforces the ``apps``
@@ -928,12 +944,10 @@ def register_builtin_apps() -> int:
                 # A built-in approves what it ships (see the branch above). Stored with the
                 # first record, so one registered after the one-time import is not left
                 # approving nothing. No owner has approved anything yet, so an unattended or
-                # pods grant, and a hostData or api entry only the owner approves, starts held.
+                # pods grant, and a hostData entry only the owner approves, starts held.
                 _write_approved_grants(
                     name,
-                    builtin_approved_grants(
-                        grant_source(app_data), None, owner_held_api_entries(name)
-                    ),
+                    builtin_approved_grants(grant_source(app_data)),
                 )
                 _write_installed(name, meta)
 
@@ -1055,23 +1069,26 @@ def detect_orphaned_builtins(*, force_refresh: bool = False) -> set[str]:
     # A pinned former built-in is never an orphan, even once its package is gone:
     # its record is pending adoption, and teardown would delete what moves.
     pinned = _adoption_pin_names()
-    for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # Never an orphan: an orphan is torn down, and a damaged record says
-            # nothing about whether this app is one.
-            logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
-            continue
-        if (
-            meta
-            and meta.origin == "builtin"
-            and entry.name not in builtin_names
-            and entry.name not in pinned
-        ):
-            orphaned.add(entry.name)
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except InstalledRecordShapeError as exc:
+                # Never an orphan: an orphan is torn down, and a damaged record says
+                # nothing about whether this app is one.
+                logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
+                continue
+            if (
+                meta
+                and meta.origin == "builtin"
+                and entry.name not in builtin_names
+                and entry.name not in pinned
+            ):
+                orphaned.add(entry.name)
     _orphaned_builtins_cache = orphaned
     return orphaned
 

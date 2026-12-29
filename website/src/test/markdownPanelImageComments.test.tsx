@@ -596,7 +596,7 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     expect(await screen.findByText('Box 1 on "Empty state"')).toBeInTheDocument()
   })
 
-  it('closes with no prompt when an edit removed the image a torn-down box was typed on', async () => {
+  it('asks before a close discards a torn-down box even when an edit seems to have removed its image', async () => {
     const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
     fireEvent.change(await drawBox('Fully configured'), { target: { value: 'nothing shows this' } })
     unmount()
@@ -608,11 +608,196 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     img.getBoundingClientRect = () => RECT
     fireEvent.load(img)
     await waitFor(() => expect(document.querySelector('[data-image-comment-layer]')).not.toBeNull())
-    // No box is on screen, so there is no comment to ask about: a text draft
-    // saved for a passage that isn't selected asks nothing either.
+    // No box is on screen, but whether the file still holds the image cannot
+    // be told for sure, so the reader decides over the typed text.
     act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('nothing shows this')
+  })
+
+  it('asks before a close discards a torn-down box whose image has not loaded yet, and Cancel keeps it', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'typed before the switch' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    render(<MarkdownPanel {...panelProps} ref={ref} onClose={onClose} active />, { wrapper })
+    // The image is still loading, so no comment box is on screen yet, but the
+    // file still shows it and the typed text comes back once it loads.
+    const img = await screen.findByRole('img', { name: 'Fully configured' })
+    expect(screen.queryByLabelText('Comment on the boxed area')).toBeNull()
+    expect(ref.current!.hasUnsavedComments()).toBe(true)
+    act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    img.getBoundingClientRect = () => RECT
+    fireEvent.load(img)
+    expect(await screen.findByLabelText('Comment on the boxed area')).toHaveValue('typed before the switch')
+  })
+
+  it('asks before a close discards a torn-down box on an image whose path has a space or non-ASCII letters', async () => {
+    const spaced = `${DOC}\n![Spaced shot](<states/screen shot.png>)\n\n![Named shot](states/图.png)\n`
+    for (const alt of ['Spaced shot', 'Named shot']) {
+      sessionStorage.clear()
+      const { unmount } = render(<MarkdownPanel {...panelProps} content={spaced} active />, { wrapper })
+      fireEvent.change(await drawBox(alt), { target: { value: `on ${alt}` } })
+      unmount()
+      const onClose = vi.fn()
+      const ref = createRef<MarkdownPanelHandle>()
+      const reopened = render(<MarkdownPanel {...panelProps} content={spaced} ref={ref} onClose={onClose} active />, { wrapper })
+      // The renderer hands the image its percent-encoded path, not the text
+      // as written; the box still counts as on an image the file shows.
+      await screen.findByRole('img', { name: alt })
+      act(() => ref.current!.requestClose())
+      expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(onClose).not.toHaveBeenCalled()
+      expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain(`on ${alt}`)
+      reopened.unmount()
+    }
+  })
+
+  it('asks before a close from the diff view discards a torn-down box on an image whose path is written with escapes', async () => {
+    const escaped = `${DOC}\n![Escaped shot](states/shot\\(1\\).png)\n`
+    const { unmount } = render(<MarkdownPanel {...panelProps} content={escaped} active />, { wrapper })
+    fireEvent.change(await drawBox('Escaped shot'), { target: { value: 'on the escaped path' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    render(<MarkdownPanel {...panelProps} content={escaped} ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByRole('img', { name: 'Escaped shot' })
+    // The diff view unmounts the image, and the path as written (with its
+    // escapes) is not the src the renderer gave it: the box still guards.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Toggle diff view' })[0])
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Escaped shot' })).toBeNull())
+    act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('on the escaped path')
+  })
+
+  it('discards a torn-down box on a confirmed close, so reopening the file does not bring it back', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'discarded on close' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    const reopened = render(<MarkdownPanel {...panelProps} ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByRole('img', { name: 'Fully configured' })
+    act(() => ref.current!.requestClose())
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toBeNull()
+    reopened.unmount()
+    render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    const img = await screen.findByRole('img', { name: 'Fully configured' })
+    img.getBoundingClientRect = () => RECT
+    fireEvent.load(img)
+    await waitFor(() => expect(document.querySelector('[data-image-comment-layer]')).not.toBeNull())
+    expect(screen.queryByLabelText('Comment on the boxed area')).toBeNull()
+  })
+
+  it('asks before a close discards a torn-down box whose image fails to load, since the file still names it', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'its load failed once' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    render(<MarkdownPanel {...panelProps} ref={ref} onClose={onClose} active />, { wrapper })
+    // A failed load can be a passing fault, and the file still shows the image,
+    // so the box keeps its text until the reader says to discard it.
+    fireEvent.error(await screen.findByRole('img', { name: 'Fully configured' }))
+    act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('its load failed once')
+  })
+
+  it('keeps nothing of a torn-down box whose image an edit removed once its discard is confirmed', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'nothing shows this' } })
+    unmount()
+    const edited = DOC.replace('![Fully configured](states/fully-configured.png)', '![Empty state](states/empty.png)')
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    render(<MarkdownPanel {...panelProps} content={edited} ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByRole('img', { name: 'Empty state' })
+    act(() => ref.current!.requestClose())
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard comment' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    // Reopening the file after the image came back does not bring the box back.
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toBeNull()
+  })
+
+  it('asks before a close discards a torn-down box whose image lies past the end of a truncated read', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'past the read limit' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    // An edit grew the file, so the read now stops before the image: the part
+    // shown does not name it, but the file may still hold it.
+    const prefix = DOC.slice(0, DOC.indexOf('![Fully configured]'))
+    render(<MarkdownPanel {...panelProps} content={prefix} partial="truncated" ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByText('The configured state:')
+    act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('past the read limit')
+  })
+
+  it('asks before a close discards a torn-down box whose image only an unsaved edit removed', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'the saved file keeps its image' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    // The buffer drops the image, but the file on disk still has it, and
+    // "Discard changes" keeps the file as it is on disk.
+    const edited = DOC.replace('![Fully configured](states/fully-configured.png)', '![Empty state](states/empty.png)')
+    render(<MarkdownPanel {...panelProps} content={edited} savedBaseline={DOC} ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByRole('img', { name: 'Empty state' })
+    act(() => ref.current!.requestClose())
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard changes' }))
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('the saved file keeps its image')
+  })
+
+  it('asks before a close discards a torn-down box whose image an edit put back while the editor was open', async () => {
+    const { unmount } = render(<MarkdownPanel {...panelProps} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'its image came back' } })
+    unmount()
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    const edited = DOC.replace('![Fully configured](states/fully-configured.png)', '![Empty state](states/empty.png)')
+    const { rerender } = render(<MarkdownPanel {...panelProps} content={edited} ref={ref} onClose={onClose} active />, { wrapper })
+    await screen.findByRole('img', { name: 'Empty state' })
+    // The image is gone from the file the preview showed. In the editor the
+    // image goes back in and the file is saved, without a return to the preview.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    await screen.findByTestId('pierre-editor')
+    rerender(<MarkdownPanel {...panelProps} content={DOC} ref={ref} onClose={onClose} active />)
+    act(() => ref.current!.requestClose())
+    expect(await screen.findByText('Discard your unsaved comment?')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('its image came back')
   })
 
   it('lets the next drag draw a box when the image a torn-down box was typed on fails to load', async () => {
@@ -702,6 +887,26 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     act(() => ref.current!.requestClose())
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()
+  })
+
+  it('keeps a box drawn in the panel stored when a close it did not ask about goes ahead', async () => {
+    const onClose = vi.fn()
+    const ref = createRef<MarkdownPanelHandle>()
+    const { rerender } = render(<MarkdownPanel {...panelProps} ref={ref} onClose={onClose} active />, { wrapper })
+    fireEvent.change(await drawBox('Fully configured'), { target: { value: 'kept for the file on disk' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Toggle diff view' })[0])
+    await waitFor(() => expect(composer()).toBeNull())
+    // The buffer loses the image while the diff view hides the box, then the
+    // diff view closes: the close does not ask, and it deletes nothing either,
+    // so the box comes back if the file it was drawn on still has the image.
+    const edited = DOC.replace('![Fully configured](states/fully-configured.png)', '![Empty state](states/empty.png)')
+    rerender(<MarkdownPanel {...panelProps} content={edited} ref={ref} onClose={onClose} active />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Toggle diff view' })[0])
+    await screen.findByRole('img', { name: 'Empty state' })
+    act(() => ref.current!.requestClose())
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(screen.queryByText('Discard your unsaved comment?')).toBeNull()
+    expect(sessionStorage.getItem('mc-image-box-draft:/tmp/doc.md')).toContain('kept for the file on disk')
   })
 
   it('keeps an open box and its text when the image under it fails to load', async () => {

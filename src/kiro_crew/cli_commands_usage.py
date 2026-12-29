@@ -89,7 +89,7 @@ def _usage_report(args: argparse.Namespace) -> None:
     # import would load the usage reader for every command it serves.
     from kiro_crew import usage_rows
 
-    today = datetime.now().astimezone().date()
+    today = usage_rows.usage_day(datetime.now(), usage_rows.usage_zone())
     days = _window_days(args, today, usage_rows.WINDOW_DAYS)
     if getattr(args, "usage_view", None) == "models":
         # Here too: the view's module loads only when the view runs.

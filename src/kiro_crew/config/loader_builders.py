@@ -82,7 +82,7 @@ from kiro_crew.config.sections import (
     coerce_role_models,
 )
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
-from kiro_crew.crewmate_worktree import coerce_branch_prefix
+from kiro_crew.crewmate_branch import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 
@@ -824,6 +824,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         provider=section.get("provider"),
         mcp_registry_mode=section.read("mcp_registry_mode", _safe_bool),
         mcp_quarantine_after_failures=section.read("mcp_quarantine_after_failures", _safe_int),
+        scratch_rescue_cap_gb=section.read("scratch_rescue_cap_gb", _safe_int),
         acp_backend=(main_backend := _read_backend_choice(section, agent_data, "acp_backend")),
         member_acp_backend=_read_backend_choice(
             section, agent_data, "member_acp_backend", inherit=main_backend
@@ -1605,6 +1606,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         ),
         warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         smart_notification=section.read("smart_notification", _safe_bool),
+        smart_notification_remote_crews=section.read("smart_notification_remote_crews", _safe_bool),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
@@ -1621,6 +1623,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             else section.default("update_nudge")
         ),
         update_reminders=section.read("update_reminders", _safe_bool),
+        note_feedback=section.read("note_feedback", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(
@@ -1686,6 +1689,11 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections._coerce_link_patterns(dashboard_data["link_patterns"])
             if "link_patterns" in dashboard_data
             else section.default("link_patterns")
+        ),
+        session_favorites=(
+            _sections._coerce_session_favorites(dashboard_data["session_favorites"])
+            if "session_favorites" in dashboard_data
+            else section.default("session_favorites")
         ),
         jira_auth=(
             [

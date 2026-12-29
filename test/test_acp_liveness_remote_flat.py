@@ -605,6 +605,8 @@ def test_every_runtime_roster_handoff_records_the_launches():
         assert (
             f"handle.record_mcp_launches(ref_spec, {roster})" in body
         ), f"line {i} hands over a final roster and never records its launches"
+        noted = f"note_mcp_servers(handle, active_agent, ref_spec, {roster}, kas_agents)"
+        assert f"await self._harness.{noted}" in body, f"line {i} never notes what policy judges"
 
 
 @pytest.mark.asyncio
@@ -626,10 +628,10 @@ async def test_a_runtime_session_records_the_spec_and_wire_launches():
     rt._process = proc
     rt._pid = UNALLOCATABLE_PID
     rt._initialized = True
-    # stdio only, so the sse element below never reaches the wire.
+    # stdio only, so the http element below never reaches the wire.
     rt._agent_capabilities = {"mcpCapabilities": {"http": False, "sse": False}}
     kept = {"name": "kept", "type": "stdio", "command": "x", "args": ["serve"], "env": []}
-    dropped = {"name": "dropped", "type": "sse", "url": "http://127.0.0.1:1/sse", "headers": []}
+    dropped = {"name": "dropped", "type": "http", "url": "http://127.0.0.1:1/mcp", "headers": []}
     spec = {"tools": ["@kept"], "mcpServers": {"own": {"command": "node", "args": ["own.js"]}}}
 
     async def _send_and_await(method, params, timeout=None):
@@ -671,6 +673,10 @@ async def test_a_runtime_session_records_the_spec_and_wire_launches():
         handle = await rt.create_session(cwd="/w", agent="kirocrew")
 
     assert handle._mcp_launches == {"own": (("node", "own.js"),), "kept": (("x", "serve"),)}
+    # The same two servers, as the ``mcp_servers`` scope reads them.
+    assert handle.started_servers is not None
+    judged = handle.started_servers.servers
+    assert judged["own"][-1].endswith("own.js") and judged["kept"] == ("command:x serve",)
 
 
 @requires_symlinks

@@ -144,6 +144,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _member_thread_slot,
         _member_workspace_project,
         _seed_member_approval,
+        _thread_busy,
+        _thread_open,
         api_member_thread,
         open_member_thread,
         retire_stale_member_slot,

@@ -35,6 +35,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
@@ -85,8 +86,8 @@ SITES: dict[str, str] = {
     # No person's turn rights reach these: Crew's own automation, a channel, a peer.
     "cli.py::main::_run_chat": "no person: the terminal client, the owner's own process",
     "dashboard/chat_turn/agent_started.py::_on_agent_turn::_run_chat": "no person: agent",
-    "dashboard/chat_turn/approval_defer.py::_pass_on_answer::enqueue_or_run_prompt": (
-        "the turn's own: a late answer opens with the asking turn's marks"
+    "dashboard/approval_news.py::start_turn::enqueue_or_run_prompt": (
+        "the turn's own: news of its card opens with the asking turn's marks"
         " (approval_opener.marks_to_reopen, test_approval_opener)"
     ),
     "dashboard/chat_turn/queue_cycle.py::_run_pending_synthesis::_run_chat": "no person: synthesis",
@@ -185,8 +186,9 @@ _SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 def _calls() -> dict[str, tuple[ast.Call, ...]]:
     """``file::function::callee`` -> every call of a place in that function, in ``src``."""
     found: dict[str, list[ast.Call]] = {}
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, _text, tree in source_corpus.parsed_candidates(
+        require_any=tuple(_CALLEES), skip_syntax_errors=False
+    ):
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

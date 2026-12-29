@@ -62,8 +62,6 @@ export default function AppPage() {
         // Native builtin apps have a registered surface at their bare route —
         // redirect there. Builtins that ship a dynamic UI bundle (manifest.ui.entry)
         // have no native surface and render via AppHost below, like installed apps.
-        // A builtin skipped at boot has no routes behind that surface, so it stays
-        // here and AppHost shows why it is unavailable.
         // A built-in that became a core surface opens that surface.
         const surfaceRoute = data?.origin === 'builtin' ? SURFACE_FORMER_APPS.get(name) : undefined
         if (surfaceRoute) {
@@ -71,7 +69,7 @@ export default function AppPage() {
           navigate(surfaceRoute, { replace: true })
           return
         }
-        if (data?.origin === 'builtin' && !data?.unavailable && !data?.manifest?.ui?.entry && data?.manifest?.ui?.pages?.[0]?.route) {
+        if (data?.origin === 'builtin' && !data?.manifest?.ui?.entry && data?.manifest?.ui?.pages?.[0]?.route) {
           redirecting = true
           navigate(data.manifest.ui.pages[0].route, { replace: true })
           return

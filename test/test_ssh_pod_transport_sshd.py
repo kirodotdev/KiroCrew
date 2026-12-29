@@ -224,6 +224,59 @@ def test_a_host_key_that_is_not_known_is_refused(server) -> None:
     assert str(refused.value).startswith("host_key_unknown:")
 
 
+def _alias_like(root: Path, name: str, *extra: str) -> str:
+    """Add alias *name* to the test's ssh config: :data:`ALIAS`'s lines, each that *extra*
+    sets replaced by it."""
+    config = root / "ssh_config"
+    block = config.read_text(encoding="utf-8").split(f"Host {UNKNOWN}")[0]
+    lines = block.replace(f"Host {ALIAS}", f"Host {name}").rstrip("\n").split("\n")
+    replaced = {line.split()[0].lower() for line in extra}
+    lines = [line for line in lines if line.split()[0].lower() not in replaced]
+    with config.open("a", encoding="utf-8") as out:
+        out.write("\n".join([*lines, *(f"  {line}" for line in extra), ""]))
+    return name
+
+
+def test_an_aliass_own_session_settings_leave_the_script_run(server) -> None:
+    if st.client_version() < (8, 7):
+        pytest.skip("needs OpenSSH 8.7 or later")
+    alias = _alias_like(server, "attach-sshd-session", "RemoteCommand echo other", "StdinNull yes")
+    done = st.SshPodTransport(alias, share=False).run(
+        "echo from-script\n", timeout_secs=default_timeout()
+    )
+    assert done.exit_code == 0 and done.stdout.strip() == "from-script", done.stderr
+
+
+def test_a_changed_host_key_alias_does_not_pass_another_known_key(server) -> None:
+    """The owner points the alias at a name whose known key is the machine it now reaches:
+    the attachment still checks the key under the name it recorded, which that machine's
+    key is not known under."""
+    recorded = st.read_config(ALIAS)
+    assert recorded.host_key_name == f"[127.0.0.1]:{recorded.port}"
+    pinned = st.pin(recorded.hostname, recorded.user, recorded.host_key_name)
+    done = st.SshPodTransport(ALIAS, share=False, pinned=pinned).run(
+        "echo same\n", timeout_secs=default_timeout()
+    )
+    assert done.exit_code == 0 and done.stdout.strip() == "same", done.stderr
+    host_key = " ".join((server / "host_key.pub").read_text().split()[:2])
+    (server / "other_known_hosts").write_text(f"other-box {host_key}\n", encoding="utf-8")
+    moved = _alias_like(
+        server,
+        "attach-sshd-moved",
+        "HostKeyAlias other-box",
+        f"UserKnownHostsFile {server / 'other_known_hosts'}",
+    )
+    reached = st.SshPodTransport(moved, share=False).run(
+        "echo other\n", timeout_secs=default_timeout()
+    )
+    assert reached.exit_code == 0, reached.stderr
+    with pytest.raises(PodTransportError) as refused:
+        st.SshPodTransport(moved, share=False, pinned=pinned).run(
+            "echo never\n", timeout_secs=default_timeout()
+        )
+    assert str(refused.value).startswith("host_key_unknown:")
+
+
 def test_ssh_g_resolves_the_remote_user(server) -> None:
     seen = st.read_config(ALIAS)
     assert seen.user == getpass.getuser() and seen.hostname == "127.0.0.1"

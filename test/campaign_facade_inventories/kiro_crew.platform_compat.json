@@ -226,6 +226,7 @@
   "win_open_no_reparse",
   "windows_acl",
   "windows_documents_dir",
+  "windows_known_folder",
   "windows_powershell_profile_paths",
   "windows_process_image_path",
   "windows_tree_cleanup_pending"

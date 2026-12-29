@@ -114,6 +114,7 @@ instead of the row simply disappearing.
 |----------|----------|
 | ACP → CLI | Catch `AcpError`, print user-friendly message, `sys.exit(1)`. A session start that the backend refuses can raise `AcpRuntimeError` instead (a KAS engine install that cannot fetch the engine, for one), which is outside the `AcpError` hierarchy, so `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (which imports both from `agent_sdk.drivers.acp_vocab`) catch both and print the refusal's own text as one line, with the stack trace only in the debug log |
 | Sandbox refusal → CLI and boot logs | `SandboxCeilingUnsealable` and `SandboxUnavailableError` sit outside the `AcpError` hierarchy, and each one's own text names the host's remedy. `kirocrew chat` (`cli_chat._run_chat`) and `kirocrew eval` (a scenario or `--judge` session) print that text as one line through `safe_terminal_line` and exit 1; the built-in adoption STAGE pass logs a `SandboxUnavailableError` as one warning carrying it. None of them prints a stack trace outside debug logging |
+| Sandbox refusal → Telegram and Slack | A message for which the host can start no agent is answered with the fixed `host_sandbox_refusal.CHANNEL_TEXT` in place of "please try again" (`channel_text`; on Slack in both ways a turn is driven). It names no host detail and no command, only `gateway.log`, where the channel logs the refusal with its remedy. A momentary refusal keeps the retry wording |
 | JSON-RPC read | Non-JSON lines silently skipped (kiro-cli debug output) |
 | KAS HTTP MCP bridge (`kas_http_bridge.Bridge.send`) | A server it cannot reach, or that stops answering mid-answer, is reported on stderr and in each unanswered request's JSON-RPC error with the plain cause `asset_downloader.network_failure_cause` names (`could not be reached (connection refused)`, `stopped answering (timed out)`); on the older `sse` transport, each request still waiting when the event stream ends gets `stopped answering (its event stream closed)`; a 404 to a request other than the engine's own `initialize` that carries a session id is answered after one fresh `initialize` and one more try (on the Connection bridge, where each `tools/call` consumes one one-shot approval at the proxy, the new session is started but the call is not sent again: that call is reported as `answered HTTP 404 from the provider` and the next approved call runs on the new session), and that try's failure, if any, is reported with its own reason (`answered HTTP 404` when the new session is forgotten too); with no engine `initialize` recorded the first 404 is reported as it is; a fresh `initialize` or its `notifications/initialized` that fails or times out (each read waits at most `_REPEAT_SECS`, and an event stream that has not answered within `_REPEAT_SECS` is given up) is reported on that request with its own reason (`answered HTTP 503`, `could not be reached (...)`, `refused to start a new session`) and leaves the stale session id in place for the next request to renew; any other failure is named by its `reason`, its text or its type; on the Connection bridge (`kas_connection_bridge.ConnectionBridge._http_error_reason`) an HTTP error the proxy did not mark as its own refusal reads `answered HTTP <code> from the provider`, followed by `, which said: "<text>"` only when the body is the provider's own JSON-RPC error answering the one request sent (its `error.message`, cut to one line of at most 300 characters by `preview_text.clip_preview`, control and format characters and double quotes removed, a link with a query string left out; a body that is not JSON, nests too deep or was cut off counts as no such error), the text the same provider's error would carry in a 200 answer; any other body is never quoted |
 | Config load | Invalid JSON → log warning, return defaults |
@@ -617,6 +618,25 @@ notice stays pending. Another re-queued recovery row (`kind: transient_retry`,
 such as a dead process's "Connection lost — retrying…") is read as recovery
 still running, so the scan continues past it. Provider answers keep the
 fixed count: a provider that answers with errors is not helped by a longer wait.
+
+The red rows that report a cut turn and ask the person to resume it settle too,
+once the turn has resumed: "Connection lost — please retry.", the transient
+give-ups, and "This turn was interrupted when the app restarted / its chat was
+closed … then resume to continue." The busy, stalled and tools-not-ready
+give-ups draw the same Resume button but stay red until they have past-tense
+copy of their own (#60458). When the next turn below such a row is a
+Continue (`[Continue — requested by the user]`, which both Resume and the
+resume after a restart send) and the model has started answering it, the
+dashboard draws the row as a muted past-tense line with no ask ("Connection
+interrupted", "Throttling cleared", "This turn was interrupted when the app
+restarted."), because
+there is nothing left to do (`resumedAfter` in `gatewayNotice.ts`). A run of
+the same give-up that `errorRuns.ts` folds into one card is judged by what
+followed its newest attempt. Any other turn first keeps the red row: a message
+the person typed instead, or an answer with no Continue above it (a job's end,
+a check-in), is not that turn resuming. If the Continue is cut too, its own row
+below asks again. The row itself is unchanged on disk, so a channel mirror and
+the model still read its text.
 
 A dead process is read by `llm_helpers.acp_error_is_pipe_death`: the client's
 own "process exited" / "not running" wording on an `AcpError` that carries no

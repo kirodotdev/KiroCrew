@@ -70,6 +70,14 @@ UNSIGNED: Final = (
     "there is no free place beside it for the ghost that signs it; draw it larger or elsewhere"
 )
 TOUCHED: Final = "the person scrolled, clicked or typed meanwhile; look at the window again"
+OTHER_DESKTOP: Final = (
+    "that window is on another desktop, and a drawing shows only on the one the person has "
+    "on the screen. Read the window and tell the person in words, or ask them to switch to it"
+)
+OFF_SCREEN: Final = (
+    "that app has no window on the screen now: it is hidden, or its window is minimized. Read "
+    "the window and tell the person in words, or ask them to open it"
+)
 OTHER_WINDOW: Final = (
     "the last computer_get_state read another window of that app; call it again for this one"
 )
@@ -593,7 +601,8 @@ def _item(
     place = di.Place(frame, display, element, start)
     mark = di.make(raw, place, scrub, lambda text, size: measured[text, size])
     if why := ds.why_not(mark, window, screen):
-        raise di.ItemRefused(why)
+        free = ds.free_of_settings(mark.rect, display, screen) if why == ds.WHY_SETTINGS else ""
+        raise di.ItemRefused(why + free)
     if not di.within(mark, display):
         raise di.ItemRefused("it would go past the edge of its display; draw it further in")
     return mark, window, display
@@ -681,6 +690,10 @@ def _aim(request: Request, session_key: str) -> "_Aim | None":
     cfg = enable_state.load_policy_config(enable_state.load_state())
     if refused := policy.check_app(target, cfg, verify_anchor=svc.anchor_verifier()):
         raise DrawRefused(redact_via_context(refused))
+    if target.other_space:
+        raise DrawRefused(OTHER_DESKTOP)
+    if target.off_screen:
+        raise DrawRefused(OFF_SCREEN)
     wanted = {
         raw[key]
         for raw in request.items
@@ -707,15 +720,19 @@ def _aim(request: Request, session_key: str) -> "_Aim | None":
         fresh is not None
         and snap.window_bounds == fresh.window_bounds
         # What was not read can hold another one just like it.
-        and not any(s.truncated or s.depth_truncated or s.narrowed for s in (snap, fresh))
+        and not any(
+            s.truncated or s.depth_truncated or (s.narrowed and not s.walked) for s in (snap, fresh)
+        )
     )
+    # The rows the reply had no room for count too: one of them may be just like it.
+    walked = snap.walked or snap.elements
     for index in wanted:
         try:
             svc.element(snap, index)
         except StaleIndex as exc:
             frames[index] = redact_via_context(str(exc))
             continue
-        at = _found(index, snap.elements, fresh.elements) if whole and fresh else None
+        at = _found(index, walked, fresh.elements) if whole and fresh else None
         frames[index] = ELEMENT_MOVED if at is None or not fresh else _seen(fresh.elements, at)
     bounds = fresh.window_bounds if fresh is not None else None
     return _Aim(target.window_id, target.pid, bounds, frames)
@@ -760,7 +777,9 @@ def _found(index: int, shown: "tuple[Any, ...]", now: "tuple[Any, ...]") -> "int
 
 
 def _says(rec: Any) -> "tuple[str, str, str, str]":
-    return rec.role, rec.subrole, rec.title, rec.value
+    from kiro_crew.computer_use import render
+
+    return rec.role, rec.subrole, *render.known_by(rec)
 
 
 def _line(walk: "tuple[Any, ...]", at: int) -> "list[int]":

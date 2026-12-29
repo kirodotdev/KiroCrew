@@ -92,7 +92,9 @@ async def _identity(request: web.Request, handler: Any) -> web.StreamResponse:
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: grant ``GRANT`` may run ``BOT``, with memory setting ``read``."""
-    store = Mock(spec=["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"])
+    names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "verify", "grant"]
+    store = Mock(spec=[*names, "_working_grant"])
+    store._working_grant.return_value = {"kind": "local", "status": "active"}
     store.verify.side_effect = _verify
     store.holds_scope.return_value = True
     store.grant.return_value = {"status": "active"}
@@ -423,11 +425,11 @@ async def test_a_running_turn_is_named_only_by_the_caller_that_started_it(
     conversations = SimpleNamespace(kept_turn=lambda _store, _id, _caller: None)
 
     if found:
-        named = await responses._conversation_of(store, conversations, response_id, caller)
+        named = await responses._conversation_of({}, store, conversations, response_id, caller)
         assert named == "conv_" + "1" * 32
     else:
         with pytest.raises(responses.Refusal) as refused:
-            await responses._conversation_of(store, conversations, response_id, caller)
+            await responses._conversation_of({}, store, conversations, response_id, caller)
         assert (refused.value.status, refused.value.code) == (404, "not_found")
 
 

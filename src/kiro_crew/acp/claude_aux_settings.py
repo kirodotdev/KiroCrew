@@ -105,17 +105,27 @@ def _without_resaved_seed_asks(
         # Only what *settings* carries: a rule whose pair is absent there repeats nothing.
         asks = (settings.get("permissions") or {}).get("ask") or ()
         carried = (credential | write).intersection(asks)
-        own = (credential, write, file_asks._respelled_home_asks(carried))
+        respelled = file_asks._respelled_home_asks(carried)
+        own = (credential, write, respelled, file_asks._claude_cut_first_write_asks())
     except (OSError, RuntimeError, ValueError):
         return settings
     fitted = copy.deepcopy(settings)
+    surviving = kept | set((settings.get("permissions") or {}).get("deny") or ())
     file_asks._fit_inline_own_file_asks(
         own,
         fitted,
         kept,
         side=False,
         fits=session._fits_credential_ask_argv_budget,
-        log_credential_over=session._log_credential_asks_over_argv_budget,
+        log_credential_over=(
+            session._log_credential_asks_over_argv_budget
+            if not credential.intersection(asks) <= surviving
+            else (
+                file_asks._log_write_asks_over_argv_budget
+                if write.intersection(asks) - surviving
+                else (lambda: None)
+            )
+        ),
     )
     return fitted
 

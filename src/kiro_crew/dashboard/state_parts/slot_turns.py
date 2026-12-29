@@ -12,11 +12,11 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_close_recorded``,
 ``_closing``, ``_compacting``, ``_coordinator_approvals``, ``_cycle_reached_provider``,
 ``_dashboard_card_exempt``, ``_dashboard_card_identity``, ``_deferred_notes``,
-``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``, ``_full_chat_waits``,
+``_desktop_ask``, ``_desktop_stopping``, ``_dropped_note_ids``, ``_embed_question_polled_at``, ``_file_changes``, ``_full_chat_waits``,
 ``_git_repo_touch_overflow``, ``_git_repo_touch_pending``, ``_git_repo_touch_terminal``,
 ``_git_repo_walk_pending``, ``_git_repo_walk_task``, ``_git_repos``, ``_git_repos_evicted``,
 ``_git_repos_evicted_overflow``, ``_git_repos_incomplete``, ``_git_repos_seeded``,
-``_handoff_generation``, ``_handoff_mark``, ``_has_reader_flag``,
+``_handed_over_ids``, ``_handoff_generation``, ``_handoff_mark``, ``_has_reader_flag``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_lock``,
@@ -31,7 +31,8 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_stop_generation``, ``_stop_state_raw``, ``_subagent_delivery_pending``, ``_swap_in_flight``,
 ``_synthesis_recheck``, ``_task``, ``_task_started_at``, ``_task_started_wall``, ``_trust``,
 ``_trust_reads``, ``_trust_scope``, ``_trusted_pattern_deadlines``, ``_trusted_patterns``, ``_turn_admission_reserved``,
-``_turn_generation``, ``_turn_in_flight_generation``, ``_turn_in_flight_prompt``, ``_turn_lineage``,
+``_turn_generation``, ``_turn_in_flight_anchor``, ``_turn_in_flight_generation``,
+``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
 ``_wake_starting_task``,
 ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
@@ -60,7 +61,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
-from kiro_crew.dashboard.state_parts.transcript_rows import row_mid
+from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
 from kiro_crew.external_message_contract import is_out_of_memory, with_out_of_memory
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -205,19 +206,21 @@ def _note_authorized_elsewhere(stamped: object, live_session: str) -> bool:
 def init_turns_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
     # Generation of the LOCAL turn ``chat_runner._run_chat`` durably admitted;
-    # zero when no local turn is outstanding. Persisted on the metadata line
-    # before provider dispatch and omitted after teardown, so a process that
+    # zero when no local turn is outstanding. Persisted beside the transcript
+    # (``history_turn_state``) before provider dispatch and removed after teardown, so a process that
     # dies mid-turn leaves it on disk and every restore path converts it into
     # the interruption row the transcript shape alone cannot prove -- partial
     # assistant text followed by completed tool rows and no error row looks
     # exactly like a finished answer once the process is gone.
     self._turn_in_flight_generation = 0
-    # The row that opened the in-flight turn, persisted beside the
-    # generation. The row itself rides the periodic flush, so a process
-    # death inside that window loses it; the copy here lets the restore
-    # put it back before the interruption is judged. None when no turn is
-    # in flight.
+    # A copy of the row that opened the in-flight turn, for readers in this
+    # process. The row itself is saved when the turn starts. None when no turn
+    # is in flight.
     self._turn_in_flight_prompt = None
+    # Which rows that turn is anchored to (``turn_marker._turn_anchor``), persisted
+    # with the generation: a restore reads a turn whose rows are not in the
+    # transcript, or have a finished turn after them, as over.
+    self._turn_in_flight_anchor = None
     # The generation and opening-row identity a restore read from a marker that
     # outlived its process (the dispatcher's own evidence that the restart cut
     # that turn), kept for readers that run after the restore clears the marker.
@@ -235,6 +238,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._closing = 0
     # See ``note_close_recorded`` and ``metadata_line.keeps_own_close``.
     self._close_recorded = False
+    # The queued messages a hand-over of this slot counted, so it tells the person about
+    # those it lost (``handover_drain._owed_prompts_lost_on_line``); None without one.
+    self._handed_over_ids = None
     # This turn's tool results, reduced to sources and credential
     # fingerprints, so a credential in the reply can name where it came
     # from. Memory only and cleared at every turn start; see
@@ -261,6 +267,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._task = None
     # A send reserved the next turn and is between admission and dispatch.
     self._turn_admission_reserved = False
+    self._desktop_stopping = False
+    self._desktop_ask = None
     # Monotonic publication history for turn ownership. ``task`` returns to
     # None after teardown, so consumers that span awaits cannot distinguish
     # "stayed idle" from "ran and finished" by comparing task references.
@@ -536,6 +544,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._subagent_delivery_pending = {}
     self._pending_context = []
     self._inflight_merge_contexts = []
+    self._desktop_run = ()
     self._deferred_notes = []
     # Note ids whose remaining delivery obligation ended without a row-based
     # retirement: rebind drops and committed plain notes restored from disk.
@@ -913,13 +922,14 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The three
+    immediately has no queue entry and no later drain to tell anything to. The four
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; the delivery id
-    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for; and
+    (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm. The
+    either arm; and a channel server's Slack sender (``slack_sender`` and
+    ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
@@ -1041,11 +1051,23 @@ def enqueue_or_run_prompt(
             row_meta[CARD_ORIGIN_META_KEY] = True
         if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
+        # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
+        # the turn reads it off the row, as a queued entry's drain puts it there.
+        from kiro_crew.slack.sender_label import SENDER_META_KEY
+
+        for _sender_key in (SENDER_META_KEY, "slack_sender"):
+            if _sender_key in (extra_meta or {}):
+                row_meta[_sender_key] = (extra_meta or {})[_sender_key]
         if relay_meta:
             row_meta["relay"] = dict(relay_meta)
         if author:
             row_meta[MESSAGE_AUTHOR_META_KEY] = dict(author)
-        self.append("user", prompt, "msg msg-u", meta=row_meta or None)
+        # No composer drew this row (every caller is a sender other than the person
+        # typing here), so it is surfaced live, also while a finishing stream reader
+        # is still attached; else it showed only after a reload.
+        append_and_surface(
+            state, self, "user", prompt, "msg msg-u", meta=row_meta or None, broadcast_user=True
+        )
     task = asyncio.create_task(run_chat_coro(state, self, prompt))
     self.task = task
     state._background_tasks.add(task)

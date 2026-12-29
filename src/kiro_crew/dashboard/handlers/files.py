@@ -90,9 +90,14 @@ from kiro_crew.config.sections import (  # noqa: F401
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    SESSION_FAVORITES_MAX,
+    SESSION_FAVORITES_MAX_JSON_BYTES,
     all_chats_choice,
     all_chats_stored,
     link_pattern_url_ok,
+    session_favorite_from_raw,
+    session_favorite_key,
+    session_favorites_unchanged,
 )
 from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
@@ -110,6 +115,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
+)
+from kiro_crew.dashboard.deny_override import (  # noqa: F401 - owner: dashboard_config
+    teammate_access_ended,
 )
 from kiro_crew.dashboard.file_api import browse as _owner_browse
 from kiro_crew.dashboard.file_api import channel_upload as _owner_channel_upload
@@ -371,6 +379,7 @@ from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+    _MAX_BODY_BYTES,
     _probe_persisted_session,
     read_bounded_json,
     require_owner_dashboard_request,
@@ -401,6 +410,10 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _displaying_slot,
     append_and_surface,
     load_window_off_loop,
+)
+from kiro_crew.dashboard.teammate_writes import (  # noqa: F401 - owner: dashboard_config
+    audit_teammate_default,
+    teammate_admission,
 )
 from kiro_crew.dashboard.upload_limits import (  # noqa: F401
     bytes_to_mb_figure,
@@ -464,6 +477,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    SandboxUnavailableError,
     cgroup_scope_argv,
     popen_limited,
     sandboxed_spawn_argv,
@@ -1210,6 +1224,9 @@ _GREP_DOC_MAX_CHARS = 400_000
 #: the overshoot to a fixed row count without paying ``monotonic()`` per row.
 _GREP_ROW_DEADLINE_STRIDE = 512
 
+#: The kinds of sandbox refusal ``_grep_rg`` has logged in this process: a refusal
+#: answers every search the same way, and the rail searches on a keystroke debounce.
+_GREP_REFUSALS_LOGGED: set[str] = set()
 #: How long teardown waits for the reader thread and the killed child. Short:
 #: a search must not hold a transfer-pool worker on something being torn down.
 _GREP_RG_TEARDOWN_SECS = 2.0
@@ -1224,11 +1241,16 @@ _GREP_RG_OVERSIZE = "\0oversize"
 #: the reader blocks on a full queue, so a fast rg cannot buffer ahead of the
 #: deadline check.
 _GREP_RG_QUEUE_LINES = 64
-#: Largest ``rg --json`` record the reader queues. ``--max-count 1`` bounds
+#: An ``rg --json`` record over this is read after everything else, the documents
+#: too. A row is redacted whole before it is cut, so a few long ones can use up
+#: ``_GREP_TIME_BUDGET_SECS``, and no other row may go missing for them. Those that
+#: wait hold 32 times the largest size at most; one more is skipped.
+_GREP_RG_READ_LAST_BYTES = 64 * 1024
+#: Largest ``rg --json`` record that is read at all. ``--max-count 1`` bounds
 #: records per FILE and ``--max-filesize`` bounds the file, but a matching line
 #: in a minified blob is one multi-megabyte record, and a queue of those is
 #: hundreds of MB. A record past this is skipped and marks the answer short.
-_GREP_RG_MAX_RECORD_BYTES = 64 * 1024
+_GREP_RG_MAX_RECORD_BYTES = 256 * 1024
 
 #: Header ``doc_parser._extract_pptx`` writes before each slide's text.
 _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")

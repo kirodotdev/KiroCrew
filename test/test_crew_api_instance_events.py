@@ -35,7 +35,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     InstanceLog,
 )
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, ResponseStore
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 client = _sse_client  # the route fixture of the SSE tests
 
@@ -55,7 +55,11 @@ def clock() -> _Clock:
 
 
 @pytest.fixture
-def log(tmp_path, clock) -> InstanceLog:
+def log(tmp_path, clock, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     return InstanceLog(directory=tmp_path / "instance", clock=clock)
 
 
@@ -458,7 +462,8 @@ def test_a_revocation_whose_record_was_not_written_is_not_announced(
         grants.revoke_grant(by_owner["grant_id"], caller=SUBJECT)
     with pytest.raises(OSError):
         grants.revoke_token(by_app["refresh_token"])
-    assert grants.verify(by_owner["access_token"]) is not None
+    # Neither is stored. Only the owner's revoke is in effect all the same.
+    assert grants.verify(by_owner["access_token"]) is None
     assert grants.verify(by_app["access_token"]) is not None
     with pytest.raises(Resync):
         log.events_after(OWNER_STREAM, 0, 10)
@@ -510,7 +515,9 @@ def test_a_revocation_written_before_an_io_error_leaves_a_gap(
         else:
             grants.refresh("notely-desktop", tokens["refresh_token"], "", ISSUER)
     assert grants.verify(tokens["access_token"]) is None
-    assert broken == [OWNER_STREAM]
+    # A revoke of the owner's that failed marks the grant's own stream too.
+    own = [tokens["grant_id"]] if revocation == "owner" else []
+    assert broken == [OWNER_STREAM, *own]
     with pytest.raises(Resync):
         log.events_after(OWNER_STREAM, mark, 10)
     log.closed_cleanly()

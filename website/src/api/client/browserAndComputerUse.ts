@@ -127,12 +127,17 @@ export interface ComputerUseConfigSave {
 
 /** What the desktop agent's run is doing (`State.run`). `reason` says why it
  *  last stopped or paused: the person, their own input to the target app, Computer
- *  Use turning off, or the turn ending. `target_app` names the app of the last
- *  mutating step. */
+ *  Use turning off, its work ending, or nobody being able to tell whether its
+ *  sub-agents still work. `target_app` names the app of the last mutating step, or
+ *  the one a takeover took back. */
 export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
-  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done'
+  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
+  /** The chat's turn is over and sub-agents of the run, or their report, still work. */
+  helpers?: boolean
+  /** How many Stops the gateway has taken since it started. */
+  stops?: number
 }
 
 /** `GET /api/computer-use/desktop-agent`, and the `data` of each `desktop_agent_state` frame. */
@@ -154,6 +159,20 @@ export interface DesktopAgentState {
   run: DesktopAgentRun
 }
 
+/** What "this" can mean in the app a summon named: whether text is selected there, and
+ *  the name of the document or site, or ''. The texts stay with the gateway, under `id`. */
+export interface DesktopAgentContext {
+  id: string
+  selection: boolean
+  /** Only the start of the selected text fits. */
+  cut?: boolean
+  /** The text selected, or the one it lies in, is larger than goes along. */
+  too_long?: boolean
+  document: string
+  /** Which summon read it. */
+  read: number
+}
+
 /** The duplex voice providers this edition has (none in core), and the one the owner picked. */
 export interface DuplexVoiceChoice {
   chosen: string
@@ -169,7 +188,7 @@ export type DesktopAgentAddressee = 'act' | 'reply' | 'none'
  *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
  *  `desktop_agent_stopped`). */
 export type DesktopAgentAskResult =
-  | { ok: true; slot: string; session_key: string }
+  | { ok: true; slot: string; session_key: string; stops: number }
   | { ok: false; error: string }
 
 /** The answer to a live view visibility post. `session_key` is the gateway's own
@@ -299,18 +318,23 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
-    summonDesktopAgent: () =>
-      post('/api/computer-use/desktop-agent/summon', {}).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
-    askDesktopAgent: async (fresh: boolean): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true })
+    summonDesktopAgent: (fresh = false) =>
+      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
+    /** Drop what a summon found selected or open: the panel closed with no words. */
+    forgetDesktopAgentContext: (read: number) => post('/api/computer-use/desktop-agent/summon', { forget: read }).then(j) as Promise<unknown>,
+    /** `sendId`: the id the words go out under next. Their own turn starts the run. `clicked`:
+     *  the person did not say them, such as a card's answer, so no fast run takes them.
+     *  *context*: what the panel showed of the front app and the person left in. */
+    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
         return { ok: false, error: typeof error === 'string' ? error : '' }
       }
-      const data = await j(r) as { slot?: unknown; session_key?: unknown }
+      const data = await j(r) as { slot?: unknown; session_key?: unknown; stops?: unknown }
       const slot = typeof data?.slot === 'string' ? data.slot : ''
-      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '' } : { ok: false, error: '' }
+      return slot ? { ok: true, slot, session_key: typeof data.session_key === 'string' ? data.session_key : '', stops: typeof data.stops === 'number' ? data.stops : 0 } : { ok: false, error: '' }
     },
     stopDesktopAgent: () => post('/api/computer-use/desktop-agent/stop', {}).then(j) as Promise<DesktopAgentState>,
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,

@@ -9,7 +9,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
 * :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, and the pointer rule;
+  one desktop chat's alone, the pointer rule and the refused real click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
@@ -29,7 +29,7 @@ import logging
 import sys
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Final, Iterator
+from typing import TYPE_CHECKING, Callable, Final, Iterator
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
@@ -110,6 +110,16 @@ def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
     except Exception:
         logger.debug("desktop agent hold read failed", exc_info=True)
         return hold.REFUSAL_STOPPED if tool_name in MUTATING_TOOLS else None
+
+
+def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | None":
+    """:func:`hold_refusal` for a call that passed it in *run* (:func:`run_generation`).
+
+    A Stop and a new ask in the same chat, or a Resume, made another run since: that one
+    did not ask for this call.
+    """
+    refusal = hold_refusal(tool_name, caller)
+    return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
 
 
 def open_refusal(session_key: str, run: int) -> "str | None":
@@ -210,6 +220,34 @@ def pointer_refusal() -> "str | None":
         return hold.REFUSAL_PERSON_ACTIVE
 
 
+def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "str | None":
+    """The refusal of a real-pointer click on *window*, or ``None`` when its app is in front or
+    this request has tried ``sky_click`` there. *front* asks the app, ``None`` when it does not
+    say; not called when the answer changes nothing."""
+    if hold.get_hold().sky_click_tried(window) or (is_front := front()):
+        return None
+    return hold.REFUSAL_CLICK_UNSURE if is_front is None else hold.REFUSAL_CLICK_BEHIND
+
+
+@contextmanager
+def sky_clicking(window: str, run: int) -> Iterator[None]:
+    """Held around a desktop session's ``sky_click`` on *window*, let through in *run*: one it
+    has a form of, a single or double left click.
+
+    It counts as tried once the driver has answered, with a refusal too: where macOS or the
+    app takes no ``sky_click``, the real pointer is what is left. A call that never reached
+    the driver (the window moved, say) does not count.
+    """
+    from kiro_crew.computer_use.service import ActionRefused
+
+    try:
+        yield
+    except ActionRefused:
+        hold.get_hold().note_sky_click(window, run)
+        raise
+    hold.get_hold().note_sky_click(window, run)
+
+
 def drawings() -> "Drawings | None":
     """What the desktop agent has drawn (:mod:`.drawing`), or ``None`` when it never drew.
 
@@ -228,10 +266,17 @@ def acting() -> None:
         drawn.acted()
 
 
-def note_target(name: str, pid: int) -> None:
+def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
     """Record the app a desktop session's mutating verb acts on."""
+    from kiro_crew.computer_use import structured
+
+    if not structured.may_go_on():
+        # A late call of a run that is over: the target is a newer run's.
+        return
     try:
-        hold.get_hold().note_target(name, pid)
+        # A fast run's window counts from the ask, also one that it had to open first.
+        since_ask = since_ask or structured.guarded()
+        hold.get_hold().note_target(name, pid, since_ask=since_ask)
     except Exception:
         logger.debug("desktop agent target note failed", exc_info=True)
 
@@ -254,10 +299,12 @@ __all__ = [
     "approval_declined_as_ended",
     "call_attested",
     "calling",
+    "click_behind_refusal",
     "desktop_caller",
     "drawings",
     "draws_unasked",
     "hold",
+    "admitted_refusal",
     "hold_refusal",
     "identity",
     "is_desktop_session",
@@ -267,4 +314,5 @@ __all__ = [
     "own_input",
     "pointer_refusal",
     "screenshots_withheld",
+    "sky_clicking",
 ]

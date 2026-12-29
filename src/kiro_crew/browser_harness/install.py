@@ -113,7 +113,7 @@ _ISOLATED: tuple[str, ...] = ("-I",)
 #: Environment prefixes the children never inherit. ``-I`` already ignores the
 #: ``PYTHON*`` family inside the interpreter; pip reads ``PIP_*`` itself
 #: (``PIP_INDEX_URL``, ``PIP_FIND_LINKS``, a config file) and is given only the
-#: two values in :func:`_child_env`, plus, on the first attempt against the user's
+#: values :func:`_child_env` sets, plus, on the first attempt against the user's
 #: own index, the index keys they set (:func:`_pip_install`). The proxy variables
 #: ARE inherited: pip needs them to reach the index on a proxied network.
 _SCRUBBED_ENV_PREFIXES: tuple[str, ...] = ("PYTHON", "PIP_")
@@ -154,12 +154,18 @@ ProgressCallback = Callable[[str, str], None]
 
 
 class InstallError(RuntimeError):
-    """A step failed; ``detail`` is the bounded, operator-readable reason."""
+    """A step failed; ``detail`` is the bounded, operator-readable reason.
 
-    def __init__(self, stage: str, detail: str) -> None:
+    ``message`` is what the install job shows: ``<stage>: <detail>``, or, for a
+    *plain* detail that already leads with a sentence for the owner, the detail
+    alone, cut from its end so that sentence survives the cap.
+    """
+
+    def __init__(self, stage: str, detail: str, *, plain: bool = False) -> None:
         super().__init__(f"{stage}: {detail}")
         self.stage = stage
-        self.detail = detail[-ERROR_DETAIL_CAP:]
+        self.detail = detail[:ERROR_DETAIL_CAP] if plain else detail[-ERROR_DETAIL_CAP:]
+        self.message = self.detail if plain else f"{stage}: {self.detail}"
 
 
 @dataclass(frozen=True)
@@ -368,7 +374,8 @@ def install_sync(
                 should_stop=stop.is_set if stop is not None else None,
             )
         except chromium.ChromiumDownloadError as exc:
-            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc)) from exc
+            plain = isinstance(exc, chromium.ChromiumCertificateError)
+            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc), plain=plain) from exc
     notify(STAGE_FINISHING, str(prefix))
     return install_state(home)
 
@@ -905,7 +912,7 @@ def _run(
 
 
 def _child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The gateway's environment minus the ``PYTHON*`` and ``PIP_*`` families, plus our three.
+    """The gateway's environment minus the ``PYTHON*`` and ``PIP_*`` families, plus our own four.
 
     ``PIP_CONFIG_FILE`` is the null device because pip also reads config files it
     finds from ``HOME`` and the system (``~/.config/pip/pip.conf``,
@@ -917,10 +924,18 @@ def _child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     settings: pip's default index, the lock's hashes pinning every file it serves.
     The variable also reaches the pip that builds an sdist's build environment,
     which a command-line flag would not.
+
+    ``PYTHONDONTWRITEBYTECODE`` keeps the gateway's own ``site-packages`` as it
+    shipped. ``pip --python <venv>`` restarts the gateway's pip under the venv's
+    interpreter, without ``-I`` and without the write ban the Mac app's own
+    interpreter loads from its ``site-packages``, so that pip would cache its
+    modules beside their sources, inside the signed app, and break its signature.
+    The packages pip installs are still compiled: pip asks for that explicitly.
     """
     source = os.environ if base is None else base
     env = {k: v for k, v in source.items() if not k.upper().startswith(_SCRUBBED_ENV_PREFIXES)}
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_NO_INPUT"] = "1"
     env["PIP_CONFIG_FILE"] = os.devnull
     return env

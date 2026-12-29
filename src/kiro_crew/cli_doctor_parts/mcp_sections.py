@@ -28,7 +28,6 @@ if TYPE_CHECKING:
         McpServerInfo,
         _agent,
         _read_agent_spec,
-        atomic_write,
         logger,
         may_skip_gate_now,
         mcp_governance_may_apply,
@@ -358,8 +357,25 @@ def _doctor_mcp_tools(
                 agent_data["tools"] = tools
                 agent_data["allowedTools"] = allowed
                 agent_data["mcpServers"] = mcps
-                atomic_write(agent_path, json.dumps(agent_data, indent=2) + "\n")
-                print("  → Auto-fixed agent config")
+                from kiro_crew.apps.bridges import write_owner_only
+                from kiro_crew.host_import_ledger import rewrite_spec
+
+                payload = (json.dumps(agent_data, indent=2) + "\n").encode("utf-8")
+                try:
+                    rewrite_spec(
+                        agent_path,
+                        agent_data.get("hooks"),
+                        payload=payload,
+                        # Owner-only, as the app writer of this file writes it: the
+                        # spec carries MCP credentials. It refuses a write it cannot
+                        # keep private (on Windows, a linked agents folder).
+                        write=lambda: write_owner_only(agent_path, payload),
+                    )
+                except OSError as exc:
+                    print(f"  → Auto-fix skipped: {exc}")
+                    issues.append("agent config (auto-fix skipped: write refused)")
+                else:
+                    print("  → Auto-fixed agent config")
 
     if not probe_targets:
         return

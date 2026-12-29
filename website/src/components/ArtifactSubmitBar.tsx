@@ -24,7 +24,7 @@ export type SubmitVerdict = void | boolean | string
  *  Its own module so the chat side panel (`ArtifactPanel`) and the standalone
  *  artifact page's comments sidebar render the SAME bar, rather than growing a
  *  second one that drifts. */
-export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, connecting = false, stacked = false, hostReportsRefusal = false, shortcut = false }: {
+export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, connecting = false, stacked = false, hostReportsRefusal = false, shortcut = false, onDraftDirtyChange, discardSignal }: {
   count: number; submitting: boolean
   /** This bar is the one on screen, so the submit chord is its to answer
    *  (`useSubmitCommentsChord`). Off for a bar in a background tab or a
@@ -46,6 +46,15 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
    *  own send-failure banner), so the bar only hands the instruction back. A
    *  second notice would disagree with the host's and invite a duplicate send. */
   hostReportsRefusal?: boolean
+  /** Told whether the bar holds an unsent instruction, so a host that closes
+   *  the bar's document can ask first: typed text, with its box shown or
+   *  collapsed, or a sent one still waiting for its verdict (a refusal hands
+   *  it back). */
+  onDraftDirtyChange?: (dirty: boolean) => void
+  /** Bump to discard that instruction (the host's discard was confirmed),
+   *  including one still waiting for its verdict. The initial value discards
+   *  nothing. */
+  discardSignal?: number
 }) {
   const [extraPrompt, setExtraPrompt] = useState('')
   const [showExtraPrompt, setShowExtraPrompt] = useState(false)
@@ -54,6 +63,22 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
   const rootRef = useRef<HTMLDivElement>(null)
   const submitRef = useRef<HTMLButtonElement>(null)
   const chord = useSubmitCommentsChord(shortcut && count > 0, { root: rootRef, submit: submitRef, instruction: extraPromptRef }, connected && !submitting)
+  // Instructions sent and not yet answered. A discard bumps the generation,
+  // so a verdict that arrives after it neither counts down nor hands back.
+  const [notesInFlight, setNotesInFlight] = useState(0)
+  const discardGeneration = useRef(0)
+  const draftDirty = extraPrompt.trim() !== '' || notesInFlight > 0
+  useEffect(() => { onDraftDirtyChange?.(draftDirty) }, [draftDirty, onDraftDirtyChange])
+  useEffect(() => () => onDraftDirtyChange?.(false), [onDraftDirtyChange])
+  const seenDiscardRef = useRef(discardSignal)
+  useEffect(() => {
+    if (discardSignal === seenDiscardRef.current) return
+    seenDiscardRef.current = discardSignal
+    discardGeneration.current += 1
+    setNotesInFlight(0)
+    setExtraPrompt('')
+    setShowExtraPrompt(false)
+  }, [discardSignal])
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   // Focus the textarea when the toggle reveals it. A handed-back instruction
@@ -66,6 +91,9 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
   }, [showExtraPrompt])
   const submit = useCallback(() => {
     const note = showExtraPrompt ? extraPrompt : undefined
+    const generation = discardGeneration.current
+    const counted = !!note?.trim()
+    if (counted) setNotesInFlight(n => n + 1)
     setError(null)
     setExtraPrompt('')
     setShowExtraPrompt(false)
@@ -76,7 +104,10 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
       verdict = false
     }
     void Promise.resolve(verdict).catch((): SubmitVerdict => false).then(v => {
-      if (!mounted.current || (v !== false && typeof v !== 'string')) return
+      if (!mounted.current) return
+      const discarded = generation !== discardGeneration.current
+      if (counted && !discarded) setNotesInFlight(n => n - 1)
+      if (v !== false && typeof v !== 'string') return
       // A server reason is framed, never shown bare: on its own ("slot agent
       // mismatch") it says neither what failed nor that the comments are safe.
       if (!hostReportsRefusal) {
@@ -84,14 +115,17 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
           ? i18nT('components.artifactPanel.couldn_t_send_your_comments_are_still_pending_reason', { error: v })
           : i18nT('components.artifactPanel.couldn_t_send_your_comments_are_still_pending'))
       }
-      // Hand the instruction back, unless the user has typed a new one since.
-      if (note) {
+      // Hand the instruction back, unless the user has typed a new one since
+      // or the host discarded it.
+      if (note && !discarded) {
         handedBack.current = true
         setExtraPrompt(cur => cur || note)
         setShowExtraPrompt(true)
       }
     })
   }, [onSubmit, showExtraPrompt, extraPrompt, hostReportsRefusal])
+  // After the hooks: a host that keeps the bar mounted keeps the typed instruction.
+  if (count === 0) return null
   const label = (
     <span className={`text-[13px] text-text ${stacked ? 'block break-words' : 'truncate'}`}>
       {i18nT('components.artifactPanel.comments_to_send', { count })}

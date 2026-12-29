@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_stats import _turn_clock
+    from kiro_crew.dashboard.chat_turn.turn_stats import _note_unrecorded_billing, _turn_clock
 
 
 def _session_stop_generation(turn) -> int:
@@ -439,7 +439,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        # A job's wake Kiro Crew started itself counts as one KAS started.
+        _kas_wake_turn = turn._job_wake is True or (
+            turn._agent_started and is_kas_wake_slot(state, slot)
+        )
         slot._turn_job_wake = bool(_kas_wake_turn)
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
@@ -711,8 +714,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
     turn._kas_observe = False
     # Set when this agent-started turn is one KAS began for a background job
-    # (``dashboard.background_tasks``); read by the approval gate.
-    turn._kas_wake = False
+    # (``dashboard.background_tasks``), and from the open for a job's wake Kiro Crew
+    # started itself (``interrupted_job_turns``); read by the approval gate.
+    turn._kas_wake = turn._job_wake is True
     # A typed turn's mark of the wakes already taken, in a Bot's chat only.
     turn._kas_wake_mark = None
     # Continues the slot's counter rather than starting at 0: seqs are ordered
@@ -1004,6 +1008,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    turn._held_after_job_notice = None
     # A terminal directive the applier REFUSED this turn (a quiet end a person's
     # turn may not take). The empty-response continuation then names the
     # refusal, so the model replies in text instead of repeating the call.
@@ -1031,7 +1036,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # it had read the steer — so the post-terminal text drop in _on_text_chunk (stream_chunks)
     # is off for the rest of the turn: a stray bubble is recoverable, a dropped answer is
     # not. The runner's own in-band notices never register in
-    # ``_pending_steers``, so they do not lift it.
+    # ``_pending_steers``, so they do not lift it. A background job's notice lifts it
+    # another way: its output ends the quiet end itself (``leave_quiet_end``).
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
     turn._steer_break_owed = None
@@ -1101,6 +1107,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # cards return for the fresh one (_run_chat's ``_native_session_lacks_the_prompt``).
     needs_conversation_discard = False
     turn.needs_conversation_discard = needs_conversation_discard
+    turn.strip_images_sid = ""
     _escalation = PoisonedConversationEscalation(slot)
     turn._escalation = _escalation
     _auth_required = False
@@ -1224,6 +1231,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and
@@ -1329,6 +1337,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     _native_tracker = turn._native_tracker
     slot = turn.slot
     state = turn.state
+    _note_unrecorded_billing(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.

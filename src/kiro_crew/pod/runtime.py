@@ -400,6 +400,12 @@ def _decode_env_file(path: Path, raw: bytes) -> dict[str, str]:
     return _parse_env_text(text)
 
 
+def check_env_file_writable(cfg: PodConfig, name: str) -> None:
+    """Raise :class:`PodError` when :func:`write_env_file` would refuse the file as it is
+    now (a link, or one that cannot be read), so a caller can refuse before it acts."""
+    _read_env_bytes_for_write(cfg.env_file(name))
+
+
 def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
     """Merge *updates* into the pod's env file, preserving existing keys.
 
@@ -1448,6 +1454,8 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     # pod's tab and its transfers would claim to be that gateway.
     if isinstance(data.get("dashboard"), dict):
         data["dashboard"].pop("instance_label", None)
+        # Favorites belong to the seed's owner and can name projects on their host.
+        data["dashboard"].pop("session_favorites", None)
     return data
 
 

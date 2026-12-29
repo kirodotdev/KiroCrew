@@ -136,8 +136,9 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import browser_windows
-from kiro_crew.dashboard.handlers.browser_op_pin import pin_to_judged_browser
+from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.handlers.browser_session_key import session_key_refusal
 from kiro_crew.dashboard.handlers.governance_reads import read_permitted
 from kiro_crew.dashboard.state import _normalize_slot_key
 
@@ -445,6 +446,7 @@ def build_context(
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
+        other_contexts=functools.partial(other_contexts, hub, supervisor, session_key),
         screenshot_dir=harness_ops.screenshot_dir(config_dir()),
         staging_dir=config_dir() / IPC_LEAF / "shots",
         upload_dir=config_dir() / IPC_LEAF / "uploads",
@@ -1225,6 +1227,8 @@ async def api_browser_op(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     approval = body.get("approval")
     answer, status = await run_browser_op(
         session_key,
@@ -1628,6 +1632,8 @@ async def api_browser_handback(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "session_key required", "code": "session_key_required"}, status=400
         )
+    if (mismatched := await session_key_refusal(request, session_key)) is not None:
+        return mismatched
     # A deny ends a parked op: the tool reads the code and stops waiting.
     denied = await browse_refusal(session_key=session_key, audit=False)
     if denied is not None:

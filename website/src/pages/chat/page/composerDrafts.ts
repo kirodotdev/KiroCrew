@@ -704,8 +704,13 @@ export function useComposerDraftLifecycle({
   // Off screen it counts only once the text draft is stored: on a failed save the
   // in-memory draft is put back, so `keepInComposer` holds the text without a copy here.
   useEffect(() => registerMainComposer((slot, text, showingOnly, place) => {
-    if (slot === composerSlotRef.current) setInput(prev => joinDraft(place, prev, text))
-    else {
+    if (slot === composerSlotRef.current) {
+      // The ref too, and stored at once: a page that is being reloaded renders no more.
+      inputRef.current = joinDraft(place, inputRef.current, text)
+      setInput(prev => joinDraft(place, prev, text))
+      setDraft(drafts.current, slot, inputRef.current)
+      persistDrafts(drafts.current)
+    } else {
       if (showingOnly) return false
       const before = drafts.current[slot] ?? ''
       setDraft(drafts.current, slot, joinDraft(place, before, text))
@@ -713,7 +718,7 @@ export function useComposerDraftLifecycle({
     }
     if (place === 'first') putFirst(slot, text)
     return true
-  }), [composerSlotRef, setInput, drafts, putFirst])
+  }), [composerSlotRef, inputRef, setInput, drafts, putFirst])
   return { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef }
 }
 

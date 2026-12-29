@@ -9,6 +9,8 @@ import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
 import { Btn } from './ui'
 import { KiroGhost } from './KiroGhost'
 import { useTheme } from '../hooks/useTheme'
+import { useWindowAway } from '../hooks/useWindowAway'
+import { cn } from '../lib/utils'
 import { getThemeBranding } from '../themeBranding'
 import { api, type SuggestionItem, type SuggestionKind } from '../api/client'
 import { reportForError } from '../utils/errorReport'
@@ -216,7 +218,8 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
     top: tryTodayCount > 0
       ? [...top.slice(0, -1), { text: i18nT('milestones.try_today_entry', { count: tryTodayCount }), kind: 'general', entry: true } as Card]
       : top,
-    more: served.length > FIRST_RUN_VISIBLE ? served.slice(FIRST_RUN_VISIBLE) : firstRun.more,
+    // The card that gave way comes first behind the button.
+    more: [...(tryTodayCount > 0 ? top.slice(-1) : []), ...(served.length > FIRST_RUN_VISIBLE ? served.slice(FIRST_RUN_VISIBLE) : firstRun.more)],
   }
   // A click sends at once, so the cards a chat drew stay while its start screen
   // is on screen: a later answer, the 10-minute reread or a Try today entry that
@@ -231,6 +234,9 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   const hiddenCards = waiting ? { 'aria-hidden': true } : {}
   const shown: Card[] = drawn.top
   const more: Card[] = threeCards ? drawn.more : []
+  // With the card that gave way among them the added cards stand two in a row, so it
+  // neither makes a row of three buttons nor stands alone beside empty places.
+  const cameBack = shown.some(c => c.entry)
   // What a click on each grid sends now, '' while it sends nothing. Whatever
   // changes it, the grid's first moments start again: a click in them was meant
   // for what stood there before.
@@ -274,7 +280,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
           the button's box), so this block keeps its height and the top cards stay put. */}
       {/* A failed read shows its line also while the cards still wait for the
           chosen language's texts: then only the cards and the button are hidden. */}
-      {[shown, ...(moreOpen ? [more] : [])].map((group, g) => <Fragment key={g}><div {...(g ? { 'data-testid': 'more-ideas', ref: moreGroupRef, tabIndex: -1 } : {})} {...hiddenCards} className={`grid grid-cols-1 gap-0.5 sm:grid-cols-3 sm:gap-3${g ? ' absolute inset-x-0 mt-0.5 pb-4' : ''}${waiting ? ' invisible' : ''}`}>
+      {[shown, ...(moreOpen ? [more] : [])].map((group, g) => <Fragment key={g}><div {...(g ? { 'data-testid': 'more-ideas', ref: moreGroupRef, tabIndex: -1 } : {})} {...hiddenCards} className={`grid grid-cols-1 gap-0.5 ${g && cameBack ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} sm:gap-3${g ? ' absolute inset-x-0 mt-0.5 pb-4' : ''}${waiting ? ' invisible' : ''}`}>
         {group.map(({ text, kind, entry, look }, i) => {
           // The Try today entry opens Explore; it wears the Explore glyph.
           const { Icon, tile } = entry ? { Icon: Compass, tile: 'bg-accent-subtle text-accent' } : look ?? SUGGESTION_KIND_STYLE[kind]
@@ -362,9 +368,12 @@ export default function WelcomeView({ setInput, onSend, agentWelcome, chatKey, m
   // first frame under reduced motion, like the pack's loader art.
   const { colorTheme, brandWelcome, brandLogo } = useTheme()
   const heroImage = getThemeBranding(colorTheme)?.logo ?? brandWelcome ?? brandLogo
+  // It floats without end, which keeps the page painting, so it holds still where it is
+  // while the person uses another window.
+  const away = useWindowAway()
   const brandMark = heroImage
-    ? <PackLoaderImage src={heroImage} className="w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain" />
-    : <KiroGhost size={48} className="drop-shadow-lg shrink-0 animate-float" />
+    ? <PackLoaderImage src={heroImage} className={cn('w-12 h-12 drop-shadow-lg shrink-0 animate-float rounded-md object-contain', away && '[animation-play-state:paused]!')} />
+    : <KiroGhost size={48} className={cn('drop-shadow-lg shrink-0 animate-float', away && '[animation-play-state:paused]!')} />
 
   // Explore's "Try today" (RFC 4.5): while any feature is untried, the last
   // suggestion card becomes one entry card that opens Explore. Only while the

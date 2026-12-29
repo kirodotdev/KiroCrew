@@ -994,7 +994,8 @@ async def test_a_continue_whose_files_keep_changing_takes_every_limit(tmp_path, 
 
     def touches(row):
         path = log._path(_KEY)
-        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 2_000_000_000))
         return real(row)
 
     monkeypatch.setattr(archived_prefix.prompt_above, "is_prompt_row", touches)

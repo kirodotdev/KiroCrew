@@ -13,7 +13,7 @@ import { timeAgo } from '../../utils/timeAgo'
 import { connectionErrorText } from '../webhooks/connectionText'
 import { NewWatchDialog } from './NewWatchDialog'
 import { WatchTestOutcome } from './WatchTestOutcome'
-import { intervalText, pauseText, sourceText, targetText } from './watchText'
+import { failureText, intervalText, pausedByHand, pausedText, sourceText, targetText } from './watchText'
 
 const WATCHES_KEY = ['webhooks', 'watches']
 
@@ -35,18 +35,20 @@ function WatchRow({ watch, source, webhooksOff, switching, error, onSwitch, onDe
     i18nT('pages.membersPage.goals_heartbeat_every', { interval: intervalText(watch.interval_seconds) }),
     state.last_checked_at
       ? i18nT('pages.settings.watchesSection.checked', { when: timeAgo(state.last_checked_at) })
-      : i18nT('pages.settings.watchesSection.not_checked'),
+      // After a restart the time of a check that found nothing is not known.
+      : state.baseline || state.failures > 0 ? '' : i18nT('pages.settings.watchesSection.not_checked'),
     state.last_woke_at ? i18nT('pages.settings.watchesSection.woke', { when: timeAgo(state.last_woke_at) }) : '',
   ].filter(Boolean)
-  const trouble = watch.enabled
-    ? (state.error ? i18nT('pages.settings.watchesSection.last_check_failed') : '')
-    : pauseText(watch.paused_reason)
+  const code = watch.enabled || pausedByHand(watch.paused_reason) ? state.error_code : watch.paused_reason
+  const trouble = code || state.error ? failureText(code) : ''
   return (
     <div className="flex flex-col gap-2 py-3" data-testid={`watch-${watch.id}`}>
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-0 break-words text-[13px] font-semibold text-text-strong">{watch.label}</span>
-          {!watch.enabled && <Badge variant="muted">{i18nT('pages.schedulePage.paused')}</Badge>}
+          {!watch.enabled && (
+            <Badge variant={pausedByHand(watch.paused_reason) ? 'muted' : 'warn'}>{pausedText(watch.paused_reason)}</Badge>
+          )}
           {watch.enabled && webhooksOff && <Badge variant="muted">{i18nT('pages.automationsPage.state_not_running')}</Badge>}
           <span className={`ml-auto shrink-0 ${webhooksOff ? 'opacity-50' : ''}`}>
             <Toggle checked={switching ?? watch.enabled} busy={switching !== null} onChange={onSwitch} label={watch.label} />
@@ -59,6 +61,9 @@ function WatchRow({ watch, source, webhooksOff, switching, error, onSwitch, onDe
         <div className="mt-0.5 flex flex-wrap gap-x-3 text-[12px] text-muted">
           {facts.map(fact => <span key={fact}>{fact}</span>)}
         </div>
+        {state.partial && (
+          <div className="mt-0.5 text-[12px] text-muted">{i18nT('pages.settings.watchesSection.partial')}</div>
+        )}
         {trouble && (
           <ErrorNotice
             askAgent

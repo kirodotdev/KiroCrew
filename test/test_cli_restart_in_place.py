@@ -359,6 +359,25 @@ class TestInPlace:
         assert _SUCCESS in out.splitlines()
         host.assert_not_stopped_or_spawned()
 
+    def test_the_start_after_an_apply_that_just_ended_has_its_own_window(self, host, capsys):
+        """The apply ends a moment before the deadline; the new version then starts."""
+        host.boot_after_reads = None
+        host.applying = host.clock.wall()
+
+        def boot_after_the_apply(secs: float) -> None:
+            host.clock.t += secs
+            if host.clock.t > _BUDGET - 2:
+                host.applying = None
+            if host.clock.t > _BUDGET + _READY_TIMEOUT / 2:
+                host.boot_after_reads = 0
+
+        host.on_sleep = boot_after_the_apply
+
+        cli_server._restart(_PORT)
+
+        assert _SUCCESS in capsys.readouterr().out.splitlines()
+        host.assert_not_stopped_or_spawned()
+
     def test_a_wait_the_apply_extended_names_the_seconds_it_waited(self, host, capsys):
         host.boot_after_reads = None
         host.applying = host.clock.wall()
@@ -609,6 +628,7 @@ _HELD_OFF_SENTENCE = {
     "cutover_in_progress": (
         "Cannot restart: a cutover is in progress. Restart again once it has finished."
     ),
+    "restart_policy_unusable": "The security policy is unreadable; fix it, then restart.",
 }
 
 
@@ -691,8 +711,11 @@ class TestWhenIdle:
         assert json.loads(host.sent[0][0].data) == {"restart": True}
         host.assert_not_stopped_or_spawned()
 
-    def test_a_removal_after_the_idle_answer_releases_the_hold_and_stops_nothing(self, host, asks):
-        host.answer = _held_off("removal_in_progress")
+    @pytest.mark.parametrize("code", ["removal_in_progress", "restart_policy_unusable"])
+    def test_a_refusal_after_the_idle_answer_releases_the_hold_and_stops_nothing(
+        self, host, asks, code
+    ):
+        host.answer = _held_off(code)
 
         with pytest.raises(SystemExit) as exited:
             idle_cli._restart_when_idle(_PORT, max_wait_secs=0)

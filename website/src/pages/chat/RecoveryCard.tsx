@@ -232,7 +232,9 @@ export function parseRecoveryMessage(content: string): ParsedRecovery | null {
     const note = noteAt < 0 || !body.endsWith(ANSWER_NOTE_END) ? '' : body.slice(noteAt + ANSWER_NOTE.length, -ANSWER_NOTE_END.length)
     return {
       kind,
-      title: answer.startsWith('The person rejected')
+      title: answer.startsWith('The approval card for this call closed')
+        ? i18nT('pages.chat.recoveryCard.approval_card_closed')
+        : answer.startsWith('The person rejected')
         ? i18nT('pages.chat.recoveryCard.approval_answered_no')
         : i18nT('pages.chat.recoveryCard.approval_answered_yes'),
       detail: '',
@@ -579,6 +581,9 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
     body: m.content ?? '',
   }
 }
+
+/** The `inject` row a Resume press lands as (the `manual` kind); the resume after a restart sends the same row. */
+export const isResumePress = (m: ChatMessage): boolean => m.role === 'inject' && resolveInjectCard(m)?.kind === 'manual'
 
 /**
  * Compact one-line card for an automatic turn-recovery continuation.

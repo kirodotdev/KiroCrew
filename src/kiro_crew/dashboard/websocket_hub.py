@@ -37,6 +37,14 @@ SLOT_DIFF_CAPABILITY = "slot_diff.1"
 #: when it holds no base; the generic and owner ``slots`` fan-outs skip it.
 SLOT_DIFF_WS_FLAG = "_slot_diff"
 
+#: Capability a dashboard tab declares beside ``slot_diff.1`` when its bundle also
+#: applies the ``added`` and ``envelopeGone`` fields of a ``slots_diff`` frame, so a
+#: list that gained rows at its end, or lost an envelope field, needs no full frame.
+SLOT_DIFF_ADDED_CAPABILITY = "slot_diff.2"
+
+#: Socket attribute recording that declaration.
+SLOT_DIFF_ADDED_WS_FLAG = "_slot_diff_added"
+
 #: Socket attribute holding the ``(view, seq)`` of the slot list a diff socket was
 #: last sent. Popping it makes the next coalesced list reach the socket in full.
 SLOT_DIFF_SEQ_KEY = "_slot_diff_seq"
@@ -81,6 +89,10 @@ FOLD_HELLO_FRAME = "fold_hello"
 #: handful; the caps bound what a misbehaving client can make the hub hold.
 MAX_FOLD_WATCH_SLOTS = 64
 MAX_FOLD_WATCH_KEY_LEN = 256
+
+#: Socket attribute that holds ``member_projection`` frames back from an owner socket
+#: until its ``members_subscribed`` baseline is out: the set of slugs held so far.
+MEMBERS_BASELINE_PENDING_WS_KEY = "_members_baseline_pending"
 
 #: How many creator hops an ancestor walk takes before it stops, so a creation
 #: cycle in the tree cannot loop.
@@ -438,7 +450,7 @@ class WebSocketHub:
         # nothing corrects it until that slug next changes. Hold it back here and
         # record the slug; send_members_subscribed replays the current value once
         # the baseline is out.
-        pending = ws.get("_members_baseline_pending")
+        pending = ws.get(MEMBERS_BASELINE_PENDING_WS_KEY)
         if pending is not None:
             from kiro_crew.eventlog import types as eventlog_types
 
@@ -1263,7 +1275,7 @@ class WebSocketHub:
         Carries ``{"lastSeqs": {slug: last_seq}}`` from the per-member event-log
         service, so the client can drop any held member_projection frame whose
         seq is newer than this baseline (a replay/stale-frame guard). Sent to
-        THIS socket alone, right after the connect-time snapshot. The snapshot is
+        THIS socket alone, after the connect-time snapshot. The snapshot is
         the first frame a socket receives by contract, so the baseline cannot
         precede it: ``test_chat_send_echo_scope`` reads that first frame and treats
         its arrival as proof the socket is registered for echoes.
@@ -1289,9 +1301,11 @@ class WebSocketHub:
         # would otherwise reach the client ahead of a baseline computed before it,
         # and the client's prune rule deletes the newer row. _ws_client_allowed
         # holds those frames back and records their slugs here; the release at the
-        # end of this method sends each one's CURRENT value instead.
-        pending: set[str] = set()
-        ws["_members_baseline_pending"] = pending
+        # end of this method sends each one's CURRENT value instead. A caller that
+        # runs this as a task of its own marks the socket when it starts the task, and
+        # what was held since then is kept.
+        pending: set[str] = ws.get(MEMBERS_BASELINE_PENDING_WS_KEY) or set()
+        ws[MEMBERS_BASELINE_PENDING_WS_KEY] = pending
         try:
             from kiro_crew.eventlog.service import get_service
 
@@ -1304,7 +1318,7 @@ class WebSocketHub:
             # Release on the failure path too. A socket left marked is suppressed
             # for the rest of its life, which turns a missed baseline into a
             # permanently blank Members page.
-            ws.pop("_members_baseline_pending", None)
+            ws.pop(MEMBERS_BASELINE_PENDING_WS_KEY, None)
             # Frames held back during the failed read would otherwise be lost
             # until their slug next changes; send each one's current value.
             await self._replay_suppressed_projections(ws, pending)
@@ -1318,7 +1332,7 @@ class WebSocketHub:
             # Cleared before the replay, so the replayed frames are not themselves
             # suppressed, and so a fault in the replay cannot leave the socket
             # permanently held back.
-            ws.pop("_members_baseline_pending", None)
+            ws.pop(MEMBERS_BASELINE_PENDING_WS_KEY, None)
         await self._replay_suppressed_projections(ws, pending)
 
     async def _replay_suppressed_projections(

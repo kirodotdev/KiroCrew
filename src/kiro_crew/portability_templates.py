@@ -453,6 +453,8 @@ def _install_agent_templates(zip_path: Path, picked: list[str], summary: dict) -
     one not written is named in ``agent_templates_skipped`` with its reason; a pick
     past :data:`MAX_BUNDLED_AGENT_TEMPLATES` reads ``over_limit``, not absent.
     """
+    from kiro_crew.host_import_ledger import crew_written
+
     written: list[str] = []
     skipped: list[dict[str, str]] = []
     with zipfile.ZipFile(str(zip_path), "r") as zf:
@@ -485,8 +487,11 @@ def _install_agent_templates(zip_path: Path, picked: list[str], summary: dict) -
                 skipped.append({"name": _clip(stem), "reason": "unwritable"})
                 continue
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=2)
+                payload = json.dumps(data, indent=2).encode("utf-8")
+                with os.fdopen(fd, "wb") as fh:
+                    with crew_written(target, data.get("hooks"), payload=payload, copied=True):
+                        fh.write(payload)
+                        fh.flush()
             except OSError:
                 with contextlib.suppress(OSError):
                     target.unlink()

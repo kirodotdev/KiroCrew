@@ -1045,10 +1045,10 @@ async def resumed_undo_is_stale(rec: dict[str, Any], index: int, *, state: Any, 
         # are what the capability route checks, so nothing else to compare.
         return False
     if kind == catalog.KIND_CREWMATE_GOAL:
-        # A goal card that also turned the Heartbeat on undoes in two steps:
-        # the Heartbeat off, then the goal. The goal write is a compare-and-set
-        # on the text the card wrote (``expected``), so it refuses a goal edited
-        # since on its own.
+        # A goal card that also turned the Heartbeat on undoes in two steps: the
+        # goal, then the Heartbeat off (an Undo an earlier build began runs them the
+        # other way round). Each write is a compare-and-set (``expected``), so
+        # it refuses an edit made since on its own.
         return False
     # Every other kind undoes in one step, so a resumed step is never admitted.
     return True
@@ -1710,12 +1710,23 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str, params: dict[str, Any], *, state: Any, app: Any, heartbeat_untouched: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal.
+
+    *heartbeat_untouched* marks a goal card whose Heartbeat checkbox the gateway, not a
+    person, unticked (``catalog.HEARTBEAT_UNTOUCHED_KEY``).
+    """
     before = await read_state(kind, params, [], state=state, app=app)
     context = await read_context(kind, params, before, state=state, app=app)
-    preview = catalog.build_preview(kind, params, before, context)
+    if heartbeat_untouched:
+        context = {**context, catalog.HEARTBEAT_UNTOUCHED_KEY: True}
+    if kind == catalog.KIND_OWNER_ACTION:
+        # Its line reads an app kind's manifest: off the loop, where a read waits out a
+        # Windows sharing violation (``read_bytes_with_retry``).
+        preview = await asyncio.to_thread(catalog.build_preview, kind, params, before, context)
+    else:
+        preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context
 

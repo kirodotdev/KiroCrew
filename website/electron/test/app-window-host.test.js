@@ -176,7 +176,7 @@ async function started(rows, overrides) {
 test("an openOnEnable overlay opens hidden, sandboxed, on the host's own route", async (t) => {
   const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)]);
   t.after(() => host.stop());
-  assert.match(state.fetches[0].url, /\/api\/apps\?token=tok$/);
+  assert.match(state.fetches[0].url, /\/api\/apps\?window_level=2&token=tok$/);
   assert.strictEqual(fake.created.length, 1);
   const [win] = fake.created;
   assert.deepStrictEqual(fake.exchanges, [`${BACKEND}/popout/desktop/pets/pet?token=tok`]);
@@ -438,16 +438,61 @@ test("a link token is re-resolved before the gateway's 300 s window refuses it",
   assert.match(state.fetches.at(-1).url, /token=tok2$/);
 });
 
+test("a refused or left-out declaration is logged once, however often the list is read", async (t) => {
+  const refused = appRow("odd", { windows: [] });
+  const newer = { ...appRow("next", undefined), desktopLeftOut: { needsWindowLevel: 99, desktop: {} } };
+  delete newer.manifest.desktop;
+  const { host, lines } = await started([refused, newer]);
+  t.after(() => host.stop());
+  for (let i = 0; i < 3; i += 1) await host.reconcileOnce();
+  assert.deepStrictEqual(lines.filter((l) => /refused|newer desktop app/.test(l)), [
+    "app-window-host: odd: desktop declaration refused",
+    "app-window-host: next: its windows need a newer desktop app (level 99)",
+  ]);
+});
+
 test("a cookie credential loads the page bare and probes with the cookie", async (t) => {
   const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
     fetchGatewayAuth: async () => ({ value: "sess", viaCookie: true }),
     cookieHeader: (_url, value) => `mc_token_5476=${value}`,
   });
   t.after(() => host.stop());
-  assert.strictEqual(state.fetches[0].url, `${BACKEND}/api/apps`);
+  assert.strictEqual(state.fetches[0].url, `${BACKEND}/api/apps?window_level=2`);
   assert.deepStrictEqual(state.fetches[0].init.headers, { Cookie: "mc_token_5476=sess" });
   assert.deepStrictEqual(fake.created[0].loaded, [`${BACKEND}/popout/desktop/pets/pet`]);
   assert.deepStrictEqual(fake.exchanges, [], "the borrowed session needs no sign-in request");
+});
+
+test("only a borrowed session's requests go over the window's network stack", async (t) => {
+  for (const viaCookie of [true, false]) {
+    const overWindow = [];
+    const { host, fake, state } = await started([appRow("pets", OVERLAY_APP)], {
+      fetchGatewayAuth: async () => ({ value: "v", viaCookie }),
+      cookieHeader: (_url, value) => `mc_token_5476=${value}`,
+      cookieFetchImpl: async (url, init) => {
+        overWindow.push(new URL(url).pathname);
+        return { status: 200, json: async () => [appRow("pets", OVERLAY_APP)], init };
+      },
+    });
+    t.after(() => host.stop());
+    fake.registered.get("CommandOrControl+Alt+P")();
+    await settle();
+    await settle();
+    const overNode = state.fetches.map((f) => new URL(f.url).pathname);
+    const [used, unused] = viaCookie ? [overWindow, overNode] : [overNode, overWindow];
+    assert.ok(used.includes("/api/apps") && used.includes("/api/telemetry/app-view"), used.join(","));
+    assert.deepStrictEqual(unused, [], `viaCookie ${viaCookie}`);
+  }
+});
+
+test("a gateway that refuses the sign-in is named in the log once", async (t) => {
+  const { host, fake, state, lines } = makeHost([appRow("pets", OVERLAY_APP)]);
+  t.after(() => host.stop());
+  state.status = 403;
+  await host.start();
+  await host.reconcileOnce();
+  assert.strictEqual(fake.created.length, 0);
+  assert.strictEqual(lines.filter((l) => /refused this app's sign-in/.test(l)).length, 1);
 });
 
 // ── The boundary ──────────────────────────────────────────────────────────────
@@ -920,6 +965,10 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
 
   const moved = await fake.ipc[CHANNELS.chooseGateway](fromWindow(local), "crew");
   assert.deepStrictEqual(moved, { ok: true, chosen: "crew", showing: "crew" });
+  // Every read of an app list, this gateway's and the crew's, says what this host serves.
+  const lists = state.fetches.filter((f) => new URL(f.url).pathname === "/api/apps");
+  assert.deepStrictEqual([...new Set(lists.map((f) => new URL(f.url).port))].sort().length, 2);
+  for (const f of lists) assert.strictEqual(new URL(f.url).searchParams.get("window_level"), "2", f.url);
   assert.strictEqual(local.isDestroyed(), true);
   const remote = fake.created[1];
   assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
@@ -991,6 +1040,8 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
   const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
   const shown = [];
+  const routes = [];
+  const lines = [];
   const ctx = makeHost([capRow("pets", ["gatewayChoice"], ["gatewayChoice"])]);
   const host = createAppWindowHost({
     electron: ctx.fake.electron,
@@ -1000,7 +1051,8 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
     fetchImpl: crewNetwork(ctx.state, crew),
     gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
     showDashboardSession: (slotKey, crewId) => { shown.push([slotKey, crewId]); return true; },
-    log: () => {},
+    openDashboardRoute: (route) => { routes.push(route); return true; },
+    log: (line) => lines.push(line),
     platform: "darwin",
   });
   await host.start();
@@ -1011,6 +1063,10 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   remote.webContents.events["input-event"]({}, { type: "mouseDown" });
   assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(remote), "cos-quick-chat"), true);
   assert.deepStrictEqual(shown, [["cos-quick-chat", "crew"]], "the crew's key is never opened as a local session");
+  remote.webContents.events["input-event"]({}, { type: "mouseDown" });
+  ctx.fake.ipc[CHANNELS.openRoute](fromWindow(remote), "/settings/chat");
+  assert.deepStrictEqual(routes, [], "the crew's settings are never opened as this computer's");
+  assert.ok(lines.some((line) => line.includes("pets: a dashboard link of a window another crew serves")));
 
   // Back on this computer, the same call names a local session.
   assert.deepStrictEqual(await ctx.fake.ipc[CHANNELS.chooseGateway](fromWindow(remote), "self"), { ok: true, chosen: "self", showing: "self" });
@@ -1019,6 +1075,9 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   local.webContents.events["input-event"]({}, { type: "mouseDown" });
   assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(local), "chat-7"), true);
   assert.deepStrictEqual(shown.at(-1), ["chat-7", ""]);
+  local.webContents.events["input-event"]({}, { type: "mouseDown" });
+  ctx.fake.ipc[CHANNELS.openRoute](fromWindow(local), "/settings/chat");
+  assert.deepStrictEqual(routes, ["/settings/chat"]);
 });
 
 test("gatewayChoice: a crew that has not approved gatewayChoice never takes the windows, so they can always come back", async (t) => {

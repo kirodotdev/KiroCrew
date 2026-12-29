@@ -197,6 +197,14 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    bot_health: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer rayrayxu on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8042325870, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58004#issuecomment-8137011300: whether GET /v1/crew/owner/bots/{slug}/health is served. False to an app credential.
+    """
+    chat_cancel: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's.
+    """
     chat_close: bool | None = None
     """
     Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
@@ -222,6 +230,9 @@ class Features(BaseModel):
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+    """
     tool_call_details: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -236,6 +247,40 @@ class Limits(BaseModel):
     rate_limit_per_minute: int | None = None
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
+
+
+class ChatCancel(BaseModel):
+    """
+    A stop the turn of a chat took. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat whose turn was stopped.
+    """
+    object: Literal["chat.cancel"]
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The turn that was stopped.
+    """
+    status: Annotated[str, Field(examples=["cancelling"])]
+    """
+    An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended.
+    """
+
+
+class ChatCancelRequest(BaseModel):
+    """
+    The turn to stop. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer bolichen97 on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
     """
 
 
@@ -521,6 +566,20 @@ class CreateOwnerRemoteGrantRequest(BaseModel):
         list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
         Field(min_length=1),
     ]
+
+
+class CreateResponseCrew(BaseModel):
+    """
+    Crew's own settings for this turn. Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    max_credits: Annotated[float | None, Field(gt=0.0)] = None
+    """
+    A soft cap on the credits this request's own turns are billed; omit for none. It is not a limit on what the request costs in total. It counts the first turn, each continuation of it, and a second json_schema attempt. With a cap, an error or a refusal is not retried automatically: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. Once its turns were billed the cap or more the request sends no further prompt, and one that still needed one is `incomplete` with reason `budget_exceeded`. The two are compared to nine decimal places. The cap stops nothing else: what a sub-agent spends, and a sub-agent's report, a workflow's result or a wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A request whose answer was finished is `completed`, over the cap or not; `usage.credits` says what was billed up to the answer. A background turn the cap stopped ends with a response.incomplete event, which does not say why; read the turn for the reason. The cap holds for this request alone. On an agent whose engine does not report credits it is 422 capability_unavailable and nothing runs. When the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`; a json_schema result already handed in is given all the same, as `completed`.
+    """
 
 
 class Reasoning(BaseModel):
@@ -1514,6 +1573,90 @@ class OwnerKeyResultsWrite(BaseModel):
     member: str
 
 
+class OwnerQuestionAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["accept", "decline", "cancel"]
+    """
+    accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.
+    """
+    answers: dict[str, str] | None = None
+    """
+    accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.
+    """
+    content: dict[str, Any] | None = None
+    """
+    accept on a form only: the fields' values, keyed by name.
+    """
+
+
+class Option(BaseModel):
+    label: str
+    value: str
+
+
+class OwnerQuestionField(BaseModel):
+    """
+    One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+    """
+
+    default: Any | None = None
+    """
+    The value the server suggests.
+    """
+    description: str | None = None
+    format: str | None = None
+    kind: str
+    """
+    string, number, integer, boolean, enum or multi_enum. Open set.
+    """
+    max_items: int | None = None
+    max_length: int | None = None
+    maximum: float | None = None
+    min_items: int | None = None
+    min_length: int | None = None
+    minimum: float | None = None
+    name: str
+    """
+    The key of its value in content.
+    """
+    options: list[Option] | None = None
+    required: bool
+    title: str | None = None
+
+
+class Option1(BaseModel):
+    consequence: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.
+    """
+    description: str
+    label: str
+
+
+class OwnerQuestionItem(BaseModel):
+    header: str
+    id: str
+    """
+    q1, q2 and so on, the key of its answer.
+    """
+    multi_select: bool
+    """
+    More than one option may be chosen. The answer joins the labels with a comma and a space.
+    """
+    options: list[Option1]
+    question: str
+    recommended: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.
+    """
+    recommended_reason: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -1605,7 +1748,7 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch, budget_exceeded. Open set: a later server may send others.
     """
 
 
@@ -2122,6 +2265,7 @@ class Error1(BaseModel):
         Field(
             examples=[
                 "invalid_request",
+                "invalid_answer",
                 "unsupported_parameter",
                 "unsupported_tool_type",
                 "invalid_scope",
@@ -2144,6 +2288,7 @@ class Error1(BaseModel):
                 "chat_busy",
                 "chat_read_only",
                 "approval_already_resolved",
+                "question_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
@@ -2172,6 +2317,10 @@ class Error1(BaseModel):
     ]
     """
     Open enum: a client treats an unknown code by its HTTP status. The examples are the known values, not all of them; the table is in the RFC. stale_session_reauth (401): this first-party session signed in before an owner was configured, the owner check does not accept it, and the user has to sign in again. grant_paused is 403 (the user has to resume it; it is not rate limiting). prune_in_progress (503): the Bot roster is being tidied; retry later.
+    """
+    ended_reason: str | None = None
+    """
+    Only on question_already_resolved: why it ended; left out when it was answered.
     """
     entitlement: str | None = None
     """
@@ -2209,6 +2358,10 @@ class Error1(BaseModel):
     retry_after: Annotated[int | None, Field(ge=0)] = None
     """
     Only on 429: seconds to wait before retrying, the same as the Retry-After header; not sent with grant_paused.
+    """
+    state: str | None = None
+    """
+    Only on question_already_resolved: the state the question ended in.
     """
     type: Annotated[
         str,
@@ -2262,7 +2415,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -2711,6 +2864,132 @@ class OwnerApproval(BaseModel):
 
 class OwnerApprovalList(BaseModel):
     data: list[OwnerApproval]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class Turn(BaseModel):
+    """
+    null when no turn runs.
+    """
+
+    last_activity_at: int
+    """
+    Unix seconds.
+    """
+    stalled: bool
+    started_at: int
+    """
+    Unix seconds.
+    """
+    waiting_for: str
+    """
+    What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled. Known values: none, approval, question, workers, timer, rate_limit, retry, engine. Open set: a later server may send others.
+    """
+
+
+class OwnerBotHealth(BaseModel):
+    bot: str
+    """
+    The Bot's name.
+    """
+    engine: str
+    """
+    The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. Known values: running, stopped, starting, not_started, unknown. Open set: a later server may send others.
+    """
+    object: Literal["bot.health"]
+    queued: int | None
+    """
+    Messages that wait for the running turn to end. null when the chat is not open or could not be read.
+    """
+    stall_after_seconds: int
+    """
+    How long a turn may go without progress before stalled is true.
+    """
+    status: str
+    """
+    running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. Known values: idle, running, unknown. Open set: a later server may send others.
+    """
+    turn: Turn | None
+    """
+    null when no turn runs.
+    """
+
+
+class OwnerQuestion(BaseModel):
+    """
+    Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+    """
+
+    background: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The chat that waits, as GET /v1/crew/chats lists it.
+    """
+    created_at: int
+    ended_at: int | None
+    ended_reason: str | None
+    """
+    Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.
+    """
+    expires_at: int
+    """
+    When the wait ends with no answer.
+    """
+    fields: list[OwnerQuestionField] | None = None
+    """
+    form only.
+    """
+    id: Annotated[str, Field(pattern="^que_[0-9a-f]{32}$")]
+    """
+    que_ and 128 random bits.
+    """
+    kind: str
+    """
+    choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.
+    """
+    mcp_server: str | None = None
+    """
+    form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+    """
+    message: str | None = None
+    """
+    form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+    """
+    object: Literal["question"]
+    questions: list[OwnerQuestionItem] | None = None
+    """
+    choice only. Every one needs an answer.
+    """
+    state: str
+    """
+    Known values: pending, answered, declined, expired, withdrawn. Open set: a later server may send others.
+    """
+    tool_call_id: str | None = None
+    """
+    form and link. The engine's id of the call.
+    """
+    tool_name: str | None = None
+    """
+    form and link. The tool that was called.
+    """
+    url: str | None = None
+    """
+    link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.
+    """
+    why_you: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.
+    """
+
+
+class OwnerQuestionList(BaseModel):
+    data: list[OwnerQuestion]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None
@@ -3223,7 +3502,7 @@ class ConversationItemList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. `crew` takes `max_credits` alone (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667). A null `crew` and any other field in it are 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False
@@ -3234,6 +3513,7 @@ class CreateResponseRequest(BaseModel):
     """
     Omit to create a new conversation.
     """
+    crew: CreateResponseCrew | None = None
     input: str | list[MessageInput | FunctionCallOutputInput | McpApprovalResponseInput]
     instructions: str | None = None
     """

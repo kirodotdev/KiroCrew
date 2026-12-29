@@ -23,7 +23,7 @@ vi.mock('../api/client', () => {
     ApiError,
     api: {
       mcpOAuthRelay: vi.fn(),
-      mcpProbe: vi.fn(),
+      mcpProbeOne: vi.fn(),
     },
   }
 })
@@ -41,6 +41,7 @@ const mcpOAuthRelay = vi.mocked(api.mcpOAuthRelay)
 describe('McpOAuthBanner remote-gateway relay affordance', () => {
   beforeEach(() => {
     mcpOAuthRelay.mockReset()
+    vi.mocked(api.mcpProbeOne).mockReset()
   })
 
   const renderNeedsAuth = (serverName: string) =>
@@ -189,9 +190,7 @@ describe('McpOAuthBanner remote-gateway relay affordance', () => {
     vi.useFakeTimers()
     try {
       mcpOAuthRelay.mockResolvedValueOnce({ ok: true })
-      vi.mocked(api.mcpProbe).mockResolvedValue([
-        { name: 'my-self-hosted-mcp', authGrantPresent: true },
-      ] as never)
+      vi.mocked(api.mcpProbeOne).mockResolvedValue({ name: 'my-self-hosted-mcp', authGrantPresent: true } as never)
       renderNeedsAuth('my-self-hosted-mcp')
       // fireEvent (synchronous) rather than userEvent: under fake timers the
       // only clock this test advances by hand is the 60s bounded wait.

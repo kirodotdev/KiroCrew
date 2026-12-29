@@ -19,8 +19,15 @@ import pytest_asyncio
 from webhook_connection_helpers import desk_fixture, injected, wired_fixture
 
 from kiro_crew import webhooks
+from kiro_crew.channel_host.deliver import _holds_delivery, _row_on_disk
 from kiro_crew.config.sections_channels import build_channel_servers_config
 from kiro_crew.dashboard import webhook_delivery, webhook_inbox
+from kiro_crew.dashboard.chat_persistence import (
+    _local_turn_prompt,
+    _save_slot_to_history,
+    rehydrate_slot_from_history_async,
+)
+from kiro_crew.dashboard.chat_runner import _begin_local_turn_marker, _local_turn_opening_row
 from kiro_crew.dashboard.handlers import hooks_webhook_admission
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.portable_events import store as store_mod
@@ -180,6 +187,90 @@ async def test_a_message_whose_turn_started_before_the_death_does_not_run_again(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("open_at_start", [True, False], ids=["open", "loaded-by-the-inbox"])
+async def test_a_message_whose_row_only_the_turn_marker_holds_is_not_delivered_again(
+    desk, life, open_at_start
+):
+    """Killed after the turn's admission and before the row's first save: the restart puts
+    the row back from the marker, and the inbox must know it as its own message."""
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    (card,) = webhook_cards(slot)
+    await life.die(slot)
+    state, key = desk.state, slot.key
+    assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
+    row = {"role": "inject", "content": card["content"], "ts": "", "meta": dict(card["meta"])}
+    row["meta"].update({"mid": "m-lost", "injectKind": "webhook"})
+    marker = {
+        "turn_in_flight_generation": 9,
+        "turn_in_flight_prompt": _local_turn_opening_row(SimpleNamespace(messages=[row])),
+    }
+    log = state.conversation_log
+    await asyncio.to_thread(log.update_metadata, f"dashboard:{key}", marker)
+    del state._slots[key]
+    if open_at_start:
+        assert await rehydrate_slot_from_history_async(state, key) is not None
+
+    inbox = await life.start()
+
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    again = state.get_slot(key)
+    await desk.quiet(again)
+    assert len(desk.agent.prompts) == 1
+    assert ["build-8 failed" in row["content"] for row in injected(again)] == [False, True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["too-long", "write-failed", "disk-full"])
+async def test_a_message_the_turn_marker_cannot_hold_is_on_disk_before_its_turn_runs(
+    desk, monkeypatch, why
+):
+    """The id must be on disk before the model gets the message, in one place or the other."""
+    slot = desk.open_chat()
+    slot.append("user", "hello")  # a chat with no transcript yet is saved whole anyway
+    state, log = desk.state, desk.state.conversation_log
+    assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
+    text = "build-8 failed" if why == "write-failed" else "x" * 49_500
+    meta = {"injectKind": "webhook", DELIVERY_ID_META_KEY: "evt_1"}
+    slot.append("inject", text, meta=meta)
+    if why == "write-failed":
+
+        def refuse(*args, **kwargs):
+            raise OSError("no")
+
+        monkeypatch.setattr(log, "update_metadata_if", refuse)
+
+    if why == "disk-full":
+
+        def full(*args, **kwargs):
+            raise OSError("no space")
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_persistence._save_slot_to_history", full)
+        with pytest.raises(RuntimeError, match="did not run it"):
+            await _begin_local_turn_marker(state, slot, 9, slot.messages[-1])
+        return
+
+    await _begin_local_turn_marker(state, slot, 9, slot.messages[-1])
+
+    assert await asyncio.to_thread(_row_on_disk, log, f"dashboard:{slot.key}", "evt_1")
+
+
+def test_the_turn_marker_keeps_every_delivery_a_turn_took():
+    """A turn that takes several of a channel server's messages lists all their ids."""
+    row = {"role": "user", "content": "two", "meta": {DELIVERY_ID_META_KEY: ["evt_1", "evt_2"]}}
+    kept = _local_turn_opening_row(SimpleNamespace(messages=[row]))
+    restored = _local_turn_prompt({"turn_in_flight_prompt": kept})
+    assert restored is not None
+    assert _holds_delivery([restored], "evt_1") and _holds_delivery([restored], "evt_2")
+
+
+@pytest.mark.parametrize("planted", ["", [], ["evt_1", 7], {"id": "evt_1"}, 7])
+def test_a_malformed_delivery_id_on_the_turn_marker_is_dropped(planted):
+    row = {"role": "inject", "content": "x", "meta": {"mid": "m", DELIVERY_ID_META_KEY: planted}}
+    restored = _local_turn_prompt({"turn_in_flight_prompt": row})
+    assert restored is not None and restored["meta"] == {"mid": "m"}
+
+
+@pytest.mark.asyncio
 async def test_a_message_of_a_removed_connection_never_runs_after_the_restart(desk, life):
     slot, made, _ = await busy_chat(desk, life, "build-8 failed")
     await life.die(slot)
@@ -191,6 +282,55 @@ async def test_a_message_of_a_removed_connection_never_runs_after_the_restart(de
     await async_wait_until(lambda: not waiting(inbox, slot))
     await desk.quiet(slot)
     assert len(desk.agent.prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_tokens_message_never_runs_when_the_clock_stepped_back(
+    desk, life, monkeypatch
+):
+    slot, made, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+    earlier = life.clock.time() - 7200
+    monkeypatch.setattr(webhooks, "time", SimpleNamespace(time=lambda: earlier))
+    webhooks.token_store().rotate(made["entry"]["id"], overlap_seconds=0)
+
+    inbox = await life.start()
+
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    await desk.quiet(slot)
+    assert len(desk.agent.prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_message_kept_before_marks_were_stored_still_runs(desk, life, monkeypatch):
+    stored = webhook_inbox._event
+
+    def without_mark(*args):
+        event = stored(*args)
+        del event["data"]["cut"]
+        return event
+
+    monkeypatch.setattr(webhook_inbox, "_event", without_mark)
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+
+    inbox = await life.start()
+
+    await async_wait_until(lambda: not waiting(inbox, slot))
+    await desk.quiet(slot)
+    assert "build-8 failed" in str(desk.agent.prompts[1:])
+
+
+@pytest.mark.asyncio
+async def test_a_row_stored_without_a_mark_is_compared_by_time(desk):
+    desk.open_chat()
+    made = await desk.connect()
+    store, token_id = webhooks.token_store(), made["entry"]["id"]
+    store.rotate(token_id, overlap_seconds=0)
+    cut = next(e for e in store.list_entries() if e["id"] == token_id)["cut_at"]
+
+    assert webhook_inbox._live_entry(token_id, {"due": cut - 1}) is None
+    assert webhook_inbox._live_entry(token_id, {"due": cut + 1})
 
 
 @pytest.mark.asyncio
@@ -584,9 +724,9 @@ def test_a_long_message_is_kept_compressed_and_read_back_the_same():
     quoted = '"build-8" failed\n' * 2400
     message = webhook_delivery.Admitted(slot, "CI", quoted, False, {})
 
-    event = webhook_inbox._event("whk_1", message, "tok", 1.0, {"kind": "chat", "id": "chat-1"})
+    event = webhook_inbox._event("whk_1", message, "tok", 1.0, "", {"kind": "chat", "id": "chat-1"})
 
     assert event is not None and "text_z" in event["data"]
     assert webhook_inbox._text(event["data"]) == quoted
     short = webhook_delivery.Admitted(slot, "CI", "hi", False, {})
-    assert webhook_inbox._event("whk_2", short, "tok", 1.0, {})["data"]["text"] == "hi"
+    assert webhook_inbox._event("whk_2", short, "tok", 1.0, "", {})["data"]["text"] == "hi"

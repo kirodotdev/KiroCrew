@@ -64,6 +64,10 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # An owner question's name with invisible characters is redacted before they are
+        # escaped, since the escaped form of a split credential would pass the display
+        # redactor. It returns the text to the card's facts; each carrier redacts and sends.
+        "owner_actions/request_kinds.py",
         # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
         # transcript's own rule to find where a cut parts a credential, and
         # `channel_host/deliver.py` does the same for an event's JSON, each string
@@ -82,9 +86,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
+        # The Event service's resource source redacts a server's update text before it
+        # stores the owed window on disk; the wake it sends is built by the registered
+        # `dashboard/resource_wakes.py` sink, so this module emits nothing of its own.
+        "events/resource_source.py",
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
+        # A wake's event leaves out a model or version name the redactor would change: it
+        # compares the two and gives the name as it was, or none.
+        "dashboard/turn_end_event.py",
         # Search matches the redacted text shown in results; it emits nothing.
         "search_shown_text.py",
         # The SEL's memo of short strings its full pass left unchanged: it calls the
@@ -591,9 +602,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/routes_lifecycle.py",
         "apps/routes_listing.py",
         "apps/routes_registry.py",
-        # Same partition: scrubs the skipped built-in's reason that
-        # apps/routes_listing.py returns on GET /api/apps.
-        "apps/builtin_unavailable.py",
         # Redacts an automatic update's error text before it becomes a bell note,
         # the same scrub routes_registry applies to a manual registry install's
         # error. The note then goes through the notification coordinator, which
@@ -730,6 +738,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # The whole-output pass of those tool-result builders, run in a worker thread;
+        # it returns the facts to them and sends nothing.
+        "acp/tool_output_facts.py",
         # An approval's reason, redacted as it is read off the call; its callers are the sinks.
         "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
@@ -865,12 +876,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # classification; the split adds no egress path.
         "dashboard/chat_api/agent_switch.py",
         "dashboard/chat_api/chat_send.py",
+        # ``chat_send``'s sandboxed send steps, split out for the file-line cap: the
+        # agent-origin redaction moved verbatim, under the same classification.
+        "dashboard/sandboxed_chat_send.py",
         "dashboard/chat_api/followup_card.py",
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
+        "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start
         "dashboard/chat_api/slot_note.py",
         "dashboard/chat_api/slot_settings.py",
         # Owners composed into dashboard/session_control.py, their redactor calls
@@ -1026,6 +1041,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
         "dashboard/state_parts/transcript_rows.py",
+        # A closed chat's waiting message that is longer than one note: redacted before it
+        # is cut, so no secret is split. Each note is redacted again by the bell it goes to.
+        "dashboard/slot_close_handoff.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
         # returned through those handlers, but they add no logical egress path:
@@ -1087,6 +1105,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A refresh type the redactor would rewrite is refused at save: the redactor is
         # the test, and the refusal names the type by its redacted spelling only.
         "artifact_store/dashboard_refresh.py",
+        # A summary field's model text is scrubbed before it is written to the Bot's
+        # crew log as a dashboard record; the module opens no other output path.
+        "dashboard/page_summaries.py",
+        # A summary name the redactor would rewrite is refused at save, named by its
+        # redacted spelling only; the module opens no output path.
+        "artifact_store/dashboard_summaries.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",
@@ -1413,6 +1437,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Redacts INBOUND attacker-controllable provider metadata before it is
         # stored/displayed — a sanitizer on the way in, not an output boundary.
         "dashboard/handlers/mcp_discover.py",
+        # Re-redacts a registry row mcp_discover.py already redacted, after it drops
+        # controls that could have split a credential: the same inbound sanitizer
+        # on the way into the capability catalog, not an output boundary.
+        "dashboard/handlers/member_capability_catalog.py",
+        # The list of MCP sources: an edition names its own source, and that name and
+        # address are masked as the search results above are.
+        "dashboard/handlers/mcp_sources.py",
         # Inbound provider sanitization: check identities are stripped of URLs and
         # credentials before they enter canonical monitor state. The controller's
         # later agent-session injection is the registered output boundary.
@@ -1421,10 +1452,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Computer use: the redaction pass runs on third-party desktop content
         # (window titles, accessibility values) on its way INTO the model's
         # context, exactly like the MCP tool-result paths above. `policy.py` owns
-        # the single pass, `render.py` ends every renderer with it, and `tools.py`
-        # applies it to the error string. The user-visible surface for all three is
+        # the single pass, `credential_fields.py` runs it on the texts of a tree before
+        # any is cut, `render.py` ends every renderer with it, and `tools.py`
+        # applies it to the error string. The user-visible surface for all of them is
         # the dashboard/Slack transcript, which is a registered sink.
         "computer_use/policy.py",
+        "computer_use/credential_fields.py",
         "computer_use/render.py",
         "computer_use/tools.py",
         # The same pass on a dialog's desktop-supplied title, in the note naming that
@@ -1487,6 +1520,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "service/gateway_backends.py",
         "gateway_cutover/cutover.py",
         "gateway_cutover/target.py",
+        # Restore redacts a failed write, reload or restart, and the launcher record's
+        # read error, in the refusal it returns.
+        "gateway_cutover/restore_installed.py",
         # Gate-side log hygiene, same shape as update_provider: the tailnet
         # probe and mise activation redact a failed CLI's stderr before its
         # bounded tail is written to the gateway debug log; an auth-key or

@@ -169,11 +169,37 @@ def test_gateway_unit_resolves_pod_instance(monkeypatch, tmp_path):
     pod_home = tmp_path / ".kirocrew-pods" / "kirocrew-wt-feature"
     pod_home.mkdir(parents=True)
     monkeypatch.setenv("KIROCREW_HOME", str(pod_home))
+    monkeypatch.delenv("KIROCREW_POD_UNIT_PREFIX", raising=False)
     from kiro_crew.config import loader as cfg_loader
 
     if hasattr(cfg_loader, "_config_dir_cache"):
         monkeypatch.setattr(cfg_loader, "_config_dir_cache", None, raising=False)
     assert live_service_mod._gateway_unit_name() == "kirocrew-pod@kirocrew-wt-feature.service"
+
+
+@pytest.mark.parametrize("mark", ["1", ""])
+def test_a_pod_under_another_root_is_a_pod_by_its_mark(monkeypatch, tmp_path, mark):
+    """``KIROCREW_POD_ROOT`` may be any folder; ``KIROCREW_POD`` is set in every pod."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "my-pods" / "wt1"))
+    monkeypatch.setenv("KIROCREW_POD", mark)
+    monkeypatch.delenv("KIROCREW_POD_UNIT_PREFIX", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    pod = mark == "1"
+    assert live_service_mod._in_pod() is pod
+    unit = live_service_mod._gateway_unit_name()
+    assert unit == ("kirocrew-pod@wt1.service" if pod else "kirocrew.service")
+    assert (live_service_mod._gateway_label() != live_service_mod._LIVE_GATEWAY_LABEL) is pod
+
+
+def test_a_pods_unit_is_the_one_pod_up_starts_under_another_prefix(monkeypatch, tmp_path):
+    from kiro_crew.pod.config import PodConfig
+    from kiro_crew.pod.runtime import pod_unit
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "my-pods" / "wt1"))
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    monkeypatch.setenv("KIROCREW_POD_UNIT_PREFIX", "altplane")
+    unit = live_service_mod._gateway_unit_name()
+    assert unit == pod_unit(PodConfig.load(), "wt1") == "altplane@wt1.service"
 
 
 def test_gateway_unit_resolves_live_outside_pods(monkeypatch, tmp_path):

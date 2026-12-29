@@ -124,6 +124,44 @@ def test_the_configured_hooks_directory_is_sealed_like_the_default(
         assert f'(deny file-write* (subpath "{configured}"))' in profile
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_hook_in_the_configured_folder_refuses_the_spawn(hooks_home: Path) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    hook = configured / "gate.sh"
+    hook.write_text("#!/bin/sh\n", encoding="utf-8")
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+    assert str(configured) in plan_confinement(request, sandbox._live_plan_host(request)).readonly
+    os.link(hook, hooks_home / "second-gate.sh")
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(hook) in str(raised.value)
+    assert str(raised.value).endswith("Refusing the spawn.")
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_link_in_the_configured_folder_is_not_followed_by_the_hard_link_check(
+    hooks_home: Path,
+) -> None:
+    configured = hooks_home / "my" / "hooks"
+    configured.mkdir(parents=True)
+    outside = hooks_home / "elsewhere" / "gate.sh"
+    outside.parent.mkdir()
+    outside.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.link(outside, hooks_home / "second-gate.sh")
+    (configured / "gate.sh").symlink_to(outside)
+    _configure_hooks_dir("~/my/hooks")
+    request = SandboxRequest(tier="standard", backend=BACKEND_NAMESPACE)
+
+    plan = plan_confinement(request, sandbox._live_plan_host(request))
+
+    assert str(configured) in plan.readonly
+    assert str(outside) not in plan.readonly
+
+
 @_POSIX_ONLY
 @pytest.mark.parametrize("form", ["folder", "link", "missing", "later-folder", "later-link"])
 def test_a_dotdot_setting_is_never_honoured(
@@ -184,6 +222,7 @@ def test_only_the_hooks_directory_consumers_read_the_config_key() -> None:
     allowed = {
         "agent_materialization/kiro_hooks.py": "the shared reader validates the setting",
         "sandbox_seals.py": "the launch seal snapshots the accepted folder",
+        "sandbox_roots_answer.py": "the spawn probe asks the folder as written, before any walk",
         "security/paths.py": "the file-tool fence snapshots the accepted folder",
     }
     found: set[str] = set()
@@ -212,7 +251,7 @@ def test_a_case_variant_of_a_state_folder_is_rejected_where_the_volume_ignores_c
     configured.mkdir(parents=True, exist_ok=True)
     _configure_hooks_dir(str(configured))
     # On a case-insensitive volume the two spellings name one folder.
-    monkeypatch.setattr(config_paths, "_same_folder", lambda _first, _second: True)
+    monkeypatch.setattr(config_paths, "_same_folder", lambda _first, _second, **_: True)
 
     assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"
     assert security_paths._configured_kiro_hooks_targets() == []
@@ -249,7 +288,7 @@ def test_a_unicode_variant_holding_the_data_home_is_rejected_where_the_volume_ig
     configured.mkdir()
     _configure_hooks_dir(str(configured))
     # On a normalization-insensitive volume the two spellings name one folder.
-    monkeypatch.setattr(config_paths, "_same_folder", lambda _first, _second: True)
+    monkeypatch.setattr(config_paths, "_same_folder", lambda _first, _second, **_: True)
 
     assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"
     assert security_paths._configured_kiro_hooks_targets() == []
@@ -305,7 +344,7 @@ def test_case_variants_that_meet_in_one_absent_parent_still_count_as_one(tmp_pat
     from kiro_crew.config import paths as config_paths
 
     assert config_paths.at_or_under(
-        str(tmp_path / "work" / "hooks"), str(tmp_path / "Work" / "hooks")
+        str(tmp_path / "work" / "hooks"), str(tmp_path / "Work" / "hooks"), candidate=True
     )
 
 
@@ -318,16 +357,25 @@ def test_case_variants_that_meet_in_one_absent_parent_still_count_as_one(tmp_pat
 def test_a_write_in_another_unicode_form_is_fenced_where_the_volume_ignores_it(
     hooks_home: Path, monkeypatch: pytest.MonkeyPatch, configured_name: str, written_name: str
 ) -> None:
-    import unicodedata
+    from kiro_crew.security import _child_realpath
 
     configured = hooks_home / configured_name / "hooks"
     configured.mkdir(parents=True)
     _configure_hooks_dir(str(configured))
-    # APFS looks a name up in either form: stat the composed spelling of every path.
+    # APFS looks a name up in either form: both spellings open the folder made above.
     real_stat = os.stat
     monkeypatch.setattr(
-        os, "stat", lambda path, *a, **kw: real_stat(unicodedata.normalize("NFC", str(path)))
+        os,
+        "stat",
+        lambda path, *a, **kw: real_stat(str(path).replace(written_name, configured_name)),
     )
+    # The resolver child compares the folders and has its own ``os.stat``: run its lookup here.
+    monkeypatch.setattr(
+        security_paths,
+        "_same_folder_on_disk",
+        lambda first, second, *, candidate: _child_realpath.same_folder(first, second),
+    )
+    assert os.path.samefile(hooks_home / written_name / "hooks", configured)
 
     assert is_sensitive_write_path(str(hooks_home / written_name / "hooks" / "guard.json"))
 
@@ -347,8 +395,12 @@ def test_a_home_spelled_in_another_unicode_form_still_holds_its_sensitive_folder
     """macOS opens a home named ``Cafe\u0301`` as ``Caf\u00e9``: the fence matches both forms."""
     from kiro_crew.security import paths_targets
 
-    # As on macOS; ``raising=False`` lets the test fail by its assertions where it is absent.
-    monkeypatch.setattr(paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False)
+    if sys.platform != "darwin":
+        # As on macOS, where the real switch is tested unpatched. ``raising=False`` lets the
+        # test fail by its assertions where the switch is absent.
+        monkeypatch.setattr(
+            paths_targets, "_NAMES_OPEN_IN_EITHER_UNICODE_FORM", True, raising=False
+        )
     home = tmp_path / home_name
     (home / ".ssh").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -388,7 +440,8 @@ def test_two_spellings_are_one_folder_only_as_the_disk_says(
 
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
-    assert config_paths._same_folder(str(tmp_path / first), str(tmp_path / second)) is same
+    asked = config_paths._same_folder(str(tmp_path / first), str(tmp_path / second), candidate=True)
+    assert asked is same
 
 
 @_POSIX_ONLY
@@ -428,7 +481,7 @@ def test_a_share_that_does_not_answer_is_refused_within_the_bound(
     threads_before = set(threading.enumerate())
 
     with pytest.raises(security_paths.PathResolutionStalled):
-        config_paths._same_folder(str(share), str(tmp_path / "share"))
+        config_paths._same_folder(str(share), str(tmp_path / "share"), candidate=False)
 
     assert looked_up_here == []
     budget = security_paths._PATH_RESOLVE_TIMEOUT_SECS
@@ -484,7 +537,7 @@ def test_a_hooks_setting_whose_comparison_is_refused_is_rejected(
 ) -> None:
     from kiro_crew.agent_materialization import kiro_hooks
 
-    def refused(first: str, second: str) -> bool:
+    def refused(first: str, second: str, *, candidate: bool) -> bool:
         raise security_paths.PathResolutionStalled(first, first)
 
     monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
@@ -505,7 +558,7 @@ def test_a_file_whose_comparison_is_refused_is_still_no_hooks_folder(
     """A refused comparison skips no other rule, so the seal never takes a plain file."""
     from kiro_crew.agent_materialization import kiro_hooks
 
-    def refused(first: str, second: str) -> bool:
+    def refused(first: str, second: str, *, candidate: bool) -> bool:
         raise security_paths.PathResolutionStalled(first, first)
 
     monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
@@ -532,7 +585,7 @@ def test_a_hooks_folder_whose_comparison_stalled_is_not_looked_up_again(
     looked_up_after: list[str] = []
     real_stat = os.stat
 
-    def refused(first: str, second: str) -> bool:
+    def refused(first: str, second: str, *, candidate: bool) -> bool:
         stalled.append(True)
         raise security_paths.PathResolutionStalled(first, first)
 
@@ -570,9 +623,116 @@ def test_a_resolver_child_that_dies_on_a_comparison_is_recorded_as_a_child_fault
     monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: _DyingChild())
 
     with pytest.raises(security_paths.PathResolutionStalled) as stalled:
-        config_paths._same_folder(str(tmp_path / "Share"), str(tmp_path / "share"))
+        config_paths._same_folder(str(tmp_path / "Share"), str(tmp_path / "share"), candidate=True)
 
     assert stalled.value.cause == security_paths.StallCause.CHILD_FAULT
+
+
+class _PoolWedgedOn:
+    """The real resolver pool, except that an *ops* request naming *folder* wedges in
+    ``stat`` until its deadline; each such deadline is kept in ``deadlines``."""
+
+    def __init__(self, folder: Path, ops: set[int]) -> None:
+        from kiro_crew import executors
+
+        self._real = executors.path_resolve_executor()
+        self._folder = os.fsencode(str(folder))
+        self._ops = ops
+        self.deadlines: list[float | None] = []
+
+    def call_op(self, op: int, payload: bytes, timeout: float | None = None) -> bytes:
+        if op in self._ops and self._folder in payload:
+            self.deadlines.append(timeout)
+            syscall = min(security_paths._FS_BLOCKING_SYSCALLS or {6})
+            raise SubprocessPoolTimeout("stub child wedged", child_syscall=str(syscall).encode())
+        return self._real.call_op(op, payload, timeout)
+
+    def note_filesystem_stall(self) -> None:
+        """Kept off the real pool, whose last-child hold would outlive the test."""
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._real, name)
+
+
+def _write_refusal_in_a_judgment(
+    monkeypatch: pytest.MonkeyPatch, pool: _PoolWedgedOn, home: Path, path: Path
+) -> security_paths.UnverifiablePathRefusal:
+    """The file-write refusal for *path* inside a tool-gate judgment whose shared budget is
+    one lookup's bound, below the bound plus grace a single wait may be entitled to. The
+    warm-up writes directly in *home*, which no configured folder can spell on a
+    case-insensitive volume."""
+    from kiro_crew.security import paths_resolver
+
+    for state in ("_path_resolve_degraded", "_path_resolve_load_probes"):
+        monkeypatch.setattr(security_paths, state, {})
+    monkeypatch.setattr(security_paths, "_path_resolve_thread_waits", {})
+    security._home_targets_cache.clear()
+    try:
+        # Warm, outside the judgment: the pool's first child and the home target set.
+        assert security_paths.sensitive_write_path_refusal(str(home / "warm.txt")) is None
+        monkeypatch.setattr(security_paths, "path_resolve_executor", lambda: pool)
+        budget = paths_resolver._PATH_RESOLVE_TIMEOUT_SECS
+        monkeypatch.setattr(
+            paths_resolver,
+            "_PATH_RESOLVE_WAIT_CAP_SECS",
+            budget,  # flake-ok: the budget is under test; the stub child never waits on it
+        )
+        with paths_resolver.bounded_judgment():
+            refusal = security_paths.sensitive_write_path_refusal(str(path))
+    finally:
+        security._home_targets_cache.clear()
+    assert isinstance(refusal, security_paths.UnverifiablePathRefusal)
+    return refusal
+
+
+@_POSIX_ONLY
+def test_a_write_compared_with_the_hooks_folder_waits_only_what_the_judgment_has_left(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent's own path is a candidate: a share that does not answer when it is compared
+    with the configured folder costs the judgment what it has left, not a full bound."""
+    from kiro_crew import subprocess_pool
+
+    configured = hooks_home / "KiroHooks"
+    configured.mkdir()
+    _configure_hooks_dir(str(configured))
+    pool = _PoolWedgedOn(configured, {subprocess_pool.OP_SAME_FOLDER})
+
+    refusal = _write_refusal_in_a_judgment(
+        monkeypatch, pool, hooks_home, hooks_home / "kirohooks" / "guard.json"
+    )
+
+    assert refusal.resolver_branch.startswith(f"{security_paths.StallStage.CANDIDATE}.")
+    budget = security_paths._PATH_RESOLVE_TIMEOUT_SECS
+    assert len(pool.deadlines) == 1
+    assert pool.deadlines[0] is not None and 0 < pool.deadlines[0] <= budget
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("op_name", ["OP_SAME_FOLDER", "OP_REALPATH_MANY"])
+def test_a_stall_reading_the_hooks_setting_is_recorded_against_the_targets(
+    hooks_home: Path, monkeypatch: pytest.MonkeyPatch, op_name: str
+) -> None:
+    """Comparing the configured folder with ``KIRO_HOME``, or resolving it, is anchor work:
+    it keeps its full bound and grace inside a judgment, and its stall is audited as the
+    targets', not as the agent's path."""
+    from kiro_crew import subprocess_pool
+
+    (hooks_home / "kirohome").mkdir()
+    configured = hooks_home / "KiroHome"
+    configured.mkdir(exist_ok=True)
+    monkeypatch.setenv("KIRO_HOME", str(hooks_home / "kirohome"))
+    _configure_hooks_dir(str(configured))
+    pool = _PoolWedgedOn(configured, {getattr(subprocess_pool, op_name)})
+
+    refusal = _write_refusal_in_a_judgment(monkeypatch, pool, hooks_home, hooks_home / "notes.txt")
+
+    assert refusal.resolver_branch == (
+        f"{security_paths.StallStage.TARGETS}.{security_paths.StallCause.FILESYSTEM_STALL}"
+    )
+    assert len(pool.deadlines) == 1
+    assert pool.deadlines[0] is not None
+    assert pool.deadlines[0] > security_paths._PATH_RESOLVE_TIMEOUT_SECS
 
 
 @_POSIX_ONLY
@@ -582,7 +742,7 @@ def test_a_spawn_whose_hooks_comparison_is_refused_still_seals_the_configured_fo
 ) -> None:
     """The reader rejects a setting it could not compare in time, but the seal fails closed."""
 
-    def refused(first: str, second: str) -> bool:
+    def refused(first: str, second: str, *, candidate: bool) -> bool:
         raise security_paths.PathResolutionStalled(first, first)
 
     monkeypatch.setattr(security_paths, "_same_folder_on_disk", refused)
@@ -864,57 +1024,6 @@ def test_a_rejected_setting_is_reported_once_per_gateway_start(
     assert reason in warnings[0]
     assert str(hooks_home / ".kiro" / "hooks") in warnings[0]  # the folder read instead
     assert "do not run" in warnings[0]
-
-
-@_POSIX_ONLY
-def test_rejected_hooks_dir_warning_retains_one_fixed_size_fingerprint(
-    hooks_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    from kiro_crew.agent_materialization import kiro_hooks
-
-    monkeypatch.setattr(kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False)
-    with caplog.at_level(logging.WARNING):
-        for index in range(20):
-            value = f"~/.ssh/hooks-{index}"
-            assert (
-                kiro_hooks.resolve_kiro_hooks_dir({"kiro_hooks_dir": value}, audit=False)
-                == hooks_home / ".kiro" / "hooks"
-            )
-    fingerprint = kiro_hooks._WARNED_REJECTED_KIRO_HOOKS_DIR
-    assert isinstance(fingerprint, str)
-    assert len(fingerprint) == 64
-    assert all(character in "0123456789abcdef" for character in fingerprint)
-
-
-@_POSIX_ONLY
-def test_rejected_hooks_dir_warning_repeats_only_after_an_accepted_setting(
-    hooks_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    from kiro_crew.agent_materialization import kiro_hooks
-
-    monkeypatch.setattr(kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False)
-    rejected = {"kiro_hooks_dir": "~/.ssh/hooks"}
-    accepted = hooks_home / "accepted" / "hooks"
-    accepted.mkdir(parents=True)
-    with caplog.at_level(logging.WARNING):
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-        assert (
-            kiro_hooks.resolve_kiro_hooks_dir({"kiro_hooks_dir": str(accepted)}, audit=False)
-            == accepted
-        )
-        assert kiro_hooks._WARNED_REJECTED_KIRO_HOOKS_DIR is None
-        kiro_hooks.resolve_kiro_hooks_dir(rejected, audit=False)
-    warnings = [
-        record
-        for record in caplog.records
-        if record.name == agent.logger.name and "agent.kiro_hooks_dir" in record.getMessage()
-    ]
-    assert len(warnings) == 2
 
 
 @_POSIX_ONLY
@@ -1671,6 +1780,9 @@ def test_a_looping_setting_falls_back_to_the_default_without_raising(hooks_home:
     _configure_hooks_dir(str(loop / "hooks"))
     assert agent.resolved_kiro_hooks_dir() == hooks_home / ".kiro" / "hooks"
     assert sandbox._configured_kiro_hooks_dirs() == []
+    # The seal's own path rules refuse the loop too, on every Python: 3.13+ resolve()
+    # returns a looping path instead of raising.
+    assert agent.kiro_hooks_dir_within_path_rules(loop / "hooks") is None
 
 
 @_POSIX_ONLY

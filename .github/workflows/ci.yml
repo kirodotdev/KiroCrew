@@ -111,6 +111,10 @@ jobs:
       linux_packaging: ${{ steps.filter.outputs.linux_packaging }}
       wheel_closure: ${{ steps.filter.outputs.wheel_closure }}
       render_bench: ${{ steps.filter.outputs.render_bench }}
+      # 'true' when a pull request touches the pod runtime or its scenario suite;
+      # `pod-boot-windows` then runs the full scenario suite as if it carried
+      # the `ci:pod-scenarios` label.
+      pod_scenarios: ${{ steps.filter.outputs.pod_scenarios }}
       leaf_tests: ${{ steps.leaf.outputs.leaf_tests }}
       leaf_targets: ${{ steps.leaf.outputs.leaf_targets }}
       leaf_gates: ${{ steps.leaf.outputs.leaf_gates }}
@@ -344,6 +348,13 @@ jobs:
               - 'website/perf-budgets.json'
               - 'website/package-lock.json'
               - '.github/workflows/ci.yml'
+            # Independent of the buckets above: the pod runtime and its scenario
+            # suite. A hit opts `pod-boot-windows` into the 55-test scenario
+            # suite, the same run the `ci:pod-scenarios` label buys, so a pod
+            # change cannot reach main without hosted-Windows scenario evidence.
+            pod_scenarios:
+              - 'src/kiro_crew/pod/**'
+              - 'test/e2e/scenarios/**'
 
       - name: Decide surface
         id: decide
@@ -2375,8 +2386,15 @@ jobs:
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.windows_tests != 'false' }}
     # All eight shards share the actor-gated large label; absent output is hosted.
     runs-on: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && format('codebuild-kirocrew-gha-windows-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.windows_runner || 'windows-latest' }}
-    # Retain the existing Windows budget and coverage-free run.
-    timeout-minutes: 60
+    # Per-shard wall-clock budget, picked by runner like backend-test's. On
+    # CodeBuild (admitted runs) eight workers finish a shard in ~25-32 min, and
+    # the CodeBuild project ends a build at 60 anyway. A run not admitted to the
+    # fleet (a fork pull request) resolves windows_runner to
+    # 'kirocrew-windows-4-core': four workers, and a shard there takes 45-60
+    # min, the slowest on an AMD EPYC 7763 host (#60202). 70 lets those shards
+    # finish while still bounding a hung job. Same predicate as max-parallel:
+    # every non-fleet value keeps the longer budget.
+    timeout-minutes: ${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}
     strategy:
       # 4 protects the pool this run is NOT on CodeBuild for; the CodeBuild label has
       # its own account quota. startsWith(..., 'codebuild-') is true only on
@@ -3009,6 +3027,10 @@ jobs:
   # the task and the process tree. Every one of those is faked in the sharded
   # test_pod_windows.py, which is what makes this job worth its minutes.
   #
+  # PATH OPT-IN: a pull request touching src/kiro_crew/pod/** or
+  # test/e2e/scenarios/** (`changes.outputs.pod_scenarios`) runs the suite below
+  # exactly as the label does, with no label needed.
+  #
   # LABEL OPT-IN: a pull request carrying the `ci:pod-scenarios` label ALSO runs
   # the full 55-test pod scenario suite (test/e2e/scenarios/) here, against a
   # real Vite-built SPA, with the same invocation and count pin as nightly.yml's
@@ -3023,7 +3045,7 @@ jobs:
   # test/test_pod_scenario_matrix.py pins both shapes.
   pod-boot-windows:
     name: Pod Boot Canary (Windows)
-    needs: [await-fast-gate, lint-gate]
+    needs: [changes, await-fast-gate, lint-gate]
     if: ${{ !cancelled() && needs.lint-gate.result == 'success' }}
     # Off the CodeBuild fleet, and that exclusion is specific to the fleet: the
     # Windows fleet is a CONTAINER (`ContainerAdministrator`), where
@@ -3045,9 +3067,11 @@ jobs:
     # build on a hosted runner, well inside the same ceiling.
     timeout-minutes: 30
     env:
-      # `true` only for a pull_request event whose labels include the opt-in;
-      # anything else (push to main, an unlabelled PR) is the string `false`.
-      POD_SCENARIOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') }}
+      # `true` only for a pull_request event whose labels include the opt-in,
+      # or whose diff touches the pod runtime or scenario suite
+      # (`changes.outputs.pod_scenarios`); anything else (push to main, any
+      # other unlabelled PR) is the string `false`.
+      POD_SCENARIOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pod-scenarios') || needs.changes.outputs.pod_scenarios == 'true') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3553,6 +3577,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           bwrap --version
 
+      - name: Install ripgrep for the content search's rg engine
+        # The Linux and Windows shard images have no `rg`, so every rg case of
+        # test_file_grep.py skips there. `rg --version` fails the step by name if the
+        # package ever brings none.
+        run: |
+          sudo apt-get install -y --no-install-recommends ripgrep
+          rg --version
+
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -3591,6 +3623,7 @@ jobs:
             test/test_snapshot_read_only_real_view.py \
             test/test_cron_store_sandbox_seal.py \
             test/test_app_sources_seal_real_sandbox.py \
+            test/test_app_tree_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
             test/test_channel_host_state_real_sandbox.py \
@@ -3616,7 +3649,8 @@ jobs:
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
-            test/test_desktop_peer_real_userns.py
+            test/test_desktop_peer_real_userns.py \
+            test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions
         timeout-minutes: 5

@@ -20,10 +20,10 @@ The store is the SQLite provider of ``portable_events``, one file in the webhook
 the sandbox hides with the tokens; each chat is its own account with one inbox, so its
 messages keep their order. ``portable_events.worker.dispatch_one`` settles the head
 (:meth:`WebhookInbox._receive`): one already in the chat is acked once its row is on disk;
-one that was dropped, or whose connection ended, is acked and never runs; otherwise it
-goes into the chat as the chat's one webhook card, or a turn. A check that may pass later
-raises, so the row is retried and then parked: kept, never run. A gateway start removes
-the rows of chats with nothing left waiting.
+one that was dropped, that a closed chat put in the bell, or whose connection ended, is
+acked and never runs; otherwise it goes into the chat as the chat's one webhook card, or
+a turn. A check that may pass later raises, so the row is retried and then parked: kept,
+never run. A gateway start removes the rows of chats with nothing left waiting.
 """
 
 from __future__ import annotations
@@ -83,7 +83,12 @@ def _size(event: dict) -> int:
 
 
 def _event(
-    delivery_id: str, message: delivery.Admitted, connection: str, admitted_at: float, target: dict
+    delivery_id: str,
+    message: delivery.Admitted,
+    connection: str,
+    admitted_at: float,
+    cut_mark: str,
+    target: dict,
 ) -> dict | None:
     """The stored form of *message*, its text compressed when plain would not fit; None
     when neither fits."""
@@ -92,6 +97,7 @@ def _event(
         "source": f"webhook:{connection}",
         "subject": f"chat:{message.slot.key}",
         "due": admitted_at,
+        "cut": cut_mark,
         "slot": message.slot.key,
         "history": _history_key(message.slot),
         "target": dict(target),
@@ -128,11 +134,12 @@ def queued(slot: Any, delivery_id: str) -> bool:
     )
 
 
-def _live_entry(connection: str, admitted_at: float) -> dict[str, Any] | None:
-    """The stored connection while a message it brought at *admitted_at* may still run.
+def _live_entry(connection: str, data: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored connection, with its ``cut_mark``, while the message in *data* it brought
+    may still run.
 
     None once it is removed, paused or expired, or cut off (it, or the switch for all
-    webhooks) since that call came in. Reads files: off the loop. Raises
+    webhooks) since that call came in (``webhooks.cut_mark``). Reads files: off the loop. Raises
     :class:`webhooks.WebhookStoreUnreadable`, so a store that cannot be read waits.
     """
     store = webhooks.token_store()
@@ -143,8 +150,13 @@ def _live_entry(connection: str, admitted_at: float) -> dict[str, Any] | None:
         return None
     if webhooks.token_expired(entry, time.time()):
         return None
-    cut = max(float(entry.get("cut_at") or 0.0), store.switched_off_at())
-    return None if cut and cut >= admitted_at else entry
+    off_at, cut_at = store.switched_off_at(), entry.get("cut_at")
+    entry["cut_mark"] = webhooks.cut_mark(off_at, cut_at)
+    if "cut" not in data:
+        # Stored by a build that kept no mark: all it has is when the call came in.
+        cut = max(float(cut_at or 0.0), off_at)
+        return None if cut and cut >= float(data.get("due") or 0.0) else entry
+    return entry if entry["cut_mark"] == data["cut"] else None
 
 
 async def _flushed(state: Any, slot: Any) -> bool:
@@ -234,10 +246,11 @@ class WebhookInbox:
         *,
         connection: str,
         admitted_at: float,
+        cut_mark: str,
         target: dict[str, str],
     ) -> str:
         """Write an admitted message; ``""`` once it is kept, else why it is not."""
-        event = _event(delivery_id, message, connection, admitted_at, target)
+        event = _event(delivery_id, message, connection, admitted_at, cut_mark, target)
         if event is None:
             return TOO_LARGE
         try:
@@ -362,6 +375,7 @@ class WebhookInbox:
         """Settle one head; None once it is done with (see the module docstring)."""
         from kiro_crew.channel_host.deliver import _holds_delivery, _row_on_disk
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+        from kiro_crew.dashboard.slot_close_handoff import bell_holds, close_at_work
 
         event = message.event
         data, delivery_id = event["data"], event["id"]
@@ -395,13 +409,21 @@ class WebhookInbox:
             # A person cancelled it, or a hard Stop emptied the chat after it came in.
             self._handed.discard(delivery_id)
             return None
-        if delivery_id in self._handed:
-            # This process put it in the chat, and it left with no turn.
+        if delivery_id in self._handed and close_at_work(slot_key):
+            # Its chat is closing: acked before the bell holds it, a stop would lose it.
+            self._waiting.add(slot_key)
+            return NotNow("its chat is closing")
+        told = await bell_holds(state, delivery_id, _text(data), str(data.get("label") or ""))
+        if told is False:
+            return NotNow("the bell cannot be written")
+        if told or delivery_id in self._handed:
+            # A closed chat put it in the bell, or this process put it in the chat and it
+            # left with no turn.
             self._handed.discard(delivery_id)
             return None
         connection = str(data.get("source") or "").removeprefix("webhook:")
         try:
-            entry = await asyncio.to_thread(_live_entry, connection, admitted_at)
+            entry = await asyncio.to_thread(_live_entry, connection, data)
         except webhooks.WebhookStoreUnreadable:
             return NotNow("the webhook store cannot be read")
         if entry is None:
@@ -421,6 +443,9 @@ class WebhookInbox:
         if data.get("history") and _history_key(slot) != data["history"]:
             # Another chat has the key now: the message is not for it.
             raise _Retry(delivery.CHAT_UNAVAILABLE)
+        if _holds_delivery(slot.messages, delivery_id):
+            # The load put its row back from the turn-in-flight marker.
+            return None if await _flushed(state, slot) else NotNow("its row is not saved yet")
         key = slot_history_key(slot)
         if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
             return None
@@ -435,7 +460,7 @@ class WebhookInbox:
             state,
             admitted,
             connection=connection,
-            admitted_at=admitted_at,
+            cut_mark=entry["cut_mark"],
             delivery_id=delivery_id,
             # Read again at the insert itself: a Stop or cancel since the check above wins.
             admit=lambda: not self._dropped_here(slot_key, delivery_id, admitted_at),

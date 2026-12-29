@@ -285,14 +285,14 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     def authorize(fd: int) -> None:
         if not _opened_file_matches_validated_path(fd, resolved, canonical_gate=canonical_gate):
             raise PermissionError(f"Blocked: opened file no longer matches safe path: {resolved!r}")
+        if canonical_gate:
+            return  # that check has just asked the same gate about the kernel's name
         fd_real = _fd_real_path(fd)
-        # The gate the read chose: the canonical gate answers inline, off the pool.
-        gate = is_sensitive_canonical_path if canonical_gate else is_sensitive_path
         if fd_real is None:
             return
         # The kernel's name for the open inode has no link left to follow.
         with caller_canonicalised(fd_real):
-            if gate(fd_real):
+            if is_sensitive_path(fd_real):
                 raise PermissionError(f"Blocked: opened sensitive path: {fd_real!r}")
 
     try:

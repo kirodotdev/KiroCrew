@@ -646,9 +646,13 @@ def _poll_app() -> web.Application:
 
 async def _poll(ask_id: str) -> dict[str, Any]:
     async with TestClient(TestServer(_poll_app())) as client:
-        _status, body = await _post(
-            client, "/api/browser/ask/poll", {"session_key": KEY, "ask_id": ask_id}
+        # The browser tool sends its body key as the X-Session-Key header too.
+        resp = await client.post(
+            "/api/browser/ask/poll",
+            json={"session_key": KEY, "ask_id": ask_id},
+            headers={"X-Session-Key": KEY},
         )
+        body = await resp.json()
     return body
 
 

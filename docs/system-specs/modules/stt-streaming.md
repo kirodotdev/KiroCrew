@@ -690,6 +690,7 @@ After the three gates, each provider has its own precondition and failure frame:
   Source/PyPI installs can still add the `voice` extra without a gateway restart.
   What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
+  `stt_custom_model_unusable` (the user's own model file was refused or did not load),
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
   The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
@@ -1192,7 +1193,8 @@ an alternating one. A gateway killed from outside mid-load (`SIGKILL`, power los
 trips it too; that is the false positive, and it is accepted because a load takes
 0.1-7 s and the message says exactly what to do.
 
-The fuse must arm or the load does not run. `write_load_marker` raises `OSError` when
+The fuse must arm or the load does not run. `write_load_marker` raises `LoadMarkerError`
+(an `OSError`; the code is `stt_import_failed`, for the user's own model file too) when
 the models directory will not take the marker (read-only, full), and the raise happens
 BEFORE the native call, so `ensure_loaded` reports it as a failed load naming the path
 and the gateway stays up with speech unavailable. The alternative -- a best-effort
@@ -1495,8 +1497,9 @@ Five properties, each with a test:
   later or does not arrive at all.
 - **Never changes a WORD.** The load-bearing guard, and the length band alone was not
   it. A reply is accepted only when its letters and digits, lowercased, are identical
-  to the original's; the 0.6-1.8x length band is kept merely to bound the comparison
-  on a pathological reply. A length check by itself admits every substitution of a
+  to the original's (here `İ` is the same letter as `i`, never as `I`, and an `ı` may
+  come back as `I`, its Turkish capital); the 0.6-1.8x length band is kept for a reply that keeps every
+  word and piles up marks around them. A length check by itself admits every substitution of a
   similar length, which is every meaning-changing rewrite there is: `deploy to
   staging` comes back as `deploy to production`, passes, and lands in the composer of
   a user who is by definition not watching the text appear.
@@ -1543,21 +1546,21 @@ Five properties, each with a test:
   and a number is accepted for the same typographic reason a space before Latin text
   is, while `abc123` as `abc 123` is not.
 
-  The content check underneath all of that discards NOTHING, and that is deliberate.
-  Every check built on normalising both sides and comparing the remainder has to decide
-  what to drop, and whatever it drops becomes a class the model may change unobserved:
-  the same guard successively missed symbols (`hello` -> `hello 🚀`), combining marks
+  The content check underneath all of that leaves out punctuation and whitespace and
+  NOTHING else, and that is deliberate. Whatever else it dropped would become a class
+  the model may change unobserved: symbols (`hello` -> `hello 🚀`), combining marks
   (`कि` -> `क.`) and a symbol RELOCATED rather than added (`$100 fee` -> `100$ fee`,
-  same letters, same symbol, same divisions). So the two strings are case-folded and
-  ALIGNED instead, and every span that is not common to both must consist purely of
-  punctuation or whitespace. That one rule covers words changed, added, removed or
+  same letters, same symbol, same divisions). So punctuation and
+  whitespace are left out of the two strings, and everything that remains must be equal
+  but for its case, in order. The check runs on the gateway's event loop, so its cost has to stay linear in
+  the two lengths: aligning the strings with `difflib` is quadratic on text that repeats
+  a few words. That one rule covers words changed, added, removed or
   reordered, symbols and control codes inserted, deleted or moved, and combining marks
   stripped -- the only characters exempt from the comparison are the ones the feature
   exists to change. Whitespace is tested with `str.isspace` rather than by category,
   because a newline and a tab are control characters and are ordinary separators here.
   The division rules still stand on top of it: deleting a space IS deleting
-  whitespace, so where the words divide needs its own rule. The 0.6-1.8x length band
-  runs first, which bounds the alignment's cost on a pathological reply.
+  whitespace, so where the words divide needs its own rule.
 
   `GET /api/stt/status` skips the acceleration probe unless the local provider is BOTH
   selected and enabled. Reading it runs the preflight child, whose
@@ -1854,7 +1857,7 @@ not pull model weights".
 
 The catalog is not the whole set. `stt.model` also accepts `custom`, which runs a file the user has already put in the models directory: `stt.custom_model_path` names it and `stt.custom_model_sha256` pins it. Nothing is downloaded for it.
 
-- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
+- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there), a `.part` staging file and a file without the first bytes of a Whisper model are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
 - A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.

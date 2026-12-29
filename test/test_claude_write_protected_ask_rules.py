@@ -23,6 +23,7 @@ import logging
 import ntpath
 import os
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,9 @@ from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_cl
 from kiro_crew.acp.claude_aux_settings import _without_resaved_seed_asks
 from kiro_crew.acp.client_claude_file_asks import (
     _GITIGNORE_PATTERN_CHARS,
+    _ask_cuts,
     _claude_write_ask_rules,
+    _own_ask_sets,
 )
 from kiro_crew.agent_sdk import native_allow_stores
 from kiro_crew.agent_sdk.claude_project_settings_gate import project_settings_hold
@@ -64,6 +67,7 @@ _HOME_WRITE_ASKS = [
 _PROJECT_WRITE_ASKS = [
     "Edit(//**/.claude/settings.json)",
     "Edit(//**/.claude/settings.local.json)",
+    "Edit(//**/.codex/config.toml)",
     "Edit(//**/opencode.json)",
     "Edit(//**/opencode.jsonc)",
     "Edit(//**/.opencode/**)",
@@ -95,6 +99,8 @@ def _fake_targets(_floor_monkeypatch):
         lambda: ("/fake-home/.kiro/agents", "/fake-home/.codex/config.toml"),
         raising=False,
     )
+    # No fake row is one the cuts leave out first (test_past_the_budget_a_session_keeps_...).
+    _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_cut_first_write_asks", frozenset)
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
@@ -700,3 +706,85 @@ class TestProjectConfigRulesMatchTheFloor:
             *project_mcp_files.PROJECT_MCP_FILES,
         ):
             assert entry.replace("\\", "/") in names, entry
+
+
+@pytest.mark.parametrize("budget", [120_000, 12_000])
+def test_past_the_budget_a_session_keeps_every_write_ask_the_set_without_the_new_rows_keeps(
+    monkeypatch, budget
+):
+    """Around each size where a cut starts to fit, the write asks a session keeps hold every
+    one the same session would keep with the rows cut first removed from its set
+    (``native_allow_stores.ASK_CUT_FIRST_*``), through that set's own cuts."""
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+    sessions = (_cut_first_session(with_new=True), _cut_first_session(with_new=False))
+    edges = {
+        _largest_size_for(session, cut, budget)
+        for session in sessions
+        for cut, _ in [(set(), None), *_ask_cuts(_own_ask_sets(session), lambda: None)]
+    }
+    sizes = sorted({n for edge in edges for n in (edge - 1, edge, edge + 1) if n >= 0})
+
+    assert len(sizes) > 6
+    for size in sizes:
+        assert _kept(sessions[1], size) <= _kept(sessions[0], size), size
+
+
+@pytest.mark.parametrize("budget", [120_000, 12_000])
+def test_a_later_cut_that_leaves_out_the_rows_cut_first_says_so(monkeypatch, caplog, budget):
+    """The cut after the rows cut first, which also drops the other rules' repeats, logs the
+    rows' warning once, as the cut that drops only them does; main's cut there logs none."""
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+    session = _cut_first_session(with_new=True)
+    cuts = _ask_cuts(_own_ask_sets(session), lambda: None)
+    third = cuts[2][0]
+
+    with caplog.at_level(logging.WARNING):
+        kept = _kept(session, _largest_size_for(session, third, budget))
+
+    assert kept == set(session._claude_write_asks) - third
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [
+        "the write-protected ask rules would make this claude session's options too "
+        "long for the command line, so its options go without those cut first"
+    ]
+
+
+def _cut_first_session(*, with_new: bool) -> types.SimpleNamespace:
+    """A session whose home has two spellings: 40 old rows, 10 rows cut first (or none),
+    20 credential asks. Without them it is the set main's cuts run on."""
+    home, again = "//home/u", "//data/home/u"
+    pairs = [("old", 40), ("new", 10 if with_new else 0)]
+    write = [
+        f"Edit({h}/{name}{i}{s})"
+        for name, count in pairs
+        for h in (home, again)
+        for i in range(count)
+        for s in ("", "/**")
+    ]
+    return types.SimpleNamespace(
+        _claude_credential_asks=tuple(f"Read({home}/cred{i})" for i in range(20)),
+        _claude_write_asks=tuple(write),
+        _claude_respelled_asks=frozenset(r for r in write if r.startswith(f"Edit({again}")),
+        _claude_write_asks_cut_first=frozenset(r for r in write if "/new" in r),
+    )
+
+
+def _settings_of(size: int) -> dict:
+    return {"permissions": {"allow": ["Bash(" + "a" * size + ")"]}}
+
+
+def _largest_size_for(session, cut, budget: int) -> int:
+    """The largest user rule at which the session's asks less *cut* still fit *budget*."""
+    rules = (*session._claude_credential_asks, *session._claude_write_asks)
+    ask = json.dumps([r for r in rules if r not in cut], separators=(",", ":"))
+    base = len(json.dumps(_settings_of(0), separators=(",", ":")))
+    return budget - base - len(',"ask":') - len(ask)
+
+
+def _kept(session, size: int) -> set[str]:
+    carried = client_claude_file_asks._carry_own_file_asks(
+        session,
+        _settings_of(size),
+        client_claude_session._fits_credential_ask_argv_budget,
+        lambda: None,
+    )
+    return set(carried["permissions"].get("ask") or ()) & set(session._claude_write_asks)

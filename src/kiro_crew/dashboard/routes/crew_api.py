@@ -7,10 +7,13 @@ registered for the clients that still call it. So do the artifact library, an ar
 version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
 a Bot's goals and their writes (``crew_api_owner_goals``), the list of change cards
 (``crew_api_owner_cards``), and one Bot's configuration (``crew_api_owner_bot_config``).
+One Bot's health has no twin (``crew_api_owner_bot_health``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+own routes do not have (``crew_api_approvals``). Nor have the question routes: they name
+a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
+Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
@@ -60,8 +63,9 @@ alone (``crew_api_chat_create``).
 ``/v1/crew/chats/{chat_id}/items`` reads one listed chat's finished turns to the machine
 owner alone (``crew_api_chat_items``). ``PATCH /v1/crew/chats/{chat_id}`` changes one
 thing about a listed chat for the machine owner alone (``crew_api_chat_edit``).
-``/v1/crew/chats/{chat_id}/messages`` sends one of them a message for the machine owner
-alone (``crew_api_chat_send``); ``/close`` and ``/reopen`` close one and open it again
+``/v1/crew/chats/{chat_id}/messages`` sends one of them a message and ``.../cancel`` stops
+its running turn, for the machine owner alone (``crew_api_chat_send``,
+``crew_api_chat_cancel``); ``/close`` and ``/reopen`` close one and open it again
 (``crew_api_chat_close``). ``/v1/crew/knowledge/search`` searches the
 user's knowledge library for the machine owner and for an app credential that holds
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
@@ -101,6 +105,7 @@ from kiro_crew.dashboard import (
     crew_api_grant_requests,
     crew_api_idempotency,
     crew_api_owner_artifacts,
+    crew_api_questions,
     handlers,
 )
 from kiro_crew.dashboard.crew_api_artifact_changes import (
@@ -122,11 +127,13 @@ from kiro_crew.dashboard.crew_api_bot_create import api_bot_create
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bot_wake import api_bot_wake, lose_running_wakes
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_cancel import api_chat_turn_cancel
 from kiro_crew.dashboard.crew_api_chat_close import api_chat_close, api_chat_reopen
 from kiro_crew.dashboard.crew_api_chat_create import api_chat_create
 from kiro_crew.dashboard.crew_api_chat_edit import api_chat_edit
 from kiro_crew.dashboard.crew_api_chat_events import open_chat_event_streams
 from kiro_crew.dashboard.crew_api_chat_items import api_chat_items
+from kiro_crew.dashboard.crew_api_chat_names import CANCEL_PATH as CHAT_CANCEL_PATH
 from kiro_crew.dashboard.crew_api_chat_names import CHAT_PATH
 from kiro_crew.dashboard.crew_api_chat_names import CLOSE_PATH as CHAT_CLOSE_PATH
 from kiro_crew.dashboard.crew_api_chat_names import ITEMS_PATH as CHAT_ITEMS_PATH
@@ -167,6 +174,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_health import health_route
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
 from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
@@ -257,6 +265,13 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
+    app.router.add_get("/v1/crew/owner/questions", crew_api_questions.api_list_questions)
+    app.router.add_get(
+        "/v1/crew/owner/questions/{question_id}", crew_api_questions.api_read_question
+    )
+    app.router.add_post(
+        "/v1/crew/owner/questions/{question_id}/answer", crew_api_questions.api_answer_question
+    )
     # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
     # GET /api/artifacts/{slug}/comments, for the machine owner alone
     # (crew_api_owner_artifacts).
@@ -289,6 +304,8 @@ def register(app: web.Application) -> None:
     )
     # Wakes the Bot in its own chat, for the machine owner alone (crew_api_owner_bot_wake).
     app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
+    # Whether the Bot's own chat moves, for the machine owner alone (crew_api_owner_bot_health).
+    app.router.add_get("/v1/crew/owner/bots/{slug}/health", health_route())
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(
@@ -394,6 +411,7 @@ def register(app: web.Application) -> None:
     app.router.add_post(CHAT_MESSAGES_PATH, api_chat_message_send)
     app.router.add_post(CHAT_CLOSE_PATH, api_chat_close)
     app.router.add_post(CHAT_REOPEN_PATH, api_chat_reopen)
+    app.router.add_post(CHAT_CANCEL_PATH, api_chat_turn_cancel)
     # Bot messaging for the Bot page, owner only: a light table whose handlers
     # import crew_api_bot_messaging only once the preview is on.
     crew_api_bot_messaging_routes.register(app)

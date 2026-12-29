@@ -1877,10 +1877,10 @@ class TestStackEventsAndFailures:
             (
                 "Instance",
                 "iam:PassRole",
-                "cloudformation deploy failed: grant `iam:PassRole` "
+                "creating the stack failed: grant `iam:PassRole` "
                 "(see `kirocrew cloud iam-policy`) and retry — aws: [ERROR]:",
             ),
-            ("WaitCondition", None, "cloudformation deploy failed: aws: [ERROR]:"),
+            ("WaitCondition", None, "creating the stack failed: aws: [ERROR]:"),
         ],
     )
     def test_deploy_maps_a_denial_only_the_stack_events_carry(

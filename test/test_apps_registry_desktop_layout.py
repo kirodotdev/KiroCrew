@@ -376,7 +376,6 @@ async def test_a_self_managed_entry_keeps_the_desktop_refusal(monkeypatch, tmp_p
 
     # Imported inside the self-managed branch, so patched at its home.
     monkeypatch.setattr("kiro_crew.apps.manager.register_external_app", _register)
-    monkeypatch.setattr(registry, "set_app_provenance", lambda *a, **k: None)
     monkeypatch.setattr(registry.install_receipt, "dispatch_async", AsyncMock())
     monkeypatch.setattr(registry, "install_app", lambda *a, **k: pytest.fail("managed path"))
 

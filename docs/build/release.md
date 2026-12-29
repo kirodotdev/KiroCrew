@@ -658,12 +658,13 @@ the signed wheel by direct URL with `#sha256=`
 ([install guide](../guides/install.md#installing-a-published-wheel-with-pip)):
 
 ```bash
-# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/", ignore-error-codes = [403]
+# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/"
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
 
-The CDN answers 403 for a package it does not host, which is why the index needs
-`ignore-error-codes`. Each link carries a `#sha256=` fragment that the installer
+The CDN answers 404 for a project the index does not host (a CloudFront Function
+on `feed/*`; S3 alone would answer 403), so uv moves on to PyPI for the
+dependencies. Each link carries a `#sha256=` fragment that the installer
 verifies, giving the same fail-closed integrity as the feed. Because CloudFront with OAC does not resolve directory
 indexes, the workflow uploads both `.../simple/kirocrew/index.html` and the
 literal trailing-slash key `.../simple/kirocrew/` that pip requests, using
@@ -1256,22 +1257,26 @@ Two Windows details do not generalise from the other platforms:
   Windows arch is a second entry inside that one file, never a second feed, and
   it also has to contend with `Provider.findFile()` disambiguating entries by
   matching `process.arch` against the URL path.
-- **Windows updates are visible but non-interactive.** `quitAndInstall` passes
-  `isSilent=false`. On a plain quit `autoRunAppAfterInstall` is false (see
-  "Updates install on the user's quit" below), so the installer does not start
-  the app again; on a quit that is a restart (Restart now, a scheduled overnight
-  restart) it is true, and the installer brings the app back. The assisted installer
-  (`nsis.oneClick: false`) uses update-only hooks in `installer.nsh` to skip the
-  Welcome, install-mode, and Finish decisions, leaving only the native
-  extraction page and its real progress visible. At completion it exits
-  successfully, running the locked electron-builder `StartApp` contract only
-  when the update was started with `--force-run`. The same
-  hooks call `SetSilent normal` for `/S --updated`, so a client released before
-  this behavior change also gets visible progress on its first upgrade into it.
-  The downloaded installer owns this UI contract: a downgrade or channel
-  switch-back to an installer that predates these hooks shows that release's
-  legacy assisted wizard instead, so operators and users must retain the
-  install scope detected by that wizard.
+- **A Windows update is unpacked before the quit and switched in by it.** After
+  `update-downloaded` the feed lane has the verified installer unpack the new version
+  beside the running one (`runtime/update/win-prepare.js`, `--prepare`) and reports
+  `downloaded` when that is done; until then it reports `downloading` with
+  `stage: "preparing"`, and the page says that the update is prepared. The quit then
+  runs it with `--updated /S`: two renames, no window but a box when it cannot go in after
+  a plain quit. An all-users install cannot be prepared, because the app may not write its
+  folder. The quit passes `/allusers` for it: by itself the installer would update a person's
+  own install that is there too. The app knows from the file
+  `resources\INSTALLED-FOR-ALL-USERS`, which the installer puts there, also when `--prepare`
+  has not answered yet or failed. Without the file, exit code 4 of `--prepare` says so. Every
+  other Windows update goes through `quitAndInstall` with `isSilent=false`: an installer that
+  does not carry the `KiroPrepare` mark, or a preparation of one person's install that failed. For these and for all users
+  `build/installer.nsh` skips the Welcome, install-mode and Finish pages, shows
+  the unpacking and ends by itself. The app comes back after a quit that is a
+  restart (`--force-run`; `autoRunAppAfterInstall` decides it, see "Updates install on
+  the user's quit" below), and when the switch of an unpacked update ended an app a person
+  had just opened. `/S --updated` from a released app also gets the visible form.
+  The downloaded installer owns this contract: one from before it, after a downgrade
+  or a channel switch-back, shows its own older flow.
 
 `SUPPORTED_PLATFORMS` is necessary but not sufficient: a channel can lack a
 desktop publish lane entirely, which is what `KNOWN_CHANNELS` and
@@ -1371,10 +1376,9 @@ window runs that night and names none. A managed `checkCommand` that honours `KI
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
-password, so it installs on the person's quit. On Windows the NSIS installer
-asks nothing but shows its own progress window for the update (an update's `/S`
-is turned back into that visible mode by `build/installer.nsh`), an accepted
-known limit.
+password, so it installs on the person's quit. On Windows a prepared update shows
+no window at night; any other shows the installer's progress window and asks
+nothing, an accepted known limit.
 Otherwise a downloaded update lands on the user's own next quit. `autoInstallOnAppQuit` stays false on every
 platform — on macOS that flag stages eagerly, which arms ShipIt to swap the
 bundle on ANY exit (including exits that skip the gateway teardown) and cannot
@@ -1388,7 +1392,11 @@ state. The renderer reads that as finished, not as an install still in flight:
 `useInstallDispatch` releases its latch, the modal and the About card say the
 update installs when the user quits, and a Restart now action calls
 `updateAPI.relaunch()`. An armed stage installs even when the auto-download preference is off,
-because the user chose it. The install itself runs only from the `before-quit`
+because the user chose it. On Windows that choice outlives one start: when the person
+opens the app while the installer of their quit still unpacks, it leaves the app alone,
+and the next check stages the same version again without a click. So it does after a plain
+quit whose update could not go in, which the installer's box has said
+(`waitsForQuit` in `runtime/update/install-retry.js`). The install itself runs only from the `before-quit`
 handler, after the gateway has fully stopped, and that handler calls
 `quitAndInstall(false, false)`: the app is not relaunched by it. With
 `isSilent=false` electron-updater ignores the second argument and reads
@@ -1484,8 +1492,9 @@ nothing to re-download.
 **The desktop updater raises no notification and no dialog.** A found update, a
 download, a staged build ready to install, a canceled or skipped install and a
 Windows session end are written to the update log and shown in Settings → About
-only (decision 2026-12-08, updates never pop up). The installer window Windows'
-NSIS installer draws while it swaps is the installer's, not an app prompt.
+only (decision 2026-12-08, updates never pop up). The progress window of an
+unprepared Windows update and the box that says why one did not go in are the
+installer's, not app prompts.
 
 **The desktop app and the gateway read one switch.** The app has no update
 preference of its own: it reads the gateway's `overnight_update`. Which gateways
