@@ -7,7 +7,13 @@ import random
 import pytest
 
 from kiro_crew import platform_compat
-from kiro_crew.security import deny_gate, deny_waiver, exfil_bash, hash_readings
+from kiro_crew.security import (
+    denied_rules,
+    deny_gate,
+    deny_waiver,
+    exfil_bash,
+    hash_readings,
+)
 from kiro_crew.security.shell_commands import read_commands
 
 DOUBTFUL = [
@@ -159,6 +165,41 @@ def test_a_waived_rule_stays_waived(monkeypatch, windows):
     command = r'&{echo keep}; echo "a\ #b"'
     key = deny_waiver.deny_reason_key(deny_gate.is_denied(command, **rules))
     assert deny_gate.is_denied(command, waived=frozenset({key}), **rules) is None
+
+
+def _pins(monkeypatch, *ids):
+    def read():
+        if None in ids:
+            raise RuntimeError("unreadable")
+        return set(ids)
+
+    monkeypatch.setattr(denied_rules, "pinned_builtin_command_ids_for_snapshot", read)
+
+
+@pytest.mark.parametrize("front", [(), ("other-rule",)], ids=["alone", "behind-a-waivable-one"])
+def test_a_pinned_rule_is_added(monkeypatch, front):
+    _pins(monkeypatch, "echo-rule")
+    keys = [*front, "echo-rule"]
+    gate, _ = _gate(lambda waived: next((_reason(k) for k in keys if k not in waived), None))
+    assert gate(COMMAND) == hash_readings.REFUSAL
+
+
+@pytest.mark.parametrize("pinned", ["another-rule", None], ids=["pins-read", "pins-unreadable"])
+def test_a_waived_command_still_runs(monkeypatch, pinned):
+    _pins(monkeypatch, pinned)
+    gate, _ = _gate(lambda waived: None if "echo-rule" in waived else _reason("echo-rule"))
+    assert gate(COMMAND, waived=frozenset({"echo-rule"})) is None
+
+
+@pytest.mark.parametrize(
+    "pinned, added",
+    [("another-rule", None), (None, hash_readings.REFUSAL)],
+    ids=["pins-read", "pins-unreadable"],
+)
+def test_an_unwaived_rule_that_is_not_pinned(monkeypatch, pinned, added):
+    _pins(monkeypatch, pinned)
+    gate, _ = _gate(lambda waived: None if "echo-rule" in waived else _reason("echo-rule"))
+    assert gate(COMMAND) == added
 
 
 def test_the_deciders_are_wrapped():
