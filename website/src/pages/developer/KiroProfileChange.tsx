@@ -120,6 +120,9 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
   } else if (choice) {
     // Only the profile in use is listed: nothing to pick, so no switch cost and no Change profile.
     const onlyCurrent = choice.profiles.length === 1 && choice.profiles[0].arn === choice.current
+    // Opened by itself: say why, unless the profile turns out to be there.
+    const deleted = auto && !choice.profiles.some(profile => profile.arn === choice.current)
+    const effect = deleted ? 'pages.developer.kiroSignInCard.change_profile_effect_gone' : 'pages.developer.kiroSignInCard.change_profile_effect'
     body = (
       <KasProfileChoice
         profiles={choice.profiles}
@@ -130,7 +133,7 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
         askAgent={false}
         cancelLabel={i18nT(onlyCurrent ? 'app.close' : 'components.confirmDialog.cancel')}
         continueLabel={i18nT('pages.developer.kiroSignInCard.change_profile_continue')}
-        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : 'pages.developer.kiroSignInCard.change_profile_effect')}
+        intro={i18nT(onlyCurrent ? 'pages.developer.kiroSignInCard.change_profile_only_one' : effect)}
         canContinue={!onlyCurrent}
         onContinue={arn => pick.mutate({ loginId: choice.login_id, arn })}
         onCancel={close}

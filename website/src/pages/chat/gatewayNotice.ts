@@ -1209,8 +1209,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`), and a signed-out row once a
- * later turn has (`modelAnsweredAfter`). Every other family never settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out or
+ * deleted-profile row once a later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1226,6 +1226,9 @@ export function resolveGatewayNotice(
     // Kiro answered since, so the sign-in this row asks for is done.
     if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
       return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
+    }
+    if (shape.token === 'kiro_profile_gone' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.gatewayNotice.kiro_profile_gone_settled'), tone: 'info' }
     }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
     if (recovered && resumedAfter(m, messages, index)) {

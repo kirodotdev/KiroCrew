@@ -73,6 +73,10 @@ describe('the chat row of a deleted Kiro profile', () => {
     expect(screen.getByTestId('error-card')).toHaveTextContent('Your Kiro profile is no longer available.')
     const choice = await chooser()
     expect(screen.queryByTestId('kiro-profile-change')).toBeNull()
+    // It says why it opened, then what the change does, as in Settings.
+    expect(within(choice).getByTestId('kas-profile-choice-intro')).toHaveTextContent(
+      'Your Kiro profile is no longer available. Choose another one. Chats that use this Kiro sign-in switch to the new profile at their next message. Their credits then count against the new profile.',
+    )
     fireEvent.click(within(choice).getByRole('button', { name: 'Change profile' }))
     await waitFor(() => expect(screen.queryByTestId('kiro-profile-change-dialog')).toBeNull())
     expect(poll).toHaveBeenCalledWith('choice-1', OTHER)
@@ -97,6 +101,24 @@ describe('the chat row of a deleted Kiro profile', () => {
     view.next([message, row()])
     await chooser()
     expect(begin).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not call a profile gone that is listed after all', async () => {
+    begin.mockResolvedValue({
+      login_id: 'choice-1',
+      profiles: [{ arn: OTHER, name: 'Kiro US', region: 'us-east-1' }, { arn: GONE, name: 'Kiro old', region: 'us-east-1' }],
+      selected: GONE,
+      current: GONE,
+    })
+    show([row()])
+    expect(within(await chooser()).getByTestId('kas-profile-choice-intro')).not.toHaveTextContent('no longer available')
+  })
+
+  it('drops its instruction once a later turn has answered', () => {
+    const answer = row({ role: 'assistant', content: 'done', meta: { turn_stats: { duration: 1 } } } as Partial<ChatMessage>)
+    show([row(), answer])
+    expect(screen.getByTestId('notice-card')).toHaveTextContent(/^Your Kiro profile is no longer available\.$/)
+    expect(screen.queryByTestId('error-card')).toBeNull()
   })
 
   it('names Resume only while the card offers it', () => {
