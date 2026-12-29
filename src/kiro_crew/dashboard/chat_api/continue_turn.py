@@ -539,9 +539,9 @@ async def continue_slot_turn(
             )
             from kiro_crew.shared_crew import turn_sender as _senders
 
-            _teammate = (
-                bool(directive_teammate_origin) and not unspoken_rows and is_teammate_session(slot)
-            )
+            _teammate = bool(directive_teammate_origin) and is_teammate_session(slot)
+            # Who pressed joins the turn's senders, but for a request nobody typed.
+            _presser = directive_teammate_origin if _teammate and not unspoken_rows else ()
             # Everyone whose words the continued turn ran, which it runs again; None
             # when this process cannot name them all (a restart), so no chat mode.
             # A request the older rows could not show may be a teammate's too.
@@ -589,7 +589,7 @@ async def continue_slot_turn(
                         _senders.UNNAMED
                         if _reached is None
                         else (
-                            _senders.merge(directive_teammate_origin if _teammate else (), _reached)
+                            _senders.merge(_presser, _reached)
                             if not (_card_meta or _outside)
                             else ()
                         )
@@ -601,9 +601,7 @@ async def continue_slot_turn(
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).
                     for _item in slot._queue:
                         if _item.get("id") == _queue_id:
-                            _item[_senders.RESTS_ON_KEY] = _senders.merge(
-                                directive_teammate_origin if _teammate else (), _reached
-                            )
+                            _item[_senders.RESTS_ON_KEY] = _senders.merge(_presser, _reached)
 
     # The queue entry is already committed; audit failure must not strand it.
     try:

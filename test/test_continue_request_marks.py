@@ -341,6 +341,14 @@ _NOT_IN_MODE = {OUTSIDE_TEXT_META_KEY: True}
 @pytest.mark.asyncio
 @pytest.mark.parametrize("older_unread", [False, True])
 @pytest.mark.parametrize(
+    "press",
+    [
+        {"directive_owner_origin": True},
+        {"directive_owner_origin": False, "directive_teammate_origin": ("ssm:mate",)},
+    ],
+    ids=["owner", "teammate"],
+)
+@pytest.mark.parametrize(
     ("rows", "card", "outside"),
     [
         ([_hook(_IN_MODE), _CUT], False, False),
@@ -355,10 +363,10 @@ _NOT_IN_MODE = {OUTSIDE_TEXT_META_KEY: True}
     ids=["mode", "no-mode", "does-not-say", "after-a-card", "after-one-in-mode", "resumed"],
 )
 async def test_a_message_nobody_typed_goes_on_with_its_own_turns_rights(
-    tmp_path, monkeypatch, rows, card, outside, older_unread
+    tmp_path, monkeypatch, rows, card, outside, older_unread, press
 ):
-    """The owner presses Resume in a chat where nobody has spoken. The text is a webhook
-    sender's: the press must not make its turn the owner's, and what the turn before it
+    """The owner or a teammate presses Resume in a chat where nobody has spoken. The text is a webhook
+    sender's: the press must not make its turn theirs, and what the turn before it
     was allowed says nothing for it."""
     state = _make_state(tmp_path)
     slot = state.get_or_create_slot("hook")
@@ -368,9 +376,7 @@ async def test_a_message_nobody_typed_goes_on_with_its_own_turns_rights(
         slot._disk_older_count = 3
         _unreadable(state, slot, monkeypatch)
 
-    await ch.continue_slot_turn(
-        state, slot, directive_user_origin=True, directive_owner_origin=True
-    )
+    await ch.continue_slot_turn(state, slot, directive_user_origin=True, **press)
 
     (entry,) = list(slot._queue)
     assert entry["meta"].get(CARD_ORIGIN_META_KEY, False) is card
