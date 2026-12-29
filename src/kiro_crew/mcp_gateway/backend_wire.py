@@ -263,13 +263,15 @@ def _compose_call_meta_provider() -> None:
 
 _NO_LOOKUP = object()
 
-#: The edition's last ``mcp_share_now`` answer per server: (shares, when, monotonic).
+#: The edition's last ``mcp_share_now`` answer per server: (shares, monotonic time).
 _SHARE_ANSWERS: dict[str, tuple[bool, float]] = {}
 #: The ask running for a server, which every attach that comes meanwhile waits on.
 _SHARE_ASKS: dict[str, "asyncio.Future[bool]"] = {}
 #: How long an answer is kept: a "share" 10 minutes, a "per_chat" 60 seconds.
 _SHARE_KEEP_SECS = 600.0
 _PER_CHAT_KEEP_SECS = 60.0
+#: How long an attach waits for the hook; one that does not answer in time runs per chat.
+_SHARE_ASK_SECS = 10.0
 
 
 def _ask_share_now(server: str) -> bool:
@@ -308,7 +310,11 @@ async def _edition_shares_now(server: str) -> bool:
         ask = asyncio.ensure_future(asyncio.to_thread(_ask_share_now, server))
         _SHARE_ASKS[server] = ask
         ask.add_done_callback(lambda _done: _SHARE_ASKS.pop(server, None))
-    shares = await asyncio.shield(ask)
+    try:
+        shares = await asyncio.wait_for(asyncio.shield(ask), _SHARE_ASK_SECS)
+    except asyncio.TimeoutError:
+        logger.warning("mcp-gateway: mcp_share_now(%r) did not answer; running it per chat", server)
+        shares = False
     _SHARE_ANSWERS[server] = (shares, time.monotonic())
     return shares
 

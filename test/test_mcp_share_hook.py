@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,14 @@ import pytest
 from mcp_gatewayd_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _clean_gateway_globals,
     _pool_key,
+)
+from test_mcp_gateway_spawn_gate import peer_ok  # noqa: F401 -- the confirmed-peer fixture
+from test_mcp_gateway_spawn_gate import (
+    _await_state,
+    _FakeWriter,
+    _register_frame,
+    _ScriptedReader,
+    _within_ceiling,
 )
 
 from kiro_crew.mcp_gateway import backend_wire
@@ -45,7 +54,7 @@ class _Spawned(Exception):
     """The spawn was reached: the server runs in the gateway."""
 
 
-async def _attach(monkeypatch) -> BaseException:  # noqa: ANN001
+async def _attach(monkeypatch, new_attach: bool = True) -> BaseException:  # noqa: ANN001
     key = _pool_key(server="share-mcp")
     variable = "KIROCREW_MCP_TARGET_" + key.server_name.upper().replace("-", "_")
     monkeypatch.setenv(variable, "demo-bin --stdio")
@@ -57,7 +66,7 @@ async def _attach(monkeypatch) -> BaseException:  # noqa: ANN001
 
     pool = BackendPool(max_backends=2)
     with pytest.raises((gw._TargetUnknown, _Spawned)) as excinfo:
-        await gw._acquire_backend(pool, key, _resolve)
+        await gw._acquire_backend(pool, key, _resolve, new_attach=new_attach)
     await pool.shutdown_all()
     return excinfo.value
 
@@ -96,7 +105,7 @@ async def test_a_burst_of_attaches_asks_once(monkeypatch):
     real = edition.mcp_share_now
 
     def _slow(server: str) -> str:
-        gate.wait(5)
+        assert gate.wait(5)
         return real(server)
 
     edition.mcp_share_now = _slow  # type: ignore[method-assign]
@@ -111,19 +120,71 @@ async def test_a_burst_of_attaches_asks_once(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("first", "keep"), [("share", backend_wire._SHARE_KEEP_SECS), ("per_chat", 60.0)]
+    ("first", "keep"),
+    [("share", backend_wire._SHARE_KEEP_SECS), ("per_chat", backend_wire._PER_CHAT_KEEP_SECS)],
 )
 async def test_an_answer_is_kept_then_asked_again(monkeypatch, first, keep):
-    now = [1000.0]
-    monkeypatch.setattr(backend_wire.time, "monotonic", lambda: now[0])
     edition = _Edition(first, "share" if first == "per_chat" else "per_chat")
     monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", edition)
 
     shares = first == "share"
     assert await backend_wire._edition_shares_now("share-mcp") is shares
-    now[0] += keep - 1
+    _answer, stamp = backend_wire._SHARE_ANSWERS["share-mcp"]
+    backend_wire._SHARE_ANSWERS["share-mcp"] = (shares, stamp - keep + 1)
     assert await backend_wire._edition_shares_now("share-mcp") is shares
     assert len(edition.asked) == 1
-    now[0] += 2
+    backend_wire._SHARE_ANSWERS["share-mcp"] = (shares, stamp - keep - 1)
     assert await backend_wire._edition_shares_now("share-mcp") is not shares
     assert len(edition.asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_respawn_or_reconnect_of_a_running_chat_is_not_asked(monkeypatch):
+    edition = _Edition("per_chat")
+    monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", edition)
+
+    assert isinstance(await _attach(monkeypatch, new_attach=False), _Spawned)
+    assert edition.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_hook_that_does_not_answer_runs_the_server_per_chat(monkeypatch):
+    gate = threading.Event()
+    edition = _Edition("share")
+    edition.mcp_share_now = lambda server: gate.wait(5) and "share"  # type: ignore[method-assign]
+    monkeypatch.setattr(backend_wire, "_CALL_META_PROVIDER", edition)
+    monkeypatch.setattr(backend_wire, "_SHARE_ASK_SECS", 0.01)  # flake-ok: hook never answers
+    try:
+        assert await backend_wire._edition_shares_now("share-mcp") is False
+        assert await backend_wire._edition_shares_now("share-mcp") is False
+    finally:
+        gate.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_only_a_first_attach_asks_the_edition(monkeypatch, peer_ok, reconnect):  # noqa: F811
+    seen: list[Any] = []
+
+    async def _acquire(*_args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("new_attach"))
+        raise gw._TargetUnknown("refused")
+
+    monkeypatch.setattr(gw, "_acquire_backend", _acquire)
+    writer = _FakeWriter()
+    hangup = asyncio.Event()
+    register = _register_frame(server_name="share-mcp", reconnect=reconnect)
+    connection = asyncio.create_task(
+        gw._handle_connection(
+            _ScriptedReader(register, {"type": "ensure_backend"}, hangup),
+            writer,
+            BackendPool(max_backends=2),
+            object(),
+            Path("/tmp/share-hook.sock"),
+            None,
+        )
+    )
+    await _await_state(lambda: len(writer.writes) >= 2, "the refusal written")
+    hangup.set()
+    await _within_ceiling(connection, "the refused connection ending")
+    assert seen == [not reconnect]

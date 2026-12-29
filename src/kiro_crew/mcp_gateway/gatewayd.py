@@ -1312,6 +1312,7 @@ async def _acquire_backend(
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
     queue_session: Optional[Callable[[], str]] = None,
+    new_attach: bool = False,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1373,6 +1374,10 @@ async def _acquire_backend(
     :class:`OwnerPortUnproven` when the owner's port is still unknown at the
     deadline, or when it changed during every attempt
     to spawn a private backend.
+
+    ``new_attach`` is set only for a chat's first attach. It alone asks the
+    edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
+    :class:`_TargetUnknown`, so that chat runs its own copy.
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1381,8 +1386,9 @@ async def _acquire_backend(
     target = await _resolve_target_off_loop(resolver, pool_key, approval_snapshot)
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
-    if not await _edition_shares_now(pool_key.server_name):
-        # A fall-back: this chat runs its own copy, in its own sandbox.
+    if new_attach and not await _edition_shares_now(pool_key.server_name):
+        # A fall-back: this new chat runs its own copy, in its own sandbox. A
+        # respawn or a reconnect of a running chat is not asked: it keeps the gateway.
         raise _TargetUnknown(f"{TARGET_UNKNOWN_REASON} {pool_key.server_name!r}: runs per chat now")
     command, args, env, work_dir = target
 

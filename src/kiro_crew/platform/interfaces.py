@@ -855,14 +855,16 @@ class McpToolingProvider(Protocol):
     def mcp_share_now(self, server: str) -> str:
         """``"share"`` when *server* may run in the gateway for a new chat now, else ``"per_chat"``.
 
-        WIRED: the gateway daemon asks it when a chat attaches to *server*
-        (``mcp_gateway.backend_wire._edition_shares_now``), and keeps the answer: a
+        WIRED: the gateway daemon asks it when a chat first attaches to *server*
+        (``mcp_gateway.backend_wire._edition_shares_now``), not on a running chat's
+        respawn or reconnect, and keeps the answer: a
         ``"share"`` for 10 minutes, a ``"per_chat"`` for 60 seconds, so a sign-in
         the edition proved once is proved again before it can run out. On
         ``"per_chat"`` the attach is refused as a fall-back, and that chat runs
         its own copy in its own sandbox; chats already attached keep the shared
         one. It runs off the loop and may block briefly (a probe). A hook that
-        raises or answers anything else runs the server per chat. The public
+        raises, answers anything else or takes over 10 seconds runs the server
+        per chat. The public
         Default returns ``"share"``.
         """
         ...
