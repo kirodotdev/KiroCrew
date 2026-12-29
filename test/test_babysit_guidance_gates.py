@@ -241,6 +241,8 @@ def test_a_check_at_a_set_time_goes_to_the_tool_a_message_cannot_end() -> None:
     body = " ".join(BABYSIT_SKILL.read_text(encoding="utf-8").split())
     row = next(line for line in body.split("| ") if line.startswith("A check the user wants"))
     assert "in 3 minutes" in row
+    assert "end the turn once it says the check is set" in body
+    assert "If it refuses or you do not have it, use the next row" in body
     assert "a check they want at a set time goes to `schedule`" in body
 
     wait = next(tool for tool in schemas() if tool["name"] == "wait")["description"]

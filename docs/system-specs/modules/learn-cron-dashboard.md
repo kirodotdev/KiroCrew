@@ -5668,7 +5668,8 @@ ride `POST /api/session-keepalive`, whose reply carries the control data.
 
 A queued message ends a `wait` for good, so a check a person asks for at a time or
 after a delay does not belong in one: the tool's description and the `babysit` skill
-send it to `schedule` ([channel-host](channel-host.md)), which starts a new turn then.
+send it to `schedule` ([channel-host](channel-host.md)), which starts a new turn at that time, or once the
+chat is free. Only a check `schedule` cannot set stays in a `wait`.
 
 Why that endpoint and not a cancel path. The tool sleeps in a separate MCP
 subprocess that runs **no inbound listener** — communication is outbound
