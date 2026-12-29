@@ -5368,8 +5368,14 @@ the backend already holds the steer when the rejection wakes the runner. A
 peer's, an app's, a channel's or an automation's steer leaves the card open,
 and so does a Shared Crew teammate's, who cannot decide approvals on the card
 either. A steer already consumed never settles a card opened after it, and a
-steer taken back after it was written leaves its card settled. Pinned
-by `test_steer_supersedes_approval.py`.
+steer taken back after it was written leaves its card settled. The rejection
+covers the rest of the batch the card was in, and no later call: the group ends
+when the backend reports the steer read (`EVENT_STEER_CONSUMED`) and no call of
+the turn is open (a sub-agent of the group can read one too), or at the model's
+next text or thinking (`chat_runner._BATCH_REJECT_CLEARED_BY`). So the
+corrected call draws its own card, also when the model makes it with no text
+first. Pinned by `test_steer_supersedes_approval.py` and
+`test_dashboard_approval_denials.py`.
 
 **Queued and steered text is shown by origin.** The session's own human's text
 reaches the pending queue and steer egresses as typed -- the `queue_push`,
