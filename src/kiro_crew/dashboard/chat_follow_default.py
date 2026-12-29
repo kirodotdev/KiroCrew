@@ -117,6 +117,10 @@ class _Kept:
     #: Whether the routed default would put this chat on ``auto`` when it was counted.
     routed_default: bool = False
 
+    @property
+    def target(self) -> str:
+        return "auto" if self.routed_default else ""
+
 
 def _shown_close(meta: Mapping[str, Any]) -> object:
     """The close a metadata line shows: its ``closed_at`` when it is closed, else ``None``."""
@@ -455,12 +459,15 @@ async def _clear_loaded(
     model: str,
     pinned: frozenset[str],
     default_model: str | None = None,
+    *,
+    confirmed: str,
 ) -> str:
     """Clear and save a loaded chat: :data:`CHANGED`, :data:`SKIPPED` or :data:`FAILED`.
 
     Under the pick lock, so an explicit pick in flight finishes first and wins.
-    A chat closed or replaced during the wait, or one a fallback started serving
-    (:func:`_slot_follows`), is left for the next press.
+    A chat closed or replaced during the wait, one a fallback started serving
+    (:func:`_slot_follows`), or one whose target differs from *confirmed*, is left
+    for the next press.
     The generation bump is an explicit pick's, so a fallback must not be serving.
     The session's switch lock comes first, in the switch handlers' order: an agent
     switch hides the fallback record while it holds that lock and can put it back
@@ -492,7 +499,7 @@ async def _clear_loaded(
         [target] = await asyncio.to_thread(_follow_targets, [candidate])
         if state._slots.get(name) is not slot or effective_session_key(slot) != session_key:
             return SKIPPED
-        if _slot_model(slot, pinned, state) != model or model == target:
+        if _slot_model(slot, pinned, state) != model or model == target or target != confirmed:
             return SKIPPED
         if not _slot_follows(slot, pinned, state):
             return SKIPPED
@@ -578,7 +585,9 @@ async def _clear(
         return SKIPPED
     slot = state._slots.get(name)
     if slot is not None:
-        return await _clear_loaded(state, name, slot, kept.model, kept.pinned, default_model)
+        return await _clear_loaded(
+            state, name, slot, kept.model, kept.pinned, default_model, confirmed=kept.target
+        )
     if state.slot_exists(name):
         # A tab the boot restore has not rebuilt yet, or could not read: rebuilding it
         # applies the line it read before the rewrite, so it is left for the next press.
@@ -593,7 +602,7 @@ async def _clear(
         seen, _readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
         seen = seen or {}
         [target] = await asyncio.to_thread(_follow_targets, [_line_candidate(seen, kept.stem)])
-        if target == kept.model:
+        if target == kept.model or target != kept.target:
             return SKIPPED
         written = await asyncio.to_thread(
             conversation_log.update_metadata_if,
@@ -618,7 +627,9 @@ async def _clear(
     # the old model in memory, and its next save would write it back.
     slot = state._slots.get(name)
     if slot is not None:
-        cleared = await _clear_loaded(state, name, slot, kept.model, kept.pinned, default_model)
+        cleared = await _clear_loaded(
+            state, name, slot, kept.model, kept.pinned, default_model, confirmed=kept.target
+        )
         if cleared == FAILED:
             return FAILED
         if cleared == SKIPPED and (state._slots.get(name) is not slot or slot.model != target):

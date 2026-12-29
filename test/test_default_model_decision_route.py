@@ -653,11 +653,92 @@ async def test_a_chat_with_no_model_that_stops_being_a_persons_is_left_alone(tmp
         patch("kiro_crew.config.loader.resolve_agent_tier_model", lambda *_a, **_kw: ""),
         patch.object(gate_mod, "is_enabled", lambda *_a, **_kw: True),
     ):
-        opened = await follow._clear(state, "chat-1-100", follow._Kept("", "dashboard_chat-1-100"))
-        closed = await follow._clear(state, "chat-2-100", follow._Kept("", "dashboard_chat-2-100"))
+        opened = await follow._clear(
+            state, "chat-1-100", follow._Kept("", "dashboard_chat-1-100", routed_default=True)
+        )
+        closed = await follow._clear(
+            state, "chat-2-100", follow._Kept("", "dashboard_chat-2-100", routed_default=True)
+        )
     assert (opened, closed) == (follow.SKIPPED, follow.SKIPPED)
     assert (chat.model, chat.jev_route) == ("", False)
     assert "model" not in json.loads(line.read_text(encoding="utf-8").splitlines()[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["open", "closed", "reopened"], ids=["open chat", "closed chat", "opened mid-rewrite"]
+)
+async def test_a_target_that_moves_after_the_confirm_is_checked_leaves_the_chat_alone(
+    tmp_path, case
+):
+    from kiro_crew.dashboard import chat_follow_default as follow
+    from kiro_crew.dashboard.state import SlotOrigin
+
+    state = _make_state(tmp_path)
+    line = tmp_path / "dashboard_chat-2-100.jsonl"
+    if case != "open":
+        head = {"_type": "metadata", "created_at": "2026-08-01T00:00:00", "origin": "user"}
+        rows = [
+            {**head, "model": "model-a"},
+            {"role": "user", "content": "hi", "ts": "2026-08-01T00:00:01"},
+        ]
+        line.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    gate_on = {"on": False}
+    real_digest = follow._digest
+    digests = []
+    reopened = []
+
+    def digest(kept: Any) -> str:
+        digests.append(kept)
+        if len(digests) == 2 and case != "reopened":
+            gate_on["on"] = True
+        return real_digest(kept)
+
+    real_update = state.conversation_log.update_metadata_if
+
+    def update(*a: Any, **kw: Any) -> Any:
+        written = real_update(*a, **kw)
+        if written:
+            chat = state.get_or_create_slot("chat-2-100", origin=SlotOrigin.USER)
+            chat.model = "model-a"
+            reopened.append(chat)
+            gate_on["on"] = True
+        return written
+
+    real_clear_loaded = follow._clear_loaded
+    outcomes = []
+
+    async def clear_loaded(*a: Any, **kw: Any) -> str:
+        outcomes.append(await real_clear_loaded(*a, **kw))
+        return outcomes[-1]
+
+    with (
+        patch.object(follow, "_digest", digest),
+        patch.object(follow, "_clear_loaded", clear_loaded),
+        patch.object(
+            state.conversation_log,
+            "update_metadata_if",
+            update if case == "reopened" else real_update,
+        ),
+    ):
+        count, chat = await _follow_default(
+            state,
+            routed_default=True,
+            jev_route=False,
+            model="model-a",
+            gate=lambda *_a, **_kw: gate_on["on"],
+            open_created_by="" if case == "open" else "dashboard:chat-0-1",
+        )
+    assert len(digests) == 2
+    assert outcomes == ([] if case == "closed" else [follow.SKIPPED])
+    assert count["count"] == 1
+    assert count["routed_default"] is False
+    if case == "open":
+        assert (chat.model, chat.jev_route) == ("model-a", False)
+    elif case == "closed":
+        assert json.loads(line.read_text(encoding="utf-8").splitlines()[0])["model"] == "model-a"
+    else:
+        assert [(slot.model, slot.jev_route) for slot in reopened] == [("model-a", False)]
 
 
 @pytest.mark.asyncio

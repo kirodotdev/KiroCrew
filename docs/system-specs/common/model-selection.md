@@ -1168,7 +1168,9 @@ its own once the cache refreshes with a list that carries it.
   count answers `routed_default`, true when any counted chat lands on `auto`, so
   the confirm names the decision model only then.
   The digest covers each chat's answer, so a confirm that would now land a chat
-  elsewhere is refused `409 chats_changed`. A slot kind a person does not start must set a
+  elsewhere is refused `409 chats_changed`. A chat whose answer moves after that
+  check, before its own write, is left for the next press. A slot kind a person
+  does not start must set a
   non-person origin or a `created_by`: the origin check is the guard that keeps it
   out. Config pins are read, never written. An open chat's clear is saved at once
   and confirmed as a guarded write, so a close waits for it or refuses it. A
