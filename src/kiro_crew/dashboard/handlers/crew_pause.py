@@ -218,6 +218,8 @@ async def _pause(request: web.Request) -> web.Response:
     #: Typed turns whose early write failed: written again once the stops settled.
     unwritten: list[str] = []
 
+    from kiro_crew.dashboard.chat_runner import _keep_retry_past_pause
+
     async def _stop_and_record(key: str) -> tuple[bool, bool]:
         # Read again with no await before the stop: the turn a person's Stop was ending
         # may have made way for a queued one, which that Stop did not name.
@@ -238,6 +240,8 @@ async def _pause(request: web.Request) -> web.Response:
             except OSError:
                 # Tried again below, once ``settle_stopped`` may have freed room.
                 unwritten.append(key)
+        elif ok and wake and not named and not crew_pause.stop_pressed(slot):
+            _keep_retry_past_pause(state, slot)
         return ok, wake
 
     results = await asyncio.gather(*(_stop_and_record(key) for key in asked))

@@ -760,8 +760,9 @@ def is_system_injection_item(item: dict) -> bool:
 
 
 #: Queue-entry meta key: a requeued steer whose RPC died ambiguously may already
-#: have been delivered. The drain prefixes the turn's model input with
-#: ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
+#: have been delivered. So may a failed prompt that a background job's turn ran before
+#: its retry (``agent_started._start_waiting_job_wake``). The drain prefixes the turn's model
+#: input with ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
 STEER_POSSIBLY_DELIVERED_META = "steer_possibly_delivered"
 #: Queue-entry meta key: the ``mid`` of the transcript row a requeued steer
 #: ALREADY has. A steer the RPC accepted is persisted as a row at once; when the

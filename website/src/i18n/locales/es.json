@@ -10893,6 +10893,8 @@
         "install_removed_restart_cost": "Un reinicio interrumpe todo lo que se ejecuta en el gateway, incluidos tus otros chats. Después puedes reanudar una respuesta que el reinicio haya cortado.",
         "credentials_refused": "El proveedor del modelo rechazó las credenciales del agente. Actualízalas y luego envía tu mensaje de nuevo. Detalles: {{detail}}",
         "credentials_reload_failed": "El agente sigue sin poder cargar sus credenciales de la nube después de reiniciarse. Corrígelas primero y luego envía tu mensaje de nuevo. El proveedor dijo: {{detail}}",
+        "organization_blocked": "La configuración de seguridad de tu organización bloquea Kiro. Si no estás en la red o la VPN de tu organización, conéctate e inténtalo de nuevo. Si eso no ayuda, pide a tu administrador que permita Kiro.",
+        "organization_blocked_recovered": "La configuración de seguridad de tu organización bloqueó Kiro al principio. Ahora funciona.",
         "tools_not_ready": "El agente no pudo iniciarse porque sus herramientas integradas no estuvieron listas a tiempo. Tu mensaje sigue aquí. Vuelve a intentarlo en un momento. Si sigue pasando, el registro de la pasarela tiene los detalles.",
         "kas_route_relay": "Tu agente funciona a través de kiro-cli.",
         "kas_route_bundle": "Tu agente funciona con el motor propio de {{productName}}.",

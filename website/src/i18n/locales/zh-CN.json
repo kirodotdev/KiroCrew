@@ -10411,6 +10411,8 @@
         "install_removed_restart_cost": "重启会中断网关上正在运行的所有内容，包括你的其他对话。被重启中断的回复之后可以继续。",
         "credentials_refused": "模型提供方拒绝了智能体的凭据。请先刷新凭据，然后重新发送你的消息。详情：{{detail}}",
         "credentials_reload_failed": "重启后智能体仍无法加载其云凭据。请先修复凭据，然后重新发送你的消息。提供方返回：{{detail}}",
+        "organization_blocked": "你所在组织的安全设置阻止了 Kiro。如果你未连接到组织的网络或 VPN，请连接后重试。如果仍然无效，请让管理员允许 Kiro。",
+        "organization_blocked_recovered": "你所在组织的安全设置起初阻止了 Kiro。现在已恢复正常。",
         "tools_not_ready": "智能体未能启动，因为它的内置工具没有及时就绪。你的消息仍在这里。请稍后重试。如果反复出现，详情见网关日志。",
         "kas_route_relay": "你的代理通过 kiro-cli 运行。",
         "kas_route_bundle": "你的代理在 {{productName}} 自带的引擎上运行。",

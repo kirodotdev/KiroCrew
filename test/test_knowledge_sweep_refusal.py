@@ -267,6 +267,9 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         str(llm_pool.KnowledgeKiroCliSignedOut())[:500],
         str(KnowledgeKasSignedOut())[:500],
         str(KnowledgeSignInNotRenewed())[:500],
+        # KnowledgeOrganizationBlocked's.
+        "Couldn't add the document because your organization's security settings are blocking "
+        "Kiro.",
         str(KnowledgeHostMemoryCritical())[:500],
         str(KnowledgeKasUnstartable(KasUnavailable("KAS could not start", "Restart.")))[:500],
         f"{llm_pool.KnowledgeSpecUnconfirmed.code}: the background agent's spec could not be "
@@ -289,6 +292,7 @@ async def test_a_lasting_refusal_reads_one_file_per_folder_per_sweep_even_in_a_q
         "kiro_cli",
         "kas",
         "sign_in_not_renewed",
+        "organization_blocked",
         "memory",
         "kas_unstartable",
         "spec",

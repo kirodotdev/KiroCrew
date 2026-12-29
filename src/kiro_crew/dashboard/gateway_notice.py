@@ -232,6 +232,10 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
 
+# The organization's own network or key rule blocks Kiro (``AcpError.organization_blocked``).
+# Its English is ``auth.organization_block.ORGANIZATION_BLOCKED_TEXT``. Fixed text; no args.
+GATEWAY_NOTICE_ORGANIZATION_BLOCKED = "organization_blocked"
+
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the
 # timeout's own message, for the log and the channel mirrors.

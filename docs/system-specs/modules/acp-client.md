@@ -5584,6 +5584,40 @@ with background jobs on read such a turn. Design record:
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
+- **A job that ends while a failed prompt waits for its retry.** A prompt that failed
+  before any output (a throttle, a 5xx) keeps the chat busy through its delay, so the turn
+  KAS starts for the job has no reader yet, and KAS cancels that turn at the next
+  `session/prompt`: the step that needed the result would never happen. So before the queue
+  starts any prompt on a KAS session with jobs on, a job's turn that waits unread runs
+  first (`chat_turn/agent_started._start_waiting_job_wake`), and its end drains the queue.
+  One wake holds the queue once (`slot._job_wake_read`, that turn's first frame): a turn
+  that ends without reading its frames does not start again. A sub-agent synthesis waits
+  for that turn's end in the same way (`_finish_queue_cycle`).
+  `discard_unanswered_prompt` sends no rewind while that turn waits (KAS refuses one in a
+  running turn) and raises, so the prompt stays in the history that turn reads, and the
+  model often answers it there. The retry still goes out with the prompt's own text and
+  marks, since a missing one cannot be told from a kept one after a rewind that timed out:
+  the entry carries `STEER_POSSIBLY_DELIVERED_META`, so the model input opens with the note
+  that the text may already have been acted on. The failed turn goes on through the job's
+  turn (`_goes_on_after_job_turn`): no turn end is marked before its retry answers, its
+  retry budgets are not reset, its re-send counts and first-token clock wait on the retry's
+  entry, and a Stop that names it (a Slack resume notice) reaches both turns.
+  A Stop pressed from the job's turn on ends the failed prompt too: the retry gets an
+  `ENGINE_RETRY` record in the replay ledger before the job's turn is started, with the
+  chat's and the session's Stop counts of that moment, so the drain and the retry's own
+  start both drop it. The exception is a sub-agent's result the model has not read, which a
+  Stop sets aside. A Run now in that turn ends it as a Stop does, but is no Stop of the
+  retry: pressed on the retry's own card it sends the message, and on another card the
+  retry runs after that one ([session](session.md), "Run now dispatches"). Pause all revokes the retry as a Stop does, and Resume all goes on with
+  the message by a Continue; a Bot's job turn gets no Continue, so the pause leaves the
+  retry there and Resume all sends it (`_keep_retry_past_pause`). The wait
+  before the first fallback model does the same.
+  Not covered, so KAS cancels the job's turn there: a retry whose answer a caller still
+  reads from the slot's output (`pending_has_consumer`: an app's stream, the OpenAI and
+  Responses APIs, a Bot's wake), because the job's reply is not that caller's to read; a job
+  that ends after the retry left the queue and before its prompt is sent; an explicit "Run
+  now" of a queued card; and the retry loops of a `spawn_run` run and a native Slack
+  thread, which send their prompt again themselves (issue #62453).
 - **A job a chat's close stops.** A job ends with its session. The close counts the
   chat's running KAS jobs at its point of no return
   (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's

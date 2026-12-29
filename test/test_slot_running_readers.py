@@ -503,7 +503,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("chat_regenerate.py", "api_chat_slot_regenerate"),
         ("chat_rewind.py", "api_chat_slot_rewind"),
         # A turn the agent started between prompts, claimed like a drained one.
-        ("chat_turn/agent_started.py", "_on_agent_turn"),
+        ("chat_turn/agent_started.py", "_spawn_agent_turn"),
         ("chat_turn/queue_cycle.py", "_launch_synthesis"),
         # The cycle end of a dispatch that never ran a turn's tail holds the
         # floor the way the synthesis launch does.

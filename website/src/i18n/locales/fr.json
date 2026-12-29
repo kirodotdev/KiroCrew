@@ -10893,6 +10893,8 @@
         "install_removed_restart_cost": "Un redémarrage interrompt tout ce qui tourne sur la passerelle, y compris tes autres discussions. Tu peux reprendre ensuite une réponse coupée par le redémarrage.",
         "credentials_refused": "Le fournisseur du modèle a refusé les identifiants de l’agent. Actualise-les, puis renvoie ton message. Détails : {{detail}}",
         "credentials_reload_failed": "L’agent n’arrive toujours pas à charger ses identifiants cloud après un redémarrage. Corrige-les d’abord, puis renvoie ton message. Le fournisseur a répondu : {{detail}}",
+        "organization_blocked": "Les paramètres de sécurité de ton organisation bloquent Kiro. Si tu n’es pas sur le réseau ou le VPN de ton organisation, connecte-toi et réessaie. Si cela ne suffit pas, demande à ton administrateur d’autoriser Kiro.",
+        "organization_blocked_recovered": "Les paramètres de sécurité de ton organisation ont d’abord bloqué Kiro. Ça fonctionne maintenant.",
         "tools_not_ready": "L’agent n’a pas pu démarrer, car ses outils intégrés n’étaient pas prêts à temps. Ton message est toujours là. Réessaie dans un instant. Si ça se reproduit, le journal de la passerelle contient les détails.",
         "kas_route_relay": "Ton agent passe par kiro-cli.",
         "kas_route_bundle": "Ton agent tourne sur le moteur de {{productName}}.",
