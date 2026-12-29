@@ -45,6 +45,7 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.auth.login.builder_id import OrganizationBlockedError
 from kiro_crew.auth.login.endpoints import (
     CALLBACK_PORTS,
     USER_AGENT,
@@ -76,16 +77,19 @@ REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
 _SIGNED_IN_PAGE = (
     "Login complete. You can close this window and go back to the Kiro Crew dashboard."
 )
-# The organization sign-in that lists several Kiro profiles: approved, not stored yet.
+# A company or organization sign-in that lists several Kiro profiles: approved, not stored yet.
 CHOOSE_PROFILE_PAGE = (
     "Almost done. Go back to the Kiro Crew dashboard and choose a Kiro profile to "
     "finish signing in."
 )
-# The organization sign-in that lists no Kiro profile: nothing is stored.
+# A company or organization sign-in that lists no Kiro profile: nothing is stored.
 NO_PROFILE_PAGE = (
     "Sign-in not finished. Ask your administrator to give this sign-in a Kiro profile, "
     "then sign in again from the Kiro Crew dashboard."
 )
+# A company sign-in whose profiles Kiro did not list, or that the organization's own rule
+# refused: nothing is stored, and no code follows.
+SEE_WHY_PAGE = "Sign-in not finished. Go back to the Kiro Crew dashboard to see why."
 _EXCHANGE_FAILED = "Sign-in could not finish: the sign-in service did not complete it."
 # What to do after a failure: Google and GitHub fall back to a code, the organization
 # sign-in has none.
@@ -523,6 +527,8 @@ async def wait_for_callback(
             text = f"{_EXCHANGE_FAILED} {after_failure}"
         except AccountRefusedError:
             text = _REFUSED_PAGE
+        except OrganizationBlockedError:
+            text = SEE_WHY_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = f"{_EXCHANGE_FAILED} {after_failure}"
         else:

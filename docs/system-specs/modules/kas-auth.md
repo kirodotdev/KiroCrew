@@ -448,9 +448,9 @@ and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to differe
 the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
-released: Google, GitHub and AWS Builder ID take the device code, with no "couldn't come
-back" line, and the organization sign-in says to sign in another way, and names a Kiro
-API key only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
+released: the sign-in takes the device code, with no "couldn't come back" line. Only the
+organization sign-in has none: it says to sign in another way, and names a Kiro API key
+only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -570,8 +570,9 @@ port (or device code via `StartDeviceAuthorization`); `CreateToken`. Endpoints:
 `codewhisperer:completions|analysis|conversations`. Start URLs: Builder ID
 `https://view.awsapps.com/start`; internal `https://amzn.awsapps.com/start`.
 
-On a local install the dashboard signs in to **AWS Builder ID in the browser**
-(`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback {provider: "builder_id"}`):
+On a local install the dashboard signs in to **AWS Builder ID and Company SSO in the
+browser** (`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback` with `provider`
+`builder_id`, or `idc` with `start_url` and an optional `region`):
 
 ```
 RegisterClient: grantTypes authorization_code, refresh_token, device_code;
@@ -591,6 +592,24 @@ state rules as Google and GitHub. Each browser sign-in registers its own client,
 port is held; AWS not doing so answers 409 `loopback_unavailable`, and the device code
 takes over, as for any other failure. The stored token is the device flow's, so it renews
 the same way. No sign-in with a real account has been completed this way.
+
+Company SSO adds:
+
+- **A device code is asked for first, and thrown away.** AWS registers a client for some
+  portals that do not exist, and then says so only on its own page. A refused start URL or
+  Region, malformed ones included, answers the same 409; the device sign-in the page then
+  begins, with the same start URL and Region, says what is wrong in the form.
+- **The Region is the device flow's**, for every AWS host of the sign-in, and the profiles
+  are read from that Region's partition only.
+- **Profiles are read in the listener task** (`auth/login/profile_listing.py`), so the tab
+  says when one must be chosen, or when there is none. The poll then answers
+  `choose_profile`, `no_kiro_profile`, `profile_lookup_failed` or
+  `profile_lookup_throttled` as on the device flow. No code takes over after those: it
+  would end the same way. The organization's own rule (`organization_blocked`) is named too,
+  whichever step meets it, and no code takes over: the registration and the device code
+  answer a coded 400, the token and the profiles the poll.
+- **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
+  has `reason` `code_only`, so the code screen explains no switch.
 
 A device sign-in reuses the registration its own slot's stored token carries, as kiro-cli
 does, instead of calling `RegisterClient` again (`builder_id.stored_client`): only
@@ -1214,6 +1233,7 @@ auth/
     device.py        # social device-code flow (no callback)
     builder_id.py    # AWS SSO-OIDC RegisterClient + device-code
     oidc_browser.py  # AWS SSO-OIDC in the browser (authorization code + PKCE)
+    profile_listing.py # the profiles an approved company or organization sign-in offers
     external_idp.py  # customer IdP authorization-code
     control_plane.py # ListAvailableProfiles: resolves the profile ARN for IdC sign-in
 ```
@@ -1483,7 +1503,7 @@ started in a new process, runs on whatever account the vault holds then.
   portal URL plus the polling handle. A coded 409 `loopback_unavailable` (the install
   shape does not support loopback, or every allowlisted port is busy) sends the client
   to the device flow, and so does a timeout or a failure poll answer other than
-  `token_store_failed`. The code screen then says why in one line chosen by the
+  `token_store_failed` and Company SSO's profile answers. The code screen then says why in one line chosen by the
   poll's code: `loopback_wrong_address` (the browser came back with this sign-in's
   state to a path the listener does not serve), `loopback_exchange_failed` (the code
   exchange failed, an unreachable auth service included), `account_refused` (a 401 on
