@@ -2834,7 +2834,11 @@ computes the digest at all; a different one clears the old handle's
 digest (a load that then fails must not let a later equal compose keep the closed
 session), evicts and the load goes out. Once the hook has closed the session it
 answers "send" to every later call, so a fallback retry that recomposes the load
-cannot keep the closed session even when its compose equals the old digest.
+cannot keep the closed session even when its compose equals the old digest. The
+digest keeps its parts, each value hashed, so the hook also declines a load that only
+adds servers (`only_adds_servers`) while a background job holds the session
+(`background_tasks.provider_jobs_held`), and the mark is set again for the next turn;
+any other difference is sent at once, since it may take access away.
 
 Step 3 (`set_mode`) is **conditional**: sent for all kiro-cli backend agents.
 Skipped for claude-agent-acp, whose `session/set_mode` takes permission modes
@@ -5143,9 +5147,16 @@ with background jobs on read such a turn. Design record:
   2-hour limit; that a notice's `stopReason="user"`, KAS's word for every client
   cancel, can mean Kiro Crew stopped the job, and the three reasons it does; and that a
   job that ended on a kill signal nobody sent was probably stopped to free memory, so free
-  memory is checked before it runs again (`sections._JOBS_STOP_RULE`). The `wait` tool's
+  memory is checked before it runs again (`sections._JOBS_STOP_RULE`). The same rule says
+  how to stop what the agent started: a job with `job_cancel`, any other process with
+  `kill` on the PID its start printed, never by name or command line, which also ends
+  the person's own process of the same command in another folder
+  (`sections.JOBS_STOP_OWN_PROCESS_RULE`). The `wait` tool's
   description shows no `cmd &` recipe in any session. Every other session, a chat
-  whose Auto background switch is off included, keeps the contract word for word.
+  whose Auto background switch is off included, keeps the contract word for word. There
+  the process-lifetime rule itself says to stop a process by its PID, and a worker and a
+  conductor, whose prompts hold no such rule, get that sentence at the end
+  (`sections.STOP_OWN_PROCESS_RULE`).
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
   (`acp/session_handle_agent_turns.frame_queue_for`): the KAS `SessionFrameQueue`
   that also tells its handle about each frame. Every other KAS session keeps a plain
@@ -5271,8 +5282,10 @@ with background jobs on read such a turn. Design record:
   chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
   other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
-  goes to its parent as any prompt's does. A cron run ends as unfinished and says so, and a
-  native Slack thread posts that the turn could not finish.
+  goes to its parent as any prompt's does. A cron run ends as unfinished and says so. A
+  native Slack thread goes on in the same reply with the same prompt, its transient failures
+  retried within a dashboard turn's bounds, and posts that the turn could not finish when
+  these are spent (`slack/failed_wake.py`).
 - **A job a chat's close stops.** A job ends with its session. The close counts the
   chat's running KAS jobs at its point of no return
   (`dashboard/closed_chat_jobs.JobsAtClose`, with those of the workers a conductor's

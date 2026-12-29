@@ -56,6 +56,7 @@ BASELINE_FILE = Path(__file__).resolve().parent / "sel_denial_rows_without_app_b
 #: for who the caller is, including the two gates that already name the app. A module
 #: that gains such a gate is added here.
 GATE_MODULES = (
+    "dashboard/chat_fork_worktree.py",
     "dashboard/chat_handlers.py",
     "dashboard/crew_api_grant_requests.py",
     "dashboard/crew_api_grant_self.py",

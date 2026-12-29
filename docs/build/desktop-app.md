@@ -2041,6 +2041,11 @@ time when that limit is unbounded, as it is in many containers.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS a quit that puts in an update opens the app again, behind the other windows
+  when it was a plain quit ([release.md](release.md), "On macOS every quit that puts in an
+  update opens the app again"). To the gateway that quit stays a user stop, so the YOLO and
+  chat trust it keeps end with it, and the connection windows are not reopened. The app that
+  comes back starts its gateway as at any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the
@@ -2725,8 +2730,8 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
-  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
-  About show Restart now only where that IPC would accept the window:
+  `quitAndInstall` honors its relaunch flag. Settings → About shows
+  Restart now only where that IPC would accept the window:
   `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
   `assertLocalDashboard` check and answers a boolean, like
   `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and

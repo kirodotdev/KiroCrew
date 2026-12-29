@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -27,7 +27,7 @@ from test_crew_api_responses import (  # noqa: F401 -- the autouse fixture regis
     _valid,
 )
 
-from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_grant_turn, crew_api_instance
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
@@ -105,6 +105,10 @@ def grants(monkeypatch) -> Mock:
     monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
     monkeypatch.setattr(crew_api_grant_turn, "_bot_identities", lambda cfg: dict(ROSTER))
     monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: object())
+    # ``test_crew_api_result_agents.py`` reads the agents' specs.
+    can_answer = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(crew_api_instance, "without_result_tool_off_loop", can_answer)
+    monkeypatch.setattr(responses, "without_result_tool_off_loop", can_answer)
     return store
 
 

@@ -20,7 +20,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "about.remind-me-about-updates",
     "label": "Remind me about updates",
     "labelKey": "pages.settings.aboutPanel.remind_me_about_updates",
-    "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+    "hint": "When off, updates wait in Settings → About and don't show in the top bar. A required update is always shown.",
     "tab": "about",
     "type": "toggle",
     "occurrence": 1,

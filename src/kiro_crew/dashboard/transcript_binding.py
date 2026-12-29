@@ -40,6 +40,8 @@ import weakref
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import refused_request
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
@@ -570,7 +572,8 @@ def arm_project_reset(state: Any, slot: Any, key: str, *, clears_cwd: bool = Fal
     only project changes armed it (``_pending_reset_project_only``, kept here only
     when no other reset was owed). *clears_cwd* marks a reset armed by a project
     clear, so whichever alias consumes it retracts the stored cwd again; any other
-    arm sets a project and drops the mark.
+    arm sets a project and drops the mark. An earlier refusal its agent was still to hear
+    is out of date then.
     """
     for target in (slot, *_peers(state, slot)):
         nothing_owed = getattr(target, "_pending_reset_history_key", None) is None
@@ -578,6 +581,7 @@ def arm_project_reset(state: Any, slot: Any, key: str, *, clears_cwd: bool = Fal
         target._pending_reset_project_only = nothing_owed or only_projects
         target._pending_reset_history_key = key
         target._pending_reset_clears_cwd = clears_cwd
+        refused_request.forget(target, "set_project")
 
 
 def seed_project_from_disk(state: Any, slot: Any, value: str, picked: object = False) -> None:
