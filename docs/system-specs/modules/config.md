@@ -3570,6 +3570,14 @@ Windows it also applies a real owner-only DACL via
 `platform_compat.restrict_to_owner` (`restrict_on_error="warn"`, so a DACL that
 cannot be applied warns rather than making the config unwritable).
 
+**Off the event loop the file is synced before the rename**, so a power cut leaves the old
+or the new file and never an empty one. On the loop it is not, because a slow disk would
+stall every chat; `fsync=True` syncs there too. The writers of the other files whose loss
+stops chats or loses a person's work follow the same rule (`fsync=not on_event_loop()`):
+`agent_model_state.json`, `mcp.json`, agent specs, skills, memory files and lessons. Caches,
+markers and UI preferences are written without a sync
+(`test_state_files_survive_power_cut.py`).
+
 **On POSIX it records the inode it is about to publish** for `config.json` and
 `config.local.json` under the data home (`config/write_provenance.py`,
 `staging_hook`, passed to `atomic_write` as `on_staged`), read off the staged file's
