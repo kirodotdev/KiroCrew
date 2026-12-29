@@ -792,6 +792,10 @@ async def _note_in_transcript(state: "DashboardState", slot: "_ChatSlot", text: 
     walk and ``_flush_segment``'s cleanup) before they reach those rows.
     """
     try:
+        # After a crash the conductor it has now is told, not the one before.
+        from kiro_crew.dashboard import approval_news
+
+        approval_news.note_open_cards(state)
         await load_window_off_loop(slot)
         if state.get_slot(slot.key) is not slot:
             return
