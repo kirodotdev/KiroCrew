@@ -274,11 +274,27 @@ class TestChannel:
         )
         _land(state, _bind(), _row("assistant", content))
         [payload] = pushed
-        # Decided from the reply row as stored, marker and all.
-        assert payload.body == content
+        # Decided from the reply row as stored, though the body leaves the marker out.
+        assert payload.body == content.partition("\n[OPTIONS")[0]
         assert getattr(payload, "dnd_exempt", None) is exempt
         [note] = _member_notes(state)
         assert "dnd_exempt" not in note
+
+    @pytest.mark.parametrize(
+        ("content", "body"),
+        [
+            ("Tea or coffee? [OPTIONS: Tea | Coffee]", "Tea or coffee?"),
+            ("[STEERING steer-1a2b3c: taking this into account]\nDone.", "Done."),
+            ("<thinking>\nhm\n</thinking>\nDone.", "Done."),
+            ("[OPTIONS: Tea | Coffee]", "[OPTIONS: Tea | Coffee]"),
+        ],
+        ids=["choices", "steering-ack", "thinking", "only-choices"],
+    )
+    def test_the_body_is_what_the_thread_shows_as_text(self, monkeypatch, tmp_path, content, body):
+        state = _make_state(monkeypatch, tmp_path)
+        _land(state, _bind(), _row("assistant", content))
+        [note] = _member_notes(state)
+        assert note["body"] == body
 
     @pytest.mark.asyncio
     async def test_settings_lists_the_channel_as_mutable(self, monkeypatch, tmp_path):

@@ -16,7 +16,8 @@ member DM slot publishes one note on the bus, for the turn's last reply row:
 - title is the name the crewmate is shown by everywhere else
   (:func:`kiro_crew.agent_files.member_label`: its display name, else its
   default), read from the crew config when the note is published; body is the
-  message text (the delivery path redacts it, and the legacy adapter caps it);
+  message text without its ``[OPTIONS: ...]`` line and ``[STEERING ...]`` acks (the
+  delivery path redacts it, and the legacy adapter caps it);
 - ``url`` opens that crewmate's thread on the Members page, ``slot`` names the
   thread so the banner can tell it is already on screen, and ``group_key`` is the
   slot key so a run of messages from one crewmate stacks;
@@ -105,6 +106,8 @@ def _publish(
 ) -> None:
     from kiro_crew.dashboard.member_waiting import chip_bar_options
     from kiro_crew.dashboard.slot_row_memo import _strip_inline_thinking
+    from kiro_crew.dashboard.state import _OPTIONS_RE
+    from kiro_crew.messaging.steer_ack import strip_steering_acks
     from kiro_crew.notifications import inbox
 
     smart = inbox.enabled()
@@ -121,11 +124,15 @@ def _publish(
         _settle_earlier_replies(state, slot_key, reply_ts)
     except Exception:  # noqa: BLE001 -- settling must never cost the new note
         logger.debug("could not settle earlier Bot reply notes", exc_info=True)
+    # What the thread shows as text: it draws the choices as buttons, and hides thinking and
+    # steering acks. A reply that is only its choices keeps them, so the note says something.
+    spoken = strip_steering_acks(_strip_inline_thinking(text)).strip() or text
+    body = _OPTIONS_RE.sub("", spoken).strip() or spoken
     try:
         payload = payload_from_legacy(
             "agent",
             title,
-            text,
+            body,
             {"slot": slot_key},
             url=thread_url(member["name"]),
             channel=MEMBER_CHANNEL,
