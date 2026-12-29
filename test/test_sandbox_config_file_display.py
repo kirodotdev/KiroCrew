@@ -200,6 +200,29 @@ def test_the_text_names_the_config_json_the_gateway_reads(
     assert says.format(shown) in site(monkeypatch, capsys, caplog)
 
 
+@pytest.mark.parametrize(
+    "holder, other", [("config.local.json", "config.json"), ("config.json", "config.local.json")]
+)
+def test_the_windows_opt_in_names_the_file_that_holds_the_key(
+    holder, other, monkeypatch, tmp_path
+) -> None:
+    """The overlay's value wins, so the text names the file a load reads the key from."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    (tmp_path / holder).write_text('{"agent": {"sandbox_allow_unsandboxed_exec": false}}')
+    (tmp_path / other).write_text("{}")
+    text = _guidance(monkeypatch, platform="win32")
+    assert f"{holder}, or set" in text
+    assert f"{other}, or set" not in text
+
+
+def test_the_windows_missing_config_refusal_does_not_say_to_remove_a_value(monkeypatch) -> None:
+    """With no config file there is no value to remove; the restart is the remedy."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    text = _refusal(monkeypatch, config_state=sb.CONFIG_MISSING)
+    assert "Restart the gateway" in text
+    assert "Remove a false value" not in text
+
+
 def test_the_ui_prefs_posture_row_names_no_fixed_data_home() -> None:
     """The row describes the file wherever the data home is, so it names no home path."""
     (detail,) = [
