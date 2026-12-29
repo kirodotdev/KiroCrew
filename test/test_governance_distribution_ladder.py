@@ -14,6 +14,7 @@ builders, fake fetchers and fixtures the family shares come from
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -468,6 +469,29 @@ class TestTheEnvDocumentIsInTheDeclarationPeekChain:
         )
         assert ceiling is not None
         assert [request.url for request in seen] == [env_source]
+
+    def test_a_home_source_beneath_an_env_document_stays_the_installed_channel(
+        self, monkeypatch, tmp_path, transport
+    ):
+        # The home file is left out of the fold once an env document is present, but its
+        # source drove the boot fetch, so the installed ceiling keeps it as its pins.
+        seen: list = []
+        transport(self._fetcher("central-push", seen))
+        source = self._source("from-home")
+        home = _write_policy(tmp_path / "home.json", "home-decl", distribution={"source": source})
+        monkeypatch.setattr(governance, "_policy_home_path", lambda: home)
+        monkeypatch.setenv(
+            "KIROCREW_SECURITY_POLICY", str(_write_policy(tmp_path / "env.json", "local-env"))
+        )
+        ceiling = governance.load_security_policy()
+        assert ceiling is not None
+        assert [request.url for request in seen] == [source]
+        assert ceiling.tier == governance.TIER_CENTRAL
+        assert ceiling.distribution.declared
+        assert ceiling.distribution.source == source
+        # A refresh re-folds a fetched document that declares no pins: it keeps them too.
+        bare = replace(ceiling, distribution=type(ceiling.distribution)())
+        assert governance.compose_installed_ceiling(bare).distribution.source == source
 
     def test_the_env_tier_itself_still_outranks_bundled_and_home(self, monkeypatch, tmp_path):
         # Hoisting the read must not have changed WHERE the tier sits. No source is
