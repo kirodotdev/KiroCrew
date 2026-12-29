@@ -93,6 +93,29 @@ def hardened_git_env(**pins: str) -> dict[str, str]:
     return env
 
 
+def _autocrlf_pin(git: str, root: Path) -> list[str]:
+    """``-c core.autocrlf=...`` carrying the value the user's own git reads for *root*.
+
+    :func:`hardened_git_env` switches global and system config off, and with them
+    the ``core.autocrlf=true`` Git for Windows sets there, so a CRLF checkout the
+    user sees as clean would diff as changed once its stat data moved. Reading one
+    key executes nothing, and only git's own three words are passed back.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    found = subprocess.run(
+        [git, "-C", str(root), "config", "--get", "core.autocrlf"],
+        capture_output=True,
+        timeout=5,
+        check=False,
+        env=env,
+        **UTF8_TEXT,
+    )
+    value = found.stdout.strip().lower()
+    if value in ("yes", "on", "1"):
+        value = "true"
+    return ["-c", f"core.autocrlf={value}"] if value in ("true", "input") else []
+
+
 def _git_fingerprint(root: Path) -> str | None:
     """``<tree id of root at HEAD>[+<diff digest>]`` inside a git worktree, else None."""
     # Resolved from fixed system directories, never PATH: the gateway's PATH
@@ -139,6 +162,7 @@ def _git_fingerprint(root: Path) -> str | None:
                 str(root),
                 "-c",
                 "core.pager=cat",
+                *_autocrlf_pin(git, root),
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
