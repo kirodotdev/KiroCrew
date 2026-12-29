@@ -293,11 +293,17 @@ contract:
    { accessToken: string;            // required
      expiresAt: string;              // required ISO-8601, MUST be > now + 3min
      profileArn?: string;            // SHOULD; missing -> region falls back us-east-1 + warn
-     authMethod?: string;            // 'external_idp' -> TokenType header; else omit
+     authMethod?: string;            // 'external_idp' -> TokenType header; else 'acp_callback'
      provider?: string; }            // governance classification (see below)
    ```
 
 Required fields either way: **`accessToken`** + **`expiresAt` (delivered ≥ now+3min)**.
+
+The vault's answer always carries `authMethod`. The engine keeps the last one it was
+given when an answer has none, so after a switch away from a Work account during a turn
+the new token would go out under the old token type. A sign-in with no token type sends
+`acp_callback`, the value the engine itself uses when it was never given one; it adds no
+header.
 
 ### Identity classification — the `provider` field
 
@@ -838,6 +844,9 @@ with no new discovery, and the login goes on. The endpoints come
 from the issuer's own discovery document, never from the redirect. The stored scope is
 the one the token response granted (the requested one when the response names none);
 the refresh repeats it and the `audience`, and keeps a narrower scope a refresh grants.
+The refresh also asks for `offline_access` when the stored scope lacks it, since every
+Work account sign-in asked for it and a provider may leave it out of the scope it names.
+If that refresh is refused, it is asked once more with exactly the stored scope.
 
 Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
 offered only where a loopback sign-in can land (gateway transport `loopback` and a
