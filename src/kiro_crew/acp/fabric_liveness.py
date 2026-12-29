@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 import time
 from copy import copy
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from kiro_crew.acp import liveness as _lv
 from kiro_crew.acp.fabric_liveness_owner import own_candidates, read_shell_session_id
@@ -43,6 +43,9 @@ from kiro_crew.acp.liveness import (
     ProcessRow,
     ToolCallState,
 )
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.session_handle_class import AcpSessionHandle
 
 
 class SharingLivenessOracle(LivenessOracle):
@@ -383,3 +386,16 @@ class DispatchLoopOracle(SharingLivenessOracle):
     """The oracle a session handle's dispatch loop builds with the fabric on."""
 
     shares_readings = True  # its loop makes every consult that may act read fresh
+
+
+def dispatch_loop_oracle(handle: AcpSessionHandle) -> DispatchLoopOracle:
+    """*handle*'s oracle: main's arguments, and the session whose readings it shares."""
+    return DispatchLoopOracle(
+        sample_min_secs=handle._watchdog.wellness_sample_secs,
+        cleanup_tenancy=lambda: handle._runtime.session_tenancy(handle._session_id),
+        sandbox_wrapped_by_crew=lambda: handle._runtime.sandbox_wrapped_by_crew,
+        engine_is_child=lambda: handle._runtime.engine_is_child,
+        server_launches=handle._remote_flat_launches,
+        attribution_launches=handle._mcp_attribution_launches,
+        session_id=lambda: handle._session_id,
+    )

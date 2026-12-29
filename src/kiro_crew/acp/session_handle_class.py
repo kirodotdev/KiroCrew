@@ -541,18 +541,9 @@ class AcpSessionHandle:
         # own servers, whose heartbeat is their proof of activity.
         self.keepalive_routed: bool = False
         if runtime_fabric_on():
-            # The dispatch loop's oracle shares readings (``fabric_liveness``).
-            from kiro_crew.acp.fabric_liveness import DispatchLoopOracle  # noqa: PLC0415
+            from kiro_crew.acp.fabric_liveness import dispatch_loop_oracle  # noqa: PLC0415
 
-            self._oracle: LivenessOracle = DispatchLoopOracle(
-                sample_min_secs=self._watchdog.wellness_sample_secs,
-                cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
-                sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
-                engine_is_child=lambda: self._runtime.engine_is_child,
-                server_launches=self._remote_flat_launches,
-                attribution_launches=self._mcp_attribution_launches,
-                session_id=lambda: self._session_id,
-            )
+            self._oracle: LivenessOracle = dispatch_loop_oracle(self)
         else:
             self._oracle = LivenessOracle(
                 sample_min_secs=self._watchdog.wellness_sample_secs,
@@ -583,8 +574,7 @@ class AcpSessionHandle:
         # kept, so the oracle keeps reporting the tool actually in flight rather
         # than failing permissive on stall detection.
         self._tool_tracker = InFlightToolTracker(max_calls=MAX_ACTIVE_TOOL_CALLS)
-        # The park state last reported to the agent budget (``turn_park``).
-        self._park_state = False
+        self._park_state = False  # last reported to the agent budget (``turn_park``)
         # The current parallel tool batch, for the opt-in batch write guard
         # that ``approve_tool`` consults (``acp.batch_guard``).
         self._batch_window = batch_guard.BatchWindow(gated=True)
@@ -867,9 +857,7 @@ class AcpSessionHandle:
         # Parent-scoped cache keys populated by tagged native-child tool calls.
         # Cleared per turn beside the sibling per-call caches below.
         self._native_child_tool_call_ids: set[str] = set()
-        # The sub-agent (``agentSubtaskId``) each of those calls ran in, so a
-        # permission request naming only the call can name its asker.
-        self._native_child_call_subtask: dict[str, str] = {}
+        self._native_child_call_subtask: dict[str, str] = {}  # call -> ``agentSubtaskId``
         # The native-child calls whose finished frame was already marked
         # (``kas_child_finished``), so each fires PostToolUse once. Cleared with it.
         self._native_child_finished: set[str] = set()
