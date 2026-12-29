@@ -463,6 +463,26 @@ class SessionListingIndex:
 
     # ------------------------------------------------------------- reconcile
 
+    def reconcile_now(self) -> None:
+        """Run :meth:`reconcile` on the calling thread, for a reader in another process
+        than the writers. It counts as the periodic reconcile, so a listing right after
+        it schedules none.
+
+        shortcut: while another reconcile runs it returns at once, and the listing
+        answers from the rows held, at most one reconcile behind; wait for that run if a
+        caller ever needs a stricter answer.
+        """
+        with self._lock:
+            if not self._built or self._reconciling:
+                return
+            self._reconciling = True
+            self._last_reconcile = self._clock()
+        try:
+            self.reconcile()
+        finally:
+            with self._lock:
+                self._reconciling = False
+
     def reconcile(self) -> bool:
         """Stat every transcript and re-read those whose stamp moved.
 

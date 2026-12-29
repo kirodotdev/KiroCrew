@@ -1529,16 +1529,16 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   keeps both ends.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
-  on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
-  log per session directory for it (`_listing_log`), so a repeat listing re-reads only the
-  transcripts whose stat moved, and another process's append shows on the first listing after
-  the whole-listing memo (`history_listing_memo.TTL_SECS`) expires.
-  `search_chat_history` takes its scan window from the same log's scan (`_ScanListedLog`),
-  not from a listing index built for each call, so a repeat search opens only the
-  transcripts whose stat moved and the ones it returns, and sees another process's
-  append on the same terms.
-  A directory of more than `_METADATA_CACHE_MAX` (8,192) transcripts outgrows the log's
-  per-file caches, so each listing and each search there still opens every transcript.
+  on `ConversationLog.list_sessions_current()`, with `limit` (default 20, max 100). The process
+  keeps one log per session directory for it (`_listing_log`), and each call reconciles that
+  log's listing index before it reads the rows (`reconcile_now`, which counts as the periodic
+  reconcile and returns at once while another one runs): one stat per transcript, and a read and a new
+  row only for the transcripts whose stamp moved. Another process's append, a new chat and a
+  deleted one show on the next call. `search_chat_history` takes its scan window from the
+  same reconciled index (`_ScanListedLog`), so a repeat search builds no row for an unchanged
+  transcript and opens only the ones it returns. This holds past `_METADATA_CACHE_MAX`
+  (8,192) transcripts too, where the direct scan evicts each cache entry before it reuses
+  it and re-reads every transcript on every call.
   Opt-in `summarize=true` calls `POST /api/sessions/summarize` to attach a fresh
   one-line LLM summary per session — MCP core has no LLM access, so the LLM leg
   runs gateway-side on an ephemeral background session with model `auto` (the governed default),
