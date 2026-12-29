@@ -12,6 +12,8 @@ through the same outside-arm authorizer. Pinned here:
 * a crew/member caller is refused (the outside-arm gate is unchanged), and no
   loop is written on it;
 * a dry run arms nothing;
+* a conductor that opens a closed worker again, by a revive or by a send that revives it,
+  gets the patrol its own close removed; a caller with no ledger gets nothing said;
 * the MCP reply always ends with the patrol outcome.
 """
 
@@ -299,6 +301,82 @@ def test_a_dry_run_arms_nothing(tmp_path, svc, ledger):
     assert status == 200, body
     assert "patrol" not in body
     assert svc.added == []
+
+
+def _call(state, route, body: dict[str, Any]) -> dict[str, Any]:
+    request = MagicMock()
+    request.app = {"state": state}
+    request.headers = {"X-Session-Key": slot_history_key(state.get_or_create_slot("chat-1"))}
+    held: dict[str, Any] = {"internal_auth": True, "peer_verified": True}
+    request.get = lambda key, default=None: held.get(key, default)
+
+    async def _json():
+        return body
+
+    request.json = _json
+    resp = asyncio.run(route(request))
+    assert resp.status == 200, resp.body
+    return json.loads(resp.body.decode())
+
+
+def _revive(monkeypatch, state) -> dict[str, Any]:
+    async def _revived(_state, **_kw: Any) -> dict[str, Any]:
+        return {"ok": True, "target": "chat-9", "title": "worker"}
+
+    monkeypatch.setattr(sc, "revive_session", _revived)
+    return _call(state, handlers_sc.api_session_control_revive, {"target": "chat-9"})
+
+
+def test_reopening_a_closed_worker_arms_the_patrol_again(tmp_path, svc, ledger, monkeypatch):
+    body = _revive(monkeypatch, _make_state(tmp_path))
+
+    assert (body["patrol"], body["patrol_reason"]) == (
+        conductor_patrol.ARMED,
+        conductor_patrol.REASON_NO_LOOP,
+    )
+    assert [(a["slot_key"], a["watch"]) for a in svc.added] == [("chat-1", "work-ledger")]
+
+
+def test_reopening_a_chat_with_no_ledger_says_nothing_of_a_patrol(tmp_path, svc, monkeypatch):
+    body = _revive(monkeypatch, _make_state(tmp_path))
+
+    assert body == {"ok": True, "target": "chat-9", "title": "worker"}
+    assert svc.added == []
+
+
+@pytest.mark.parametrize("was_open", [False, True])
+def test_only_a_send_that_reopens_its_worker_arms_the_patrol(
+    tmp_path, svc, ledger, monkeypatch, was_open
+):
+    state = _make_state(tmp_path)
+    if was_open:
+        state.get_or_create_slot("chat-9")
+
+    async def _own_worker(_state, _caller, target, **_kw: Any) -> str:
+        return target
+
+    async def _sent(_state, **_kw: Any) -> dict[str, Any]:
+        return {"ok": True, "target": "chat-9", "started": True}
+
+    monkeypatch.setattr(sc, "revive_own_archived_worker", _own_worker)
+    monkeypatch.setattr(sc, "send_to_target", _sent)
+    _call(state, handlers_sc.api_session_control_send, {"target": "chat-9", "message": "go on"})
+
+    assert [a["slot_key"] for a in svc.added] == ([] if was_open else ["chat-1"])
+
+
+@pytest.mark.parametrize("patrolled", [True, False])
+def test_the_session_revive_reply_names_a_patrol_only_when_the_route_did(patrolled):
+    client = MagicMock()
+    patrol = {"patrol": "armed", "patrol_reason": "no-loop"} if patrolled else {}
+    client.post.return_value = {"ok": True, "target": "chat-9", "title": "worker", **patrol}
+    client.get.return_value = []
+    ctx = SimpleNamespace(client=client, caller_key="dashboard:chat-1")
+
+    out = mcp_dashboard._run_session_revive({"target": "chat-9"}, ctx)
+
+    assert ("patrol" in out) is patrolled, out
+    assert not patrolled or out.endswith(" patrol=armed (no-loop)"), out
 
 
 @pytest.mark.parametrize(

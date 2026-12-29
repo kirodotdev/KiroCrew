@@ -919,6 +919,8 @@ def _run_session_revive(args: dict[str, Any], ctx: ToolContext) -> str:
         f"\u267b\ufe0f Revived `{target}` ({resp.get('title')}) with "
         f"{resp.get('messages', 0)} messages{filed}.{unfiled_note}{made_note} It is open and idle "
         "in the user's sidebar; session_send starts its next turn."
+        # Only a caller that runs a work ledger is answered with a patrol outcome.
+        + (reply_line(resp) if resp.get("patrol") else "")
     )
 
 
