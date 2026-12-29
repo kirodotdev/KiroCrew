@@ -264,6 +264,8 @@ describe('selectTrailingSendUnconfirmed — the newest send is a bubble whose re
     state = reducer(state, markSendUnconfirmed({ slot: 'slot-1', sendId: 's-late' }))
     state = reducer(state, notice())
     expect(selectTrailingSendUnconfirmed(wrap(state))).toBe(true)
+    state = reducer(state, appendMessage({ role: 'assistant', content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart', cls: '' }))
+    expect(selectTrailingSendUnconfirmed(wrap(state))).toBe(true)
   })
 
   it('is false once the receipt confirms the send after all', () => {

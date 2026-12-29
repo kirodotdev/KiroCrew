@@ -314,6 +314,17 @@ class TestToolSearchReplayPrefetchGate:
         assert list(chat_runner._armed_prefetches) == ["dashboard:t1"]
         assert state.sessions.get_or_create.await_args.kwargs["speculative_resume"] is True
 
+    @pytest.mark.asyncio
+    async def test_a_linked_chat_resumes_natively_as_its_turn_does(self):
+        """The provider replays a direct chat alone, and its turn passes the chat's channel."""
+        slot = _ChatSlot("t1")
+        slot._slack_channel = "C0LINKED1"
+        state = _mock_state(slot)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await chat_runner._eager_spawn(state, slot, allow_resume=True)
+        claim = state.sessions.get_or_create.await_args.kwargs
+        assert claim["channel_id"] == "C0LINKED1" and claim["speculative_resume"] is True
+
 
 class TestSpecResumeFallbackMapGuard:
     """A speculative resume that fell back must not overwrite the sid."""
