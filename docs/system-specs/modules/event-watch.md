@@ -125,7 +125,7 @@ starts again from what is there.
   (`comment:`), the conversation (`conversation:`, the issue comments whose address is a pull
   request) and the reviews' own text (`review:`, per pull request only, so a watch on the
   whole repository does not see it; a review without text is news through its comments on
-  the code). For one GitHub request, failed checks are its check runs and its
+  the code, and one without a time is a draft that is not sent). For one GitHub request, failed checks are its check runs and its
   commit statuses. The first poll reads one page of each
   list and up to 400 open requests, the most recently updated ones. With more open it says
   so (`PollResult.partial`), and the row and **Test** show it.

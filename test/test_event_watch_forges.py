@@ -280,6 +280,8 @@ async def test_conversation_comments_and_review_texts_of_one_pull_request_are_ne
     params = GitHubSource().validate({"repo": "o/r", "pull_request": "12", "events": "comments"})
     github.pulls = [_pull(12, updated_at="2026-01-02T00:00:00Z")]
     github.talk = [_said(1, "issuecomment", "2026-01-01T00:00:00Z")]
+    draft = _said(6, "review", "", state="PENDING", said=True)
+    github.reviews = [draft]
     first = await GitHubSource().poll(params, "")
     later = "2026-01-03T00:00:00Z"
     github.talk += [
@@ -290,16 +292,18 @@ async def test_conversation_comments_and_review_texts_of_one_pull_request_are_ne
     github.reviews = [
         _said(4, "review", later, state="CHANGES_REQUESTED", said=True),
         _said(5, "review", later, state="COMMENTED", said=False),
+        # Sent now, and it keeps the id it had as a draft.
+        {**draft, "created_at": later, "state": "APPROVED"},
     ]
     second = await GitHubSource().poll(params, first.cursor)
-    assert _new(second, first) == ["conversation:3", "review:4"]
-    comment, review = second.items[-2:]
+    assert _new(second, first) == ["conversation:3", "review:4", "review:6"]
+    comment, review = second.items[-3:-1]
     assert comment.title == "New comment by ann on pull request 12"
     assert (review.title, review.status) == (
         "New review by ann on pull request 12",
         "changes_requested",
     )
-    assert "repos/o/r/issues/12/comments?per_page=100&since=2026-01-01T00:00:00Z" in github.read
+    assert "repos/o/r/issues/12/comments?per_page=100&since=2025-12-31T23:59:59Z" in github.read
     third = await GitHubSource().poll(params, second.cursor)
     assert _new(third, second) == []
 
@@ -309,7 +313,7 @@ async def test_a_repository_watch_reads_the_conversation_but_not_issues(github) 
     params = GitHubSource().validate({"repo": "o/r", "events": "comments"})
     first = await GitHubSource().poll(params, "")
     later = "2099-01-01T00:00:00Z"
-    issue = "https://github.com/o/r/issues/3#issuecomment-8"
+    issue = "https://github.com/o/pull/issues/3#issuecomment-8"
     github.talk = [
         _said(8, "issuecomment", later, html_url=issue),
         _said(7, "issuecomment", later),

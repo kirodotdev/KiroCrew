@@ -20,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -240,6 +240,11 @@ def _failure(kind: str, *, label: str, cli: str) -> WatchError:
     return WatchError(code, _MESSAGES[code].format(label=label, cli=cli))
 
 
+def _second_before(stamp: str) -> str:
+    """One second before *stamp*: a list read from there shows that second's late rows too."""
+    return _stamp(datetime.fromisoformat(stamp.replace("Z", "+00:00")) - timedelta(seconds=1))
+
+
 def _last_part(address: object) -> str:
     return str(address or "").rpartition("/")[2]
 
@@ -290,6 +295,7 @@ _GH_PULL = (
 _GH_COMMENT = "{id, html_url, created_at, login: .user.login, pull_request_url}"
 _GH_TALK = "{id, html_url, created_at, updated_at, login: .user.login}"
 #: ``said``: a review without text of its own is news through its comments on the code.
+#: One without a time is a draft its author has not sent.
 _GH_REVIEW = (
     "{id, html_url, created_at: .submitted_at, login: .user.login, state, "
     'said: ((.body // "") != "")}'
@@ -480,12 +486,12 @@ class GitHubSource(_Forge):
             )  # fmt: skip
             for row in talk:
                 address = str(row.get("html_url") or "").partition("#")[0]
-                if "/pull/" in address:
+                if address.rsplit("/", 2)[-2:-1] == ["pull"]:
                     found.append(("conversation", "comment", _last_part(address), row))
             return found
         # Oldest first and only from a time on, so what one poll leaves is in the next.
         since = position.newest.get("conversation comments") or position.start
-        after = f"&since={since}" if since else ""
+        after = f"&since={_second_before(since)}" if since else ""
         talk, _ = _pages(
             lambda page: _gh_api(
                 f"{repo}/issues/{number}/comments?per_page=100{after}{page}",
@@ -504,7 +510,11 @@ class GitHubSource(_Forge):
             title = "This pull request has more reviews than one check lists"
             items.append(WatchItem("more:reviews", "", title))
         found += [("conversation", "comment", number, row) for row in talk]
-        found += [("review", "review", number, row) for row in reviews if row.get("said")]
+        found += [
+            ("review", "review", number, row)
+            for row in reviews
+            if row.get("said") and row.get("created_at")
+        ]
         return found
 
     def _failed_checks(
