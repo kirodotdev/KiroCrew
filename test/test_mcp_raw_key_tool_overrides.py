@@ -13,8 +13,9 @@ name the store holds itself keeps its list under that name. The cases after
 them drive ``POST /api/mcp/toggle``: a name the store declares is switched there,
 a provider declaration beside a raw Kiro global key is refused, a modifier-only
 store entry leaves the switch to the raw key, an enable copies no raw sibling
-into the store server's mount, and an enable of a muted store entry lifts that
-mute alone.
+into the store server's mount, an enable lifts a raw key's mute beside the
+store's, an alias of two raw keys one of them muted is refused, and a switch-off of
+a store server mutes a raw key that launches the same server too.
 """
 
 from __future__ import annotations
@@ -495,25 +496,110 @@ async def test_switching_on_lifts_a_raw_key_mute_beside_an_unmuted_store_entry(
     assert stored == {ALIAS: store_entry}
 
 
+def _session_sees(home: SimpleNamespace) -> dict:
+    """What a new session gets for the row: the rebuilt mounts, each read as on or off
+    the way a session's mute check reads it (a mute on any key folds to its alias)."""
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
+
+    agent_mod.rebuild_agent_config(refresh_forks=False)
+    muted = ALIAS in mcp_scope_muted_aliases()
+    return {k: v["command"] for k, v in _mounted().items() if not (muted or v.get("disabled"))}
+
+
 @pytest.mark.asyncio
-async def test_switching_on_a_muted_store_entry_leaves_a_muted_raw_sibling_off(
+async def test_switching_on_a_muted_store_entry_lifts_a_muted_raw_sibling_too(
     home: SimpleNamespace,
 ) -> None:
     """The store holds the name muted and the Kiro global a different server muted
-    under the raw key: switching the row on lifts the store mute only, so the
-    sibling the user switched off stays off."""
-    raw_muted = {"command": home.commands["raw"], "disabled": True}
+    under the raw key. One muted key keeps every server with the alias off, so the
+    switch-on lifts both mutes, and a new session gets both servers."""
+    raw = {"command": home.commands["raw"]}
     store_entry = {"command": home.commands["global"]}
     _write(home.store, {ALIAS: dict(store_entry, disabled=True)})
-    _write(home.kiro_global, {RAW: raw_muted})
-    before = home.kiro_global.read_bytes()
+    _write(home.kiro_global, {RAW: dict(raw, disabled=True)})
 
     response = await _toggle_server(ALIAS, enabled=True)
 
     assert response.status == 200
-    assert home.kiro_global.read_bytes() == before
+    servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers == {RAW: raw}
     stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
     assert stored == {ALIAS: store_entry}
+    seen = _session_sees(home)
+    assert sorted(seen.values()) == sorted([home.commands["raw"], home.commands["global"]])
+
+
+@pytest.mark.asyncio
+async def test_switching_on_beside_two_raw_keys_one_muted_is_409_and_writes_nothing(
+    home: SimpleNamespace,
+) -> None:
+    """The store holds the name and the Kiro global two raw keys with that alias, one
+    muted. Neither raw key is the row's, so the switch-on is refused as on main
+    rather than answering applied while the mute keeps the row off."""
+    _write(home.store, {ALIAS: {"command": home.commands["global"]}})
+    _write(
+        home.kiro_global,
+        {
+            RAW: {"command": home.commands["raw"], "disabled": True},
+            "other:@playwright/mcp": {"command": home.commands["raw"], "args": ["x"]},
+        },
+    )
+    before = (home.kiro_global.read_bytes(), home.store.read_bytes())
+
+    response = await _toggle_server(ALIAS, enabled=True)
+
+    assert response.status == 409
+    assert json.loads(response.body)["code"] == "mcp_server_name_ambiguous"
+    assert (home.kiro_global.read_bytes(), home.store.read_bytes()) == before
+
+
+@pytest.mark.asyncio
+async def test_switching_off_a_store_server_mutes_a_raw_key_that_launches_it_too(
+    home: SimpleNamespace,
+) -> None:
+    """The store and the raw key launch the same server, which mounts once. The
+    switch-off mutes both, so the rebuild keeps one mount and a new session gets
+    no copy of the server under ``playwright-mcp-2``; the switch-on lifts both."""
+    entry = {"command": home.commands["raw"]}
+    _write(home.store, {ALIAS: dict(entry)})
+    _write(home.kiro_global, {RAW: dict(entry)})
+    assert list(_session_sees(home)) == [ALIAS]
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    servers = json.loads(home.kiro_global.read_text(encoding="utf-8"))["mcpServers"]
+    assert servers == {RAW: dict(entry, disabled=True)}
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: dict(entry, disabled=True)}
+    assert _session_sees(home) == {}
+    assert list(_mounted()) == [ALIAS]
+
+    response = await _toggle_server(ALIAS, enabled=True)
+
+    assert response.status == 200
+    assert _session_sees(home) == {ALIAS: home.commands["raw"]}
+
+
+@pytest.mark.asyncio
+async def test_switching_off_a_store_server_leaves_a_raw_key_with_other_tool_offs(
+    home: SimpleNamespace,
+) -> None:
+    """A raw key that differs from the store's entry only in ``disabledTools`` mounts
+    apart, as ``playwright-mcp-2``: it is another row, so the store's switch-off
+    leaves it on."""
+    entry = {"command": home.commands["raw"]}
+    raw = dict(entry, disabledTools=["browser_close"])
+    _write(home.store, {ALIAS: dict(entry)})
+    _write(home.kiro_global, {RAW: dict(raw)})
+    before = home.kiro_global.read_bytes()
+
+    response = await _toggle_server(ALIAS, enabled=False)
+
+    assert response.status == 200
+    assert home.kiro_global.read_bytes() == before
+    stored = json.loads(home.store.read_text(encoding="utf-8"))["mcpServers"]
+    assert stored == {ALIAS: dict(entry, disabled=True)}
 
 
 @pytest.mark.asyncio

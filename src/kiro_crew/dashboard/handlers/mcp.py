@@ -74,8 +74,8 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _apply_kirocrew_change,
     _audit_flag_write,
     _find_server_spec_anywhere,
-    _kiro_global_key_for_enable,
     _kiro_global_key_for_row,
+    _kiro_global_switch_targets,
     _kirocrew_entry_is_muted,
     _plan_shared_files,
     _remove_kirocrew_entry,
@@ -636,13 +636,12 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
         # them reads. A switch of a name the store declares itself lands in the
-        # store; a switch-on reaches a raw key only to lift a mute left there
-        # while the store entry is on (:func:`_kiro_global_key_for_enable`).
+        # store, and also on a raw key that launches the same server or holds a
+        # mute (:func:`_kiro_global_switch_targets`).
         try:
-            if enabled:
-                key = await asyncio.to_thread(_kiro_global_key_for_enable, servers, name)
-            else:
-                key = await asyncio.to_thread(_kiro_global_key_for_row, servers, name, server=True)
+            key, store_too = await asyncio.to_thread(
+                _kiro_global_switch_targets, servers, name, enabled
+            )
         except AmbiguousServerKey as exc:
             return web.json_response(
                 {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
@@ -690,13 +689,12 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             key = name
 
         # Every refusal on the global path runs before anything is written; the
-        # write is the last step, and only after it lands does an enable lift a
-        # store mute left behind the global row (a per-tool stub, say), since a
-        # mute left in either file keeps the server off.
+        # write is the last step, and only after it lands is the store switched
+        # too: an enable lifts a store mute left behind the global row (a per-tool
+        # stub, say), since a mute left in either file keeps the server off.
         if key is not None and not store_held:
             _refuse_commented_config(_global_mcp_json())
-            lift_store = enabled and await asyncio.to_thread(_kirocrew_entry_is_muted, name)
-            if lift_store:
+            if store_too:
                 await asyncio.to_thread(_refuse_commented_config, _kirocrew_mcp_json())
             spec = servers[key]
             if not isinstance(spec, dict):
@@ -715,19 +713,20 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except Exception:
                 return _mcp_write_failed("mcp toggle")
             _audit_flag_write("mcp_toggle", name, _global_mcp_json(), was_on, enabled)
-            if lift_store:
+            if store_too:
                 # A store it cannot read or resolve is left as it is: the
                 # global write above is the toggle's answer, as it always was.
                 try:
-                    lifted = await _offload_config_write(
-                        _set_kirocrew_entry, name, enabled=True, existing_only=True
+                    switched = await _offload_config_write(
+                        _set_kirocrew_entry, name, enabled=enabled, existing_only=True
                     )
                 except McpConfigHasComments:
                     raise
                 except Exception:
                     return _mcp_write_failed("mcp toggle")
-                if lifted == "enabled":
-                    _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), False, True)
+                if switched == ("enabled" if enabled else "disabled"):
+                    store = _kirocrew_mcp_json()
+                    _audit_flag_write("mcp_toggle", name, store, not enabled, enabled)
 
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -1312,6 +1311,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _get_kirocrew_entry,
         _inherited_disabled_tools,
         _keep_what_leaves,
+        _kiro_global_key_for_enable,
         _kirocrew_switched_off_names,
         _laid_over,
         _mounted_shared_entry,
@@ -1321,6 +1321,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _remove_from_agent_file,
         _replace_kirocrew_spec,
         _rmw_remove_entry,
+        _same_launch,
         _scope_has_entry,
         _shared_entries,
         _shared_mcp_servers,

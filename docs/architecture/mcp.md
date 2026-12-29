@@ -1755,8 +1755,12 @@ provider global declares beside the raw key is refused with `409`
 of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
 launches nothing, so the switch goes to the raw key, the server mounted under the name.
 The spec sync on an enable copies no raw key into the mount of a name the store
-declares. A switch-on of such a name lifts the store's mute alone; it lifts a mute on
-the raw key only while the store entry is already on, since that mute keeps the row off.
+declares. A switch-on of such a name lifts the store's mute and a mute on the one raw
+key whose alias it is, since one muted key keeps every server with that alias off; when
+several raw keys share the alias and one is muted, it is refused with `409`
+`mcp_server_name_ambiguous`. A switch-off mutes a raw key that launches the same server
+as the store's entry too: the two mount once, and a mute on one alone would make the
+rebuild mount the raw key again as `playwright-mcp-2`.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself

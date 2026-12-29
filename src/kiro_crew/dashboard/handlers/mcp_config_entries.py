@@ -516,27 +516,68 @@ def _kiro_global_key_for_enable(servers: Any, name: str) -> str | None:
     """The Kiro global key a server switch-on edits, or ``None`` for the store alone.
 
     The switch-off's key (:func:`_kiro_global_key_for_row` with ``server=True``),
-    so a mute the store holds is lifted in the store and the Kiro global is left as
-    it is. One case reaches past it: the store holds *name* switched on and the one
-    raw key whose alias is *name* is muted, since that mute keeps the row off. A
-    muted raw key beside a muted store entry is another server the user switched
-    off, and stays off. A provider global beside a raw key resolves the raw key.
-    Raises :class:`AmbiguousServerKey` as :func:`_config_key_for` does.
+    so a mute the store holds is lifted in the store. It reaches past that to the
+    one raw key whose alias is *name* when that key is muted, whatever the store
+    entry says: one muted key keeps every server with its alias off
+    (``mcp_scope_muted_aliases``), so the row stays off until both mutes go. A
+    provider global beside a raw key resolves the raw key. Raises
+    :class:`AmbiguousServerKey` as :func:`_config_key_for` does, and for an alias
+    of several raw keys of which one is muted, since none of them is the row's.
     """
     try:
         key = _kiro_global_key_for_row(servers, name, server=True)
     except SwitchTargetAmbiguous:
         return _config_key_for(servers, name)
-    if key is not None or _kirocrew_entry_is_muted(name):
+    if key is not None:
         return key
     try:
         raw = _config_key_for(servers, name)
     except AmbiguousServerKey:
-        # shortcut: several raw keys alias onto a store-held name; their mutes stay
-        # for each raw row's own switch. Upgrade if a user reports one stuck off.
+        if _muted_raw_keys(servers, name):
+            raise
         return None
     entry = servers.get(raw) if raw is not None else None
     return raw if isinstance(entry, dict) and mcp_entry_is_muted(entry) else None
+
+
+def _same_launch(a: Any, b: Any) -> bool:
+    """Whether two entries are one server: equal apart from ``disabled``, so the
+    rebuild mounts them once (``mcp_aliases._norm_mcp_spec``). ``disabledTools``
+    counts: the comparison keeps it, so entries that differ there mount apart."""
+    from kiro_crew.agent_materialization.mcp_aliases import _norm_mcp_spec  # noqa: PLC0415
+
+    def rest(entry: dict) -> Any:
+        return _norm_mcp_spec({k: v for k, v in entry.items() if k != "disabled"})
+
+    return isinstance(a, dict) and isinstance(b, dict) and rest(a) == rest(b)
+
+
+def _kiro_global_switch_targets(servers: Any, name: str, enabled: bool) -> tuple[str | None, bool]:
+    """The Kiro global key a server switch edits, and whether the store is switched too.
+
+    A switch-on takes :func:`_kiro_global_key_for_enable` and lifts a store mute
+    beside it. A switch-off takes :func:`_kiro_global_key_for_row`; when that leaves
+    the switch to the store, a raw key that launches the store's server is muted
+    with it, since two equal entries mount once and a mute on one alone makes them
+    differ, so the rebuild would mount the raw key again as ``<name>-2``. Several
+    such raw keys raise :class:`AmbiguousServerKey`.
+    """
+    if enabled:
+        key = _kiro_global_key_for_enable(servers, name)
+        return key, key is not None and _kirocrew_entry_is_muted(name)
+    key = _kiro_global_key_for_row(servers, name, server=True)
+    if key is not None or not isinstance(servers, dict):
+        return key, False
+    held = _load_json_or_empty(_kirocrew_mcp_json()).get("mcpServers")
+    entry = held.get(name) if isinstance(held, dict) else None
+    same = [
+        k
+        for k, v in servers.items()
+        if k != name and mcp_server_alias(k) == name and _same_launch(v, entry)
+    ]
+    if len(same) > 1:
+        raise AmbiguousServerKey(name, len(same))
+    return (same[0], True) if same else (None, False)
 
 
 def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
