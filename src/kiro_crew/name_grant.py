@@ -473,7 +473,8 @@ def is_project_local(entry: str) -> bool:
     """
 
     parts = entry.replace("\\", "/").split("/")
-    return any(part in PROJECT_LOCAL_SEGMENTS for part in parts)
+    # Windows folder names are case-insensitive: ``Node_Modules`` is ``node_modules``.
+    return any(_model_normcase(part) in PROJECT_LOCAL_SEGMENTS for part in parts)
 
 
 def _path_is_ambiguous() -> bool:

@@ -142,3 +142,33 @@ def test_a_kas_chain_with_no_marked_key_is_read_as_before(monkeypatch):
         ("worker", "subagent:r"),
         ("worker", "dashboard:top"),
     ]
+
+
+def _deep_chain(monkeypatch, depth: int) -> str:
+    """A run at *depth* whose chain of runs ends at ``dashboard:root``; returns its key."""
+    monkeypatch.setattr(kas_parent_limits, "_NOTED", type(kas_parent_limits._NOTED)())
+    monkeypatch.setattr(kas_parent_limits, "_INCOMPLETE", type(kas_parent_limits._INCOMPLETE)())
+    monkeypatch.setattr("kiro_crew.subagent._parent_template_for_spawn", lambda key: "worker")
+    parent = "dashboard:root"
+    for level in range(1, depth + 1):
+        key = f"subagent:d{level}"
+        kas_parent_limits.note_parent(key, parent)
+        parent = key
+    return parent
+
+
+def test_the_walk_reaches_the_root_from_the_deepest_depth_an_owner_may_set(monkeypatch):
+    """``agent.subagent_max_depth`` may be raised to its maximum, and a run admitted
+    there is still held to the root chat's agent: the walk reads every level."""
+    from kiro_crew.config.sections_agent_capacity import SUBAGENT_MAX_DEPTH_MAX
+
+    assert kas_parent_limits._MAX_LEVELS > SUBAGENT_MAX_DEPTH_MAX
+    found = kas_parent_limits.holding_agents(_deep_chain(monkeypatch, SUBAGENT_MAX_DEPTH_MAX))
+    assert len(found) == SUBAGENT_MAX_DEPTH_MAX
+    assert found[-1] == ("worker", "dashboard:root")
+
+
+def test_a_chain_deeper_than_the_walk_is_refused_not_cut_short(monkeypatch):
+    key = _deep_chain(monkeypatch, kas_parent_limits._MAX_LEVELS + 1)
+    with pytest.raises(kas_parent_limits.ParentLimitsUnreadable, match="deeper than"):
+        kas_parent_limits.holding_agents(key)
