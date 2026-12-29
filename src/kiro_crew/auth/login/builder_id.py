@@ -39,6 +39,7 @@ from kiro_crew.auth.login.endpoints import (
     IdcProfile,
     oidc_url,
 )
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.auth.store import KasToken
 from kiro_crew.http_proxy import resolve_proxy
 
@@ -56,6 +57,13 @@ _ERROR_NAME_RE = re.compile(r"[A-Za-z_]{1,64}")
 
 class BuilderIdAuthError(Exception):
     """Builder ID / IdC SSO-OIDC login failed."""
+
+
+class OrganizationBlockedError(BuilderIdAuthError):
+    """The organization's own network or key rule refused the sign-in."""
+
+    def __init__(self) -> None:
+        super().__init__(ORGANIZATION_BLOCKED_TEXT)
 
 
 class StartUrlRejectedError(BuilderIdAuthError):
@@ -199,7 +207,9 @@ async def register_client(
     proxy = await asyncio.to_thread(resolve_proxy, url)  # on Windows it reads the registry
     async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         if resp.status not in (200, 201):
-            _, name = await _refusal(resp)
+            body, name = await _refusal(resp)
+            if blocked_by_organization(body):
+                raise OrganizationBlockedError()
             raise BuilderIdAuthError(f"RegisterClient failed: HTTP {resp.status} {name}".rstrip())
         data = await _parse_json(resp, "RegisterClient")
     expires_at = data.get("clientSecretExpiresAt")
@@ -250,6 +260,8 @@ async def start_device_authorization(
     async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
         if resp.status != 200:
             body, name = await _refusal(resp)
+            if blocked_by_organization(body):
+                raise OrganizationBlockedError()
             if resp.status == 400 and start_url != BUILDER_ID_START_URL:
                 rejected = _start_url_rejection(body, start_url=start_url, region=region)
                 if rejected is not None:
@@ -313,6 +325,8 @@ async def poll_token_once(
                 raise BuilderIdAuthError("CreateToken returned a non-object body")
             return _token_from_create(data, client, region, identity, provider)
         err = data.get("error", "") if isinstance(data, dict) else ""
+        if blocked_by_organization(data):
+            raise OrganizationBlockedError()
     if err in ("authorization_pending", "slow_down"):
         return None
     if err == "expired_token":

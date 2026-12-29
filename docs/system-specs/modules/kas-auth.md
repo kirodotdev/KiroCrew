@@ -449,7 +449,8 @@ the `Origin` the begin request came from (`auth/login/reach.py`); any other call
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
 released: Google, GitHub and AWS Builder ID take the device code, with no "couldn't come
-back" line, and the organization sign-in says to open the dashboard on the machine that runs it.
+back" line, and the organization sign-in says to sign in another way, and names a Kiro
+API key only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -473,7 +474,17 @@ by-flavor are not.
 | no answer at all (dropped connection, DNS blip, connect timeout), up to `MAX_POLL_TRANSPORT_FAILURES` in a row | `pending` | says nothing about the login — the device authorization is still valid at the issuer |
 | no answer at all, past that budget | raise → coded 502 | a sustained outage is real and is reported as such |
 | `expired_token` | `expired` | terminal |
+| a refusal that names the organization's own rule (below) | `error`, code `organization_blocked` | terminal; an admin can fix it, a new sign-in can't |
 | anything else | `error` | terminal |
+
+An organization's own network or key rule can refuse Kiro. `auth/organization_block`
+tells it by the typed `reason` beside the error code, in an SSO-OIDC or a profile list
+answer, and never reads the message. A declined sign-in, an expired code and a revoked
+grant name no such reason and keep their answers. The text shows
+everywhere (`ORGANIZATION_BLOCKED_TEXT`): connect to the organization's network or VPN and
+try again, else ask the admin.
+Limit: a rule first met by a chat, with a token that needs no renewal, has no typed reason
+here and keeps its own error.
 
 Two rows differ **by flavor**, so read them per poll rather than as one rule:
 
@@ -609,7 +620,7 @@ other host in `us-east-1`. The company SSO form's Region is a list that also tak
 typed name. While no Region is chosen it shows the one the host names
 (`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
 against both), with a line saying it came from the URL, or, for
-`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+`start.us-gov-home.awsapps.com`, that it is a default and which one to try next. The shown Region
 is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
@@ -1005,7 +1016,15 @@ SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
 `unauthorized_client`, `expired_token`, `invalid_grant` or `invalid_client`, read
 from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
-`invalid_scope` keeps the login. The social service names no OAuth error, so
+`invalid_scope` keeps the login. One that names the organization's own rule
+(`RefreshBlockedByOrganization`) keeps it too, whatever its code: the same grant renews
+once the rule allows Kiro. It is held for `BLOCKED_HOLD_SECS` (2 s), so a
+try right after connecting asks the issuer. The verdict travels with that renewal and is not
+remembered: the callback's `HostSignInNotRenewed.organization_blocked`, and for a pod on its
+host's sign-in the `organization_blocked` field of the host's `refused` answer or that
+code on its `token` refusal, which the pod repeats for 2 s, not 15. A turn that
+such a renewal ends then carries `AcpError.organization_blocked` in place of the sign-in tags, and
+its row (notice `organization_blocked`) offers no sign-in. The social service names no OAuth error, so
 there a 400/401 is refused only if its body is readable and does not ask the client
 to wait. A 403 is kept: that service answers 401 for a refresh token it does not know.
 
@@ -1017,7 +1036,9 @@ error as `host_auth.KAS_SIGN_IN_NOT_RENEWED`, tagged `sign_in_not_renewed` and w
 sign-in tag. A start that fail-closed its governance read for the same reason
 (`KasGovernanceOffError`) carries that text and tag too, and so does the refusal of
 an edit or rewind (`kiro_readiness.kas_turn_verdict`). The chat row carries the
-`sign_in_not_renewed` notice and no sign-in button. Known limit: a pod on its host's
+`sign_in_not_renewed` notice and no sign-in button. Each of these places says
+`organization_blocked` instead when the last renewal met the organization's own rule
+(`host_auth.renewal_failure`). Known limit: a pod on its host's
 lent sign-in still reads the host's failed renewal as signed out.
 
 The engine caches the token it was served until that token's expiry. After
@@ -1062,7 +1083,7 @@ and an LTS build are not checked: nothing can be chosen there.
 |---|---|
 | Refused, or nothing stored | Ends signed out, with the sign-in card |
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
-| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which never says to sign in |
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
@@ -1071,8 +1092,10 @@ When the engine did (`forceRefresh` above), the callback records the new token
 for a recorded token is answered with the stored one, so other engines refused with it,
 a chat title's included, make no renewal. Both read the vault, so a new sign-in is
 served at once. The error then carries
-`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
-that row sends the refused message again, attachments included
+`AcpError.signed_in_refused` and none of the sign-in tags. The text says to send
+the message again; a dashboard row with a Resume button says to press it instead
+(`RESUME_KEY` in `gatewayNotice.ts`). On the dashboard, Resume on that row sends the
+refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
 turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron

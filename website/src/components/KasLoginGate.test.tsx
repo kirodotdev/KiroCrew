@@ -825,6 +825,7 @@ describe('KasLoginGate', () => {
       "AWS found no Identity Center for this URL in this Region. Check the URL for a typo; if it is right, set Region to the Region your company's Identity Center is in.",
       [START_URL, REGION],
     ],
+    [400, 'organization_blocked', '', 'Sign-in failed', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.", []],
     [502, 'auth_service_unreachable', '', 'Check your connection', 'gateway detail (AWS: Invalid request)', []],
   ])('company SSO: a %i %s (%s) begin error names the field to fix, in the catalog\'s words', async (status, code, reason, headline, message, fields) => {
     const detail = 'gateway detail (AWS: Invalid request)'
@@ -844,7 +845,7 @@ describe('KasLoginGate', () => {
     if (code === 'region_not_served') expect(alert).not.toHaveTextContent('looks like us-east-1')
     // A sentence from the catalog replaces the gateway's English and AWS's raw answer.
     if (message !== detail) expect(alert).not.toHaveTextContent('(AWS:')
-    if (fields.length) expect(alert).not.toHaveTextContent('Check your connection')
+    if (code !== 'auth_service_unreachable') expect(alert).not.toHaveTextContent('Check your connection')
     // Only the named fields are invalid, and they point at the error that says why.
     for (const label of [START_URL, REGION]) {
       const input = screen.getByLabelText(label)
@@ -1315,6 +1316,11 @@ describe('KasLoginGate', () => {
     ).toBeInTheDocument()
   })
 
+  it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {
+    await companySsoPollAnswers('organization_blocked')
+    await expectCodedProblem("Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.")
+  })
+
   it('a failed profile lookup offers Start over and never says there is no profile', async () => {
     await companySsoPollAnswers('profile_lookup_failed')
     await expectCodedProblem("We couldn't look up your Kiro profile. Start over to try again.")
@@ -1602,7 +1608,7 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
-  it('organization sign-in on a browser that cannot reach the gateway says where to open it, and opens no tab', async () => {
+  it('organization sign-in on a browser that cannot reach the gateway names another way to sign in, and opens no tab', async () => {
     loopbackShape()
     vi.mocked(browserReaches).mockResolvedValueOnce(false)
     renderWithProviders(<KasLoginGate />)
@@ -1611,8 +1617,9 @@ describe('KasLoginGate', () => {
     )
     fireEvent.submit(await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS }))
     const notice = await screen.findByTestId('kas-login-begin-error')
-    expect(notice).toHaveTextContent('Sign-in failed')
-    expect(notice).toHaveTextContent('Open this Crew from a browser on the machine that runs this Crew.')
+    expect(notice.textContent).toBe(
+      "You can't use a Work account here because Kiro Crew is running on a different computer. Choose another way to sign in.",
+    )
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(openSpy).not.toHaveBeenCalled()
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()

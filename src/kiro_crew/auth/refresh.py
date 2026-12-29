@@ -32,6 +32,7 @@ from kiro_crew.auth.login.endpoints import (
     social_service_url,
 )
 from kiro_crew.auth.login.external_idp import granted_scope, with_offline_access
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT, blocked_by_organization
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
@@ -149,6 +150,14 @@ class RefreshBlocked(RefreshError):
     the missing input. Unlike it, no issuer was asked, so no marker is recorded
     on the store. Readers that choose between "sign in again" and "try later"
     treat both subclasses as the former.
+    """
+
+
+class RefreshBlockedByOrganization(RefreshError):
+    """The organization's own network or key rule refused the renewal.
+
+    The grant is not refused: the same refresh token works again once the rule allows
+    Kiro, or the person is back on an allowed network. So no marker asks for a sign-in.
     """
 
 
@@ -277,24 +286,33 @@ async def _error_body(resp: aiohttp.ClientResponse) -> str | None:
 #: the same way once its own retries are spent (``kas_host_auth._hold_outage``).
 KEPT_FAILURE_HOLD_SECS = 30.0
 
+#: The same for an organization's own rule (:class:`RefreshBlockedByOrganization`): the
+#: person is told to connect to its network and try again, so the next try must ask.
+BLOCKED_HOLD_SECS = 2.0
+
 # identity -> (refresh-token digest, when, HTTP status). Only the status is kept,
 # never the exception (its traceback holds the request and its credentials), and
 # one entry per identity, so a new failure replaces the last. Keyed on the refresh
 # token, so a new sign-in is never answered with an older login's failure.
 _held_failures: dict[str, tuple[str, float, int, float]] = {}
+# The refresh-token digests whose held failure was the organization's own rule.
+_held_blocks: set[str] = set()
 
 
 def _refresh_digest(token: KasToken) -> str:
     return hashlib.sha256((token.refresh_token or "").encode("utf-8")).hexdigest()
 
 
-def _hold_failure(token: KasToken, status: int, hold_secs: float = KEPT_FAILURE_HOLD_SECS) -> None:
-    _held_failures[token.identity] = (
-        _refresh_digest(token),
-        time.monotonic(),
-        status,
-        hold_secs,
-    )
+def _hold_failure(
+    token: KasToken,
+    status: int,
+    hold_secs: float = KEPT_FAILURE_HOLD_SECS,
+    *,
+    blocked: bool = False,
+) -> None:
+    digest = _refresh_digest(token)
+    _held_failures[token.identity] = (digest, time.monotonic(), status, hold_secs)
+    (_held_blocks.add if blocked else _held_blocks.discard)(digest)
 
 
 def _held_failure(token: KasToken) -> RefreshError | None:
@@ -303,10 +321,10 @@ def _held_failure(token: KasToken) -> RefreshError | None:
         return None
     if time.monotonic() - held[1] >= held[3]:
         _held_failures.pop(token.identity, None)
+        _held_blocks.discard(held[0])
         return None
-    failure = RefreshError(
-        f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2]
-    )
+    kind = RefreshBlockedByOrganization if held[0] in _held_blocks else RefreshError
+    failure = kind(f"{token.identity} refresh failed: HTTP {held[2]} (held)", status=held[2])
     failure.held = True
     return failure
 
@@ -429,7 +447,9 @@ async def ensure_fresh(
                     raise
                 except RefreshError as exc:
                     if record_refusal and exc.status is not None and _is_kept_status(exc.status):
-                        _hold_failure(current, exc.status)
+                        blocked = isinstance(exc, RefreshBlockedByOrganization)
+                        hold = BLOCKED_HOLD_SECS if blocked else KEPT_FAILURE_HOLD_SECS
+                        _hold_failure(current, exc.status, hold, blocked=blocked)
                         # A stale marker would keep this kept slot reading as signed out.
                         await asyncio.to_thread(store.clear_refresh_rejected, token.identity)
                     raise
@@ -513,6 +533,8 @@ async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) 
     ) as resp:
         if resp.status != 200:
             body = await _error_body(resp)
+            if body is not None and blocked_by_organization(body):
+                raise RefreshBlockedByOrganization(ORGANIZATION_BLOCKED_TEXT, status=resp.status)
             failure = _http_failure(
                 "SSO-OIDC",
                 resp.status,

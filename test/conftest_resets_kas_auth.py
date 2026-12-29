@@ -42,6 +42,9 @@ def _forget_refused_refresh_tokens():
             held = getattr(refresh, "_held_failures", None)
             if held is not None:
                 held.clear()
+            blocks = getattr(refresh, "_held_blocks", None)
+            if blocks is not None:
+                blocks.clear()
 
     clear()
     try:
