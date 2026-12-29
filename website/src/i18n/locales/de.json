@@ -14699,7 +14699,7 @@
         "switch_all": "Alle schalten",
         "sign_in": "Anmelden",
         "sign_in_authorize": "{{name}} autorisieren",
-        "sign_in_link_owner_only": "Drücke „Erneut anmelden“, wenn du der Besitzer der Crew bist. Nur der Besitzer kann die Anmeldung für diesen Server öffnen.",
+        "sign_in_link_owner_only": "Melde dich in diesem Tab als konfigurierter Besitzer an und drücke dann „Erneut anmelden“.",
         "sign_in_mint_failed": "Die Anmeldung konnte nicht gestartet werden. Erneut versuchen.",
         "sign_in_preparing": "Anmeldung wird vorbereitet…",
         "sign_in_again": "Erneut anmelden",
