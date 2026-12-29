@@ -311,7 +311,12 @@ async def _finish_deferred(
         approval_news.note_open_cards(entry.card.state)
     if kept is not None:
         card = entry.card
-        await _pass_on_answer(turn, card.state, card.slot, entry, *kept)
+        # No await since the card left the open ones: the chat always shows one or the other.
+        card.slot._card_answers_out += 1
+        try:
+            await _pass_on_answer(turn, card.state, card.slot, entry, *kept)
+        finally:
+            card.slot._card_answers_out -= 1
 
 
 async def _keep_deferred(

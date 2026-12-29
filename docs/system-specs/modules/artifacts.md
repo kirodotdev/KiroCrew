@@ -682,7 +682,10 @@ misses and two or more listed paths match: the list is sorted by depth and then 
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so
 one chain left there and a slash-named folder rendering the same path are refused
-together. Only when the path as
+together. `artifact_save`, `artifact_move` and `artifact_folder_create` refuse a path the
+same way before they send it, on the longest leading part that exists
+(`_artifact_folder_path_error`); the routes themselves take the first match in file order,
+so an app's save never stops on it. Only when the path as
 typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so

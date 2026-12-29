@@ -428,12 +428,12 @@ def _build_caller_block(channel_id: Optional[str]) -> dict[str, str]:
     }
 
 
-def build_register_payload(args: argparse.Namespace) -> dict:
-    """Compute every PoolKey field and assemble the Register frame.
+def _launch_fields(args: argparse.Namespace) -> tuple[dict[str, str], Optional[str]]:
+    """The Register fields that say WHAT *args* launches, and the stub code fingerprint.
 
-    The result is accepted verbatim by :meth:`PoolKey.from_register` —
-    callers do not post-process."""
-
+    Apart from :func:`build_register_payload` so an event holder can read the launch a
+    server has now (:mod:`kiro_crew.mcp_gateway.holder_launch`) from the one definition.
+    """
     target_args = _resolve_target_args(args)
     try:
         work_dir = str(Path(args.work_dir).resolve())
@@ -452,9 +452,25 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         env_pairs = _parse_env_json(args.env_json)
     else:
         env_pairs = _parse_env_csv(args.env)
+    return {
+        "command_args_hash": hash_command(args.target_command, target_args),
+        "effective_env_hash": hash_effective_env(
+            env_pairs, identity_keys=_resolve_pool_identity_env(args)
+        ),
+        "work_dir": work_dir,
+        "binary_version": binary_version,
+    }, stub_code_fingerprint
+
+
+def build_register_payload(args: argparse.Namespace) -> dict:
+    """Compute every PoolKey field and assemble the Register frame.
+
+    The result is accepted verbatim by :meth:`PoolKey.from_register` —
+    callers do not post-process."""
+
+    launch, stub_code_fingerprint = _launch_fields(args)
     auto_approve = _parse_auto_approve(args.auto_approve)
     channel_id = _resolve_channel_id(args.channel_id)
-    identity_keys = _resolve_pool_identity_env(args)
 
     caller = _build_caller_block(channel_id)
     # Per-session token from the injected ACP entry's own env
@@ -488,10 +504,7 @@ def build_register_payload(args: argparse.Namespace) -> dict:
         #     which is the governance identity of that render's callbacks, so
         #     dropping it would have every app callback refused.
         "agent_name": args.agent,
-        "command_args_hash": hash_command(args.target_command, target_args),
-        "effective_env_hash": hash_effective_env(env_pairs, identity_keys=identity_keys),
-        "work_dir": work_dir,
-        "binary_version": binary_version,
+        **launch,
         # Not os.getuid(): that attribute does not exist on Windows, where an
         # AttributeError here would abort the Register frame and send every
         # session to per-session exec -- pooling would appear enabled and
