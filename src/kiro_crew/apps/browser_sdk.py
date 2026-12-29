@@ -186,11 +186,17 @@ class BrowserSDK:
     turned off takes effect without a restart, on a port already handed out too.
     """
 
-    def __init__(self, app_name: str, *, http_app: Any = None) -> None:
+    def __init__(self, app_name: str, *, http_app: Any = None, gateway_app: Any = None) -> None:
         """*http_app* is the gateway's Application, read for the dashboard state when a
-        :meth:`page` call is not handed one (as ``ChatSlotSDK`` does)."""
+        :meth:`page` call is not handed one (as ``ChatSlotSDK`` does).
+
+        *gateway_app* is the same Application, for an app that holds no ``http_app``
+        as well: each page port hands it to the navigate gate, which reads the
+        trusted front's origins off it and nothing else. It is never read for the
+        dashboard state."""
         self._app = app_name
         self._http_app = http_app
+        self._gateway_app = gateway_app if gateway_app is not None else http_app
 
     def verbs(self) -> tuple[str, ...]:
         """The verbs this app holds now: declared, approved, and the preview on."""
@@ -221,11 +227,21 @@ class BrowserSDK:
             self._audit_denied("not_your_slot")
             raise BrowserRefused("not_your_slot", f"{slot!r} is not one of {self._app!r}'s slots")
         app = self._app
-        return PagePort(app, slot, state=state, verb_gate=lambda verb: verb_refusal(app, verb))
+        return PagePort(
+            app,
+            slot,
+            state=state,
+            verb_gate=lambda verb: verb_refusal(app, verb),
+            http_app=self._gateway_app,
+        )
 
 
 def browser_sdk_for(
-    app_name: str, permissions: Mapping[str, Any], *, http_app: Any = None
+    app_name: str,
+    permissions: Mapping[str, Any],
+    *,
+    http_app: Any = None,
+    gateway_app: Any = None,
 ) -> BrowserSDK | None:
     """The SDK to keep on *app_name*'s context, or ``None`` when *permissions* has no ``browser``.
 
@@ -234,7 +250,7 @@ def browser_sdk_for(
     """
     if GRANT_FAMILY not in permissions:
         return None
-    return BrowserSDK(app_name, http_app=http_app)
+    return BrowserSDK(app_name, http_app=http_app, gateway_app=gateway_app)
 
 
 __all__ = [

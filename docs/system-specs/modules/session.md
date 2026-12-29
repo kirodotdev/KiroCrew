@@ -1887,7 +1887,16 @@ unreadable or relocated store read, or one that found a login no stable claim
 identifies (a social login), only the key
 component is withheld and the fingerprint is exactly what it was before the key
 was counted, because a child can authenticate from the store rather than the
-key, and a key-only baseline would let a store account switch compare equal.
+key, and a key-only baseline would let a store account switch compare equal. A relocated host
+where no kiro-cli store file exists at all (`relocated_store_is_absent`: every
+moved data folder is there, and neither they nor the fixed anchors hold the
+file) has no such store, so its key counts too: a profile with a redirected Roaming
+folder and only an API key otherwise lost its chats' background work on every turn.
+The relocated file is looked for and never read, and such a host still proves no
+sign-out. A file that appears there later withholds the key again. The look runs only
+when there is a key, on its own thread (`RelocatedStoreProbe`): a turn waits one second
+for it at most, and while a look at a share that does not answer is stuck, no other one
+starts and the key stays withheld.
 With each value the service also records whether that read proved nobody is
 signed in (`identity_absence_is_definitive`): the value is empty, the store's
 answer definitive and from the only store the host can have (every anchor the
@@ -8771,7 +8780,9 @@ markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
 `waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
 `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait
-reason and no liveness-oracle `WORKING` verdict. A permission wait is never a
+reason and no liveness-oracle `WORKING` verdict (`AcpSessionHandle.last_liveness_verdict`:
+the turn's watchdog held off within the last minute because the oracle saw the call work,
+so a silent command whose process is alive is `running`). A permission wait is never a
 stall however old; a queued task is queue wait, not execution; a long tool call
 that keeps producing events is running. The snapshot (`snapshot_state`) is
 taken on the loop because it walks live objects; the classification

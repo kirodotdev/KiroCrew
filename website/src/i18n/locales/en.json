@@ -785,6 +785,7 @@
       "check_failed": "Couldn't check who owns the {{productName}} files.",
       "help_link": "How to give the files back",
       "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, so {{productName}} can't read them.",
+      "read_only_disk": "The disk that holds {{home}} is read-only, so {{productName}} can't save anything. Make the disk writable again.",
       "unusable": "Some {{productName}} files in {{home}} can't be used by this account, so {{productName}} can't read them."
     },
     "dataHomeNotSavingNotice": {
@@ -1811,6 +1812,8 @@
       "ctrl_click_to_copy": "Ctrl/Cmd+click to copy",
       "download_d": "Download (d)",
       "download_image": "Download image",
+      "file_peek_click_to_open": "Click to open",
+      "file_peek_failed_to_load": "Preview failed to load",
       "generating_diagram": "generating diagram…",
       "image_failed_to_load": "Image failed to load",
       "image_file_no_longer_exists": "Image file no longer exists",
@@ -4385,6 +4388,7 @@
         "context_compacted": "Context compacted",
         "hook_asked_for_another_turn": "Hook asked for another turn",
         "continued_by_you": "Continued at your request",
+        "continued_automatically": "Continued automatically",
         "empty_output_continuing": "agent returned no output · continuation sent automatically",
         "fallback_model_continuing": "switched to the fallback model · continuation sent automatically",
         "hook_loop_halted": "Hook loop halted",
@@ -8206,6 +8210,7 @@
         "holder_hint": "macOS gives this permission to the app that started {{productName}}.",
         "holder_hint_unknown": "macOS gives this permission to the app that started {{productName}}, such as Terminal or the desktop app.",
         "ask_accessibility": "Ask macOS for Accessibility",
+        "ask_screen_recording": "Ask macOS for Screen Recording",
         "grant_asked": "macOS is asking now.",
         "grant_already_granted": "Already allowed.",
         "grant_already_asked": "Already asked. Turn it on in System Settings.",

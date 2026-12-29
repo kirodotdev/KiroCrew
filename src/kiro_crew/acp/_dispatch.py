@@ -681,6 +681,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CLAUDE_COMPACTION_STARTED_MARKER,
         _CODEX_ADAPTER_NOTICE_PREFIXES,
         _CODEX_COMPACTION_META_KEY,
+        _CODEX_TURN_FAILED,
         _DRIFT_KEYS_MAX,
         _HELD_ASYNC_LAUNCH_TOOLS,
         _LAUNCH_SHAPED_WORDS,
@@ -693,6 +694,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_launch_shaped,
         _printable_launch_label,
         _service_error_detail,
+        codex_bare_turn_failure,
         is_unattributed_error_candidate,
         parse_background_launch,
         parse_claude_compaction_notice,
@@ -701,6 +703,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         prompt_is_adapter_command,
         unattributed_terminal_error,
         unrecognised_background_launch,
+        with_codex_status,
     )
     from kiro_crew.acp._dispatch_parts.permission_requests import (  # noqa: F401
         _DENY_BEHAVIORS,

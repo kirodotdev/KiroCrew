@@ -106,8 +106,14 @@ class TestManifestGrantsWhatTheCodeUses:
     def test_private_channel_history_is_offered_on_a_commented_line(self) -> None:
         # The owner who wants the bot to read private channels uncomments both.
         text = slack_manifest.template()
-        assert "# - groups:history" in text and "# - message.groups" in text
-        assert "# - groups:history" not in slack_manifest.template({slack_manifest.CODE_CHANNELS})
+        # Settings says to remove the #, so that alone must leave a valid manifest.
+        edited = text
+        for name in ("groups:history", "message.groups"):
+            assert text.count(f"#- {name}\n") == 1, name
+            edited = edited.replace(f"#- {name}", f"- {name}")
+        parsed = yaml.safe_load(edited)
+        assert "groups:history" in _bot_scopes(parsed) and "message.groups" in _bot_events(parsed)
+        assert "#- groups:history" not in slack_manifest.template({slack_manifest.CODE_CHANNELS})
         # An existing app that has both loses them unless its owner uncomments them.
         assert "An app that already has both loses them" in text
         assert "unless you uncomment both lines first" in text

@@ -1392,7 +1392,7 @@ def test_the_constants_are_the_values_the_platform_uses():
     assert macos_ffi.CG_WINDOW_LAYER_DOCK == 20
     assert macos_ffi.CG_WINDOW_LAYER_NOTIFICATION_CENTER == 21
     assert point_guard_macos.NOTIFICATION_CENTER_EXECUTABLE == NOTIFICATION_CENTER_EXECUTABLE
-    assert macos_ffi.K_CG_EVENT_SOURCE_STATE_HID_SYSTEM == 1
+    assert macos_ffi.INPUT_SOURCE_STATES == (1, 0)
     assert DOCK_EXECUTABLE == "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
     assert DOCK_EXECUTABLE == APPS_SUITE_DOCK_EXECUTABLE
     assert DOCK_BACKING_TITLE == "Dock"
@@ -1437,7 +1437,7 @@ def test_the_hit_test_runs_end_to_end_on_the_fake_frameworks(fakes: _Fakes, monk
     assert all(copy in fakes.heap.released for copy in fakes.hit.copies)
     # Each button is read before the hit test and again after it.
     buttons = [args for name, args in fakes.hit.calls if name == "CGEventSourceButtonState"]
-    assert buttons == [(1, 0), (1, 1), (1, 2)] * 2
+    assert buttons == [(1, 0), (0, 0), (1, 1), (0, 1), (1, 2), (0, 2)] * 2
 
 
 def test_a_missing_window_symbol_refuses_every_grant(fakes: _Fakes, monkeypatch):
@@ -1510,7 +1510,10 @@ def test_display_bounds_at_reads_the_display_under_the_point(fakes: _Fakes):
     assert macos_ffi.display_bounds_at(10.0, 10.0) is None
 
 
-def test_mouse_button_down_reads_the_hid_state_of_each_posted_button(fakes: _Fakes):
+@pytest.mark.parametrize("held", ["held", "held_remotely"])
+def test_mouse_button_down_reads_each_posted_button_here_and_over_screen_sharing(
+    fakes: _Fakes, held: str
+):
     assert macos_ffi.mouse_button_down() is False
-    fakes.hit.held = {2}
+    setattr(fakes.hit, held, {2})
     assert macos_ffi.mouse_button_down() is True

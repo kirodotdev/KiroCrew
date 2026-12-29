@@ -12,7 +12,7 @@ from aiohttp import web
 
 from kiro_crew.chat_attachments import attachments_dir, persist_source_attachments
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
-from kiro_crew.dashboard import transcript_snapshot
+from kiro_crew.dashboard import approval_news, transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
@@ -1561,6 +1561,7 @@ async def fork_slot(
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""
             if stamp is not None:
                 stamp(new_slot)
+            approval_news.tell_fork(slot, new_slot)
         except Exception:
             await _withdraw_fork_child(state, new_slot, announced=False)
             sel().log_api_access(
