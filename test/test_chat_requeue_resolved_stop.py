@@ -33,8 +33,11 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
 )
+from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 from kiro_crew.llm_helpers import PromptBusyExhaustedError
+from kiro_crew.session import SessionManager
 
 _MESSAGE = "delete the old branches"
 
@@ -271,8 +274,24 @@ _NO_RESET = {"stream-died", "tool-stall"}
 _RESETTING = sorted({**_RESETTING_ERRORS, **_RESETTING_ENDINGS})
 
 
-async def _run_with_teardown(tmp_path, monkeypatch, arm, during_teardown, **run_kwargs):
-    """A turn ending on *arm*, with *during_teardown(slot, counts)* run before its retry drains."""
+# The counters the arms above charge a retry to. Each allows more than two attempts.
+_RETRY_COUNTERS = (
+    "_acp_pipe_death_retries",
+    "_prompt_busy_retries",
+    "_stale_recovery_retries",
+    "_tool_stall_retries",
+    "_compaction_failed_retries",
+)
+
+
+async def _run_with_teardown(
+    tmp_path, monkeypatch, arm, during_teardown, *, notice="", blank="", spent=0, **run_kwargs
+):
+    """A turn ending on *arm*, with *during_teardown(slot, sessions)* run before its retry drains.
+
+    ``sessions`` is a real :class:`SessionManager` that holds no session for the chat, as
+    in the teardown: whether a linked channel's Stop is counted there is its own rule.
+    """
     from kiro_crew.dashboard.chat import _run_chat
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
@@ -283,6 +302,10 @@ async def _run_with_teardown(tmp_path, monkeypatch, arm, during_teardown, **run_
         if len(calls) == 1:
             if arm in _RESETTING_ERRORS:
                 raise _RESETTING_ERRORS[arm]()
+            if notice:
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=notice, control_notice=True)
+            if blank:
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=blank)
             yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=_RESETTING_ENDINGS[arm])
             return
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="replayed and answered")
@@ -292,10 +315,13 @@ async def _run_with_teardown(tmp_path, monkeypatch, arm, during_teardown, **run_
     client = _client(_stream)
     client.last_compaction_transient = True
     _wire(state, client)
-    counts = {"n": 0}
-    state.sessions.stop_generation = lambda _key: counts["n"]
+    sessions = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    state.sessions.stop_generation = sessions.stop_generation
+    state.sessions.keep_stops_recordable = sessions.keep_stops_recordable
     slot = state.get_or_create_slot("s1")
     slot._titled = True
+    for counter in _RETRY_COUNTERS:
+        setattr(slot, counter, spent)
 
     landed: list[bool] = []
 
@@ -303,26 +329,29 @@ async def _run_with_teardown(tmp_path, monkeypatch, arm, during_teardown, **run_
         # The retry is already queued: this is the wait the Stop lands in.
         if not landed:
             landed.append(bool(slot._queue))
-            during_teardown(slot, counts)
+            during_teardown(slot, sessions)
 
     if arm in _NO_RESET:
         state.sessions.release = MagicMock(side_effect=_teardown)
     else:
         state.sessions.reset = AsyncMock(side_effect=_teardown)
+    slot.append("user", _MESSAGE, "msg msg-u")
     await _run_chat(state, slot, _MESSAGE, **run_kwargs)
     await _drain(state)
     assert landed == [True]
     return calls, slot
 
 
-def _slot_stop(slot, _counts):
+def _slot_stop(slot, _sessions):
     slot._stopping = True
     slot._stopping = False
 
 
-def _session_stop(_slot, counts):
-    # A Stop from a linked channel moves the session's count alone.
-    counts["n"] += 1
+def _session_stop(slot, sessions):
+    # A linked channel's ``!stop`` moves the session's count alone,
+    # and the reset has already taken the live session away.
+    assert not sessions.has_session(effective_session_key(slot))
+    sessions.note_stop(effective_session_key(slot))
 
 
 @pytest.mark.asyncio
@@ -341,13 +370,19 @@ async def test_a_retry_queued_before_the_teardown_runs_once_without_a_stop(
 @pytest.mark.parametrize("stop", [_slot_stop, _session_stop])
 @pytest.mark.parametrize("arm", _RESETTING)
 async def test_a_stop_during_the_teardown_drops_the_queued_retry(tmp_path, monkeypatch, arm, stop):
-    calls, slot = await _run_with_teardown(tmp_path, monkeypatch, arm, stop)
+    calls, slot = await _run_with_teardown(tmp_path, monkeypatch, arm, stop, spent=1)
 
     assert len(calls) == 1
     assert slot._queue == []
     assert not slot.replays.armed(ReplayFamily.ENGINE_RETRY)
-    # The turn never lands, so the death it was charged for is handed back.
-    assert slot._acp_pipe_death_retries == 0
+    # The one attempt the retry was charged is handed back, and nothing else moves.
+    assert {counter: getattr(slot, counter) for counter in _RETRY_COUNTERS} == dict.fromkeys(
+        _RETRY_COUNTERS, 1
+    )
+    # The request stays in the chat, to be sent again, and one row says it did not run.
+    assert [m["content"] for m in slot.messages if m.get("role") == "user"] == [_MESSAGE]
+    notices = [m["content"] for m in slot.messages if m.get("role") == "notice"]
+    assert notices == ["ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."]
 
 
 @pytest.mark.asyncio
@@ -356,7 +391,7 @@ async def test_a_message_typed_during_the_teardown_runs_after_the_retry(tmp_path
         tmp_path,
         monkeypatch,
         "process-died",
-        lambda slot, _counts: slot.queue_append("and then list the tags"),
+        lambda slot, _sessions: slot.queue_append("and then list the tags"),
     )
 
     assert len(calls) == 3
@@ -364,23 +399,74 @@ async def test_a_message_typed_during_the_teardown_runs_after_the_retry(tmp_path
     assert "and then list the tags" in calls[2]
 
 
-@pytest.mark.asyncio
-async def test_a_stop_during_the_teardown_keeps_an_owed_subagent_completion(tmp_path, monkeypatch):
-    """The parent is still owed the result, so the ledger never cancels its replay."""
-    armed: list[bool] = []
+def _hold_reports(slot, sessions):
+    """A person's Stop: it moves the count and sets the sub-agent reports aside."""
+    from kiro_crew.dashboard import stop_report_hold
 
-    def _stop(slot, counts):
-        armed.append(slot.replays.armed(ReplayFamily.ENGINE_RETRY))
-        _slot_stop(slot, counts)
+    _slot_stop(slot, sessions)
+    assert stop_report_hold.hold(MagicMock(), slot) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("callback", [True, False], ids=["owed", "restored"])
+@pytest.mark.parametrize(
+    ("arm", "said"),
+    [("process-died", {}), ("compaction-failed", {"notice": "Compacting..."})],
+    ids=["silent", "notice-only"],
+)
+async def test_a_stop_during_the_teardown_keeps_an_unread_subagent_completion(
+    tmp_path, monkeypatch, arm, said, callback
+):
+    """The model has not read it: a backend's own notice is not an answer to it.
+
+    The Stop starts no turn for it. It waits aside, whole, for the chat's next turn.
+    """
+    taken: list[bool] = []
+    owed = {"_on_consumed": lambda consumed=True: taken.append(consumed)} if callback else {}
+
+    calls, slot = await _run_with_teardown(
+        tmp_path, monkeypatch, arm, _hold_reports, _turn_actor="subagent", **said, **owed
+    )
+
+    assert taken == []
+    assert calls == [_MESSAGE]
+    assert [item["content"] for item in slot._held_reports] == [_MESSAGE]
+    assert not slot.replays.armed(ReplayFamily.ENGINE_RETRY)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_completion_is_reported_read_once_by_its_retry(tmp_path, monkeypatch):
+    taken: list[bool] = []
 
     calls, _slot = await _run_with_teardown(
         tmp_path,
         monkeypatch,
-        "process-died",
-        _stop,
+        "compaction-failed",
+        _slot_stop,
+        notice="Compacting...",
         _turn_actor="subagent",
-        _on_consumed=lambda _consumed=True: None,
+        _on_consumed=lambda consumed=True: taken.append(consumed),
     )
 
-    assert armed == [False]
-    assert len(calls) == 2
+    assert calls == [_MESSAGE, _MESSAGE]
+    assert taken == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_drops_the_retry_of_a_completion_the_model_already_read(tmp_path, monkeypatch):
+    taken: list[bool] = []
+
+    calls, slot = await _run_with_teardown(
+        tmp_path,
+        monkeypatch,
+        "compaction-failed",
+        _hold_reports,
+        # The model's own output, though too blank to count as an answer.
+        blank="\n",
+        _turn_actor="subagent",
+        _on_consumed=lambda consumed=True: taken.append(consumed),
+    )
+
+    assert taken == [True]
+    assert calls == [_MESSAGE]
+    assert slot._queue == [] and slot._held_reports == []

@@ -514,6 +514,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            charged="_acp_pipe_death_retries" if _own_fault else "",
         )
     elif _death_attempts > SESSION_RECOVERY_MAX_ATTEMPTS:
         # Two verdicts, because the user's next move differs. A session whose
@@ -687,6 +688,11 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
             provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            charged=(
+                "_prompt_busy_retries"
+                if not _is_pipe_death
+                else "_acp_pipe_death_retries" if _own_fault else ""
+            ),
         )
     else:
         # depth>0 with budget remaining: session already reset + failure

@@ -755,6 +755,7 @@ class SessionLifecycleService:
     stop_generation = _turn_stop.stop_generation
     _stop_bucket = _turn_stop._stop_bucket
     note_stop = _turn_stop.note_stop
+    keep_stops_recordable = _turn_stop.keep_stops_recordable
     open_replay_gap = _turn_stop.open_replay_gap
     has_open_replay_gap = _turn_stop.has_open_replay_gap
     close_replay_gap = _turn_stop.close_replay_gap

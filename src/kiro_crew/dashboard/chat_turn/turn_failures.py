@@ -456,6 +456,8 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         # family), so this site needs no site-local re-stamp. The
         # recovery provenance is the current row's recognized owner,
         # passed explicitly rather than reconstructed from the text.
+        from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT
+
         _queue_recovery(
             turn,
             0,
@@ -465,6 +467,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # person's words, CONTINUATION for the runner's own text.
             payload=payload_for_replay(turn._is_synthetic),
             provenance=turn._current_recovery_provenance,
+            charged=DISCARD_ONE_SHOT,
         )
         # Fresh conversation ⇒ fresh ladder for the recovery cycle.
         slot._transient_5xx_retries = 0

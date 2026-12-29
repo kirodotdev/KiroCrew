@@ -157,6 +157,26 @@ class TestStopTurnRecordsASessionScopedStop:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_a_stop_after_the_reset_is_recorded_when_a_retry_asked_for_it(self, cfg):
+        """The dashboard's retry runs in another task, so no gap is held for it: a
+        linked channel's Stop during the teardown must still move the count."""
+        mgr = SessionManager(cfg, provider_factory=_provider_factory())
+        await mgr.get_or_create(LINKED_KEY)
+        mgr.release(LINKED_KEY)
+
+        mgr.keep_stops_recordable(LINKED_KEY)
+        assert mgr.stop_generation(LINKED_KEY) == 0
+        await mgr.reset(LINKED_KEY)
+
+        assert not mgr.has_session(LINKED_KEY)
+        assert not mgr.has_open_replay_gap(LINKED_KEY)
+        assert mgr.note_stop(LINKED_KEY) is True
+        assert mgr.stop_generation(LINKED_KEY) == 1
+        mgr.keep_stops_recordable(LINKED_KEY)
+        assert mgr.stop_generation(LINKED_KEY) == 1
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_a_stop_inside_a_replay_gap_is_recorded_without_a_session(self, cfg):
         """The channel pipelines reset the session and replay the same message
         on a successor after a transient compaction failure. A Stop landing in

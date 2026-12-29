@@ -4163,7 +4163,11 @@ Lifetime: the record is keyed by session key rather than stored on the
 the session would vanish with the very turn it stopped). It is popped on the
 teardown paths that end the key's conversation for good -- `remove()`,
 `remove_if_unclaimed()`, `destroy()`, and the identity-sweep retirement --
-beside the sibling per-key dicts. `cancel_current()` does NOT record a stop: it
+beside the sibling per-key dicts. A Stop on a key with no live session is
+recorded only while a replay gap is open on it or when the key already has a
+count; the dashboard gives it one before a retry's teardown
+(`keep_stops_recordable(key)`), because that retry runs in another task and so
+cannot hold a gap. `cancel_current()` does NOT record a stop: it
 is the host's own best-effort abort (queue drain, injection retry, run
 teardown), not a person pressing Stop, and must not suppress a continuation
 the way a Stop does.

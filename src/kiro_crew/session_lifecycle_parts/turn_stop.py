@@ -88,17 +88,33 @@ def _stop_bucket(self: SessionLifecycleService, key: str) -> str:
 def note_stop(self: SessionLifecycleService, key: str) -> bool:
     """Record one user Stop against *key*; True when it was recorded.
 
-    Recorded when the key has a live session, or while it sits in a replay
-    gap (:meth:`open_replay_gap`). A Stop on a key that has neither is not
+    Recorded when the key has a live session, while it sits in a replay gap
+    (:meth:`open_replay_gap`), or when it already has a count (an earlier Stop,
+    or :meth:`keep_stops_recordable`). A Stop on any other key is not
     recorded, so the per-key dict grows only with conversations that exist.
     Recording happens before anything is awaited on every caller, so a
     turn's end-of-turn gates can see the Stop as soon as it was issued.
     """
     bucket = self._stop_bucket(key)
-    if bucket not in self._owner._sessions and bucket not in self.state.replay_gaps:
+    if (
+        bucket not in self._owner._sessions
+        and bucket not in self.state.replay_gaps
+        and bucket not in self.state.stop_requests
+    ):
         return False
     self.state.stop_requests[bucket] = self.state.stop_requests.get(bucket, 0) + 1
     return True
+
+
+def keep_stops_recordable(self: SessionLifecycleService, key: str) -> None:
+    """Count Stops for *key* from now on, with or without a live session.
+
+    For a caller that queues a retry and then tears the session down: the retry
+    runs in another task, so it cannot hold a replay gap, which would make that
+    task wait. The count goes with the others when the conversation ends for good.
+    """
+    # Under the canonical key, which :meth:`_stop_bucket` reads once the session is gone.
+    self.state.stop_requests.setdefault(canonical_key(key), self.stop_generation(key))
 
 
 def open_replay_gap(self: SessionLifecycleService, key: str) -> None:

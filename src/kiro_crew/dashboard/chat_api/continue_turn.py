@@ -116,8 +116,10 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     import contextlib
 
     from kiro_crew import bot_pause, crew_pause
+    from kiro_crew.dashboard.chat_utils_injected_rows import is_synthetic_recovery_item
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
+        continues_first,
         drain_held_queue,
         memory_ready_for_drain,
     )
@@ -128,6 +130,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
         return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
     released: dict[str, dict[str, Any]] = {}
+    past_automatic = False
     async with contextlib.AsyncExitStack() as root_locks:
         if not request.get("app", "") and crew_pause.holds_turn(slot.key):
             # The release, the Continue and its rollback take the lock Pause all
@@ -155,7 +158,12 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
-            if queue and not slot.running and (owed or not restored):
+            if owed and not slot.running and is_synthetic_recovery_item(next(iter(queue), {})):
+                # The stopped turn's own retry: when the pause revoked it, this Continue
+                # stands in for it, ahead of what queued behind it.
+                past_automatic = await continues_first(state, slot)
+                queue = list(slot._queue or [])
+            if queue and not slot.running and (owed or not restored) and not past_automatic:
                 # What queued while it was paused carries the thread on, as on resume.
                 # A member the pause stopped sends its first restored card too (a
                 # restart during the pause); otherwise Continue below runs over a
@@ -180,6 +188,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 # restored cards stay queued for the user to send; the drain never
                 # sends them on its own. Agent tools keep the default False.
                 allow_restored_queue=True,
+                past_automatic_queue=past_automatic,
                 below_wakes=True,
                 # Same-name registration can change while the lock or child probe waits.
                 replaced=lambda: _slot_replaced_while_queued(

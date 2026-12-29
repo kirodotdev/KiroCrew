@@ -113,6 +113,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
         "identity_retirement",
     ),
     "note_stop": ("function", False, "1eda252b53bd", "turn_stop"),
+    "keep_stops_recordable": ("function", False, "958babeb61c8", "turn_stop"),
     "open_replay_gap": ("function", False, "958babeb61c8", "turn_stop"),
     "refresh_defaults": ("function", True, "8d9c819b471f", "fleet"),
     "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),

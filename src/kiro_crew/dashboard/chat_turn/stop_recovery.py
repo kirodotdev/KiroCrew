@@ -226,6 +226,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     turn._message_without_merge_cards,
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=payload_for_replay(_is_synthetic),
+                    charged="_stale_recovery_retries",
                 )
             elif _stall_evidence:
                 # A tool stall whose cancel went unanswered: the resumed
@@ -236,6 +237,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     _tool_stall_recovery_message(turn),
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             else:
                 _queue_recovery(
@@ -244,6 +246,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     f"{STALE_RECOVERY_PREFIX}\n{build_stale_recovery_prompt()}",
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=RecoveryPayload.CONTINUATION,
+                    charged="_stale_recovery_retries",
                 )
             _emit_stale(
                 turn,
@@ -300,6 +303,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
+                charged="_tool_stall_retries",
             )
             _emit_stall(
                 turn,
@@ -406,6 +410,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 # runner's continuation.
                 payload=payload_for_replay(_is_synthetic),
                 provenance=turn._current_recovery_provenance,
+                charged="_compaction_failed_retries",
             )
             # A recovery IS queued, so this notice is not terminal: the tag
             # stops the UI offering a retry that re-runs itself. The
@@ -488,6 +493,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=_requeue_payload,
                 provenance=(turn._current_recovery_provenance if not _turn_emitted else None),
+                charged="_acp_pipe_death_retries" if _own_fault else "",
             )
             _emit_error(
                 turn,

@@ -169,6 +169,7 @@ def _queue_recovery(
     extra_meta: dict | None = None,
     keep_merge_cards: bool = False,
     provenance: RecoveryProvenance | None = None,
+    charged: str = "",
 ) -> str:
     """Queue a retry without losing a producer's consumption settlement.
 
@@ -203,6 +204,10 @@ def _queue_recovery(
     addresses are read only off that handed row, which this process
     admitted; a row found by scanning the transcript may have been restored
     from disk, and a write target is never taken from there.
+
+    *charged* names the slot's retry counter the caller spent on this retry
+    (``DISCARD_ONE_SHOT`` for the conversation discard): a Stop that cancels the
+    retry hands that one attempt back.
     """
     if turn._agent_started:
         # Every recovery replays or continues the prompt a turn answered, and a
@@ -474,6 +479,11 @@ def _queue_recovery(
             if _entry.get("id") == _recovery_qid:
                 _entry[_RESTORED_RETRY_KEY] = True
                 break
+    # Before any Stop count is read below. The teardown takes the live session away, and
+    # a linked channel's Stop on a key with no session is otherwise not counted.
+    _keep = getattr(getattr(state, "sessions", None), "keep_stops_recordable", None)
+    if callable(_keep):
+        _keep(session_key)
     if turn._is_refusal_retry_turn and index == 0 and _replays_this_turn:
         # A verbatim requeue of the refusal retry's own message REPLACES
         # the consumed replay, whichever recovery family issued it: carry
@@ -503,18 +513,20 @@ def _queue_recovery(
     if (
         kind == SYNTHETIC_RECOVERY_KIND
         and _engine_is_gone(turn)
-        and not (_replays_this_turn and _turn_is_completion)
+        and not (_replays_this_turn and _turn_is_completion and not turn._consumed_reported)
     ):
         # The teardown in _turn_release_session (chat_turn/session_reset.py) is awaited
         # before this entry drains, and can wait for the old engine's commands to end.
         # A Stop landing there keeps the queue, so only these counts can veto the retry.
-        # A sub-agent completion still owed to the parent is never cancelled.
+        # A sub-agent completion the model has not read is never cancelled, one restored
+        # from disk without its callback included (``stop_report_hold`` sets it aside).
         replays_of(slot).arm(
             ReplayFamily.ENGINE_RETRY,
             entry_id=_recovery_qid,
             session_key=session_key,
             stop_gen=getattr(slot, "_stop_generation", 0),
             session_stop_gen=_session_stop_generation(turn),
+            charged=charged,
         )
     # A queued continuation means the turn is NOT a terminal dead end: it will
     # run on this same slot. Retract any dead-turn bell a terminal arm set
@@ -529,8 +541,8 @@ def _engine_is_gone(turn) -> bool:
     """Whether the engine this turn ran on died, stalled, or is about to be replaced."""
     if turn.needs_session_reset or turn.needs_conversation_discard:
         return True
-    # Unset when the turn failed before its stream started.
-    stop_class = getattr(turn, "_stop_class", None)
+    # A turn that failed before its stream started has not bound it, and reading it raises.
+    stop_class = vars(turn).get("_stop_class")
     return stop_class is not None and (stop_class.retryable or stop_class.recoverable)
 
 
