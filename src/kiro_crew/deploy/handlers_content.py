@@ -319,6 +319,10 @@ def _stage_artifact_html(kind: str, content: str, name: str) -> tuple[list, str,
         )
     html = render_standalone(kind, content, title=name)
     findings = scan_content(html)
+    # Imported here so the deploy handlers facade does not re-offer the name.
+    from kiro_crew.live_temp_dir import live_temp_dir
+
+    live_temp_dir()
     tmp_dir = tempfile.mkdtemp(prefix="deploy-web-")
     Path(tmp_dir, "index.html").write_text(html, encoding="utf-8")
     return findings, tmp_dir, len(html.encode("utf-8"))
