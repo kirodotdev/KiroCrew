@@ -53,7 +53,6 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
     session_stop_generation,
 )
-from kiro_crew.messaging.dispatch_recovery import GATEWAY_EXIT_CANCEL, gateway_exiting
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
 from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE, UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
@@ -66,6 +65,7 @@ from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
+from kiro_crew.session import process_shutdown_requested
 from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.slack import channel_yolo, roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
@@ -1327,7 +1327,7 @@ async def handle_message_transport(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
             stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
-            gateway_exiting=lambda: gateway_exiting(sessions),
+            gateway_exiting=lambda: process_shutdown_requested(sessions),
             turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
@@ -1712,7 +1712,7 @@ async def handle_message_transport(
             )
         with contextlib.suppress(Exception):
             await slack.set_thread_status(channel, reply_ts, "")
-    except asyncio.CancelledError as exc:
+    except asyncio.CancelledError:
         # A mid-turn cancellation (per-turn deadline, shutdown, or session
         # supersession) can land on an await after the model completed.
         # ``except Exception`` below does NOT catch a ``CancelledError`` (a
@@ -1729,7 +1729,7 @@ async def handle_message_transport(
         # thread shows it as it did when replies streamed live. Never raises.
         if renderer is not None:
             # The gateway's exit cut it, no person stopped it: say so after the text.
-            by_exit = GATEWAY_EXIT_CANCEL in exc.args
+            by_exit = process_shutdown_requested(sessions)
             await renderer.release_held_text(GATEWAY_EXIT_TURN_NOTICE if by_exit else "")
         if client and _acquired and renderer is not None and not renderer.turn_finalized:
             with contextlib.suppress(Exception):

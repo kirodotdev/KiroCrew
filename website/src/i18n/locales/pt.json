@@ -19340,7 +19340,7 @@
         "where_to_find_the_app_token": "Onde encontrar o token de app",
         "where_to_find_the_bot_token": "Onde encontrar o token de bot",
         "manifest_unavailable": "Não foi possível carregar o manifesto do app do Slack. Crie o app manualmente a partir do guia de configuração.",
-        "private_channel_mentions": "Com este manifesto, o bot lê em um canal privado apenas as mensagens que o mencionam. Para que ele leia todas, copie o manifesto, descomente groups:history e message.groups e use sua cópia para criar ou atualizar o app.",
+        "private_channel_mentions": "Com este manifesto, o bot lê em um canal privado apenas as mensagens que o mencionam. Para que ele leia todas, copie o manifesto, remova o # antes de groups:history e message.groups e use sua cópia para criar ou atualizar o app.",
         "copy_manifest_failed": "Não foi possível copiar o manifesto para a área de transferência.",
         "verified_and_saved": "Verificado com o Slack e salvo.",
         "connect_error_invalid_auth": "O Slack rejeitou os tokens armazenados (invalid_auth). Substitua-os abaixo e clique em Reconectar.",

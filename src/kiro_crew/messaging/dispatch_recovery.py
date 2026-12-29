@@ -21,15 +21,6 @@ from kiro_crew.messaging.link import canonical_key, split_dm_session_key
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
 
-#: The cancel message ``_run_graceful_shutdown`` ends a channel turn's task with.
-GATEWAY_EXIT_CANCEL = "gateway exit"
-
-
-def gateway_exiting(sessions: Any) -> bool:
-    """Whether the gateway is closing its sessions for good, read defensively."""
-    return getattr(sessions, "final_drain_started", False) is True
-
-
 def session_stop_generation(sessions: Any, session_key: str) -> int:
     """The session manager's user-Stop count for *session_key*, read defensively.
 

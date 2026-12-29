@@ -1251,8 +1251,8 @@ class SlackRenderer(
                 await self.slack.update_message(
                     self.channel, self._stream_ts, first, markdown_blocks(first)
                 )
-                if notice and cut:
-                    await self.slack.post_message(self.channel, notice, self.thread_ts)
+                for piece in cut if notice else ():
+                    await self.slack.post_message(self.channel, piece, self.thread_ts)
         except Exception:
             logger.warning("Slack: releasing the held reply failed", exc_info=True)
 

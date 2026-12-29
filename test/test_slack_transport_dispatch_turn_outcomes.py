@@ -35,7 +35,6 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
 )
-from kiro_crew.messaging.dispatch_recovery import GATEWAY_EXIT_CANCEL
 from kiro_crew.messaging.empty_turn_copy import GATEWAY_EXIT_TURN_NOTICE
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.slack import handler as _handler
@@ -969,11 +968,14 @@ def test_a_cancelled_turn_still_shows_the_text_it_was_holding(monkeypatch):
 
 
 def test_a_turn_cut_by_the_gateways_exit_says_so_after_its_text(monkeypatch):
-    # The exit cancels the turn's task with its own message; no person stopped it.
+    # A service stop sets the event, then cancels the turn's task; no person stopped it.
     class _CutByExit(ScriptedProvider):
         async def stream(self, message: str):
             yield make_event(EVENT_TEXT_CHUNK, text="The first half of the answer.")
-            raise asyncio.CancelledError(GATEWAY_EXIT_CANCEL)
+            monkeypatch.setattr(
+                transport_dispatch, "process_shutdown_requested", lambda _sessions: True
+            )
+            raise asyncio.CancelledError()
 
     slack = RecordingSlackClient()
     sessions = _VerdictSessions(_CutByExit([]))

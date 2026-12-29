@@ -289,11 +289,23 @@ class TestChannel:
             ("[OPTIONS: Tea | Coffee]", "[OPTIONS: Tea | Coffee]"),
             ("Tea or coffee?\n[Option: Tea | Coffee]", "Tea or coffee?"),
             (
+                "Write it as\n```\n[Option: A | B]\n```\nReady?\n[OPTIONS: Yes | No]",
+                "Write it as\n```\n[Option: A | B]\n```\nReady?",
+            ),
+            (
                 "[OPTIONS: Tea | Coffee]\n<!-- option-action:note=Later -->",
                 "[OPTIONS: Tea | Coffee]",
             ),
         ],
-        ids=["choices", "steering-ack", "thinking", "only-choices", "one-pick", "note-chip"],
+        ids=[
+            "choices",
+            "steering-ack",
+            "thinking",
+            "only-choices",
+            "one-pick",
+            "example",
+            "note-chip",
+        ],
     )
     def test_the_body_is_what_the_thread_shows_as_text(self, monkeypatch, tmp_path, content, body):
         state = _make_state(monkeypatch, tmp_path)

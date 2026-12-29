@@ -269,10 +269,8 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         repair_task.cancel()
         await asyncio.gather(repair_task, return_exceptions=True)
 
-    from kiro_crew.messaging.dispatch_recovery import GATEWAY_EXIT_CANCEL
-
     for t in list(self._handler_tasks):
-        t.cancel(GATEWAY_EXIT_CANCEL)
+        t.cancel()
 
     # Close AutoNudge admission before awaiting cancelled handlers. AutoNudge
     # deliberately re-raises cancellation only

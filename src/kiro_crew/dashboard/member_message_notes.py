@@ -110,7 +110,7 @@ def _publish(
 ) -> None:
     from kiro_crew.dashboard.member_waiting import chip_bar_options
     from kiro_crew.dashboard.slot_row_memo import _strip_inline_thinking
-    from kiro_crew.dashboard.state import _OPTIONS_RE
+    from kiro_crew.dashboard.state_parts.slot_transcript import _strip_options
     from kiro_crew.messaging.steer_ack import strip_steering_acks
     from kiro_crew.notifications import inbox
 
@@ -133,10 +133,12 @@ def _publish(
     spoken = strip_steering_acks(_strip_inline_thinking(strip_control_comments(text))).strip()
     if not spoken:
         return
-    # The thread reads the one-pick ``[Option: ...]`` too; the shared parser reads one spelling.
-    marked = _ANY_OPTIONS_HEAD_RE.sub("[OPTIONS:", spoken)
-    body = _OPTIONS_RE.sub("", marked).strip() if _OPTIONS_RE.search(marked) else spoken
-    body = body or spoken
+    # The thread draws a last line ``[Option: ...]`` as buttons too; the parser reads one spelling.
+    before, newline, last = spoken.rpartition("\n")
+    marked = _ANY_OPTIONS_HEAD_RE.sub("[OPTIONS:", last)
+    if _strip_options(marked) != marked.strip():
+        last = marked
+    body = _strip_options(before + newline + last) or spoken
     try:
         payload = payload_from_legacy(
             "agent",

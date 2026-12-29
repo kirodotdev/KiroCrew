@@ -323,7 +323,7 @@ class TestNarrationFoldsIntoSteps:
             if m in ("append_stream", "update_message", "post_message")
         ]
         shown = "".join(sent)
-        assert "Two of three checks pass so far." in shown, rec.calls
+        assert shown.count("Two of three checks pass so far.") == length, rec.calls
         assert shown.endswith(GATEWAY_EXIT_TURN_NOTICE), rec.calls
         assert shown.count(GATEWAY_EXIT_TURN_NOTICE) == 1, rec.calls
 

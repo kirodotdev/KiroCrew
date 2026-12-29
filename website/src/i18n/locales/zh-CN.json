@@ -18418,7 +18418,7 @@
         "where_to_find_the_app_token": "在哪里查找应用令牌",
         "where_to_find_the_bot_token": "在哪里查找机器人令牌",
         "manifest_unavailable": "无法加载 Slack 应用清单。请按设置指南手动创建应用。",
-        "private_channel_mentions": "使用此清单时，机器人在私有频道中只读取提及它的消息。要让它读取所有消息，请复制清单，取消注释 groups:history 和 message.groups，然后用您的副本创建或更新应用。",
+        "private_channel_mentions": "使用此清单时，机器人在私有频道中只读取提及它的消息。要让它读取所有消息，请复制清单，删除 groups:history 和 message.groups 前的 #，然后用您的副本创建或更新应用。",
         "copy_manifest_failed": "无法将清单复制到剪贴板。",
         "verified_and_saved": "已通过 Slack 验证并保存。",
         "connect_error_invalid_auth": "Slack 拒绝了已存储的令牌（invalid_auth）。请在下方替换它们，然后点击“重新连接”。",
