@@ -240,7 +240,7 @@ class TestOutboxDownloadBinary:
         target = outbox / name
         target.write_bytes(_ZIP)
         with patch(
-            "kiro_crew.dashboard.handlers.source_providers.is_owner_dashboard_request",
+            "kiro_crew.dashboard.owner_identity.is_host_owner_dashboard_request",
             return_value=True,
         ):
             async with TestClient(TestServer(_make_app())) as client:
@@ -259,7 +259,7 @@ class TestOutboxDownloadBinary:
         gz = gzip.compress(b"%PDF-1.4\n" + bytes(range(256)))
         (outbox / "report.pdf.gz").write_bytes(gz)
         with patch(
-            "kiro_crew.dashboard.handlers.source_providers.is_owner_dashboard_request",
+            "kiro_crew.dashboard.owner_identity.is_host_owner_dashboard_request",
             return_value=True,
         ):
             async with TestClient(TestServer(_make_app())) as client:
