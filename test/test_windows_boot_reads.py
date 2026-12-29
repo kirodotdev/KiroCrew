@@ -771,7 +771,9 @@ def test_a_last_byte_changed_in_place_is_noticed(tmp_path) -> None:
     with open(path, "r+b") as stream:
         stream.seek(-1, os.SEEK_END)
         stream.write(b" ")
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
+    # A write time of its own, years from the one the append left: a volume that stores
+    # coarse stamps tells the two apart as well.
+    os.utime(path, ns=(before.st_atime_ns, 1_700_000_000 * 10**9))
     log.log(_make_event(event_id="e1"))
     assert log.verify_integrity() == (2, 2)
 

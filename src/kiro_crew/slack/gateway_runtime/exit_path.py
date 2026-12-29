@@ -237,6 +237,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         except Exception:
             logger.debug("Dashboard slot save before shutdown failed", exc_info=True)
         self.dashboard_state.file_indexes.stop_all()
+        from kiro_crew.dashboard import background_stop_notices
+
+        self._shutdown_step = "telling Slack threads about lost background jobs"
+        await background_stop_notices.threads_told(self.dashboard_state)
 
     if installer_tasks or app_update_drain:
         self._shutdown_step = "stopping update work"

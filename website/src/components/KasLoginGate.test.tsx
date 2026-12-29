@@ -784,6 +784,7 @@ describe('KasLoginGate', () => {
   // [status, code, reason, headline, message under it, fields marked invalid]
   it.each([
     [400, 'invalid_region', '', 'Check the AWS Region. A Region name looks like us-east-1.', 'Not a valid AWS region name.', [REGION]],
+    [400, 'region_not_served', '', 'Enter another AWS Region, or clear the field.', "Kiro isn't available in this AWS Region.", [REGION]],
     [400, 'invalid_start_url', 'characters', 'Check the company sign-in URL.', `The URL contains a space or a symbol that is not allowed. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_a_url', 'Check the company sign-in URL.', `That does not look like a web address. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'not_https', 'Check the company sign-in URL.', `The URL must begin with https://. ${PORTAL}`, [START_URL]],
@@ -791,6 +792,7 @@ describe('KasLoginGate', () => {
     [400, 'invalid_start_url', 'port', 'Check the company sign-in URL.', `The URL must not include a port number (a colon and digits after the site name). ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'hostname', 'Check the company sign-in URL.', `That does not look like a web address. ${PORTAL}`, [START_URL]],
     [400, 'invalid_start_url', 'aws_rejected', 'Check the company sign-in URL.', `AWS did not accept this URL. ${PORTAL}`, [START_URL]],
+    [400, 'invalid_start_url', 'region_not_served', 'Check the company sign-in URL.', "Kiro isn't available in this URL's AWS Region.", [START_URL]],
     // A reason this build has no sentence for keeps the gateway's own text.
     [400, 'invalid_start_url', 'a_future_rule', 'Check the company sign-in URL.', 'gateway detail (AWS: Invalid request)', [START_URL]],
     [
@@ -817,6 +819,7 @@ describe('KasLoginGate', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(headline)
     expect(alert).toHaveTextContent(message)
+    if (code === 'region_not_served') expect(alert).not.toHaveTextContent('looks like us-east-1')
     // A sentence from the catalog replaces the gateway's English and AWS's raw answer.
     if (message !== detail) expect(alert).not.toHaveTextContent('(AWS:')
     if (fields.length) expect(alert).not.toHaveTextContent('Check your connection')
@@ -1231,10 +1234,10 @@ describe('KasLoginGate', () => {
     expect(screen.getAllByText(sentence)).toHaveLength(1)
   }
 
-  it('says plainly that an account with no Kiro profile cannot run chats', async () => {
+  it('tells a company sign-in with no Kiro profile to ask the administrator', async () => {
     await companySsoPollAnswers('no_kiro_profile')
     await expectCodedProblem(
-      "This account has no Kiro profile and can't run chats. Sign in with an account that has a Kiro subscription.",
+      "Ask your administrator to give this sign-in a Kiro profile. Without one, it can't run chats.",
     )
     // The provider list stays one click away for switching method.
     fireEvent.click(screen.getByRole('button', { name: 'Use a different sign-in' }))

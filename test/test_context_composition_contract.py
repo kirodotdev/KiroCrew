@@ -190,6 +190,10 @@ def _fresh_custom_agent(rig: _Rig) -> str:
         encoding="utf-8",
         newline="\n",
     )
+    # A worker's contract names how a start prints its PID, which native Windows rewords.
+    rig.monkeypatch.setattr(
+        "kiro_crew.context_assembly.sections.windows_cron_section", lambda prompt: prompt
+    )
     rig.seed_memory()
     return _turn(rig, "build it", True, session_key="dashboard:w", agent="kirocrew-worker")
 
@@ -627,9 +631,9 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "fresh_custom_agent": (
-        "bcd1f817b6efd563abb5b8cffae639553dfd9cb63785cfdd81d50f19d3b4e373",
+        "668bb29d6378e21b98e992708e3c52bbe601cbe17846add182ab434aa3c08ddb",
         [
-            ("agent_instructions", 74),
+            ("agent_instructions", 289),
             ("session_wrapper", 288),
             ("agent_identity", 32),
             ("surface", 197),

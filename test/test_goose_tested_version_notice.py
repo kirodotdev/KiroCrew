@@ -1,6 +1,6 @@
 """A goose outside the release Crew tested it on gets one warning row; it still runs.
 
-The tested range is 1.63.x: the release the goose capture README names for every
+The tested range is 1.64.x: the release the goose capture README names for every
 capture, and the VERIFIED RANGE ``agent_sdk/backends.py`` declares.
 
 """
@@ -28,11 +28,12 @@ HANDSHAKE = Path(__file__).resolve().parent / "fixtures/acp_frames/goose/handsha
 
 
 @pytest.mark.parametrize(
-    "version", ["1.60.2", "1.38.0", "1.64.0", "1.50.1", "2.0.0", "1.61.1", "1.62.0"]
+    "version",
+    ["1.60.2", "1.38.0", "1.65.0", "1.50.1", "2.0.0", "1.61.1", "1.62.0", "1.63.0"],
 )
 def test_outside_the_tested_range_warns_with_version_range_and_fix(version):
     issue = untested_version_issue(GOOSE, version)
-    assert f"goose {version} is outside the tested range 1.63.x" in issue
+    assert f"goose {version} is outside the tested range 1.64.x" in issue
     assert f"GOOSE_VERSION={GOOSE_TESTED_VERSION} bash" in issue
     assert "download_cli.sh" in issue
 
@@ -42,11 +43,11 @@ def test_outside_the_tested_range_warns_with_version_range_and_fix(version):
     [
         *(
             pytest.param(v, id=f"the_tested_range_is_silent-{v}")
-            for v in ["1.63.0", "1.63.1", "1.63.9", "1.63.0+build.3"]
+            for v in ["1.64.0", "1.64.1", "1.64.9", "1.64.0+build.3"]
         ),
         *(
             pytest.param(v, id=f"an_unreadable_version_is_silent_and_does_not_raise-{v}")
-            for v in ["", "unknown", "dev", "1.61", "v1.63.0", None]
+            for v in ["", "unknown", "dev", "1.61", "v1.64.0", None]
         ),
     ],
 )
@@ -96,8 +97,8 @@ def _provider_notice(backend, version):
 
 
 def test_the_provider_reads_the_session_handshake():
-    assert "1.64.0" in _provider_notice(GOOSE, "1.64.0")
-    assert _provider_notice(GOOSE, "1.63.0") == ""
+    assert "1.65.0" in _provider_notice(GOOSE, "1.65.0")
+    assert _provider_notice(GOOSE, "1.64.0") == ""
     assert _provider_notice(GOOSE, "") == ""
 
 
@@ -110,4 +111,4 @@ def test_a_new_session_outside_the_range_gets_one_notice_row(monkeypatch):
     )
     assert len(rows) == 1
     assert rows[0][2] == "notice"
-    assert "1.54.0" in rows[0][3] and "1.63.x" in rows[0][3]
+    assert "1.54.0" in rows[0][3] and "1.64.x" in rows[0][3]
