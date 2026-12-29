@@ -241,6 +241,7 @@ const SubagentRunCard = memo(function SubagentRunCard({
   // ran carrying an id found nowhere in the text), and ids the live slice has
   // since dropped (history reload, "Dismiss done").
   const fullyObservable = launch.ids.length >= total && counts.unknown === 0
+  const waveSettled = settled >= total && fullyObservable
 
   const label = counts.running > 0
     ? i18nT('pages.chat.subagentRunCard.agent_running', { count: counts.running })
@@ -253,16 +254,17 @@ const SubagentRunCard = memo(function SubagentRunCard({
       // the status chips report the members actually observed — a ratio like
       // "1 of 3 agents finished" would pin a permanently false statement in
       // scrollback, since the unobservable members can never be tallied.
-      ? settled >= total && fullyObservable
+      ? waveSettled
         ? didNotRun >= total
           ? i18nT('pages.chat.subagentRunCard.agent_never_started', { count: total })
           // A mixed wave says how many actually ran: "3 agents finished" over
-          // one that never started read as if all three had.
+          // one that never started read as if all three had. Only a finished run is
+          // known to have run: a failed or stopped one may have ended before its
+          // start, so with one of those the heading is the plain count.
           : didNotRun > 0
-            ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', {
-              count: total - didNotRun,
-              total,
-            })
+            ? counts.done + didNotRun >= total
+              ? i18nT('pages.chat.subagentRunCard.agent_ran_of_total', { count: counts.done, total })
+              : i18nT('pages.chat.subagentRunCard.agent', { count: total })
             : onlyStopped && counts.failed === 0
               ? i18nT('pages.chat.subagentRunCard.chip_stopped', { count: total })
               : i18nT('pages.chat.subagentRunCard.agent_finished', { count: total })
@@ -327,7 +329,7 @@ const SubagentRunCard = memo(function SubagentRunCard({
       : counts.failed > 0
         ? i18nT('pages.chat.subagentRunCard.state_failed')
         : settled > 0
-          ? settled >= total && fullyObservable
+          ? waveSettled
             ? onlyStopped
               ? i18nT('pages.chat.subagentCompletionCard.stopped')
               : i18nT('pages.chat.subagentRunCard.state_finished')
@@ -356,7 +358,10 @@ const SubagentRunCard = memo(function SubagentRunCard({
               ? <AlertCircle size={15} className="text-danger" />
               : settled > 0
                 ? onlyStopped
-                  ? <Square size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                  // A member still queued has no row yet, so the wave is not over.
+                  ? waveSettled
+                    ? <Square size={15} className="text-muted" data-testid="subagent-card-glyph-stopped" />
+                    : <Bot size={15} className="text-accent/70" data-testid="subagent-card-glyph-idle" />
                   : <CheckCircle2 size={15} className="text-ok" />
                 : queued > 0
                   ? <Clock size={15} className="text-muted" />

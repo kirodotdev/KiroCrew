@@ -701,6 +701,33 @@ describe('SubagentRunCard — stat chips and state glyph speak in words', () => 
     expect(screen.getByText('1 of 2 agents ran')).toBeTruthy()
   })
 
+  it('shows no settled mark while another member still waits to start', () => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected }) },
+    )
+    expect(screen.getByTestId('subagent-card-glyph-idle')).toBeTruthy()
+    expect(screen.queryByTestId('subagent-card-glyph-stopped')).toBeNull()
+    expect(screen.queryByTestId('subagent-card-state')).toBeNull()
+    expect(screen.getByTestId('subagent-card-stopped')).toBeTruthy()
+  })
+
+  it.each([
+    ['failed, as an expired start approval does', agent('a2', 'error')],
+    ['was stopped', agent('a2', 'stopped')],
+  ])('does not claim that a run beside a rejected start ran when it %s', (_why, other) => {
+    const rejected = { ...agent('a1', 'stopped'), startRejected: true } as SubagentActivity
+    renderWithProviders(
+      <SubagentRunCard launch={{ ids: ['a1', 'a2'], announced: 2 }} slot={SLOT} />,
+      { store: storeWith({ a1: rejected, a2: other }) },
+    )
+    expect(screen.getByText('2 agents')).toBeTruthy()
+    expect(screen.queryByText(/agents ran|finished/)).toBeNull()
+    expect(screen.getByTestId('subagent-card-stopped')).toBeTruthy()
+    expect(!!screen.queryByTestId('subagent-card-failed')).toBe(other.status === 'error')
+  })
+
   it('names the awaiting chip and the glyph for a parked wave', () => {
     const parked = { ...agent('a1', 'pending'), approval_id: 'spawn:a1' } as SubagentActivity
     renderWithProviders(

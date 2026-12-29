@@ -54,6 +54,10 @@ export function headline(parsed: ParsedSubagentCompletion): string {
   // live count read as fact months later is simply wrong. The ratio carries it —
   // "10 of 18 delivered" says what had landed without asserting a present tense.
   if (parsed.final) {
+    // Every run was stopped, so none of them finished.
+    if (parsed.total > 0 && parsed.stopped >= parsed.total) {
+      return i18nT('pages.chat.subagentCompletionCard.chip_stopped', { count: parsed.total })
+    }
     return i18nT('pages.chat.subagentCompletionCard.n_of_n_subagents_finished', {
       done: parsed.total,
       total: parsed.total,

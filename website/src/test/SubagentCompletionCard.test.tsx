@@ -957,6 +957,9 @@ describe('SubagentCompletionCard — tally chips and glyph speak in words', () =
     renderWithProviders(<SubagentCompletionCard message={msg(allStopped)} />, { store: store() })
     expect(screen.getByTestId('glyph-stopped')).toBeTruthy()
     expect(screen.getByTestId('glyph-state').textContent).toBe('Stopped')
+    // The heading and the chip's hidden words.
+    expect(screen.getAllByText('9 agents stopped')).toHaveLength(2)
+    expect(screen.queryByText(/finished/)).toBeNull()
   })
 
   it('says a mid-wave chunk is partly delivered', () => {
