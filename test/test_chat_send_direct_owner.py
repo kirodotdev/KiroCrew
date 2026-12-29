@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+from kiro_crew.testing.wait import await_until
 
 
 @web.middleware
@@ -57,7 +58,7 @@ async def test_only_an_unrelayed_owner_send_is_direct(
             "/api/chat", json={"message": "hello", "slot": "s1", **extra}, headers=headers
         )
         assert resp.status == 200
-        await asyncio.wait_for(ran.wait(), timeout=5)
+        await await_until(ran, what="the send handler to start the turn")
         await resp.text()
 
     assert seen == {"owner": True, "direct": direct}

@@ -139,6 +139,7 @@ async def test_queue_dispatch_preserves_recovery_provenance(
         "_directive_channel_origin": False,
         "_sound_automation": False,
         "_directive_owner_origin": False,
+        "_directive_direct_owner": False,
         "_directive_teammate_origin": (),
         "_queued_entries": ANY,
     }
@@ -265,6 +266,7 @@ async def test_dispatch_classifies_the_payload_not_the_recovery(
         _directive_channel_origin=False,
         _sound_automation=False,
         _directive_owner_origin=False,
+        _directive_direct_owner=False,
         _directive_teammate_origin=(),
         _queued_entries=ANY,
     )
