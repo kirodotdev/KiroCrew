@@ -393,7 +393,8 @@ class TestGitPushEnforcement:
         for cmd in (
             f'git commit -m "x $(date)" && {PUSH} origin feature/x',
             f'echo "$(date)"; {PUSH} origin feature/x',
-            f'echo "$(echo ")")"; {PUSH} origin feature/x',
+            f'git commit -m "x $(date +%Y-%m-%d)" && {PUSH} origin feature/x',
+            f'echo "$(echo ")")"; {PUSH} origin feature/x',  # main's answer: allowed there too
         ):
             assert is_denied(cmd) is None, cmd
         # A ``"`` the body holds as data flips the flat quote walk, so a live ``<(``
@@ -451,8 +452,8 @@ class TestGitPushEnforcement:
         """The fresh reading applies only when the line outside its fresh bodies is
         plain. With any other expansion or substitution there, the answer is the
         same with and without the fresh reading, so it is main's answer."""
-        from kiro_crew.security import deny_gate
-        from kiro_crew.security.shell_commands import _plain_line_split
+        from kiro_crew.security import push_floor_quoted_body
+        from kiro_crew.security.push_floor_quoted_body import _plain_line_split
 
         others = (
             "$x",
@@ -491,10 +492,15 @@ class TestGitPushEnforcement:
                     f'echo {other} "$(date)" && {PUSH} origin {target}',
                     f'git commit -m "x $(date)" && {PUSH} origin {target} {other}',
                 ]
+        # A body may hold only letters, digits, spaces and ``_ . , : / + % = -``, and
+        # no ``case``: one line per kind of character outside that list.
+        for inside in (*"'\"\\$`();&|<>{}[]*?!#~@^\t\u2019\n", " case "):
+            for target in ("feature/x", "main"):
+                lines.append(f'echo "$(echo a{inside}b)"; {PUSH} origin {target}')
         for line in lines:
             assert _plain_line_split(line) is None, line
         with_fresh = [is_denied(line) for line in lines]
-        monkeypatch.setattr(deny_gate, "_plain_line_split", lambda text: None)
+        monkeypatch.setattr(push_floor_quoted_body, "_plain_line_split", lambda text: None)
         assert [is_denied(line) for line in lines] == with_fresh
         for plain in (
             f'git commit -m "x $(date)" && {PUSH} origin feature/x',
@@ -507,9 +513,9 @@ class TestGitPushEnforcement:
     ) -> None:
         """The fresh reading decides only the ungated tag: even when it finds no
         push at all, a protected push the first reading found stays refused."""
-        from kiro_crew.security import deny_gate
+        from kiro_crew.security import push_floor_quoted_body
 
-        monkeypatch.setattr(deny_gate, "_plain_line_split", lambda text: [])
+        monkeypatch.setattr(push_floor_quoted_body, "_plain_line_split", lambda text: [])
         denial = is_denied(f'echo "$(date)"; {PUSH} origin main') or ""
         assert "git-publish-push-protected-branch-name" in denial, denial
 
