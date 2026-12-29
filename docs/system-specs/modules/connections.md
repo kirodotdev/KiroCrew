@@ -208,6 +208,29 @@ shows no approval link until you reload the tab (or, once that sign-in no longer
 waits, press its Connect): the owner id changing while the tab is open, and a
 sign-in by a `?token=` link opened on a page that is not the dashboard.
 
+A caller change drops the page's approval link at once. Either caller-change
+event bumps a caller generation that is part of the mint feed's query key, with
+no placeholder, so the card shows no link until the new caller's read answers,
+and a late read for the old caller lands in a key nobody reads (`gcTime: 0`). A
+refusal that answers a read a caller change overtook stops nothing.
+
+A refused read does not cancel this tab's local wait ("Waiting for approval").
+It hands the wait to the status feed instead: once a status read that started
+after the refusal returns, the provider moves from the tab's local waits to the
+status-fed ones, so the status feed ends the wait when the sign-in ends. A 403
+hands over that provider; a stale 401 hands over every local wait. There is no
+cancel and no timer.
+
+The MCP Servers row's sign-in (`McpRowSignIn`) polls the same GET. It ends its
+poll on the gate's refusal, while it waits for the link and while the link is
+shown: it clears the link and shows "Sign in as the dashboard owner to see the
+approval link." (`pages.overview.mcpTab.sign_in_link_owner_only`) for a 403, or
+the stale-session sentence for a 401. Every other failure keeps the poll. On
+either caller-change event while a sign-in is under way, before or after its
+150-poll authorize cap, it drops the link at once and reads the feed again as
+the new caller, with no new mint; the link comes back only when the gate lets
+that caller through.
+
 The POST, like `POST /api/connections/test`, refuses a registry provider the
 gallery hides (`registry.is_visible`, the predicate behind `get_visible_providers`)
 with the same 400 `unknown_provider` as an unknown slug, so a stale tab or a

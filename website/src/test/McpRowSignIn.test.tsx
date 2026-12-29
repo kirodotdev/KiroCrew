@@ -25,6 +25,7 @@ vi.mock('../api/client', async () => {
 import { queryClient } from '../api/queryClient'
 
 import { ApiError } from '../api/client'
+import { CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGED_EVENT } from '../api/callerChannel'
 import McpRowSignIn from '../pages/overview/McpRowSignIn'
 import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../pages/connections/mcpStagedEditsContext'
 
@@ -91,6 +92,68 @@ describe('McpRowSignIn', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/owner/i)
     expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
     expect(mockApi.connectionsMintState).toHaveBeenCalledTimes(phase === 'authorize' ? 2 : 1)
+  })
+
+  it('keeps polling through a failed read that is not the owner gate', async () => {
+    mockApi.connectionsMint.mockResolvedValue({ state: 'minting' })
+    mockApi.connectionsMintState
+      .mockRejectedValueOnce(new ApiError(500, 'Server Error', JSON.stringify({ code: 'internal' })))
+      .mockResolvedValue({ state: 'waiting', oauth_url: 'https://example.com/approve' })
+    render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await tickPolls(1)
+    expect(screen.queryByRole('alert')).toBeNull()
+    await tickPolls(1)
+    expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
+    expect(mockApi.connectionsMintState).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['plain', CALLER_CHANGED_EVENT],
+    ['mint-state', MINT_STATE_CALLER_CHANGED_EVENT],
+  ] as const)('drops the approval link at once on a %s caller change, then reads as the new caller', async (_kind, event) => {
+    mockApi.connectionsMint.mockResolvedValue({ state: 'minting' })
+    mockApi.connectionsMintState.mockResolvedValueOnce({ state: 'waiting', oauth_url: 'https://example.com/approve' })
+    render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await tickPolls(1)
+    expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
+    mockApi.connectionsMintState.mockRejectedValue(new ApiError(403, 'Refused', JSON.stringify({ code: 'owner_only' })))
+    act(() => { window.dispatchEvent(new Event(event)) })
+    expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
+    await tickPolls(1)
+    expect(screen.getByRole('alert')).toHaveTextContent(/owner/i)
+    expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
+  })
+
+  it('shows the link again after a caller change the owner gate lets through', async () => {
+    mockApi.connectionsMint.mockResolvedValue({ state: 'minting' })
+    mockApi.connectionsMintState.mockResolvedValue({ state: 'waiting', oauth_url: 'https://example.com/approve' })
+    render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await tickPolls(1)
+    act(() => { window.dispatchEvent(new Event(CALLER_CHANGED_EVENT)) })
+    expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
+    await tickPolls(1)
+    expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
+    expect(mockApi.connectionsMint).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the approval link at once on a caller change after the authorize poll cap is spent', async () => {
+    mockApi.connectionsMint.mockResolvedValue({ state: 'minting' })
+    mockApi.connectionsMintState.mockResolvedValue({ state: 'waiting', oauth_url: 'https://example.com/approve' })
+    render(<McpRowSignIn target={{ slug: 'notion' }} serverName="notion" />)
+    fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
+    await tickPolls(1)
+    await tickPolls(160)
+    // The cap is spent: no more reads, and the owner's link stays, as before.
+    expect(mockApi.connectionsMintState).toHaveBeenCalledTimes(151)
+    expect(screen.getByRole('link', { name: /Authorize notion/ })).toBeInTheDocument()
+    mockApi.connectionsMintState.mockRejectedValue(new ApiError(403, 'Refused', JSON.stringify({ code: 'owner_only' })))
+    act(() => { window.dispatchEvent(new Event(CALLER_CHANGED_EVENT)) })
+    expect(screen.queryByRole('link', { name: /Authorize notion/ })).toBeNull()
+    await tickPolls(1)
+    expect(screen.getByRole('alert')).toHaveTextContent(/owner/i)
   })
 
   it('signs in to an owner-configured server by its name, never through the provider routes', async () => {
