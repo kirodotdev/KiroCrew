@@ -22,6 +22,7 @@ from types import ModuleType
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_version_helpers import git_version
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -137,6 +138,9 @@ def _renames_repo(tmp_path: Path) -> Path:
     return repo
 
 
+#: The settings a git older than 2.45 does not read, so its plain output is the same with them.
+_READ_FROM_2_45 = ("diff.srcPrefix", "diff.dstPrefix")
+
 #: A host setting the pinned set must neutralize, and a call whose output it changes.
 _HOST_OUTPUT_SETTINGS = [
     ("status.renames", "false", ("status", "--porcelain=v1", "-z")),
@@ -157,7 +161,8 @@ def test_the_pinned_set_neutralizes_a_host_setting(
     repo = _renames_repo(tmp_path)
     host = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": value}
     # Positive control: plain git prints something else under the host setting.
-    assert _git(repo, *call, env=host) != _git(repo, *call)
+    if key not in _READ_FROM_2_45 or git_version() >= (2, 45):
+        assert _git(repo, *call, env=host) != _git(repo, *call)
     pinned = list(names.git_argv(*call)[1:])
     assert _git(repo, *pinned, env=host) == _git(repo, *pinned)
 
@@ -668,6 +673,100 @@ def test_update_check_compares_an_assume_unchanged_quoted_name(
     assert update_governance.hidden_worktree_edits(str(repo)) == []
     (repo / 'say"hi".py').write_text("edited behind the bit\n", encoding="utf-8")
     assert update_governance.hidden_worktree_edits(str(repo)) == ['say"hi".py']
+
+
+def _ratchet_scope(repo: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """``scripts/ratchet_scope.py`` pointed at *repo*. Its own git calls inherit the
+    process environment, so an exported git location is dropped for the test."""
+    from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+
+    for var in _GIT_LOCATION_VARS:
+        monkeypatch.delenv(var, raising=False)
+    scope = _load("scripts/ratchet_scope.py", "ratchet_scope_names")
+    monkeypatch.setattr(scope, "ROOT", repo)
+    return scope
+
+
+@pytest.mark.parametrize("config", _OUTPUT_CONFIG)
+def test_ratchet_scope_reads_the_added_lines_of_every_name(
+    odd_repo: tuple[Path, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    config: tuple[str, str] | None,
+) -> None:
+    repo, base, _head = odd_repo
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    if config:
+        (repo / ".gitattributes").write_text("*.py diff=tc\n", encoding="utf-8")
+        _git(repo, "config", *config)
+    scope = _ratchet_scope(repo, monkeypatch)
+    added = scope.added_lines("refs/remotes/origin/main...HEAD")
+    assert added == {**{name: {1} for name in (*ODD, GLOB)}, DECOY: {2, 3}}
+
+
+@pytest.mark.parametrize("inserted", ["++ b/b.py", CR_FORGED], ids=["plus-line", "cr-forged"])
+def test_ratchet_scope_never_reads_an_added_line_as_a_file_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inserted: str
+) -> None:
+    """The inserted line, read as a header, would give the next hunk to another file."""
+    body = "".join(f"line {n}\n" for n in range(1, 11))
+    repo = _repo(tmp_path, {"a.py": body})
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    edited = body.replace("line 1\n", f"line 1\n{inserted}\n").replace("line 9\n", "line nine\n")
+    (repo / "a.py").write_text(edited, encoding="utf-8")
+    scope = _ratchet_scope(repo, monkeypatch)
+    assert scope.added_lines("refs/remotes/origin/main...HEAD") == {"a.py": {2, 10}}
+
+
+@pytest.mark.parametrize("mode", _PATHSPEC_MODES)
+def test_ratchet_scope_reads_the_added_lines_of_one_file_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str | None
+) -> None:
+    repo = _repo(tmp_path, {GLOB: "x = 1\n", DECOY: "x = 1\n"})
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    (repo / GLOB).write_text("x = 1\ny = 2\n", encoding="utf-8")
+    # Read as a glob, GLOB also matches DECOY, whose lines 2 and 3 are added.
+    (repo / DECOY).write_text("x = 1\ny = 2\nz = 3\n", encoding="utf-8")
+    scope = _ratchet_scope(repo, monkeypatch)
+    if mode:
+        monkeypatch.setenv(mode, "1")
+    assert scope.added_lines_at(base, GLOB) == {2}
+
+
+def test_skill_split_reads_every_skill_at_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    split = _load("scripts/check_skill_split.py", "check_skill_split_names")
+    stems = ("plain", "sp ace", 'say"hi"', "caf\u00e9", "carriage\rreturn")
+    cores = {stem: f"src/kiro_crew/builtin_skills/{stem}/SKILL.md" for stem in stems}
+    repo = _repo(tmp_path, {core: "# s\n\nkeep me\nlose me\n" for core in cores.values()})
+    for core in cores.values():
+        (repo / core).write_text("# s\n\nkeep me\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+
+    assert sorted(split._base_skill_files("HEAD")) == sorted(cores.values())
+    assert split.main(["--base", "HEAD"]) == 1
+    lost = [line for line in capsys.readouterr().out.split("\n") if line.startswith("MISSING ")]
+    assert sorted(lost) == sorted(f"MISSING {stem}: lose me" for stem in stems)
+
+
+def test_fix_contract_judges_every_changed_and_untracked_name(
+    odd_repo: tuple[Path, str, str],
+) -> None:
+    contract = load_skill_script(
+        "check_fix_contract_names",
+        ROOT / "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py",
+    )
+    repo, base, _head = odd_repo
+    (repo / "sp ace.py").write_text("x = 3\n", encoding="utf-8")
+    untracked = ("un caf\u00e9.py", 'un"q".py', "un\rcr.py")
+    for name in untracked:
+        (repo / name).write_text("u\n", encoding="utf-8")
+    tracked = {contract.normalise_path(name) for name in (*ODD, GLOB, DECOY)}
+
+    committed, working, problem = contract.changed_paths(repo, base)
+    assert (sorted(committed), working, problem) == (sorted(tracked), ["sp ace.py"], "")
+    assert sorted(contract.untracked_paths(repo)[0]) == sorted(untracked)
+    assert contract.tracked_paths(repo) == (tracked, "")
 
 
 #: Exported by a hook or launcher for its own checkout, each would make a reader read

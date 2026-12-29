@@ -108,10 +108,12 @@ def _carried_in_reply(
     (*block_of*: member -> index), never by its text, since two members can
     return identical text. Omitted members are counted and logged once.
     """
+    from kiro_crew.mcp_reply_limit import length
+
     ends: list[int] = []
     end = -2
     for block in blocks:
-        end += 2 + len(sanitize_string(block))
+        end += 2 + length(sanitize_string(block))
         ends.append(end)
     if not ends or ends[-1] <= max_len:
         return sorted(block_of)  # nothing is cut
@@ -163,19 +165,24 @@ class _ResumeHold:
         self.deadline = deadline
         self.held = False
         # The release is sent once, and again only after an answer that says
-        # acceptance is unknown or the task store could not complete it.
+        # acceptance is unknown, the request was never sent, or the task store
+        # could not complete it.
         self.released = False
+        # A release that still owes the gateway a send: until a final answer
+        # lands, a failed probe must not end the hold and drop it (see probe).
+        self.release_pending = False
 
     def release_deferred(self, ids: set[str]) -> None:
         """Tell the gateway to stop awaiting *ids*, the members settled as deferral-held.
 
         Without this, a deferred member would hold the parent's resume until it
-        ends. Sent once before the first probe. A transport failure or
-        retryable store outage sends it again on the next probe; every final
-        answer, a refusal included, is sent only once.
+        ends. Sent once before the first probe. A transport failure (sent or
+        not) or retryable store outage sends it again on the next probe; every
+        final answer, a refusal included, is sent only once.
         """
         if self.released or not self.parent_id or not ids:
             return
+        self.release_pending = True
         try:
             res = mcp_core._post(
                 f"/api/spawn/{self.parent_id}/release-deferred",
@@ -185,13 +192,19 @@ class _ResumeHold:
             )
         except Exception:
             return  # transport: try again on the next probe
+        # A refused connection proves nothing reached the gateway
+        # (_retry_refused), so the release is still owed: resend it.
+        if isinstance(res, dict) and res.get("refused"):
+            return
         if isinstance(res, dict) and (
             res.get("transport_error")
+            or res.get("not_sent")
             or res.get("retry")
             or res.get("code") == _TASK_STORE_UNAVAILABLE_CODE
         ):
             return
         self.released = True
+        self.release_pending = False
 
     def probe(self) -> tuple[bool, dict[str, Any] | None]:
         """``(done, note)``: ``done`` False means ask again; ``note`` is the
@@ -217,8 +230,14 @@ class _ResumeHold:
         try:
             st = mcp_core._get(f"/api/spawn/{self.parent_id}/resume?wait_secs={hold:.1f}")
         except Exception:
+            # Unless a deferred release is still owed: advancing to collection
+            # would drop it for good, so hold another step and resend first.
+            if self.release_pending:
+                return False, None
             return True, None  # a gateway that cannot answer is not a reason to hold
         if not isinstance(st, dict) or st.get("error"):
+            if self.release_pending:
+                return False, None
             return True, None
         if st.get("known") is not True or st.get("granted") is not False:
             return True, None
@@ -429,6 +448,17 @@ class _SubAgentsStep(DeferredTool):
         # blocking tool returned before writing one.
         self._counts: dict[str, int] | None = None
 
+    #: What a ``subagent:`` caller is told instead of a promise of completion events.
+    _NO_EVENTS_NOTE = (
+        "[Subagent completion event] messages will not reach this caller; "
+        "read a listed run with spawn_status for its result."
+    )
+
+    def _events_reach(self) -> bool:
+        """False for a ``subagent:`` parent, which its children's completions reach by
+        the bell only (``spawn._completion_ends_in_bell``; this module may not import it)."""
+        return not self.parent_session.startswith("subagent:")
+
     def due_at(self) -> float:
         return self.next_due
 
@@ -439,7 +469,8 @@ class _SubAgentsStep(DeferredTool):
         keep running, so "retry the call" would run them twice: answer with
         their ids instead, worded without naming a cause this step cannot
         see. Nothing is marked collected, so each child's completion event
-        still arrives. With no child accepted yet AND no member whose POST
+        still arrives (none reaches a ``subagent:`` parent, which is told to use
+        ``spawn_status``). With no child accepted yet AND no member whose POST
         failed in transport (acceptance unknown) -- turned away before its
         first member was submitted, or every member plainly refused -- nothing
         runs, so the whole call may safely be retried: ``None`` keeps the
@@ -457,8 +488,13 @@ class _SubAgentsStep(DeferredTool):
                     "note": (
                         "This wait could not be continued; these sub-agents were already "
                         "spawned, were NOT cancelled and keep running. Do not "
-                        "spawn them again. Their [Subagent completion event] messages still "
-                        "arrive; poll spawn_list or spawn_status for progress."
+                        "spawn them again. "
+                        + (
+                            "Their [Subagent completion event] messages still "
+                            "arrive; poll spawn_list or spawn_status for progress."
+                            if self._events_reach()
+                            else self._NO_EVENTS_NOTE
+                        )
                     ),
                 }
             )
@@ -614,6 +650,10 @@ class _SubAgentsStep(DeferredTool):
             self.hold.release_deferred(self.deferral_settled)
             done, self.resume_note = self.hold.probe()
             self.next_due = mcp_core.time.monotonic()
+            if not done and self.hold.release_pending:
+                # The probe failed at once rather than holding server-side;
+                # pace the release resend instead of spinning until deadline.
+                self.next_due += min(1.0, max(0.0, self.deadline - self.next_due))
             if not done:
                 return None
             self.phase = "collect"
@@ -669,6 +709,50 @@ class _SubAgentsStep(DeferredTool):
             return
         self.next_due = now + self.POLL_INTERVAL
 
+    #: What ``sanitize_response`` puts where it cuts a reply.
+    _CUT_MARK = "\n…[response truncated]"
+
+    @classmethod
+    def _fit_reply(
+        cls,
+        results: list[str],
+        records: list[str],
+        block_of: Mapping[str, int],
+        *,
+        max_len: "int | None" = None,
+    ) -> tuple[str, list[str]]:
+        """The reply text and the members it carries, with every closing record whole.
+
+        ``sanitize_response`` cuts the TAIL off a reply over *max_len*, where the
+        call's own *records* follow the member *results*, and the records reach the
+        caller nowhere else. So over the cap the cut is made in the results, with the
+        same mark, and the records follow it whole within *max_len*. Records that
+        alone do not fit leave the reply to a later cut: the transport's keeps the
+        first *max_len*, so members are judged against that, while an engine that takes
+        less may show only the two ends, so none is carried. On the class: a module-level name
+        would need an entry in the ``mcp_tools.spawn`` facade manifest. Without *max_len*
+        the cut is what the calling engine takes (``mcp_reply_limit``); below the
+        transport's it is always made here, so a member counted as carried is.
+        """
+        from kiro_crew.mcp_reply_limit import length, limited, reply_limit
+
+        max_len = reply_limit() if max_len is None else max_len
+        blocks = results + records
+        whole = "\n\n".join(blocks)
+        if (records or limited()) and length(sanitize_string(whole)) > max_len:
+            tail = "\n\n" + sanitize_string("\n\n".join(records)) if records else ""
+            budget = max_len - len(cls._CUT_MARK) - length(tail)
+            if budget > 0:
+                head = sanitize_string("\n\n".join(results))
+                carried = _carried_in_reply(results, block_of, max_len=budget)
+                kept = head[:budget]
+                while length(kept) > budget:
+                    kept = kept[: len(kept) - (length(kept) - budget + 1) // 2]
+                return kept + cls._CUT_MARK + tail, carried
+            if limited():
+                return whole, []
+        return whole, _carried_in_reply(blocks, block_of, max_len=max_len)
+
     def _collect(self) -> str:
         # Collect results
         sa_results: list[str] = []
@@ -677,8 +761,8 @@ class _SubAgentsStep(DeferredTool):
         _block_of: dict[str, int] = {}
         # Children the wait ended on, with the state each was last seen in. The
         # wait expiring is a fact about THIS call, not about them: they keep their
-        # own execution budget, are never cancelled here, and their completion
-        # events still arrive, so the caller is told how to keep following them
+        # own execution budget, are never cancelled here, and are not marked
+        # collected, so the caller is told how to keep following them
         # rather than told they failed.
         _unsettled: dict[str, str] = {}
         # Members accepted and still not started when the wait ended (gate-deferred,
@@ -766,6 +850,8 @@ class _SubAgentsStep(DeferredTool):
                 record["guard_note"] = guard_note
             _block_of[aid] = len(sa_results)
             sa_results.append(json.dumps(record))
+        # Every block from here on is a closing record, kept whole by ``_fit_reply``.
+        member_blocks = len(sa_results)
         if _unsettled:
             # The wait can end before max_wait (a failed read settles its pass).
             waited = mcp_core.time.monotonic() - (self.deadline - self.max_wait)
@@ -779,9 +865,13 @@ class _SubAgentsStep(DeferredTool):
                         "query": "spawn_status/spawn_list",
                         "note": (
                             "The blocking wait ended; these sub-agents were NOT cancelled and "
-                            "keep running on their own budget. Their [Subagent completion "
-                            "event] messages still arrive; poll spawn_list or spawn_status "
-                            "for progress."
+                            "keep running on their own budget. "
+                            + (
+                                "Their [Subagent completion event] messages still arrive; "
+                                "poll spawn_list or spawn_status for progress."
+                                if self._events_reach()
+                                else self._NO_EVENTS_NOTE
+                            )
                         ),
                     }
                 )
@@ -797,9 +887,14 @@ class _SubAgentsStep(DeferredTool):
                         "agents": never_started,
                         "note": (
                             "Queued, not started: accepted, and waiting for the reason given. "
-                            "They start on their own once it clears and their [Subagent "
-                            "completion event] messages arrive as usual; nothing was "
-                            "cancelled. Do not spawn them again."
+                            + (
+                                "They start on their own once it clears and their [Subagent "
+                                "completion event] messages arrive as usual; nothing was "
+                                "cancelled. Do not spawn them again."
+                                if self._events_reach()
+                                else "They start on their own once it clears; nothing was "
+                                "cancelled. Do not spawn them again. " + self._NO_EVENTS_NOTE
+                            )
                         ),
                     }
                 )
@@ -807,13 +902,35 @@ class _SubAgentsStep(DeferredTool):
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
         self._append_unsettled(sa_results)
-        self._carried_ids = _carried_in_reply(sa_results, _block_of)
+        results, records = sa_results[:member_blocks], sa_results[member_blocks:]
+        reply, self._carried_ids = self._fit_reply(results, records, _block_of)
+        if not self._events_reach() and len(self._carried_ids) < len(_block_of):
+            # No completion event brings a result past the cut to a ``subagent:``
+            # parent, so the reply names those members. The cut is judged with room
+            # held for a record naming every member, then made at that same budget.
+            note = "These results did not fit in this reply. " + self._NO_EVENTS_NOTE
+
+            def past(ids: list[str]) -> str:
+                record = {"status": "past_the_cut", "task_ids": ids, "query": "spawn_status"}
+                return json.dumps({**record, "note": note})
+
+            from kiro_crew.mcp_reply_limit import reply_limit
+
+            widest = past(sorted(_block_of))
+            _, carried = self._fit_reply(results, records + [widest], _block_of)
+            named = past(sorted(set(_block_of) - set(carried)))
+            reply, self._carried_ids = self._fit_reply(
+                results,
+                records + [named],
+                _block_of,
+                max_len=reply_limit() - len(widest) + len(named),
+            )
         self._counts = {
             "completed": completed,
             "still_running": still_running,
             "errored": errored,
         }
-        return "\n\n".join(sa_results)
+        return reply
 
     def on_settled(self, text: str) -> None:
         # Only the driver's accepted-result commit writes this tool's own row and

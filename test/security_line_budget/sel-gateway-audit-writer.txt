@@ -1,0 +1,2 @@
++11
+The deny gate, exfil and OAuth emitters write through sel() so a spawned app backend sends its rows to the gateway: one import line in exfil.py for the re-export. In deny_gate.py the deny-exception emitter builds the log before it checks the mute (an exception is granted only when the log can be built) and, while muted, refuses an unavailable writer and a writer that may not sign, and the import of the writer type takes a few lines.

@@ -175,8 +175,10 @@ class TestTheFirstTimeoutEndsTheSnapshot:
 
         stalls = [i for i, (name, _) in enumerate(fakes.ax.calls) if name == "stalled read"]
         assert len(stalls) == 1
-        later = [name for name, _ in fakes.ax.calls[stalls[0] + 1 :]]
-        assert "AXUIElementCopyAttributeValue" not in later
+        rest = fakes.ax.calls[stalls[0] + 1 :]
+        later = [name for name, _ in rest]
+        read = [args[1] for name, args in rest if name == "AXUIElementCopyAttributeValue"]
+        assert read == ["AXRole", "AXTitle"], "only what decides whether the tree may be shown"
         assert "AXUIElementCopyActionNames" not in later
         assert "AXUIElementIsAttributeSettable" not in later
 

@@ -63,7 +63,12 @@ const pi = {
   sendMessage(message, options) {
     if (!streaming) throw new Error("a steer was queued on an idle agent");
     const text = message.content.map((p) => p.text).join("");
-    sent.push({ text, deliverAs: options?.deliverAs ?? null, triggerTurn: options?.triggerTurn });
+    sent.push({
+      text,
+      display: message.display,
+      deliverAs: options?.deliverAs ?? null,
+      triggerTurn: options?.triggerTurn,
+    });
     queued.push({ role: "custom", ...message });
   },
 };
@@ -208,8 +213,10 @@ class _Rig:
 
 def _sent(out: dict[str, Any]) -> list[str]:
     # Queued as a steer, and never with triggerTurn: false, which pi would hold to
-    # the end of the turn instead of reading before the next model call.
+    # the end of the turn instead of reading before the next model call. Never
+    # displayed, which pi-acp 0.0.36 would send to the client as reply text.
     assert all(s["deliverAs"] == "steer" and s.get("triggerTurn") is None for s in out["sent"])
+    assert all(s["display"] is False for s in out["sent"])
     return [s["text"] for s in out["sent"]]
 
 

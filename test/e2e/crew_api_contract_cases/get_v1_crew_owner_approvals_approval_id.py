@@ -11,6 +11,10 @@ def _waits(body: Any) -> None:
     assert body["state"] == "pending" and body["decided_by"] is None, body
     # The wrapped backend's command, as the approval card shows it.
     assert "touch " in body["arguments"]["input"], body
+    # Its call and the options the engine offered. A one-off turn's chat is not in the list.
+    said = body["crew"]
+    assert said["tool_call_id"] and said["chat"] is None, body
+    assert said["options"] and all(set(o) == {"id", "kind", "label"} for o in said["options"]), body
 
 
 def _was_allowed_by_the_owner(body: Any) -> None:

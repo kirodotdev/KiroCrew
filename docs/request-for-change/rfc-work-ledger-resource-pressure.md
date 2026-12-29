@@ -65,7 +65,7 @@ itself based on current use.
 
 | Part | Where | What it does today | Gap |
 |---|---|---|---|
-| Posture | `_classify` in `src/kiro_crew/resource_status.py` | `ample` / `tight` (at or below `agent.resource_pressure_gb`, 4 GB) / `critical` (at or below `agent.resource_critical_gb`, 2 GB) / `unknown`. Memory only, cgroup-clamped. Load is reported, never classified. | none for memory |
+| Posture | `_classify` in `src/kiro_crew/resource_status.py` | `ample` / `tight` (at or below the tight line: `agent.resource_pressure_gb`, 4 GB floor, or 15% of the memory agents can use) / `critical` (at or below the critical line: `agent.resource_critical_gb`, 2 GB floor, or 5%) / `unknown`. Memory only, cgroup-clamped. Load is reported, never classified. | none for memory |
 | `[RESOURCES]` line | `ContextManager.build_message` | Added to any turn while posture is tight or critical. | Only on a turn. A conductor with no turn never sees it. |
 | Admission gate | `admission_check`, `cached_admission_check` (both in `resource_status.py`) | Refuses background work (cron, task-runner steps, helper turns) at critical; admits on `unknown`. | Work-ledger `create` does not consult it. |
 | Episode model | `ResourcePressureNotifier` in `src/kiro_crew/notifications/resource_pressure.py` | Samples every 30 s (`SAMPLE_INTERVAL_SECS`). An episode runs from the first non-ample probe to the first ample one. Alerts critical at once (re-alert every 30 min, `CRITICAL_REALERT_SECS`), tight after 600 s sustained (`SUSTAINED_TIGHT_SECS`), one recovery note. `unknown` is not a signal. | Talks to the notification bus (the person), not to conductors. |

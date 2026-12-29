@@ -234,6 +234,28 @@ class TestAddDocument:
         assert sorted(_items(kstore, a["source_id"])) == ["body a", "body b"]
 
     @pytest.mark.asyncio
+    async def test_a_bots_two_retros_of_one_day_both_stay_searchable(self, pipeline, kstore):
+        """The uri form a bot's prompt teaches (``retro/<date>-<topic>``) keeps one
+        day's retros apart; saving under the same uri again revises that one."""
+        async def save(uri, text):
+            return await add_agent_document(pipeline, title="Retro", content=text,
+                                            source_uri=uri, member_id="member-a")
+
+        first = await save("retro/2026-12-22-login", "walrus login retro")
+        await save("retro/2026-12-22-search", "pelican search retro")
+
+        def found(word):
+            return [r["content"] for r in HybridRetriever(kstore).search(
+                word, source_id=first["source_id"])]
+
+        assert "walrus login retro" in found("walrus")
+        assert "pelican search retro" in found("pelican")
+
+        await save("retro/2026-12-22-login", "ocelot login retro")
+        assert sorted(_items(kstore, first["source_id"])) == [
+            "ocelot login retro", "pelican search retro"]
+
+    @pytest.mark.asyncio
     async def test_there_is_no_path_parameter(self, pipeline, tmp_path):
         # A path would have to be opened here on behalf of whatever supplied it,
         # and an agent-supplied path is exactly where a component can be swapped

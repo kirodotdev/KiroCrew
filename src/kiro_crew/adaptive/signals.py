@@ -102,9 +102,10 @@ GATE_SUFFICIENT_ALONE = frozenset({SIGNAL_MEMORY, SIGNAL_GATE_FAILURES, SIGNAL_G
 class Thresholds:
     """Every knob the classifier reads. Defaults are RFC §5.2 starting values.
 
-    Memory thresholds are in MB and default to the ``resource_pressure_gb`` /
-    ``resource_critical_gb`` pair the ``[RESOURCES]`` advisory already uses,
-    so the controller and the advisory never disagree about "tight".
+    Memory thresholds are in MB. The controller sets them to the lines the
+    ``[RESOURCES]`` advisory uses (``resource_status.resolve_memory_lines``,
+    critical unclamped) and follows them as they move, so the controller and
+    the advisory never disagree about "tight".
     """
 
     lag_decrease_ms: float = 250.0

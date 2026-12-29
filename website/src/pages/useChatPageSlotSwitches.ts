@@ -40,7 +40,7 @@ export function useForkSession({
   // history; with it off the plain entry already forks with history. A primitive, so it can sit in
   // the transcript renderer's dependency list.
   const forkDirectionChoice = forkCfg?.tail_fork_enabled === true
-  const handleFork = useCallback(async (visibleIndex: number, messageId?: string, explicitDirection?: 'head', memoryMode?: PrivateForkMemoryMode): Promise<boolean> => {
+  const handleFork = useCallback(async (visibleIndex: number | undefined, messageId?: string, explicitDirection?: 'head', memoryMode?: PrivateForkMemoryMode): Promise<boolean> => {
     if (!activeSlot) return false
     let direction: 'head' | 'tail' = 'head' // hoisted so the catch advises the same way
     let control: string | undefined

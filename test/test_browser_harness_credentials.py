@@ -322,9 +322,10 @@ def test_a_malformed_or_expired_cookie_is_dropped(raw: Any) -> None:
 
 
 def test_the_snapshot_walker_never_reads_document_cookie() -> None:
-    walker = (Path(supervisor.__file__).parent / "snapshot_walker.js").read_text(encoding="utf-8")
-    assert "document.cookie" not in walker
-    assert "cookieStore" not in walker
+    for name in ("snapshot_walker.js", "snapshot_walker_html.js"):
+        walker = (Path(supervisor.__file__).parent / name).read_text(encoding="utf-8")
+        assert "document.cookie" not in walker
+        assert "cookieStore" not in walker
 
 
 def test_no_helper_the_agent_reaches_can_read_cookies() -> None:
@@ -388,6 +389,8 @@ def _supervisor_with_fakes(
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", launch)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", launch, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", launch)
 
     async def user_ws(_choice: Any) -> str:

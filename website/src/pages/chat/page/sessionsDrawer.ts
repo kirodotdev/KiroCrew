@@ -1,5 +1,6 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
 import { openingHidesSessionList } from '../../../lib/crewMode'
+import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
@@ -69,6 +70,8 @@ interface SessionsDrawerOptions {
   sidebarPinnedRef: MutableRefObject<boolean>
   sidebarAutoHidden: MutableRefObject<boolean | null>
   toggleAct: () => void
+  /** When the closed session on its way was picked (`useOpeningSession`). */
+  openingSince: number | undefined
 }
 
 /**
@@ -78,7 +81,7 @@ interface SessionsDrawerOptions {
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
-/** The window width from which a worker view keeps the sessions list open: the
+/** The shell row width from which a worker view keeps the sessions list open: the
  *  left nav, the list, a 560px chat and the side panel all fit. */
 export const CREW_WORKER_ROOMY_PX = 1600
 
@@ -97,7 +100,7 @@ export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): bo
 export function useSessionsDrawer({
   embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
   hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
-  toggleAct,
+  toggleAct, openingSince,
 }: SessionsDrawerOptions) {
   /**
    * Mobile sessions drawer, as ONE value rather than an open flag plus a
@@ -379,6 +382,9 @@ export function useSessionsDrawer({
     closeSidebar()
   }, [activeSlot]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (isMobile && crewWindow) closeSidebar() }, [crewWindow]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A closed session the user picked shows its title and skeleton in the pane before it
+  // becomes the active one: the pick dismisses the drawer then, not once it is open.
+  useEffect(() => { if (isMobile && openingSince !== undefined) closeSidebar() }, [openingSince]) // eslint-disable-line react-hooks/exhaustive-deps
   // Leaving the mobile viewport: drop the panel with no slide. There is no
   // mobile drawer to animate on the other side of that crossing, and the
   // desktop sidebar owns its own open state. The history entry goes with it —
@@ -670,7 +676,7 @@ export function useSessionsDrawer({
       // Entering a worker hides the list only on a desktop page with the preview
       // down; with the preview expanded the list is already its hide to restore.
       if (isMobile || embedded || previewExpanded) return
-      if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
+      if (window.innerWidth - safeAreaSideX() >= CREW_WORKER_ROOMY_PX) return
       if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
       setSidebarPinned(false)
       return

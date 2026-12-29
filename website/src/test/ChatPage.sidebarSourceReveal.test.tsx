@@ -16,7 +16,7 @@
  * Harness mirrors ChatPage.selfHostedSources.test.tsx: stub everything ChatPage
  * pulls in that is irrelevant here, and capture the props handed to the panel.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -185,6 +185,19 @@ const renderChatPage = () => {
 
 const latest = () => panelSnapshots[panelSnapshots.length - 1]
 
+/** The warm-up's wait for the panel covers its cold lazy import and first commit,
+ *  which a loaded worker can stretch past findBy's default second. */
+const COLD_PANEL_TIMEOUT_MS = 5000
+
+// The page and its open panel draw four lazily loaded parts, and the first mount waits for them. That mount is this one.
+beforeAll(async () => {
+  await Promise.all([import('../pages/chat/page/UnrestoredTabsNotice'), import('../pages/chat/ThinkingTip'), import('../components/chat/PreparingReplyBubbleView')])
+  renderChatPage()
+  fireEvent.click(screen.getByText('reveal-pr'))
+  await screen.findByTestId('side-panel', {}, { timeout: COLD_PANEL_TIMEOUT_MS })
+  cleanup()
+})
+
 describe('ChatPage – sidebar chip reveals a source in the panel', () => {
   beforeEach(() => {
     __resetPanelTabs()
@@ -217,7 +230,7 @@ describe('ChatPage – sidebar chip reveals a source in the panel', () => {
     expect(latest().sources).toEqual([AGENT_PR])
   })
 
-  it('keeps a revealed pull request AND a revealed issue on the same session', () => {
+  it('keeps a revealed pull request AND a revealed issue on the same session', async () => {
     // Regression: a single last-one-wins reveal record meant revealing the issue
     // evicted the pull request, its injection vanished from `sources`, and the
     // Changes reconciliation normalised the selection onto a DIFFERENT pull
@@ -226,6 +239,7 @@ describe('ChatPage – sidebar chip reveals a source in the panel', () => {
     fireEvent.click(screen.getByText('reveal-pr'))
     fireEvent.click(screen.getByText('reveal-issue'))
 
+    await waitFor(() => expect(screen.getByTestId('side-panel')).toBeInTheDocument())
     expect(latest().issues).toEqual([USER_ISSUE])
     expect(latest().selectedIssueUrl).toBe(USER_ISSUE)
     // The pull request survived the second reveal, still selected.

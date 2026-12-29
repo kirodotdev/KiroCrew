@@ -1,15 +1,16 @@
 """Garbage collection for the shared CPython bytecode cache.
 
-The packaged desktop app launches the gateway with ``PYTHONPYCACHEPREFIX``
-pointing at ``<data home>/cache/pycache`` so the embedded interpreter never
-writes ``__pycache__`` inside the signed app bundle (which would break the
-codesign seal — see ``website/electron/main.js``). PEP 3147 mirrors every
-imported source file's absolute path under that prefix, and CPython only ever
-adds entries, so the gateway owns eviction. The sandbox env scrub keeps the
-prefix out of the agent subtree (``sandbox._PYTHON_ENV_PREFIXES``), which
-removes the unbounded input — ephemeral foreign interpreters each minting a
-fresh path-keyed mirror — but the gateway's own interpreter tree still
-accretes entries, and installs that predate the scrub carry multi-GB residue.
+``<data home>/cache/pycache`` is where a gateway started with
+``PYTHONPYCACHEPREFIX`` pointing there keeps its bytecode. The desktop app
+starts the gateway with an empty prefix instead
+(``website/electron/gateway-env.js``), so the gateway's bytecode never comes
+from this folder, which the agent subtree can write (see below). PEP 3147
+mirrors every imported source file's absolute path under such a prefix, and
+CPython only ever adds entries, so the gateway owns eviction. The sandbox env
+scrub keeps the prefix out of the agent subtree
+(``sandbox._PYTHON_ENV_PREFIXES``), which removes the unbounded input —
+ephemeral foreign interpreters each minting a fresh path-keyed mirror — and
+installs whose gateway kept its bytecode here carry multi-GB residue.
 
 Deleting any entry is always safe: a ``.pyc`` is a derived artifact and
 CPython transparently recompiles it on the next import (at worst a marginally
@@ -93,7 +94,7 @@ def pycache_cache_dir() -> Path:
     """The bytecode-cache root the GC prunes.
 
     Only ever returns Kiro Crew's own configured cache directory. The
-    interpreter's *active* ``sys.pycache_prefix`` (set from Electron's
+    interpreter's *active* ``sys.pycache_prefix`` (set from
     ``PYTHONPYCACHEPREFIX``) is honored **only when it resolves to that same
     configured directory** — its exact path form is then authoritative. An
     arbitrary user-set prefix pointing anywhere else must never become a

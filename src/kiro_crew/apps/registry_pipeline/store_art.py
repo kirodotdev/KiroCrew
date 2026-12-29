@@ -61,6 +61,8 @@ from kiro_crew.apps.registry_pipeline.caches import (
     _MANIFEST_CACHE_TTL,
     _blob_cache_dir,
     _clear_prewarm_budget_mark,
+    _external_registry_cache_identity,
+    _external_registry_cache_path,
     _installed_manifest_cache_path,
     _manifest_cache_path,
     _read_manifest_cache,
@@ -69,7 +71,6 @@ from kiro_crew.apps.registry_pipeline.caches import (
     _write_prewarm_budget_mark,
 )
 from kiro_crew.apps.registry_pipeline.checkout import (
-    _KILL_GRACE_PERIOD,
     _git_fetch_branch,
     _rmtree_force_settled,
 )
@@ -87,9 +88,16 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_target,
     _strip_git_target_userinfo,
 )
+from kiro_crew.apps.registry_pipeline.prewarm_batch import (
+    _finish_prewarm_batch,
+    _PrewarmBatchState,
+    _retrieve_batch_cancellation,
+    _run_prewarm_owner,
+)
 from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
+    _effective_registries,
     _is_supported_registry_transport,
     _owner_designated_repo_target,
     _registry_trust_tier_of,
@@ -1348,114 +1356,19 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
 #: refresh into fifty simultaneous ssh sessions against one forge.
 _PREWARM_CONCURRENCY = 4
 
-#: Seconds the whole prewarm batch may take. The prewarm runs inline on the listing
-#: request that missed the index cache, so 20 s is the CANCELLATION deadline for the
-#: batch's clones, not a hard ceiling on the wait: the batch runs as one gather task
-#: waited on by ``asyncio.wait({batch}, timeout=...)``, and at the deadline the batch
-#: is cancelled and its cleanup is settled in a SEPARATE bounded phase
-#: (:data:`_PREWARM_CLEANUP_BUDGET`), so the request may additionally wait up to that
-#: budget for the cancelled clones' process-group kill and scratch-dir removal
-#: (``_fetch_owner_tier_store_assets``'s ``finally`` -> ``_rmtree_force_settled``); a
-#: cleanup still running then is DETACHED so the request returns. Splitting the two
-#: budgets is deliberate: a single ``asyncio.wait_for`` over the gather would cancel
-#: the workers at the deadline and then await their unbounded cleanup INSIDE that same
-#: call, so a hanging forge on a slow filesystem would stall the listing past the
-#: budget with no bound. Rows still cold when the budget runs out stay cold until the
-#: next fresh fetch; cancelling their in-flight clone is safe because ``checkout``'s
-#: git runner kills the process group on ``CancelledError`` and
-#: :func:`_fetch_owner_tier_store_assets` removes its scratch clone in ``finally``.
-_PREWARM_BATCH_BUDGET = 20.0
-
-
-#: Seconds the batch's post-budget CANCELLATION and cleanup phase may take before the
-#: listing request stops waiting for it. Once :data:`_PREWARM_BATCH_BUDGET` fires, the
-#: in-flight clones are cancelled and each ``_fetch_owner_tier_store_assets`` runs its
-#: ``finally`` -> :func:`_rmtree_force_settled`: a process-group kill (whose own grace
-#: is ``checkout._KILL_GRACE_PERIOD``, currently 5 s) followed by a scratch-dir
-#: ``rmtree``. That settle is otherwise UNBOUNDED, so a hanging forge plus a slow
-#: filesystem turns a cold App Store load into a multi-tens-of-seconds stall on top of
-#: the batch budget. This bounds it: the cleanup phase gets its own budget, and on
-#: expiry the still-running cleanup is DETACHED into a background task so the request
-#: returns. Set to twice the process-kill grace -- the floor is ``_KILL_GRACE_PERIOD``
-#: (a single kill grace), and one clone's kill-then-rmtree can legitimately take a bit
-#: more than one grace, so a value below it would abandon cleanups that were about to
-#: finish; well above it just delays the return with nothing left to wait on.
-_PREWARM_CLEANUP_BUDGET = float(2 * _KILL_GRACE_PERIOD)
-
-
-#: Cleanup tasks detached when :data:`_PREWARM_CLEANUP_BUDGET` expires, held so the
-#: event loop does not garbage-collect a still-running task (``asyncio`` keeps only a
-#: weak reference to a bare ``create_task`` result). Each task removes itself on
-#: completion. The detached work is idempotent -- ``_rmtree_force_settled`` tolerates
-#: an already-removed scratch dir under the system tempdir -- so a detached cleanup
-#: finishing after the request returned is safe, and a test can await this set to
-#: observe the finish.
-_PENDING_PREWARM_CLEANUPS: set[asyncio.Task[Any]] = set()
-
-
-def _retrieve_batch_cancellation(batch: asyncio.Future[Any]) -> None:
-    """Mark a cancelled prewarm batch's outcome as retrieved.
-
-    ``asyncio.gather`` records a requested cancellation with
-    ``set_exception(CancelledError())``, not ``cancel()``, so a batch the budget or an
-    outer cancel stopped finishes holding an exception nobody reads. At GC the loop
-    handler then logs ``_GatheringFuture exception was never retrieved`` and
-    ``crash_guard`` writes an ``ASYNCIO UNHANDLED`` record to ``crash.log`` for an
-    outcome this module expects and handles. That cancellation is consumed silently;
-    any other exception (only a programming error can
-    reach the gather, since ``_worker`` swallows per-row failures) is logged here,
-    because reading it to check its type clears the never-retrieved report. On the
-    in-budget path ``batch.result()`` re-raises the same error to the caller, so such
-    an error is reported twice; that is accepted, because only a programming error
-    reaches the gather and a cancel path has no other reader.
-    """
-    if batch.cancelled():
-        return
-    exc = batch.exception()
-    if exc is not None and not isinstance(exc, asyncio.CancelledError):
-        logger.error("store art prewarm batch failed: %r", exc, exc_info=exc)
-
-
-def _detach_prewarm_cleanup(unfinished: asyncio.Future[Any]) -> None:
-    """Move a still-running post-budget cleanup off the request path.
-
-    *unfinished* is the gather of the batch's workers, cancelled at the batch budget
-    and still settling its clones' cleanup when :data:`_PREWARM_CLEANUP_BUDGET`
-    expired. Wrapping it in a background task, retained in :data:`_PENDING_PREWARM_CLEANUPS`
-    until it completes, lets the listing request return while the cleanup finishes on
-    its own. Logged once so a persistently slow cleanup is visible.
-    """
-
-    async def _finish() -> None:
-        try:
-            await unfinished
-        except (asyncio.CancelledError, Exception):
-            # The workers were already cancelled; this only drains their cleanup.
-            # Any residue (a cancellation re-raise, an OSError from a torn-down
-            # scratch dir) is nothing the returned request can act on.
-            pass
-
-    task = asyncio.ensure_future(_finish())
-    _PENDING_PREWARM_CLEANUPS.add(task)
-    task.add_done_callback(_PENDING_PREWARM_CLEANUPS.discard)
-    logger.warning(
-        "store art prewarm: cleanup exceeded its %.0fs budget; detached to finish in the "
-        "background so the listing request returns",
-        _PREWARM_CLEANUP_BUDGET,
-    )
-
 
 #: Rows one prewarm batch will CONSIDER for a clone. An owner-tier index is external
 #: input and can list thousands of rows; retaining every one and creating a task per
 #: row before the budget fires (the old ``todo.append`` + ``asyncio.gather`` shape)
 #: grows memory with the index size, not with what a batch can actually finish. What
 #: a batch CAN finish is bounded anyway: :data:`_PREWARM_BATCH_BUDGET` divided by the
-#: per-clone cost (measured ~0.4 s) at :data:`_PREWARM_CONCURRENCY` width is on the
-#: order of two hundred clones, so a cap of 200 is at or above the reachable ceiling.
-#: A larger index is examined as a window that moves: each batch starts at the row
-#: after the last one the previous batch examined (:data:`_PREWARM_NEXT_ROW`) and
-#: wraps at the end, so every row is reached within ``ceil(rows / cap)`` fresh
-#: fetches while one batch still examines at most the cap.
+#: per-clone cost (measured ~0.4 s on a near forge, ~10 s on a remote one) at
+#: :data:`_PREWARM_CONCURRENCY` width is on the order of two hundred remote clones, so
+#: a cap of 200 is at or above the reachable ceiling. A larger index is examined as a
+#: window that moves: each batch starts at the row after the last one the previous
+#: batch examined (:data:`_PREWARM_NEXT_ROW`) and wraps at the end, so every row is
+#: reached within ``ceil(rows / cap)`` fresh fetches while one batch still examines at
+#: most the cap.
 _PREWARM_MAX_ROWS = 200
 
 
@@ -1463,9 +1376,82 @@ _PREWARM_MAX_ROWS = 200
 #: at, for an index longer than :data:`_PREWARM_MAX_ROWS`. Read and advanced with no
 #: ``await`` between, so two batches of one registry that overlap take consecutive
 #: windows. An index that fits the cap drops its entry, so this holds one int per
-#: configured registry that is longer than the cap. Kept in memory: a restart starts
-#: the window at the top again, which costs one extra pass and loses no row.
+#: configured registry that is longer than the cap. It is also kept in a file beside
+#: the index cache (:func:`_prewarm_cursor_path`), read when this map has no entry, so
+#: the first batch after a restart goes on where the last one stopped.
 _PREWARM_NEXT_ROW: dict[str, int] = {}
+
+
+def _prewarm_cursor_path(reg: Any) -> Path:
+    """The window cursor file beside *reg*'s index cache, keyed by the same identity."""
+    cache_path = _external_registry_cache_path(_external_registry_cache_identity(reg))
+    # As long as the ``.failed.json`` marker's suffix, so the cursor fits the same
+    # Windows path budget as the index cache and its marker.
+    return cache_path.with_name(cache_path.name[: -len(".json")] + ".cursor.json")
+
+
+def _read_prewarm_cursor(reg: Any) -> int:
+    """The persisted window start for *reg*, or 0 when absent or not a plain number.
+
+    The cache dir is agent-writable, so the file is read once no-follow with a tiny
+    ceiling. The value only picks which rows are examined first; every row still
+    passes every gate, and the caller takes it modulo the index length.
+    """
+    try:
+        # A decimal row index, nothing more.
+        result = _read_pinned_sidecar(_prewarm_cursor_path(reg), max_bytes=32)
+    except (OSError, AttributeError, TypeError, ValueError):
+        return 0
+    text = "" if result is None else result[0].decode("ascii", errors="replace").strip()
+    return int(text) if text.isdecimal() and text.isascii() else 0
+
+
+#: Serialises cursor writes, so a write of a superseded batch, still running in its
+#: thread after that batch was cancelled, cannot land after the newer one.
+_PREWARM_CURSOR_LOCK = threading.Lock()
+
+
+def _write_prewarm_cursor(reg: Any, position: int | None, registry_name: str) -> None:
+    """Persist *position* as *reg*'s next window start, or drop it for ``None`` (best-effort).
+
+    Written only while *position* is still the in-memory next row of *registry_name*:
+    a newer batch that moved the window has already written its own position.
+    """
+    with _PREWARM_CURSOR_LOCK:
+        if _PREWARM_NEXT_ROW.get(registry_name) == position:
+            _store_prewarm_cursor(reg, position)
+
+
+def _store_prewarm_cursor(reg: Any, position: int | None) -> None:
+    """Write or drop the cursor through the PINNED cache directory, never by name.
+
+    The cache directory is agent-writable, so a by-name write or unlink would follow a
+    linked ``cache``/``app-manifests`` out of the data home; as in
+    :func:`_publish_pinned_asset`, a link at either component is refused.
+    """
+    try:
+        path = _prewarm_cursor_path(reg)
+        with open_pinned_descendant_dir(
+            config_dir(),
+            ("cache", "app-manifests"),
+            what="manifest-cache directory",
+            create=True,
+            refusal=OSError,
+        ) as leaf:
+            if position is None:
+                if leaf is not None:
+                    try:
+                        os.unlink(path.name, dir_fd=leaf)
+                    except FileNotFoundError:
+                        pass
+                else:
+                    path.unlink(missing_ok=True)
+            elif leaf is not None:
+                atomic_write(path, str(position), parent_dir_fd=leaf)
+            else:
+                atomic_write(path, str(position))
+    except (OSError, AttributeError, TypeError, ValueError) as exc:
+        logger.debug("store art prewarm: could not persist the window cursor: %s", exc)
 
 
 #: The row fields the prewarm retains per candidate -- everything
@@ -1585,21 +1571,36 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     skipped). Installed rows go first; up to ``_PREWARM_CONCURRENCY - 1`` cancelled
     installed rows follow them, ahead of the untried rows, and the rest join the
     marked rows of their art group. Every failure is per-row and logged, never raised, because the store
-    listing that triggered the fetch must render whatever art did land. The batch as
-    a whole is bounded by :data:`_PREWARM_BATCH_BUDGET`, for the same reason.
+    listing that triggered the fetch must render whatever art did land. The listing
+    waits at most :data:`_PREWARM_LISTING_WAIT`; the batch as a whole, background
+    included, is bounded by :data:`_PREWARM_BATCH_BUDGET`.
 
     Returns the number of rows whose manifest was fetched this call.
     """
-    if not entries:
-        return 0
     registry_name = _public_registry_name(reg)
+    # Each fresh index runs in a new owner task that supersedes the registry's older one.
+    return await _run_prewarm_owner(
+        registry_name, lambda state: _prewarm_registry_rows(reg, entries, registry_name, state)
+    )
+
+
+async def _prewarm_registry_rows(
+    reg: Any, entries: list[dict[str, Any]], registry_name: str, state: _PrewarmBatchState
+) -> Any:
+    """Pick the rows one prewarm owner clones (see :func:`_prewarm_owner_tier_store_assets`).
+
+    Returns ``None`` when nothing is to be cloned, else the zero-argument callable that
+    runs the workers over the picked rows.
+    """
+    if not entries:
+        return None
     # Read the tier off the SAME row object whose index was just fetched, never by
     # re-resolving the name: config.json is agent-writable, so a name looked up
     # again could now point at a granted repository while *entries* came from an
     # index the agent chose.
     tier = await asyncio.to_thread(_registry_trust_tier_of, reg)
     if tier != _TRUST_OWNER:
-        return 0
+        return None
 
     # The provenance gate below judges every row against the SAME set of foreign
     # claims, so the sources (bundled registry file + each sibling's cache) are
@@ -1617,6 +1618,8 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     cold_marked: list[tuple[float, dict[str, Any]]] = []
     stale_marked: list[tuple[float, dict[str, Any]]] = []
     field_rejects = 0
+    # Ids of kept rows whose declared art is already cached (only their manifest aged).
+    art_cached: set[int] = set()
     # The window is chosen FIRST, before any per-row work, and bounds rows EXAMINED
     # rather than rows kept: an owner-tier index is external input and can list
     # thousands of rows, and the per-row provenance/cache/backoff reads below are
@@ -1626,12 +1629,18 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     # stays out of reach (see _PREWARM_NEXT_ROW).
     total = len(entries)
     window = min(total, _PREWARM_MAX_ROWS)
-    start = _PREWARM_NEXT_ROW.get(registry_name, 0) % total
+    # Read the persisted cursor first: no ``await`` may split the read-and-advance.
+    persisted = 0
+    if window < total and registry_name not in _PREWARM_NEXT_ROW:
+        persisted = await asyncio.to_thread(_read_prewarm_cursor, reg)
+    start = _PREWARM_NEXT_ROW.get(registry_name, persisted) % total
+    next_row: int | None = None
     if window < total:
-        _PREWARM_NEXT_ROW[registry_name] = (start + window) % total
+        next_row = _PREWARM_NEXT_ROW[registry_name] = (start + window) % total
     else:
         _PREWARM_NEXT_ROW.pop(registry_name, None)
         start = 0
+    await asyncio.to_thread(_write_prewarm_cursor, reg, next_row, registry_name)
     for offset in range(window):
         entry = entries[(start + offset) % total]
         if not isinstance(entry, dict):
@@ -1731,14 +1740,15 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
         # reader of a release, so behind a long cold queue the app read as current for
         # several fresh fetches. Capped so one worker is always free for untried rows.
         marked_at = await asyncio.to_thread(_read_prewarm_budget_mark, entry)
+        art_present = await asyncio.to_thread(_stale_row_art_present, entry)
+        if art_present:
+            art_cached.add(id(slim))
         if await asyncio.to_thread(_installed_manifest_cache_path(entry).is_file):
             if marked_at is None:
                 installed.append(slim)
             else:
-                art = await asyncio.to_thread(_stale_row_art_present, entry)
-                installed_marked.append((marked_at, art, slim))
+                installed_marked.append((marked_at, art_present, slim))
             continue
-        art_present = await asyncio.to_thread(_stale_row_art_present, entry)
         if marked_at is not None:
             (stale_marked if art_present else cold_marked).append((marked_at, slim))
         elif art_present:
@@ -1765,9 +1775,21 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
             field_rejects,
             _PREWARM_FIELD_MAX_LEN,
         )
-    if not todo:
-        return 0
+    if not todo or asyncio.get_running_loop().time() >= state.deadline:
+        return None
+    # Only the slim rows outlive the scan: the full index and the scan's locals are
+    # released before the workers run, however long they take.
+    return lambda: _run_prewarm_workers(reg, registry_name, todo, art_cached, state)
 
+
+async def _run_prewarm_workers(
+    reg: Any,
+    registry_name: str,
+    todo: list[dict[str, Any]],
+    art_cached: set[int],
+    state: _PrewarmBatchState,
+) -> int:
+    """Clone *todo* through a fixed pool of workers until the batch deadline."""
     # A FIXED pool of at most _PREWARM_CONCURRENCY workers pulls rows from a queue,
     # so the number of in-flight clone coroutines never exceeds the concurrency width
     # regardless of how many rows the batch holds -- the old "one task per row, gated
@@ -1779,9 +1801,12 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     for entry in todo:
         queue.put_nowait(entry)
-    landed: list[str] = []
-    # Set once the batch budget runs out, before the workers are cancelled.
-    budget_spent: list[bool] = []
+    landed = state.landed
+    budget_spent = state.budget_spent
+    # Once the listing stopped waiting, no row whose art is cached is started, and each
+    # row's tier and provenance are read again before its clone: the batch-start reads
+    # can be minutes old by then.
+    listing_gone = state.listing_gone
 
     async def _worker() -> None:
         while True:
@@ -1789,6 +1814,12 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
                 entry = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
+            if listing_gone and (
+                id(entry) in art_cached
+                or await asyncio.to_thread(_row_warm_now, entry)
+                or await _background_row_refused(reg, entry, registry_name)
+            ):
+                continue
             try:
                 ok = await _fetch_owner_tier_store_assets(entry, registry_name)
             except asyncio.CancelledError:
@@ -1811,80 +1842,67 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
                 await asyncio.to_thread(_clear_prewarm_budget_mark, entry)
 
     worker_count = min(_PREWARM_CONCURRENCY, len(todo))
-    # The workers run as one gather task so the batch budget and the post-budget
-    # cleanup can be bounded SEPARATELY. ``asyncio.wait_for(gather, budget)`` would
-    # cancel the workers at the deadline and then await their cleanup to settle
-    # INSIDE that same call -- and each ``_fetch_owner_tier_store_assets`` finally
-    # runs ``_rmtree_force_settled`` (a process-group kill plus a scratch ``rmtree``),
-    # which is unbounded, so a hanging forge on a slow filesystem stalls the listing
-    # request for tens of seconds past the budget. Instead: wait the batch budget for
-    # the workers, then, if they are still running, cancel them and wait only
-    # ``_PREWARM_CLEANUP_BUDGET`` for the cleanup to settle; a cleanup still running
-    # then is DETACHED to finish in the background so the request returns now. The
-    # detached ``rmtree`` is idempotent over a system-tempdir scratch dir, so
-    # finishing later is safe.
-    workers = asyncio.gather(*(_worker() for _ in range(worker_count)))
+    # The workers run as one gather task so the waits and the post-budget cleanup are
+    # bounded SEPARATELY (see prewarm_batch._PREWARM_BATCH_BUDGET). With
+    # ``return_exceptions`` a cancelled gather completes only once EVERY worker has
+    # unwound, so its cleanup settle covers each clone's process-group kill.
+    workers = asyncio.gather(*(_worker() for _ in range(worker_count)), return_exceptions=True)
     batch = asyncio.ensure_future(workers)
     batch.add_done_callback(_retrieve_batch_cancellation)
-    try:
-        await asyncio.wait({batch}, timeout=_PREWARM_BATCH_BUDGET)
-    except asyncio.CancelledError:
-        # The whole prewarm coroutine was cancelled from OUTSIDE (a gateway
-        # shutdown mid cold load), not the batch budget elapsing. ``asyncio.wait``
-        # does NOT cancel the futures it waits on when it is itself cancelled, so
-        # ``batch`` -- and its up-to-``_PREWARM_CONCURRENCY`` owner-credentialed
-        # clones with their scratch dirs -- would be left running detached with no
-        # one to settle them. Cancel it and let its workers' cleanup
-        # (``_fetch_owner_tier_store_assets``'s ``finally`` -> process-group kill +
-        # ``rmtree``) settle before propagating, bounded by the same
-        # ``_PREWARM_CLEANUP_BUDGET`` the budget path uses so a hanging forge cannot
-        # hold shutdown open. ``asyncio.wait({batch}, ...)`` -- not
-        # ``wait_for(shield(batch), ...)`` -- because the settling batch re-raises
-        # ``CancelledError`` as it unwinds, and ``asyncio.wait`` reports that by the
-        # task's absence from ``done`` rather than raising it, so it is not confused
-        # with a fresh cancellation of this handler. A cleanup still running at the
-        # deadline is DETACHED so shutdown is not held open. This path re-raises the
-        # ORIGINAL cancellation regardless.
-        batch.cancel()
-        done, _pending = await asyncio.wait({batch}, timeout=_PREWARM_CLEANUP_BUDGET)
-        if batch not in done:
-            _detach_prewarm_cleanup(batch)
-        raise
-    if batch.done():
-        # Surface a non-cancellation crash of the gather itself; per-row failures are
-        # already swallowed inside ``_worker``, so this is only a programming error.
-        batch.result()
-        fetched = len(landed)
-        logger.info(
-            "store art prewarm: registry %r fetched %d of %d row(s)",
-            registry_name,
-            fetched,
-            len(todo),
-        )
-        return fetched
+    return await _finish_prewarm_batch(registry_name, batch, state, len(todo))
 
-    # Budget elapsed with workers still in flight: cancel them, then bound the
-    # cleanup settle. ``asyncio.wait({batch}, timeout=...)`` -- not
-    # ``asyncio.wait_for(asyncio.shield(batch), ...)`` -- because the settling batch
-    # re-raises ``CancelledError`` as it unwinds, and ``wait_for`` surfaces that as a
-    # ``CancelledError`` INDISTINGUISHABLE from one delivered to THIS task from
-    # outside: a bare ``except CancelledError: pass`` would then silently swallow a
-    # real outer cancellation. ``asyncio.wait`` never raises the awaited task's own
-    # ``CancelledError``, so the batch's unwind is reported by its absence from
-    # ``done`` while an OUTER cancellation propagates out of the ``await`` naturally.
-    # A cleanup still running at the deadline (``batch`` not in ``done``) is DETACHED
-    # so the request returns now.
-    budget_spent.append(True)
-    batch.cancel()
-    done, _pending = await asyncio.wait({batch}, timeout=_PREWARM_CLEANUP_BUDGET)
-    if batch not in done:
-        _detach_prewarm_cleanup(batch)
-    logger.warning(
-        "store art prewarm: registry %r exceeded its %.0fs batch budget; "
-        "%d row(s) fetched, %d left cold until the next fresh fetch",
-        registry_name,
-        _PREWARM_BATCH_BUDGET,
-        len(landed),
-        len(todo) - len(landed),
+
+def _row_warm_now(entry: dict[str, Any]) -> bool:
+    """True when *entry* turned warm since the scan (a listing fetched it meanwhile)."""
+    return _store_assets_warm(entry, _read_manifest_cache(entry))
+
+
+def _registry_still_configured(reg: Any) -> bool:
+    """True when a registry in force has *reg*'s name, repository and branch."""
+    identity = _external_registry_cache_identity(reg)
+    return any(
+        _external_registry_cache_identity(row) == identity for row in _effective_registries()
     )
-    return len(landed)
+
+
+async def _background_row_refused(reg: Any, entry: dict[str, Any], registry_name: str) -> bool:
+    """Re-run the tier and provenance gates for *entry* before a background clone.
+
+    Minutes can pass between the batch start and a background clone: the operator may
+    have revoked the registry's owner tier, or a sibling may have claimed the key.
+    The tier is read off the same *reg* object whose index was fetched, and the
+    registry must still be configured with that object's source identity: the
+    provenance gate excludes the claimant by name, so a name repointed at another
+    source would otherwise drop the new source from the claims.
+    """
+    if not await asyncio.to_thread(_registry_still_configured, reg):
+        _sel_credential_decision(
+            "prewarm_store_art_owner_tier",
+            _entry_git_url(entry),
+            granted=False,
+            reason="registry_repointed",
+        )
+        return True
+    if await asyncio.to_thread(_registry_trust_tier_of, reg) != _TRUST_OWNER:
+        _sel_credential_decision(
+            "prewarm_store_art_owner_tier",
+            _entry_git_url(entry),
+            granted=False,
+            reason="owner_tier_revoked",
+        )
+        return True
+    claims = await asyncio.to_thread(_prewarm_foreign_claims, registry_name)
+    if not _prewarm_provenance_ambiguous(registry_name, entry.get("repo", ""), claims):
+        return False
+    logger.warning(
+        "store art prewarm: skipping %s (repo key provenance ambiguous across configured "
+        "sources)",
+        entry.get("name", ""),
+    )
+    _sel_credential_decision(
+        "prewarm_store_art_owner_tier",
+        _entry_git_url(entry),
+        granted=False,
+        reason="ambiguous_provenance",
+    )
+    return True

@@ -493,6 +493,8 @@ async def resolve_session_choices(
             query,
             fetch_limit,
             meaning_accept=_may_offer_filter(sessions, native_key),
+            # An incognito transcript is never offered, so it takes no window slot.
+            visible_only=True,
         )
         # Read before the title fallback below can replace the rows: the content
         # search is what the window bounded, whatever the fallback then finds.

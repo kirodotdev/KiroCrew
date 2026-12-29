@@ -17,11 +17,11 @@ name: AI Review Human Override
 #
 # Agent sign-off: an AI agent may post the command from its owner's own
 # account, labelled. Such a comment carries
-# `<!-- agent-signoff on_behalf_of=<login> grant=<link> -->` and the visible
-# line `Agent sign-off on behalf of @<login>.`. It is recorded only when the
-# login is the comment's author, the link names a decision entry on the
-# default branch that holds `Agent sign-off grant: @<login>`, the lane is not
-# `all` and the PR is not a fork; the record then says "Agent sign-off" on a
+# `<!-- agent-signoff on_behalf_of=<login> -->` and the visible
+# line `Agent sign-off on behalf of @<login>.`, plus a `Human permission:`
+# line stating what the person allowed, which the record
+# repeats. It is recorded only when the login is the comment's author, the
+# lane is not `all` and the PR is not a fork; the record then says "Agent sign-off" on a
 # third hidden line every lane reads. A malformed marker is refused, never
 # recorded as a person's judgment. A comment with no marker is recorded
 # exactly as before. Rules: .github/scripts/agent_signoff.py.
@@ -133,10 +133,6 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
           RELEASE_RECORD: ${{ runner.temp }}/release_record.py
           AGENT_SIGNOFF: ${{ runner.temp }}/agent_signoff.py
-          # An agent sign-off's grant entry is read at the commit this workflow
-          # runs from, on the default branch.
-          WORKFLOW_SHA: ${{ github.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
 
@@ -257,7 +253,6 @@ jobs:
             exit 1
           fi
           agent_signoff=false
-          grant_path=""
           if [ "$(jq -r '.present' <<<"$marker")" = "true" ]; then
             if [ "$(jq -r '.ok' <<<"$marker")" != "true" ]; then
               post_notice "$(jq -r '.notice' <<<"$marker")"
@@ -271,42 +266,7 @@ jobs:
               post_notice "Agent sign-off not recorded: an agent sign-off names one lane, never \`all\`."
               exit 1
             fi
-            grant_path="$(jq -r '.grant_path' <<<"$marker")"
-            grant_text=""
-            grant_read=""
-            grant_err="$(mktemp)"
-            for attempt in 1 2 3; do
-              if grant_text="$(gh api -H "Accept: application/vnd.github.raw" \
-                "repos/$REPO/contents/$grant_path?ref=$WORKFLOW_SHA" 2>"$grant_err")"; then
-                grant_read=1
-                break
-              fi
-              if grep -qiE 'HTTP 404|Not Found' "$grant_err"; then
-                grant_read=404
-                break
-              fi
-              echo "Reading the grant entry $grant_path failed on attempt $attempt."
-              if [ "$attempt" -lt 3 ]; then
-                sleep "$attempt"
-              fi
-            done
-            rm -f "$grant_err"
-            if [ -z "$grant_read" ]; then
-              post_notice "Agent sign-off not recorded: the grant entry \`$grant_path\` could not be READ (the API did not answer after 3 attempts). This is not a judgement about it; re-issue the command once the API is healthy."
-              exit 1
-            fi
-            if [ "$grant_read" = "404" ]; then
-              post_notice "Agent sign-off not recorded: \`$grant_path\` is not an entry on \`$DEFAULT_BRANCH\`. A grant must be merged before an agent can use it."
-              exit 1
-            fi
-            if ! grant_missing="$(printf '%s' "$grant_text" | env LOGIN="$ACTOR" python3 "$AGENT_SIGNOFF" grant-problems)"; then
-              post_notice "Agent sign-off not recorded: the grant entry could not be read. Re-issue the command."
-              exit 1
-            fi
-            if [ -n "$grant_missing" ]; then
-              post_notice "Agent sign-off not recorded: \`$grant_path\` does not grant agent sign-off for @$ACTOR ($grant_missing)."
-              exit 1
-            fi
+            permission_text="$(jq -r '.permission' <<<"$marker")"
             agent_signoff=true
           fi
 
@@ -377,13 +337,12 @@ jobs:
           # "Agent sign-off" instead of "Human judgment".
           marker="<!-- ai-review-human-override target=$target head=$head actor=$ACTOR source=$COMMENT_ID -->"
           if [ "$agent_signoff" = "true" ]; then
-            if ! agent_line="$(env ON_BEHALF_OF="$ACTOR" GRANT_PATH="$grant_path" python3 "$AGENT_SIGNOFF" render)"; then
+            if ! agent_line="$(env ON_BEHALF_OF="$ACTOR" python3 "$AGENT_SIGNOFF" render)"; then
               post_notice "Agent sign-off not recorded: the record line could not be rendered. Re-issue the command."
               exit 1
             fi
-            grant_url="https://github.com/$REPO/blob/$DEFAULT_BRANCH/$grant_path"
-            printf -v decision_body '%s\n%s\n%s\n## Agent sign-off recorded\n\nAn AI agent recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`, on behalf of @%s, from that account, under [this standing grant](%s). This is an agent sign-off, not a judgment @%s made in person.\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new sign-off._' \
-              "$marker" "$record_line" "$agent_line" "$release_class" "$release_class" "$target" "$head" "$ACTOR" "$grant_url" "$ACTOR" "$reason"
+            printf -v decision_body '%s\n%s\n%s\n## Agent sign-off recorded\n\nAn AI agent recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`, on behalf of @%s, from that account, with the permission quoted below. This is an agent sign-off, not a judgment @%s made in person.\n\n> %s\n\n**Human permission** quoted by the agent:\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new sign-off._' \
+              "$marker" "$record_line" "$agent_line" "$release_class" "$release_class" "$target" "$head" "$ACTOR" "$ACTOR" "$reason" "$permission_text"
           else
             printf -v decision_body '%s\n%s\n## Human judgment recorded\n\n@%s recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`.\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new judgment._' \
               "$marker" "$record_line" "$ACTOR" "$release_class" "$release_class" "$target" "$head" "$reason"
@@ -621,21 +580,31 @@ jobs:
               return 0
             fi
             want="$lane-pr-$PR-$fork_trigger"
-            enc="$(jq -rn --arg name "$check_name" '$name | @uri')"
-            # filter=all: the default (latest) returns one check-run per name,
-            # which can be a sibling pull request's row on a shared head.
-            if ! rows="$(gh api --method GET --paginate \
-              "repos/$REPO/commits/$HEAD/check-runs?check_name=$enc&per_page=100&filter=all" \
-              2>"$ERR_FILE")"; then
-              fail_lane "$label" "reading the $check_name check-runs on $HEAD failed ($(read_error)); re-run the latest $fork_workflow run manually"
-              return 0
+            # A fork GPT row posted before the check was renamed carries the old
+            # name; it is still this attempt's bound row.
+            names=("$check_name")
+            if [ "$check_name" = "GPT 6.2 Review" ]; then
+              names+=("GPT 6.1 Review")
             fi
-            if ! row="$(printf '%s' "$rows" | jq -cs --arg x "$want" '
-                [.[].check_runs[] | select(.external_id == $x)]
-                | max_by(.id) // empty' 2>"$ERR_FILE")"; then
-              fail_lane "$label" "the $check_name check-runs on $HEAD could not be parsed ($(read_error)); re-run the latest $fork_workflow run manually"
-              return 0
-            fi
+            row=""
+            for name in ${names[@]+"${names[@]}"}; do
+              enc="$(jq -rn --arg name "$name" '$name | @uri')"
+              # filter=all: the default (latest) returns one check-run per name,
+              # which can be a sibling pull request's row on a shared head.
+              if ! rows="$(gh api --method GET --paginate \
+                "repos/$REPO/commits/$HEAD/check-runs?check_name=$enc&per_page=100&filter=all" \
+                2>"$ERR_FILE")"; then
+                fail_lane "$label" "reading the $name check-runs on $HEAD failed ($(read_error)); re-run the latest $fork_workflow run manually"
+                return 0
+              fi
+              if ! row="$(printf '%s' "$rows" | jq -cs --arg x "$want" '
+                  [.[].check_runs[] | select(.external_id == $x)]
+                  | max_by(.id) // empty' 2>"$ERR_FILE")"; then
+                fail_lane "$label" "the $name check-runs on $HEAD could not be parsed ($(read_error)); re-run the latest $fork_workflow run manually"
+                return 0
+              fi
+              [ -n "$row" ] && break
+            done
             if [ -z "$row" ]; then
               echo "$label has posted no check-run for PR #$PR at this attempt ($want); its run reads the record before it reviews or publishes."
               return 0
@@ -749,7 +718,7 @@ jobs:
             rerun_reviewer "claude-review.yml" "Opus 5.5" "Opus 5.5 Review" "opus" "fork-opus-review.yml"
           fi
           if [ "$TARGET" = "gpt" ] || [ "$TARGET" = "all" ]; then
-            rerun_reviewer "codex-review.yml" "GPT 6.1" "GPT 6.1 Review" "gpt" "fork-gpt-review.yml"
+            rerun_reviewer "codex-review.yml" "GPT 6.2" "GPT 6.2 Review" "gpt" "fork-gpt-review.yml"
           fi
           if [ "$TARGET" = "design" ] || [ "$TARGET" = "all" ]; then
             rerun_reviewer "design-review.yml" "Design Review" "Design Review" "design" "fork-design-review.yml"
@@ -774,8 +743,21 @@ jobs:
             rerun_reviewer "security-scope-review.yml" "Security Scope Review" "Security Scope Review" "scope" "fork-security-scope-review.yml"
           fi
 
-          if [ -n "$failed_lanes" ]; then
-            post_notice "$recorded, but the following reviewer lane(s) could not be re-run automatically: **$failed_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
+          # An old run that could not be re-run (GitHub refuses one past its
+          # re-run window) gets the old-run notice below, which names the push
+          # that works; a manual re-run is named only for the rest.
+          manual_lanes=""
+          lanes_failed=()
+          [ -z "$failed_lanes" ] || IFS=',' read -ra lanes_failed <<<"$failed_lanes"
+          for lane in ${lanes_failed[@]+"${lanes_failed[@]}"}; do
+            lane="${lane# }"
+            case ", $old_failed_lanes, " in
+              *", $lane, "*) ;;
+              *) manual_lanes="${manual_lanes:+$manual_lanes, }$lane" ;;
+            esac
+          done
+          if [ -n "$manual_lanes" ]; then
+            post_notice "$recorded, but the following reviewer lane(s) could not be re-run automatically: **$manual_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
               || echo "::warning::could not post the rerun-failure notice"
           fi
           if [ -n "$old_lanes" ]; then
@@ -783,7 +765,7 @@ jobs:
               || echo "::warning::could not post the old-run notice"
           fi
           if [ -n "$old_failed_lanes" ]; then
-            post_notice "$recorded. The **$old_failed_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, so a manual re-run would pass on this record with a \"Human judgment\" note, not an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
+            post_notice "$recorded. The **$old_failed_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, and they could not be re-run: a re-run, where GitHub still allows one, would pass on this record with a \"Human judgment\" note, not an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
               || echo "::warning::could not post the old-run notice"
           fi
 

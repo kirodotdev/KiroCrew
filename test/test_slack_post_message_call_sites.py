@@ -94,7 +94,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         " ended, a one-way refusal",
     ),
     "slack/events.py": (4, "!stop and !restart notices and the not-authorized refusal"),
-    "slack/events_inbound.py": (1, "the fixed !stop notice helper, moved out of events.py"),
+    "slack/events_inbound.py": (
+        2,
+        "the fixed !stop notice helper, moved out of events.py, and the fixed bot turn"
+        " limit line",
+    ),
     "slack/events_slash.py": (1, "the /kirocrew conductor parent message, a defused goal line"),
     "slack/files.py": (1, "notes for images Slack refused to upload"),
     "slack/gateway_runtime/cron_delivery.py": (
@@ -114,8 +118,10 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        85,
+        86,
         "slash and text command replies: fixed status and help text, the"
+        " !jobs list and stop reply (descriptions redacted and escaped in"
+        " slack/thread_jobs.py), the"
         " channel-agent link refusal, the !channel and !voice global"
         " config-save refusals, the !voice global usage reply, the !bot"
         " list and its refusals, the !ta memory-binding refusals, the"

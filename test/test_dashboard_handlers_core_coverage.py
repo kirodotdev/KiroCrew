@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -939,6 +940,29 @@ class TestSttConfigEndpoint:
             assert json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["threads"] == 0
 
     @pytest.mark.asyncio
+    async def test_get_reads_the_cpu_quota_off_the_event_loop(
+        self, seeded_config, monkeypatch
+    ) -> None:
+        """Auto follows a cgroup quota, and a cold host reading is probed in the GET's
+        worker thread, never on the event loop."""
+        from kiro_crew import session_start_sizing as sss
+
+        probed_on: list[int] = []
+
+        def _probe() -> sss.HostCapacity:
+            probed_on.append(threading.get_ident())
+            return sss.HostCapacity(affinity_cpus=64, quota_cpus=2.0, cpus=2, available_gb=16.0)
+
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 64)
+        monkeypatch.setattr(sss, "_host_cached", None)
+        monkeypatch.setattr(sss, "probe_host_capacity", _probe)
+        monkeypatch.setenv(STT_THREADS_ENV, "auto")
+        async with TestClient(TestServer(_stt_app())) as client:
+            body = await (await client.get("/api/config/stt")).json()
+        assert (body["threads_auto"], body["threads_env"]) == (1, "1")
+        assert probed_on and threading.get_ident() not in probed_on
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("junk", [-1, MAX_THREADS + 1, 1.5, True, "lots", [8]])
     async def test_threads_put_skips_junk(self, seeded_config, junk) -> None:
         async with TestClient(TestServer(_stt_app())) as client:
@@ -1032,7 +1056,7 @@ class TestSttConfigCustomModelBoundary:
         """A real file in the models directory, so the owner's save passes the
         path check and every refusal below is about the CALLER, not the file."""
         stt_models.models_dir().mkdir(parents=True, exist_ok=True)
-        (stt_models.models_dir() / self._PATH).write_bytes(b"weights")
+        (stt_models.models_dir() / self._PATH).write_bytes(b"lmgg\x99\xca\x00\x00weights")
 
     @pytest.fixture(autouse=True)
     def _quiet_probes(self, _floor_monkeypatch):
@@ -1444,7 +1468,7 @@ class TestSttConfigCustomModelPath:
     @pytest.mark.asyncio
     async def test_a_file_in_the_models_dir_is_stored(self, seeded_config, fake_sel) -> None:
         stt_models.models_dir().mkdir(parents=True, exist_ok=True)
-        (stt_models.models_dir() / "ggml-mine.bin").write_bytes(b"weights")
+        (stt_models.models_dir() / "ggml-mine.bin").write_bytes(b"lmgg\x99\xca\x00\x00weights")
 
         resp = await core_mod.api_stt_config(
             self._owner_put(

@@ -390,8 +390,9 @@ TYPES: tuple[EntryType, ...] = (
                 item_type=JSON_OBJECT,
                 note=(
                     "The item's whole list of reported files and links, newest first, "
-                    "set by report: seq, ref and at, checked for shape by the fold. A "
-                    "report without it keeps the item's list."
+                    "set by report: seq, ref and at, checked for shape by the fold. A row "
+                    "a remote worker reported also carries its crew (worker_instance_id). "
+                    "A report without it keeps the item's list."
                 ),
             ),
             Field("summary", JSON_STRING, note="The worker's summary, set by report."),
@@ -530,6 +531,15 @@ TYPES: tuple[EntryType, ...] = (
                     "On an ingested peer report: places before it in the peer's reports "
                     "the hub could not file. A peer log that rolled past where ingest "
                     "stood counts one; a report that can never file counts one."
+                ),
+            ),
+            Field(
+                "peer_deliverable_seq",
+                JSON_INT,
+                note=(
+                    "On an ingested peer report that read new rows of the peer's deliverables "
+                    "(taken, or dropped as too large): the highest peer row seq among them. The work fold keeps the highest "
+                    "per binding, and the hub takes only the rows numbered above it."
                 ),
             ),
             Field(

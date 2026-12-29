@@ -86,6 +86,9 @@ class MemoryWait:
     nested: bool
     durable: bool
     remote: bool = False
+    #: The gate's sentence for its latest deferral of this start. A start with
+    #: no durable row keeps it nowhere else, so its queued reads answer with it.
+    detail: str = ""
 
 
 def outcome_task_state(outcome: str) -> str | None:
@@ -275,7 +278,9 @@ class QueuedRun:
     It is per parent, last writer wins, like the ``subagent_queued`` event it
     comes from (``_emit_queue_depth``). ``reason_detail`` is the gate's own
     sentence from the row's latest ``deferred`` event, present only while that
-    deferral is in force and newer than the row's last claim or transition.
+    deferral is in force and newer than the row's last claim or transition; for
+    an entry with no durable row, the sentence its memory wait record keeps,
+    while the entry is still parked.
 
     ``resuming`` is set for a run that already STARTED and waits to go on: a
     ``recovering`` row after a gateway restart (``RESUMING_AFTER_RESTART``) or a

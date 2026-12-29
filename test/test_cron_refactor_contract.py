@@ -929,8 +929,9 @@ _SCHEDULE_GOLDENS: list[tuple[str, object, str, list[str], float, object, object
     ),
     ("at", 1772960000.0, "", [], 1772866800.0, 1772960000.0, None, False, None),
     ("at", 1772960000.0, "", [], 1772953200.0, 1772960000.0, None, False, None),
-    ("at", 1772960000.0, "", [], 1793512800.0, None, None, True, None),
-    ("at", 1772960000.0, "", [], 1793599200.0, None, None, True, None),
+    # Past its time an enabled one-shot is still queued: its next run is now.
+    ("at", 1772960000.0, "", [], 1793512800.0, 1793512800.0, None, True, None),
+    ("at", 1772960000.0, "", [], 1793599200.0, 1793599200.0, None, True, None),
 ]
 
 

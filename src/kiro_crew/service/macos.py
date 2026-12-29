@@ -17,9 +17,12 @@ import sys
 import time
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
+from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
 from kiro_crew.pod import launchd as _pod_launchd
+from kiro_crew.service import running_gateway
 from kiro_crew.service.common import (
     LAUNCHD_LABEL,
     kirocrew_bin,
@@ -274,7 +277,7 @@ def _repairer_bin() -> str:
         # than the versioned tree the interpreter runs from.
         from kiro_crew.platform.tree_liveness import through_stable_link
 
-        return service_exec_path(through_stable_link(str(sibling)))
+        return service_exec_path(_legacy_through_link(through_stable_link(str(sibling))))
     raise OSError(
         "refusing to restore the launchd launcher: no kirocrew console script "
         f"beside the running interpreter ({sys.executable}). PATH is not "
@@ -283,6 +286,42 @@ def _repairer_bin() -> str:
         "intended executable, or install so the console script sits beside the "
         "interpreter."
     )
+
+
+def _legacy_through_link(bin_path: str) -> str:
+    """*bin_path* named through ``crew-venv-current`` when it lies in the installer's venv.
+
+    The installer installs into the fixed legacy ``crew-venv``; an in-app update
+    installs the next version beside it and repoints only the link, so a launcher
+    that execs the legacy tree keeps starting the version the installer put there.
+    macOS has no AppArmor profile pinned to the program, so the launcher may
+    follow the link whenever the link names a tree of the managed layout that
+    holds the same executable and an interpreter. ``KIROCREW_SERVICE_BIN`` is used as given, and a
+    path outside the legacy tree is returned unchanged.
+    """
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return bin_path
+    layout = managed_venv_layout()
+    try:
+        legacy = Path(os.path.realpath(layout.legacy))
+        resolved = Path(os.path.realpath(bin_path))
+    except (OSError, ValueError):
+        return bin_path
+    if not resolved.is_relative_to(legacy):
+        return bin_path
+    through = layout.stable_link / resolved.relative_to(legacy)
+    # The executable check comes first: it answers False for a cyclic link, on
+    # which `is_managed_tree` raises RuntimeError before Python 3.13. A real
+    # directory at the link's name resolves to that same name, and an update never
+    # repoints it. The program starts the `bin/python3` beside it.
+    if not (
+        _is_executable_file(through)
+        and os.path.basename(os.path.realpath(layout.stable_link)) != layout.stable_link.name
+        and layout.is_managed_tree(layout.stable_link)
+        and _is_executable_file(layout.stable_link / "bin" / "python3")
+    ):
+        return bin_path
+    return str(through)
 
 
 def _is_executable_file(path: Path) -> bool:
@@ -311,7 +350,8 @@ def ensure_live_program(*, restore_missing: bool = True) -> bool:
     An existing plain launcher (no Dev Fleet cutover) that execs a Toolbox
     tool-version dir is repointed at the Toolbox launcher instead
     (:func:`_repoint_versioned_launcher`): a later Toolbox update removes that
-    dir, and the agent would then have nothing to run.
+    dir, and the agent would then have nothing to run. One on the installer's venv
+    is named through the link.
     """
     if LIVE_PROGRAM.exists():
         return _repoint_versioned_launcher()
@@ -342,13 +382,13 @@ def ensure_live_program(*, restore_missing: bool = True) -> bool:
 
 
 def repair_dead_launcher() -> bool:
-    """Repoint a launcher whose program is gone at the Toolbox launcher. True if written.
+    """Repoint a launcher whose program is gone or lies in the installer's venv. True if written.
 
     For ``kirocrew restart``, which kickstarts the loaded agent: once an update
     removed the version folder the launcher names, launchd never starts a
     gateway that could heal it (:func:`ensure_live_program`), so the restart
     heals it first. Only when the installed plist runs the launcher and the
-    launcher's program cannot be executed; the rewrite itself is
+    launcher's program cannot be executed or lies in the installer's venv; the rewrite itself is
     :func:`_repoint_versioned_launcher`'s, so no launcher, a missing Toolbox
     launcher, a pin or a Dev Fleet cutover writes nothing and
     :func:`launcher_notes` names the command instead.
@@ -361,7 +401,10 @@ def repair_dead_launcher() -> bool:
 
 
 def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
-    """Rewrite a plain launcher that execs a Toolbox version dir. True if written.
+    """Rewrite a plain launcher that execs a Toolbox version dir or the installer's venv.
+
+    True if written. A launcher on the installer's venv, which an older ``service
+    install`` wrote, is named through the link (:func:`_legacy_through_link`).
 
     Only a launcher that is byte-for-byte what :func:`render_live_program`
     writes for one target is touched, so a Dev Fleet cutover (``cd`` and
@@ -373,9 +416,9 @@ def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
     install is otherwise fixed by one more ``kirocrew service install``. That
     includes a target an operator pinned with ``KIROCREW_SERVICE_BIN`` at
     install: a pin inside a managed-update version folder breaks at the next
-    update anyway. A pin anywhere else is left alone.
+    update anyway. A pin to anything else but the installer's own program is left alone.
 
-    With ``only_dead`` the launcher is rewritten only when its program cannot be
+    With ``only_dead`` a Toolbox launcher is rewritten only when its program cannot be
     executed. A symlinked launcher and a relative target are never rewritten.
     """
     import shlex
@@ -397,19 +440,29 @@ def _repoint_versioned_launcher(*, only_dead: bool = False) -> bool:
         return False
     if not os.path.isabs(argv[1]):
         return False
-    if only_dead and _is_executable_file(Path(argv[1])):
-        return False
     # Not service_exec_path: the version folder this launcher names is usually
     # already gone, which is the failure this heal exists for.
     if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
         return False
-    stable = toolbox_launcher_for(argv[1])
+    # Compared as text only, on purpose: a gateway start looks into no folder but the
+    # installer's. Resolving paths to compare them would look at the disk for every
+    # launcher, so one that spells the folder another way (a symlinked home) stays.
+    # Only the program every version ships: an update brings no other file of that folder.
+    stable: str | None = argv[1]
+    if Path(argv[1]) == managed_venv_layout().legacy / "bin" / "kirocrew":
+        # In place on purpose, as the Toolbox check below: a few lookups, only in the
+        # installer's folder and the link beside it, which the service starts from.
+        stable = _legacy_through_link(argv[1])
+    if stable == argv[1]:
+        if only_dead and _is_executable_file(Path(argv[1])):
+            return False
+        stable = toolbox_launcher_for(argv[1])
     if stable is None:
         return False
     write_live_program(render_live_program(stable))
     log.warning(
-        "Repointed the launchd launcher at %s from %s to %s: a Toolbox update "
-        "removes old version dirs, which would leave the agent %s nothing to run.",
+        "Repointed the launchd launcher at %s from %s to %s: an update leaves the old "
+        "program behind or removes it, and the agent %s would not run the new version.",
         LIVE_PROGRAM, argv[1], stable, LAUNCHD_LABEL,
     )
     return True
@@ -468,6 +521,24 @@ def _bootout(*, wait: bool) -> bool:
     return False
 
 
+def _agent_runs(pid: int) -> bool:
+    """Whether *pid*, or the launcher that spawned it, is the loaded agent's process.
+
+    Asked of launchd whether or not the plist is there, as :func:`install` boots
+    out a job without one. Also True when launchd gives no clear answer, so that
+    an install is refused only for a gateway known to be outside the agent.
+    """
+    for domain in _legacy_domains():
+        res = _launchctl("print", f"{domain}/{LAUNCHD_LABEL}")
+        if res.returncode == 0:
+            job = _launchctl_print_value(res.stdout or "", "pid")
+            if job in (str(pid), str(platform_compat.get_ppid(pid))):
+                return True
+        elif not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):
+            return True
+    return False
+
+
 def install(*, headless: bool = False) -> None:
     """Write the plist and bootstrap the agent into ``gui/<uid>``.
 
@@ -485,13 +556,18 @@ def install(*, headless: bool = False) -> None:
     override that a legacy ``unload -w`` wrote.
 
     Raises :class:`ServiceInstallError` with a readable message if ``launchctl
-    bootstrap`` fails; the CLI prints it.
+    bootstrap`` fails, and before anything is written when a gateway launchd does
+    not run already serves the data home; the CLI prints it.
     """
+    refusal = running_gateway.refusal(str(Path.home()), _agent_runs)
+    if refusal is not None:
+        raise ServiceInstallError(refusal)
     PLIST_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     # Write the launcher BEFORE loading: a loaded agent whose Program does not
     # exist fails to spawn and KeepAlive would retry it in a tight loop.
-    write_live_program(render_live_program(service_exec_path(kirocrew_bin())))
+    target = service_exec_path(_legacy_through_link(kirocrew_bin()))
+    write_live_program(render_live_program(target))
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".

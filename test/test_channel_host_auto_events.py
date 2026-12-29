@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -312,7 +313,7 @@ async def test_spec_shim_starts_from_now_and_saves_the_page_cursor(tmp_path: Pat
         "gh", "sub", lambda: None, "github.changed", {"target": "a/b"}, store, take
     )
     client = _PollClient([{"events": [_event(1)], "cursor": "c-7", "nextPollMs": 45000}])
-    out = await s._poll(client, s.event_name, s.cursor, 0)
+    out = await s._poll(client, s.event_name, s.cursor)
     assert client.asked[0] == {
         "name": "github.changed",
         "arguments": {"target": "a/b"},
@@ -367,7 +368,7 @@ async def test_a_held_page_resumes_at_the_held_event_without_polling_again(
     page = {"events": [_event(n) for n in range(1, 6)], "cursor": "c-9"}
     assert await s._take(page) is False
     client = _PollClient([])
-    held = await s._poll(client, s.event_name, s.cursor, 0)
+    held = await s._poll(client, s.event_name, s.cursor)
     assert client.asked == [] and [e["eventId"] for e in held["events"]] == ["e3", "e4", "e5"]
     hold.clear()
     assert await s._take(held) is True
@@ -377,11 +378,12 @@ async def test_a_held_page_resumes_at_the_held_event_without_polling_again(
 
 def test_a_saved_channel_servers_switch_reads_as_slack_v2() -> None:
     from kiro_crew.config.loader_builders import _feature_previews
+    from kiro_crew.config.sections import FEATURE_PREVIEW_DEFAULT_ON
 
-    assert _feature_previews({"channel_servers": True}, {}) == {"slack_v2": True}
-    assert _feature_previews({"channel_servers": True, "slack_v2": False}, {}) == {
-        "slack_v2": False
-    }
+    on = dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True)  # the default-on previews
+    assert _feature_previews({"channel_servers": True}, {}) == {**on, "slack_v2": True}
+    kept_off = {**on, "slack_v2": False}
+    assert _feature_previews({"channel_servers": True, "slack_v2": False}, {}) == kept_off
     # Still off until MCP events is on, with the saved value kept.
     cfg = _cfg(**_feature_previews({"channel_servers": True}, {}))
     assert edition_locks.preview_on("slack_v2", cfg) is False
@@ -681,7 +683,7 @@ def test_home_placeholders_expand_and_loader_keys_go_inside(monkeypatch: Any) ->
 
     monkeypatch.setenv("HOME", "/home/someone")
     entry = {
-        "command": "/bin/sh",
+        "command": sys.executable,
         "args": ["${HOME}/srv.py"],
         "env": {"PYTHONPATH": "${HOME}/lib", "B": "2"},
     }
@@ -769,7 +771,7 @@ async def test_declared_env_survives_the_wrap(monkeypatch: Any) -> None:
     import kiro_crew.sandbox_rlimit as sandbox_rlimit
 
     monkeypatch.setattr(sandbox_rlimit, "create_subprocess_limited", spawn)
-    entry = {"command": "/bin/sh", "env": {"AWS_REGION": "declared"}}
+    entry = {"command": sys.executable, "env": {"AWS_REGION": "declared"}}
     with pytest.raises(OSError):
         await mcp_stdio.McpStdioClient(entry)._spawn()
     assert seen["AWS_REGION"] == "declared"
@@ -1159,7 +1161,7 @@ async def test_a_failed_checkpoint_write_keeps_the_old_cursor(tmp_path: Path) ->
     assert spec.cursor == "" and took == ["e1"]
     # The page is held with nothing left to deliver, so the next try saves the cursor
     # again instead of polling the old one (which would replay a long page).
-    held = await spec._poll(None, "github.changed", spec.cursor, 0)
+    held = await spec._poll(None, "github.changed", spec.cursor)
     assert held["events"] == [] and held["cursor"] == "c-1"
     fails[0] = False
     assert await spec._take(held) is True
@@ -1223,7 +1225,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
     allowed = {"gh": True}
     audited: list[bool] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append(allowed[server])
         return allowed[server]
@@ -1242,7 +1244,7 @@ async def test_each_new_or_changed_permission_is_audited(monkeypatch: Any, tmp_p
 async def test_a_rebound_chat_gets_its_own_first_audit(monkeypatch: Any, tmp_path: Path) -> None:
     audited: list[tuple[str, str]] = []
 
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         if audit:
             audited.append((agent, app))
         return True
@@ -1298,7 +1300,7 @@ def test_a_governance_row_carries_its_app_in_metadata(monkeypatch: Any) -> None:
     import kiro_crew.sel as sel_module
 
     events: list[Any] = []
-    log = sel_module.SecurityEventLog.__new__(sel_module.SecurityEventLog)
+    log = object.__new__(sel_module.SecurityEventLog)
     monkeypatch.setattr(
         log, "log", lambda event, critical=False: events.append(event), raising=False
     )
@@ -1366,10 +1368,10 @@ async def test_has_more_with_a_cursor_that_does_not_move_waits(tmp_path: Path) -
         async def request(self, method: str, params: dict[str, Any], timeout: float) -> Any:
             return {"events": [], "cursor": self.cursor, "hasMore": True}
 
-    await spec._poll(_Client("c-2"), "github.changed", "c-1", 0)
+    await spec._poll(_Client("c-2"), "github.changed", "c-1")
     assert spec._wait == 0.0
     spec._wait = 0.0
-    await spec._poll(_Client("c-1"), "github.changed", "c-1", 0)
+    await spec._poll(_Client("c-1"), "github.changed", "c-1")
     assert spec._wait == shim.SPEC_POLL_MIN_SECS
 
 
@@ -1467,7 +1469,7 @@ async def test_an_invalid_next_cursor_is_not_progress(tmp_path: Path) -> None:
         async def request(self, method: str, params: dict[str, Any], timeout: float) -> Any:
             return {"events": [], "cursor": "bad\ncursor", "hasMore": True}
 
-    await spec._poll(_Client(), "github.changed", "c-1", 0)
+    await spec._poll(_Client(), "github.changed", "c-1")
     assert spec._wait == shim.SPEC_POLL_MIN_SECS
 
 
@@ -1489,7 +1491,7 @@ async def test_the_request_deadline_covers_the_write() -> None:
 @pytest.mark.asyncio
 async def test_the_audited_answer_is_the_one_acted_on(monkeypatch: Any, tmp_path: Path) -> None:
     # The ceiling denies between the plain read and the audited one.
-    def permitted(key: str, agent: str, server: str, *, audit: bool = False, app: str = "") -> bool:
+    def permitted(key: str, agent: str, server: str, *, audit=False, app="", **_kw: Any) -> bool:
         return not audit
 
     monkeypatch.setattr(auto_boot, "mcp_server_permitted", permitted)
@@ -1708,7 +1710,7 @@ def _idle_slot(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[Any, list
     async def resolve(st: Any, key: str) -> Any:
         return slot
 
-    async def start(state: Any, slot: Any, text: str, origin: Any) -> str:
+    async def start(state: Any, slot: Any, text: str, origin: Any, **k: Any) -> str:
         sent.append(origin)
         return session_deliver.DELIVERED_TURN
 

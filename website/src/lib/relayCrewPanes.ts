@@ -1,7 +1,8 @@
 /**
  * Relay Crews as tabs in this window: the desktop shell shows the Crew as a
  * native pane over <main>, under the local top bar, instead of in a window of
- * its own. Only the endpoint ID, the pane's rect and on/off flags cross the
+ * its own. Only the endpoint ID, the pane's rect, on/off flags and the bell's own
+ * requests (`inbox`: what waits on the person there, and their answers) cross the
  * bridge; the Crew's own page has no preload and sends nothing. The shell reads
  * two things from it, each narrowed in main to a fixed value: its dark or light
  * mode, and whether it drew its own header. A shell without the pane calls
@@ -50,6 +51,12 @@ export type RelayPaneBridge = {
    *  open anywhere (ALREADY_OPEN). Absent from an older shell. */
   prewarmPane?: (endpointId: string, rect: Rect, viewport: Viewport, ownHeader?: boolean) => Promise<OpenResult>
   onPaneEvent: (cb: (event: RelayPaneEvent) => void) => () => void
+  /** One request of the bell to an open pane's Crew, from the shell's closed list of routes
+   *  (electron/relay-crew-inbox.js). `windowFocused`: whether this window is the one in use,
+   *  also while a pane in it has the focus. Absent from an older shell. */
+  inbox?: (endpointId: string, method: string, path: string, body?: object) => Promise<{ status: number; body: unknown; windowFocused?: boolean }>
+  /** This gateway's Do Not Disturb, for the sounds an open pane's page plays. Absent from an older shell. */
+  setPaneDnd?: (endpointId: string, until: number | null, manual: boolean) => Promise<unknown>
   /** The shell keeps a new pane hidden until its page loads and says so with a `loaded` event. */
   paneLoadEvents?: boolean
 }

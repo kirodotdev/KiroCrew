@@ -426,7 +426,7 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
 
 
 async def api_memory_graph_search(request: web.Request) -> web.Response:
-    """What the list lists for ``q`` in ``mode``, each with its place and cluster."""
+    """The live records the list lists for ``q`` in ``mode``, each with its place and cluster."""
     q = request.query.get("q", "")
     mode = request.query.get("mode", "words")
     if mode not in ("words", "meaning"):

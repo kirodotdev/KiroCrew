@@ -1,11 +1,12 @@
-"""The native Slack ladder never auto-approves a held call.
+"""What the native Slack ladder's own rungs answer of a held call.
 
 A held call is under a moved Bot's limit its worker could not carry exactly
-(``mate_held_rules``) or one only a person may approve (``person_ask``). On
-every rung that would approve on its own (a hook grant by name, the spawn rung,
-``auto`` approval, a trusted session, YOLO) such a call still reaches the
-interactive prompt; a call no held limit covers is approved by that rung as before.
-A Kiro Agent plan handoff is held only past the hook and spawn rungs.
+(``mate_held_rules``) or one no rule may approve (``person_ask``). YOLO answers a
+Bot's limit; on every other rung that would approve on its own (a hook grant by name,
+the spawn rung, ``auto`` approval, a trusted session) such a call still reaches the
+interactive prompt. A call no held limit covers is approved by each rung.
+An organisation's ``ask`` reaches the prompt past YOLO too, and a Kiro Agent plan
+handoff is held only past the hook and spawn rungs.
 """
 
 from __future__ import annotations
@@ -65,7 +66,9 @@ def _rung(monkeypatch, rung: str) -> handler._SlackTurn:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rung", ["hook", "spawn", "auto", "trust", "yolo"])
 @pytest.mark.parametrize("held", [True, False])
-async def test_every_auto_rung_asks_for_a_held_call_and_approves_the_rest(monkeypatch, rung, held):
+async def test_every_auto_rung_but_yolo_asks_for_a_held_call_and_approves_the_rest(
+    monkeypatch, rung, held
+):
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: ["deny shell"] if held else [])
     monkeypatch.setattr(handler, "sel", MagicMock())
     prompt = AsyncMock(return_value=False)
@@ -77,7 +80,7 @@ async def test_every_auto_rung_asks_for_a_held_call_and_approves_the_rest(monkey
 
     await handler._answer_permission_request(_rung(monkeypatch, rung), client, event)
 
-    if held:
+    if held and rung != "yolo":
         client.approve_tool.assert_not_awaited()
         prompt.assert_awaited_once()
         assert prompt.await_args.kwargs["requester"] == "U1"  # the prompt names its asker
@@ -161,8 +164,8 @@ async def test_auto_trust_or_yolo_answers_a_kas_plan_handoff(monkeypatch, rung):
 async def test_a_kas_plan_handoff_reaches_the_prompt_past_a_hook_or_spawn_rule(monkeypatch, rung):
     """``person_ask``: neither a hook's auto-approve nor the spawn rule answers a Kiro
     Agent workflow plan handoff, in any build;
-    ``test_every_auto_rung_asks_for_a_held_call_and_approves_the_rest`` shows each
-    rung approving an ordinary call."""
+    ``test_every_auto_rung_but_yolo_asks_for_a_held_call_and_approves_the_rest`` shows
+    each rung approving an ordinary call."""
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
     monkeypatch.setattr(handler, "sel", MagicMock())
     prompt = AsyncMock(return_value=False)

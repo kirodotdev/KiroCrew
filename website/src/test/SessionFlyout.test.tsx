@@ -119,13 +119,11 @@ describe('SessionFlyout ordering', () => {
     expect(rowKeys(container)).toEqual(['k-mid', 'k-new', 'k-old'])
   })
 
-  it('ranks pinned rows by the gateway pin order and follows a new order', () => {
+  it('keeps pinned rows newest first whatever the stored pinned order says', () => {
+    // The flyout is always "Newest", and the stored order belongs to Manual.
     const ranked = (order: string[]) => SLOTS.map(item => slot({ ...item, pinned: true, pin_rank: order.indexOf(item.key) }))
-    const { container, rerender, props } = mount({ slots: ranked(['k-old', 'k-mid', 'k-new']) })
-    expect(rowKeys(container)).toEqual(['k-old', 'k-mid', 'k-new'])
-
-    rerender(<SessionFlyout {...props} slots={ranked(['k-new', 'k-old', 'k-mid'])} />)
-    expect(rowKeys(container)).toEqual(['k-new', 'k-old', 'k-mid'])
+    const { container } = mount({ slots: ranked(['k-old', 'k-mid', 'k-new']) })
+    expect(rowKeys(container)).toEqual(['k-new', 'k-mid', 'k-old'])
   })
 
   it('ranks a slot with only `created` behind slots with real activity', () => {
@@ -331,7 +329,8 @@ describe('SessionFlyout geometry', () => {
   })
 
   it('mirrors the expanded header’s row box so the header does not move on expand', () => {
-    // ChatSidebar's header is `px-2 mt-0.5 h-10` with an h-7 action button —
+    // ChatSidebar's header is `pl-rail-offset-2 pr-rail-offset-2 mt-0.5 h-10`
+    // (8px off a side rail) with an h-7 action button —
     // that is what puts its New button at y 9..37, the toggle button's exact
     // rect. Matching it is what makes the morph a single-edge growth.
     const { container, getByText } = mount()

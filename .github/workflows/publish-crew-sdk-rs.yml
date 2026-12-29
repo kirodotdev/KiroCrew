@@ -94,18 +94,18 @@ jobs:
       - name: Run the offline tests
         run: cargo test --locked
 
-      - name: Copy the repository's LICENSE and NOTICE into the crate
-        run: cp ../../../LICENSE ../../../NOTICE .
+      - name: Copy the repository's LICENSE into the crate
+        run: cp ../../../LICENSE .
 
       # cargo refuses to package uncommitted files without --allow-dirty. The
-      # two copies above must be the only ones, so nothing else rides along.
-      - name: Check only LICENSE and NOTICE are uncommitted
+      # copy above must be the only one, so nothing else rides along.
+      - name: Check only LICENSE is uncommitted
         working-directory: .
         run: |
           set -euo pipefail
           git status --porcelain --untracked-files=all > "$RUNNER_TEMP/dirty.txt"
           cat "$RUNNER_TEMP/dirty.txt"
-          printf '%s\n' '?? packages/crew-sdk/rust/LICENSE' '?? packages/crew-sdk/rust/NOTICE' | diff - "$RUNNER_TEMP/dirty.txt"
+          echo '?? packages/crew-sdk/rust/LICENSE' | diff - "$RUNNER_TEMP/dirty.txt"
 
       - name: List the files the crate will hold
         run: |
@@ -135,9 +135,10 @@ jobs:
           [ "$(echo "$CRATE" | wc -l)" -eq 1 ]
           mkdir "$RUNNER_TEMP/x"
           tar -xzf "$CARGO_TARGET_DIR/package/$CRATE" -C "$RUNNER_TEMP/x"
-          # LICENSE and NOTICE ship byte-identical to the repository's own.
+          # LICENSE is the repository's own. NOTICE is this crate's own: it names
+          # only what the crate holds.
           cmp ../../../LICENSE "$RUNNER_TEMP/x/${CRATE%.crate}/LICENSE"
-          cmp ../../../NOTICE "$RUNNER_TEMP/x/${CRATE%.crate}/NOTICE"
+          cmp NOTICE "$RUNNER_TEMP/x/${CRATE%.crate}/NOTICE"
           SHA256=$(sha256sum "$CARGO_TARGET_DIR/package/$CRATE" | cut -d' ' -f1)
           mkdir "$RUNNER_TEMP/crate"
           cp "$CARGO_TARGET_DIR/package/$CRATE" "$RUNNER_TEMP/crate/"
@@ -187,7 +188,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
         run: |
           set -euo pipefail
-          cp ../../../LICENSE ../../../NOTICE .
+          cp ../../../LICENSE .
           cargo package --locked --allow-dirty --no-verify
           GOT=$(sha256sum "$CARGO_TARGET_DIR/package/$CRATE" | cut -d' ' -f1)
           if [ "$GOT" != "$WANT" ]; then

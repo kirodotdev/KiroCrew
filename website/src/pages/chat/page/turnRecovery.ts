@@ -2,16 +2,17 @@ import { useCallback, useEffect, useState, type MutableRefObject } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 
 import { api } from '../../../api/client'
+import { readsOfflineNow } from '../../../lib/offlineReading'
 import { apiErrorCode } from '../../../api/apiError'
 import { settingsPath } from '../../../components/settingsPath'
 import { useContinuePress } from '../../../hooks/useContinuePress'
 import { SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT } from '../../../hooks/settingHighlightIds'
-import { useAppSelector } from '../../../store'
+import { store, useAppSelector } from '../../../store'
 import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import type { CapabilityFix, FreshSessionState, RepairImagesState } from '../ErrorCard'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
@@ -143,8 +144,9 @@ export function useTurnRecovery({
   // whose Built from field picks the agent (`foreign_private_copy`,
   // `parent_identity_changed`).
   const openMemberCapabilities = useCallback((member: string, fix: CapabilityFix = 'capabilities') => {
-    const pane = fix === 'capabilities' ? '&pane=capabilities' : ''
-    navigate(`/capabilities?tab=crews&crew=${encodeURIComponent(member)}${pane}`)
+    const { to, state } = memberCapabilitiesLink(member, fix)
+    if (state) navigate(to, { state })
+    else navigate(to)
   }, [navigate])
   // The newest error row can be one whose card has withheld Resume and names a
   // remedy of its own: the issue form for the seeded feature-request turn the
@@ -177,7 +179,7 @@ export function useTurnRecovery({
   }, [])
   const freshSession: FreshSessionState = (activeSlot && freshSessionBySlot[activeSlot]) || 'idle'
   const handleFreshSession = useCallback(() => {
-    if (!activeSlot || freshSession !== 'idle' || slotRunning) return
+    if (!activeSlot || freshSession !== 'idle' || slotRunning || readsOfflineNow(store.getState().dashboard)) return
     const slot = activeSlot
     setSlotFreshSession(slot, 'pending')
     api.resetConversation(slot).then(
@@ -218,7 +220,7 @@ export function useTurnRecovery({
   const repairEntry = activeSlot ? repairImagesBySlot[activeSlot] : undefined
   const repairImages: RepairImagesState = repairEntry && repairEntry.row === newestErrorRow ? repairEntry.state : 'idle'
   const handleRepairImages = useCallback(() => {
-    if (!activeSlot || repairImages !== 'idle' || slotRunning) return
+    if (!activeSlot || repairImages !== 'idle' || slotRunning || readsOfflineNow(store.getState().dashboard)) return
     const slot = activeSlot
     const row = newestErrorRow
     setSlotRepairImages(slot, 'pending', row)

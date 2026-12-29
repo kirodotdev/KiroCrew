@@ -36,6 +36,7 @@ from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
 from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
+from kiro_crew.resource_status_advice import advised_level
 from kiro_crew.spawn_label import normalize_spawn_label
 from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
     agent_matches_allowlist,
@@ -351,13 +352,16 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         """
         if not batch_id:
             return True
+        # Imported here: this runs only when a batch is lost, not on the helper's first calls.
+        from kiro_crew.credential_cut import cut_head
+
         try:
             reply = mcp_core._post(
                 "/api/spawn/lost",
                 {
                     "batch_id": batch_id,
                     "batch_total": len(task_list),
-                    "reason": reason[:300],
+                    "reason": cut_head(reason, 300),
                     "parent_session": parent_session,
                 },
                 timeout=_LOST_REPORT_TIMEOUT_SECS,
@@ -946,20 +950,21 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     # A remote workspace runs this session's builds and tests, and this reading
     # is the gateway's, so the session gets the advice its [RESOURCES] line gives
     # for the same reading. With that line switched off the local advice stands.
+    advised = advised_level(rstatus)
     remote_line = (
         rstatus.context_line(remote=True)
-        if remote and (rstatus.posture in ("critical", "tight") or rstatus.memory_pressure_held)
+        if remote and (advised or rstatus.memory_pressure_held)
         else ""
     )
     if remote_line:
         out.append("\nGuidance: " + remote_line.removeprefix("[RESOURCES] "))
-    elif rstatus.posture == "critical":
+    elif advised == "critical":
         out.append(
             "\nGuidance: memory is critically low — do NOT start heavy work "
             "(full suites, large builds, big sub-agent waves) now; run only "
             "light steps or wait for memory to free."
         )
-    elif rstatus.posture == "tight":
+    elif advised == "tight":
         out.append(
             "\nGuidance: memory is tight — prefer the lighter path (targeted "
             "tests, fewer sub-agents, deferred builds) for heavy work."
@@ -972,11 +977,18 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
         # reports pressure; the AMPLE guidance would then contradict the gate.
         # The queue note itself is on the "Kernel memory pressure" line above.
         out.append(
-            f"\nGuidance: {MEMORY_PRESSURE_PHRASE} — prefer the lighter path for heavy work."
+            f"\nGuidance: {MEMORY_PRESSURE_PHRASE}, short of critical — proceed with "
+            "normal caution."
         )
     elif rstatus.posture == "ample":
         out.append(
             "\nGuidance: ample headroom right now — nothing is reserved, "
+            "so it can change before you act."
+        )
+    elif rstatus.memory_pressure_level is not None:
+        # The figure reads low or not at all; the macOS kernel reports no pressure.
+        out.append(
+            "\nGuidance: macOS reports normal memory pressure — nothing is reserved, "
             "so it can change before you act."
         )
     else:

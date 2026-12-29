@@ -25,6 +25,7 @@ import { MemoryRouter } from 'react-router-dom'
 // label in the captured frame is blank, which silently produces screenshots that
 // misrepresent the real UI.
 import { initI18n } from '../src/i18n'
+import { i18nT } from '../src/i18n/t'
 import { store } from '../src/store'
 import { AboutPanel } from '../src/pages/settings/AboutPanel'
 import '../src/index.css'
@@ -117,6 +118,34 @@ document.documentElement.setAttribute('data-theme', theme)
     downloadUrl: 'https://download.crew.kiro.dev/desktop/nightly/latest/KiroCrew.dmg',
     packaged: true,
   }),
+}
+
+// ?scene=restart-refused: the app's Restart gateway, pressed and confirmed while the
+// gateway refuses it because its policy file cannot be read.
+if (scene === 'restart-refused') {
+  ;(window as unknown as { gatewayRestartAPI: unknown }).gatewayRestartAPI = {
+    available: async () => true,
+    restart: async () => 'restarting',
+  }
+  const realFetch = window.fetch.bind(window)
+  window.fetch = async (input, init) => String(input).endsWith('/api/restart')
+    ? Response.json({
+      ok: false,
+      code: 'restart_policy_unusable',
+      error: 'security policy at ~/.kiro/crew/security_policy.json is unreadable: it is not valid JSON (line 1, column 14) and may be cut off; fix or restore it, then restart',
+    }, { status: 409 })
+    : realFetch(input, init)
+  let armed = false
+  const press = new MutationObserver(() => {
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="gateway-restart-desktop"]')
+    if (!button || button.disabled) return
+    const confirms = button.textContent?.includes(i18nT('pages.settings.aboutPanel.restart_confirm'))
+    if (armed && !confirms) return
+    if (confirms) press.disconnect()
+    armed = true
+    button.click()
+  })
+  press.observe(document.body, { childList: true, subtree: true, characterData: true })
 }
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

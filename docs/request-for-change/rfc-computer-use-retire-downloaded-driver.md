@@ -1,12 +1,12 @@
 ---
 title: Computer Use runs only its own drivers (Linux auto goes native, then the downloaded driver retires)
-status: accepted
+status: partial
 author: bolichen97
 created: 2026-12-07
-last-audited: 2026-12-12
-audited-at: 5e4b3f3ad0
+last-audited: 2026-12-25
+audited-at: 8687283e38
 doc-pr: 48588
-implementation-prs: [51600, 51504]
+implementation-prs: [51600, 51504, 51977]
 tracking-issues: [48560]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Computer Use runs only its own drivers
 
-**Status:** `accepted` 2026-12-07 by maintainer bolichen97 in
+**Status:** `partial`. F shipped in 0.17.0 (#51977) and X lands with the change that sets this
+line; Y is open. Accepted 2026-12-07 by maintainer bolichen97 in
 [the sign-off on #48588](https://github.com/kirodotdev/KiroCrew/pull/48588#issuecomment-7489554553), as written. Amended 2026-12-08 so prerequisites
 may share a pull request, and re-confirmed 2026-12-08 in
 [the re-confirmation on #48588](https://github.com/kirodotdev/KiroCrew/pull/48588#issuecomment-7534515540).
@@ -23,8 +24,12 @@ and the Linux launch catalog have left `driver_runtime` ahead of X (Phase 2), an
 F's Linux prerequisites behind `driver: native`: the Wayland classification, native Wayland
 windows from AT-SPI frames, the observe-only XWayland lane with no capture, and the desktop
 check. The acceptance counts for PR F once this document is on main, since the First Principles
-lane reads the base. PR F sets `partial`, PR X lands under `partial`, and PR Y sets
-`implemented`.
+lane reads the base. PR F was to set `partial` and shipped without it, so X sets it; PR Y sets
+`implemented`. Checked at `8687283e38`: `select_default_backend` builds each OS's own driver
+whatever `driver` holds, `src/kiro_crew/` has no `driver_runtime`, and
+`computer_use/driver_removal_migration.py` removes the old files after bind. `setup.ACTIONS`
+is `verify` and `reset` plus the private desktop's `start_private_desktop` and
+`stop_private_desktop`, which landed after this document and are not the downloaded driver's.
 
 ## Summary
 

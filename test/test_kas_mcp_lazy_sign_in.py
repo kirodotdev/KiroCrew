@@ -15,6 +15,7 @@ import asyncio
 
 import pytest
 
+from kiro_crew.acp import kas_secret_storage as kss
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import (
@@ -185,6 +186,18 @@ async def test_an_unsafe_mid_session_link_is_refused(monkeypatch):
 
     assert [kind for kind, _id, _msg in replies] == ["error"]
     assert _frames(runtime, "s1") == []
+
+
+@pytest.mark.asyncio
+async def test_a_mid_session_link_that_does_not_parse_is_still_answered(monkeypatch, tmp_path):
+    """The engine waits for the answer, so a malformed link must not leave it with none."""
+    runtime = _runtime(("s1", ["remote"]))
+    replies = _answers(runtime, monkeypatch)
+    runtime._mcp_secret_server = kss.SecretStorageServer(kss.McpGrantStore(tmp_path))
+
+    await runtime._answer_open_external_url(5, _lazy(url="https://[bad/authorize?client_id=C1"))
+
+    assert replies == [("result", 5, {"success": True})]
 
 
 @pytest.mark.asyncio

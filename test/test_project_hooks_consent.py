@@ -808,7 +808,7 @@ async def test_an_unparseable_record_blocks_with_no_click_and_names_the_file(lay
     """The record of choices does not parse: every folder with hook files is blocked
     (fail closed), the row names the record's full path and offers no click, and a
     PUT that still arrives answers 409 with a reason, never 500."""
-    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hooks_blocked_text
+    from kiro_crew.dashboard.chat_turn.project_hook_texts import _project_hooks_blocked_text
     from kiro_crew.dashboard.handlers.project_hooks_consent import (
         _folder_state,
         api_project_hooks_consent_put,

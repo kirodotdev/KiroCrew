@@ -181,7 +181,15 @@ def _argv_tokens(cmdline: bytes) -> list[bytes]:
     Same two-step as :func:`_work_orphan_basename`.
     """
     if b"\x00" in cmdline:
-        return [token for token in cmdline.split(b"\x00") if token]
+        tokens = cmdline.split(b"\x00")
+        if tokens[-1] == b"":
+            tokens.pop()
+        # A dynamic loader's command line keeps an empty argument: it can be the value
+        # of one of the loader's options (``--library-path ''``), and dropping it would
+        # shift the program into that value's slot (:func:`_without_dynamic_loader`).
+        if _is_dynamic_loader_token(tokens):
+            return tokens
+        return [token for token in tokens if token]
     return cmdline.split()
 
 
@@ -220,6 +228,60 @@ def _names_a_running_program_by_pid(token: bytes) -> bool:
     return pid.isdigit() and not pid.startswith(b"0")
 
 
+def _is_dynamic_loader_token(tokens: list[bytes]) -> bool:
+    """Whether ``tokens[0]`` is a Linux dynamic loader that runs the program after it.
+
+    Its basename is a loader's file name, or it is ``/proc/<pid>/exe``
+    (:func:`_names_a_running_program_by_pid`) before a loader option (``--``) or an
+    absolute program: the gateway's loader by its pid, which is how the launcher and the
+    probe start under a loader start (``supervised_tree.running_interpreter_prefix``).
+    Off a loader that ``argv[0]`` is Python, and a Python option (``-I``) follows it.
+    """
+    if not tokens:
+        return False
+    if _names_a_running_program_by_pid(tokens[0]):
+        return len(tokens) > 1 and tokens[1].startswith((b"--", b"/"))
+    # Imported in the call: every name this module binds at import is mirrored on the
+    # ``session_pid`` facade, which serves names of its own family only.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    return is_dynamic_loader_name(os.fsdecode(_basename_of(tokens[0])))
+
+
+def _without_dynamic_loader(tokens: list[bytes]) -> list[bytes]:
+    """*tokens* from the program the dynamic loader runs, when ``argv[0]`` is the loader.
+
+    A runtime that starts Python as ``ld-linux-x86-64.so.2 --library-path <dir> python``
+    puts the loader in ``argv[0]`` of every process it starts, the sandbox launcher and
+    the MCP servers included (``supervised_tree.running_interpreter_prefix``), by its name or
+    by ``/proc/<pid>/exe`` (:func:`_is_dynamic_loader_token`). The program is the first
+    token after the loader's own options. An option this does not know
+    gives ``[]``, so the command line is not recognised: a missed reclaim, never a
+    signal to a process Crew did not start. An exact ``--`` ends the options. An option
+    value may be empty (``--library-path ''``), which :func:`_argv_tokens` keeps for a
+    loader's command line. Any other ``argv[0]`` keeps *tokens* as they are.
+    """
+    if not _is_dynamic_loader_token(tokens):
+        return tokens
+    # The loader's option table is ``supervised_tree``'s, which also reads this
+    # process's own loader start with it; imported in the call, as above.
+    from kiro_crew.supervised_tree import _LOADER_FLAG_OPTIONS, _LOADER_VALUE_OPTIONS
+
+    index = 1
+    while index < len(tokens) and tokens[index].startswith(b"--"):
+        option = os.fsdecode(tokens[index])
+        if option == "--":
+            index += 1
+            break
+        if option in _LOADER_FLAG_OPTIONS:
+            index += 1
+        elif option in _LOADER_VALUE_OPTIONS:
+            index += 2
+        else:
+            return []
+    return tokens[index:]
+
+
 def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     """The argv Crew's own Linux sandbox launcher was asked to RUN, or ``None``.
 
@@ -251,7 +313,9 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     Five things must all hold, and the first four are what keep an arbitrary Python
     process out of a KILL path:
 
-    * ``argv[0]``'s basename is a CPython spelling
+    * after a leading dynamic loader, by its name or by ``/proc/<pid>/exe``
+      (:func:`_is_dynamic_loader_token`), and its options, if any
+      (:func:`_without_dynamic_loader`), ``argv[0]``'s basename is a CPython spelling
       (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`), or ``argv[0]`` is exactly
       ``/proc/<pid>/exe`` (:func:`_names_a_running_program_by_pid`);
     * the launcher's interpreter flags occupy the next positions EXACTLY, in order;
@@ -301,6 +365,7 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     above that. Accepting the nested shape would therefore be authority granted for one
     the OS already makes impossible.
     """
+    tokens = _without_dynamic_loader(tokens)
     if len(tokens) < 3:
         return None
     if not (

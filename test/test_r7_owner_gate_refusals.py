@@ -21,6 +21,8 @@ fully authenticated with a subject that is not ``state.owner_id``.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 # Imported on its own line so the suppression lands on the statement flake8 reports.
@@ -194,6 +196,51 @@ async def test_workflow_run_intent_refuses_non_owner() -> None:
     assert status == 403, f"non-owner launched an intent run: {status} {body}"
     assert body.get("code") == OWNER_ONLY, body
     assert service.from_intent is None, "a non-owner's intent run started"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"json": {"intent": "do anything"}}, id="intent"),
+        pytest.param({"json": {}}, id="no-intent"),
+        pytest.param({"data": b"{"}, id="invalid-json"),
+    ],
+)
+async def test_workflow_author_refuses_non_owner(monkeypatch, payload) -> None:
+    """POST /api/workflows/author -- a model turn that reads the owner's saved workflows.
+
+    The refusal comes before the body is read, so a body the handler would answer
+    400 to gets the same ``owner_only`` as a valid one, and the denial is audited
+    under the route's own operation name.
+    """
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    app, service = _workflow_app()
+    async with _client(app, _non_owner_claims()) as client:
+        response = await client.post("/api/workflows/author", **payload)
+        status, body = response.status, await _body(response)
+
+    assert status == 403, f"non-owner reached workflow authoring: {status} {body}"
+    assert body.get("code") == OWNER_ONLY, body
+    assert service.authored is None, "a non-owner's authoring turn started"
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["caller"], row["operation"], row["outcome"]) == (
+        NON_OWNER,
+        "workflow.author",
+        "denied",
+    )
+
+
+async def test_workflow_author_asks_a_stale_owner_session_to_sign_in_again() -> None:
+    """A session signed in before the owner was set gets 401, as on every owner gate."""
+    app, service = _workflow_app()
+    async with _client(app, {"user": "local-app", "app": ""}) as client:
+        response = await client.post("/api/workflows/author", json={"intent": "do anything"})
+        status, body = response.status, await _body(response)
+
+    assert status == 401, f"stale owner session: {status} {body}"
+    assert body.get("code") == "stale_session_reauth", body
+    assert service.authored is None, "a stale owner session's authoring turn started"
 
 
 async def test_workflow_run_rerun_refuses_non_owner() -> None:

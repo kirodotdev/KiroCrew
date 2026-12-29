@@ -49,6 +49,25 @@ describe('crewLaneSets — the board lane of a conductor', () => {
     expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('waiting')
   })
 
+  it("a worker whose sub-agent batch runs between its turns keeps its conductor in Working", () => {
+    const slots = [
+      { key: 'k', running: false,
+        crew_work: { open: 1, person: 0, items: [{ worker: 'w', stale_at_ms: NOW + 60_000 }] } },
+      { key: 'w', running: false, subagents_running: true, created_by: 'k' },
+    ]
+    expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('working')
+    const done = [slots[0], { ...slots[1], subagents_running: false }]
+    expect(inferLane(done[0], laneExtrasFor('k', signals(crewLaneSets(done, NOW))))).toBe('idle')
+  })
+
+  it("a worker whose turn waits in admission keeps its conductor busy, as its own card is Working", () => {
+    const slots = [
+      { key: 'k', running: false, has_options: true },
+      { key: 'w', running: true, admission_queued: true, created_by: 'k' },
+    ]
+    expect(crewLaneSets(slots, NOW).busy.has('k')).toBe(true)
+  })
+
   it('with no crew at all, an [OPTIONS:] line still files under Waiting on you', () => {
     const slots = [{ key: 'k', running: false, has_options: true }]
     expect(inferLane(slots[0], laneExtrasFor('k', signals(crewLaneSets(slots, NOW))))).toBe('waiting')

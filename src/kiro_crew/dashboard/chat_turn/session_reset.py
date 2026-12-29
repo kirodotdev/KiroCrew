@@ -23,6 +23,8 @@ if TYPE_CHECKING:
         SUBAGENT_COMPLETION_KIND,
         DashboardState,
         _ChatSlot,
+        _overflow_superseded,
+        claude_image_strip,
         effective_session_key,
         expire_slack_options,
         idle_slot_admits_drain,
@@ -342,6 +344,24 @@ def _owed_teardown_stops_session(state: DashboardState, slot: _ChatSlot) -> bool
     )
 
 
+async def _strip_session_images(sid: str) -> None:
+    """Take the images out of an oversized claude transcript (best effort)."""
+
+    def _strip() -> int:
+        path = claude_image_strip.transcript_path(sid)
+        return claude_image_strip.strip_images(path) if path is not None else 0
+
+    try:
+        count = await asyncio.to_thread(_strip)
+    except (OSError, UnicodeError):
+        logger.warning("Could not take the images out of session %s", sid, exc_info=True)
+    else:
+        if count:
+            logger.info("Took %d images out of session %s", count, sid)
+        else:
+            logger.warning("Took no images out of session %s", sid)
+
+
 async def _consume_pending_reset(
     state: DashboardState, slot: _ChatSlot, *, allow_discard: bool = False, own_turn: bool = False
 ) -> bool:
@@ -634,10 +654,13 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
-            from kiro_crew.dashboard import stop_report_hold
+            from kiro_crew.dashboard import stop_report_hold, terminal_run_output
 
             # So are the sub-agent reports a Stop held for it.
             stop_report_hold.drop(state, slot)
+            terminal_run_output.drop(state, slot)
+            # And what a fast desktop run did for the old conversation.
+            slot._desktop_run = ()
             if slot._pending_discard_drops_plan:
                 # A /clear's discard: the completion turn it waited on may have re-sent
                 # the old conversation's plan, which goes with it as at a landed /clear.
@@ -792,6 +815,13 @@ async def _turn_release_session(turn: _ChatTurn) -> None:
                     await state.sessions.reset(session_key)
             except Exception:
                 logger.warning("Failed to reset session %s after agent switch", session_key)
+            else:
+                if turn.strip_images_sid:
+                    if _overflow_superseded(turn):
+                        # The replay is cancelled, so the images stay.
+                        slot._overflow_images_stripped = False
+                    else:
+                        await _strip_session_images(turn.strip_images_sid)
             # Freshness push for open tabs. Unconditional where the old
             # write-time retirement needed an outcome gate: the helper
             # re-resolves the live child at call time, so a swallowed

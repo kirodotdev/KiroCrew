@@ -312,8 +312,11 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     # the next flush, as do the rows that arrived during the save. The other
     # writers' lines the prefix cache holds are disk lines and positions too,
     # read off it before the fold drops it; beside a row that stays, they keep
-    # every row in the window for the next flush.
-    folded = min(evicted, slot._disk_window_len)
+    # every row in the window for the next flush. The "not saved" row stays too: it
+    # is in no file, and it is as true after the clear.
+    from kiro_crew.dashboard import unsaved_notice
+
+    folded = min(evicted, slot._disk_window_len, unsaved_notice.row_index(slot))
     kept = len(slot.messages) - folded
     cache = slot._frozen_prefix_cache
     foreign = len(cache[4]) if cache is not None else 0
@@ -811,13 +814,17 @@ async def _disarming_first_event_notice(
     A stream that fails or ends before its first event leaves the loop for a
     recovery arm that can wait for a backoff longer than the notice's wait. The
     stream did not stay silent there, so the notice must not land in that wait:
-    this ``finally`` runs before the error or the end reaches the runner.
+    this ``finally`` runs before the error or the end reaches the runner. It closes
+    *events* too, for a runner that leaves this stream early (``_close_event_stream``).
     """
     try:
         async for event in events:
             yield event
     finally:
         _disarm_first_event_notice(turn)
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            await close()
 
 
 def _disarm_first_event_notice(turn: _ChatTurn) -> None:

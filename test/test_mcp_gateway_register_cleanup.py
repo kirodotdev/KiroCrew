@@ -264,13 +264,15 @@ async def test_daemon_unregisters_after_post_identity_exit(
         if failure == "audit":
             raise RuntimeError("injected audit failure")
 
+    # The register asks for no pool, so the handler's hot-key step for it is the
+    # outcome tally alone: ``record`` is only for a connection served pooled.
     class HotKeys:
         def record(self, frame: dict[str, str]) -> None:
-            if failure == "hot_key":
-                raise RuntimeError("injected hot-key failure")
+            pass
 
         def record_outcome(self, *, hit: bool) -> None:
-            pass
+            if failure == "hot_key":
+                raise RuntimeError("injected hot-key failure")
 
     monkeypatch.setattr(connection, "_peer_admitted", lambda *args: True)
     monkeypatch.setattr(connection, "_read_first_frame", first_frame)

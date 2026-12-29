@@ -744,6 +744,21 @@ class TestDedupe:
 
 
 class TestOutbound:
+    def test_only_pre_write_transport_failures_prove_no_send(self) -> None:
+        from kiro_crew.imessage.client import proves_nothing_was_sent
+        from kiro_crew.imessage.rpc import RpcNotSentError
+
+        assert proves_nothing_was_sent(RpcNotSentError("bridge is not running")) is True
+        assert proves_nothing_was_sent(RpcTransportError("send timed out")) is False
+
+    @pytest.mark.asyncio
+    async def test_call_without_a_peer_reports_not_sent(self, tmp_path: Path) -> None:
+        from kiro_crew.imessage.rpc import RpcNotSentError
+
+        imc = IMessageClient(cursor_path=tmp_path / "cursor.json")
+        with pytest.raises(RpcNotSentError):
+            await imc._call("send", {"to": "+1", "text": "hi"})
+
     @pytest.mark.asyncio
     async def test_send_omits_the_service_on_the_default(
         self, tmp_path: Path, peers: list[StubPeer]
@@ -1066,6 +1081,19 @@ class TestOwnEchoLedger:
         echoed = parse_inbound(_message(text="on it"))
         assert echoed is not None
         assert imc.is_own_echo(echoed) is True
+        await imc.close()
+
+    @pytest.mark.asyncio
+    async def test_a_pre_write_transport_failure_is_forgotten(
+        self, tmp_path: Path, peers: list[StubPeer]
+    ) -> None:
+        from kiro_crew.imessage.rpc import RpcNotSentError
+
+        imc = await _client(tmp_path)
+        peers[0].replies["send"] = [RpcNotSentError("bridge is not running")]
+        with pytest.raises(RpcNotSentError):
+            await imc.send(OWNER, "on it")
+        assert imc._own_sends == []
         await imc.close()
 
     @pytest.mark.asyncio

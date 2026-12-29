@@ -30,7 +30,7 @@ from kiro_crew.hooks import (
     validate_file_path,
 )
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
-from kiro_crew.sandbox_probe import is_wsl
+from kiro_crew.sandbox_probe import is_docker_container, is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
 from kiro_crew.sel import sel
 
@@ -38,6 +38,14 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 
 _WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
 _DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+
+
+def _wsl_interop() -> bool:
+    """Whether WSL interop runs here: a WSL distro has it, a plain container does not."""
+    return bool(os.environ.get("WSL_INTEROP")) or any(
+        os.path.exists(f"/proc/sys/fs/binfmt_misc/{name}")
+        for name in ("WSLInterop", "WSLInterop-late")
+    )
 
 
 def wsl_spelling_hint(raw: str) -> str:
@@ -48,15 +56,18 @@ def wsl_spelling_hint(raw: str) -> str:
     ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``. Lexical: nothing is resolved or
     accepted here, the caller still refuses the text, and the person retries with
     the spelling named. A share of another distro names no folder this gateway
-    can see, so it gets no hint.
+    can see, so it gets no hint. A container on a WSL 2 kernel reads as WSL
+    through ``/proc/version`` but is no WSL distro and has no ``/mnt/<drive>``,
+    so it gets no hint either, unless WSL interop is there (a distro imported
+    from a ``docker export`` keeps ``/.dockerenv``).
     """
-    if not raw or not is_wsl():
+    if not raw or not is_wsl() or (is_docker_container() and not _wsl_interop()):
         return ""
     text = raw.strip().replace("/", "\\")
     share = _WSL_SHARE.fullmatch(text)
     if share:
         distro = os.environ.get("WSL_DISTRO_NAME", "")
-        if distro and share.group(1).casefold() != distro.casefold():
+        if not distro or share.group(1).casefold() != distro.casefold():
             return ""
         linux = (share.group(2) or "\\").replace("\\", "/")
     else:
@@ -338,9 +349,9 @@ def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
     list-level rules a single project path does not need: a ``16``-entry cap,
     a per-entry length bound, and rejection of duplicates within one folder
     (compared by the resolved realpath, so two spellings of one directory are
-    still a duplicate). Its UNC gate, applied BEFORE resolution, runs on every
-    platform, the project path's on Windows only -- on Windows
-    ``realpath``/``isdir`` on ``\\\\host\\share`` opens an SMB connection to
+    still a duplicate). Its UNC gate, applied BEFORE resolution, runs on Windows
+    only, like the project path's -- there ``realpath``/``isdir`` on
+    ``\\\\host\\share`` opens an SMB connection to
     that host, so untrusted text must not reach the filesystem unless it names
     a share this gateway already writes to (``unc_probe_allowed``). An empty
     list is valid and resolves to ``[]`` -- and is the ONE spelling that clears
@@ -361,11 +372,11 @@ def _validate_steering_dirs(value: object) -> tuple[list[str], str | None]:
         stripped = entry.strip()
         if not stripped:
             return [], "steering directory must not be empty"
-        if is_unc_shape(stripped) and not unc_probe_allowed(stripped):
+        if os.name == "nt" and is_unc_shape(stripped) and not unc_probe_allowed(stripped):
             # Lexical check only; never touches the network. Same refusal the
             # attachment and prompt-block readers apply to untrusted UNC text.
-            # Before the absolute-path check on purpose: a UNC spelling is not
-            # "absolute" on POSIX, and this is the refusal that must win.
+            # Windows only, as for the project path: elsewhere a doubled
+            # leading slash is an ordinary local path and names no host.
             return [], "Steering directory must not be a network (UNC) path"
         if not os.path.isabs(stripped) and not stripped.startswith("~"):
             return [], "Steering directory must be an absolute path"
