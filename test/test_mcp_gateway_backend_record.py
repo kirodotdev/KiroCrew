@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 import pytest
 from test_mcp_gateway_pool_integ import _FAKE_SERVER, _drive_initialize, _reap, _spawn_stub
+from windows_sim import atomic_write_retries_as_on_windows, replace_sharing_violation
 
 from kiro_crew import atomic_write, platform_compat, process_identity
 from kiro_crew.mcp_gateway import backend_record
@@ -605,52 +606,18 @@ async def test_a_daemon_that_cannot_move_the_record_aside_refuses_to_start(
     os.close(lock)
 
 
-class _WindowsRenameView:
-    """``platform_compat`` as ``atomic_write`` sees it on Windows, and only there.
-
-    Patching ``platform_compat.IS_WINDOWS`` itself would also turn the daemon's
-    transport onto named pipes; this view flips the flag for the rename retry
-    alone and forwards everything else to the real module.
-    """
-
-    IS_WINDOWS = True
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(platform_compat, name)
-
-
-def _held_rename(record: Path, holds: int | None) -> tuple[Callable[[str, str], None], list[str]]:
-    """``os.replace`` that refuses renaming *record* with WinError 32 *holds* times.
-
-    ``None`` holds the record for good. Every other rename goes through as before.
-    """
-    real_replace = os.replace
-    attempts: list[str] = []
-
-    def _replace(src: str, dst: str) -> None:
-        if Path(src) == record:
-            attempts.append(dst)
-            if holds is None or len(attempts) <= holds:
-                raise PermissionError(errno.EACCES, "used by another process", src)
-        real_replace(src, dst)
-
-    return _replace, attempts
-
-
-def test_detach_retries_a_record_another_handle_holds_for_a_moment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_detach_retries_a_record_another_handle_holds_for_a_moment(tmp_path: Path) -> None:
     """On Windows a scanner or an inherited handle on the record refuses the
     rename with a PermissionError while it is open. A hold that clears inside the
     retry window must not keep the daemon from starting."""
     path = tmp_path / "gw.sock.backends"
     path.write_text("222 b\n", encoding="utf-8")
-    monkeypatch.setattr(atomic_write, "platform_compat", _WindowsRenameView())
-    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0.0)
-    replace, attempts = _held_rename(path, holds=1)
-    with patch.object(backend_record.os, "replace", side_effect=replace):
+    with (
+        atomic_write_retries_as_on_windows(),
+        replace_sharing_violation(match=path.name, times=1) as attempts,
+    ):
         (pending,) = backend_record.detach(path)
-    assert len(attempts) == 2, "the held first rename is retried"
+    assert attempts["n"] == 2, "the held first rename is retried"
     assert not path.exists()
     assert pending.read_text(encoding="utf-8") == "222 b\n"
 
@@ -672,12 +639,13 @@ async def test_a_record_held_past_the_retry_still_refuses_the_start(
     await asyncio.to_thread(transport.prepare_dir, sock)
     record = backend_record.record_path(sock)
     record.write_text("222 b\n", encoding="utf-8")
-    monkeypatch.setattr(atomic_write, "platform_compat", _WindowsRenameView())
-    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0.0)
-    replace, attempts = _held_rename(record, holds=None)
     with (
         caplog.at_level(logging.ERROR, logger=gw.logger.name),
-        patch.object(backend_record.os, "replace", side_effect=replace),
+        atomic_write_retries_as_on_windows(),
+        # More holds than the retry makes attempts: the record stays held.
+        replace_sharing_violation(
+            match=record.name, times=atomic_write._REPLACE_MAX_ATTEMPTS + 1
+        ) as attempts,
         pytest.raises(PermissionError),
     ):
         await asyncio.wait_for(
@@ -689,10 +657,12 @@ async def test_a_record_held_past_the_retry_still_refuses_the_start(
             ),
             timeout=30,
         )
-    assert len(attempts) == atomic_write._REPLACE_MAX_ATTEMPTS
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
-        "gatewayd: could not move the previous backend record aside -- refusing to start"
-    ]
+    assert attempts["n"] == atomic_write._REPLACE_MAX_ATTEMPTS
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == gw.logger.name and r.levelno == logging.ERROR
+    ] == ["gatewayd: could not move the previous backend record aside -- refusing to start"]
     assert record.read_text(encoding="utf-8") == "222 b\n"
     assert not await asyncio.to_thread(transport.endpoint_exists, sock)
     lock = transport.acquire_singleton_lock(sock)
