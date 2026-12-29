@@ -8178,7 +8178,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "Der Browser hat das Mikrofon stummgeschaltet. Lade die Seite neu, um den Zugriff erneut zu erlauben.",
+      "browser_muted_the_microphone": "Der Browser hat das Mikrofon stummgeschaltet. Sobald ein ausstehendes Transkript angekommen ist, lade die Seite neu, um den Zugriff erneut zu erlauben.",
       "microphone_disconnected_by_browser": "Der Browser hat die Verbindung zum Mikrofon getrennt.",
       "could_not_start_the_microphone": "Das Mikrofon konnte nicht gestartet werden.",
       "microphone_is_unavailable_another_app_may_be_usi": "Mikrofon nicht verfügbar — eine andere App verwendet es möglicherweise.",

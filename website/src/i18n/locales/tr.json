@@ -8367,6 +8367,8 @@
       "openPage": "Sayfayı aç"
     },
     "mic": {
+      "browser_muted_the_microphone": "Tarayıcı mikrofonu sessize aldı. Bekleyen döküm geldikten sonra yeniden izin vermek için sayfayı yeniden yükleyin.",
+      "microphone_disconnected_by_browser": "Mikrofonun bağlantısı tarayıcı tarafından kesildi.",
       "could_not_start_the_microphone": "Mikrofon başlatılamadı.",
       "microphone_is_unavailable_another_app_may_be_usi": "Mikrofon kullanılamıyor — başka bir uygulama kullanıyor olabilir.",
       "microphone_permission_denied_allow_mic_access_in": "Mikrofon izni reddedildi. İşletim sisteminizin ve tarayıcınızın ayarlarından mikrofon erişimine izin verin.",
@@ -8525,6 +8527,7 @@
       "stt_model_still_loading": "Konuşma modeli hâlâ yükleniyordu. Yüklendikten sonra yeniden dikte edin."
     },
     "useVoiceInput": {
+      "microphone_start_timed_out": "Mikrofon başlamadı. Tekrar basın veya sorun sürerse sayfayı yeniden yükleyin.",
       "polish_failed": "Yapay zekâ temizliği çalışmadı. Dökümünüz değişmedi.",
       "transcription_failed": "Kayıt metne dökülemedi. {{error}}",
       "transcription_request_failed": "Yazıya dökme isteği başarısız oldu."

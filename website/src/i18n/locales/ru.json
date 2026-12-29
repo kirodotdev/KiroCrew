@@ -8486,7 +8486,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "Браузер отключил звук микрофона. Перезагрузи страницу, чтобы снова дать доступ.",
+      "browser_muted_the_microphone": "Браузер отключил звук микрофона. Когда придёт расшифровка, перезагрузи страницу, чтобы снова дать доступ.",
       "microphone_disconnected_by_browser": "Браузер отключил микрофон.",
       "could_not_start_the_microphone": "Не удалось включить микрофон.",
       "microphone_is_unavailable_another_app_may_be_usi": "Микрофон недоступен — возможно, его использует другое приложение.",

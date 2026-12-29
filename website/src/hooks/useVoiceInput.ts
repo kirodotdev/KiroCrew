@@ -697,6 +697,10 @@ export function useVoiceInput(
       // starts instantly; otherwise acquire now. acquireWarm sets up the level
       // meter + device label exactly once.
       stream = await acquireWarm()
+      // A newer start or a cancel took over while the microphone was acquired (a
+      // timed-out start whose grant came late): bow out before touching the warm
+      // stream, the chunks or the recording epoch, which may belong to the retry.
+      if (gen !== startGenRef.current) return
       warmRef.current = null // ownership transfers to the recorder; releaseWarm now no-ops
       // The user switched slots while the mic was being acquired. Abort instead
       // of starting a recording the now-active slot can neither see nor stop —
@@ -726,6 +730,7 @@ export function useVoiceInput(
       const unwatchTrack = watchTrackHealth(stream, message => {
         if (mediaRef.current !== mr) return
         setError(message)
+        setErrorCode('')
         stopRef.current()
       })
       mr.onstop = async () => {
@@ -846,6 +851,7 @@ export function useVoiceInput(
         if (live()) {
           cancelRef.current()
           setError(i18nT('hooks.useVoiceInput.microphone_start_timed_out'))
+          setErrorCode('')
         }
         resolve()
       }

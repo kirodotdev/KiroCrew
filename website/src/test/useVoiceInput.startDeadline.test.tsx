@@ -102,6 +102,41 @@ describe('voice start deadline, batch capture', () => {
     expect(result.current.recording).toBe(true)
   })
 
+  it('keeps the retry recording when the timed-out start is granted late', async () => {
+    const { useVoiceInput, VOICE_START_DEADLINE_MS } = await loadHook()
+    const { api } = await import('../api/client')
+    // A recorder that hands over audio, so a kept recording reaches the transcriber.
+    let recorders = 0
+    class SpeakingRecorder extends MockMediaRecorder {
+      constructor(s: unknown) { super(s); recorders++ }
+      stop() { this.ondataavailable?.({ data: new Blob(['x'.repeat(200)]) }); super.stop() }
+    }
+    vi.stubGlobal('MediaRecorder', SpeakingRecorder as unknown as typeof MediaRecorder)
+    let grantLate: (s: unknown) => void = () => {}
+    getUserMedia
+      .mockImplementationOnce(() => new Promise(resolve => { grantLate = resolve }))
+      .mockImplementationOnce(() => Promise.resolve(makeStream()))
+    const { result } = renderHook(() => useVoiceInput(vi.fn()))
+
+    // Pointer-down pre-warms; the click's start awaits that same acquisition.
+    act(() => { result.current.prewarm() })
+    act(() => { void result.current.start() })
+    await advance(VOICE_START_DEADLINE_MS)
+    expect(result.current.error).toBe(i18nT(TIMED_OUT))
+    expect(result.current.errorCode).toBe('')
+
+    await act(async () => { await result.current.start() })
+    expect(result.current.recording).toBe(true)
+    // The first start's grant lands now: it must not build a recorder of its own
+    // over the retry's (its epoch bump is what drops the retry's audio).
+    await act(async () => { grantLate(makeStream()); await vi.advanceTimersByTimeAsync(0) })
+    expect(recorders).toBe(1)
+    expect(result.current.recording).toBe(true)
+
+    await act(async () => { result.current.stop(); await vi.advanceTimersByTimeAsync(0) })
+    expect(api.sttTranscribe).toHaveBeenCalledTimes(1)
+  })
+
   it('waits out an open permission prompt and records once it is granted', async () => {
     const { useVoiceInput, VOICE_START_DEADLINE_MS } = await loadHook()
     let permission: PermissionState = 'prompt'

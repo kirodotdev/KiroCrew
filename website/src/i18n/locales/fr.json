@@ -8332,7 +8332,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "Le navigateur a coupé le microphone. Recharge la page pour l’autoriser à nouveau.",
+      "browser_muted_the_microphone": "Le navigateur a coupé le microphone. Une fois la transcription en cours arrivée, recharge la page pour l’autoriser à nouveau.",
       "microphone_disconnected_by_browser": "Le navigateur a déconnecté le microphone.",
       "could_not_start_the_microphone": "Impossible de démarrer le microphone.",
       "microphone_is_unavailable_another_app_may_be_usi": "Microphone indisponible — une autre application l’utilise peut-être.",

@@ -8024,7 +8024,7 @@
   },
   "hooks": {
     "mic": {
-      "browser_muted_the_microphone": "浏览器将麦克风静音了。重新加载页面以再次授权。",
+      "browser_muted_the_microphone": "浏览器将麦克风静音了。等转写结果出来后，重新加载页面以再次授权。",
       "microphone_disconnected_by_browser": "浏览器断开了麦克风。",
       "could_not_start_the_microphone": "无法启动麦克风。",
       "microphone_is_unavailable_another_app_may_be_usi": "麦克风不可用 — 可能有其他应用正在使用。",
