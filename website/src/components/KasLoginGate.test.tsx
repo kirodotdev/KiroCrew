@@ -1123,7 +1123,7 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('github', undefined)
-    expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent("Kiro couldn't sign in with this account. Contact Support for help.")
+    expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent("Kiro couldn't sign in with this account. Try the code below, or contact Support.")
     expect(screen.getByRole('link', { name: 'https://support.aws.amazon.com/#/contacts/kiro' })).toBeInTheDocument()
   })
 
