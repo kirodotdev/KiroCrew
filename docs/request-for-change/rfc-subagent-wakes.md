@@ -1,6 +1,6 @@
 ---
 title: Sub-agent wakes — no paid turn for a result already seen, and a crash continues the runs it cut
-status: draft
+status: accepted
 author: buluoray (drafted with an agent session)
 created: 2026-12-29
 last-audited: 2026-12-29
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Sub-agent wakes
 
-Status: draft; acceptance requested from a maintainer. Nothing is built, and this
+**Status:** accepted 2026-12-29 by buluoray on #61756. Nothing is built, and this
 document changes no code. It answers
 [#38872](https://github.com/kirodotdev/KiroCrew/issues/38872) and
 [#49972](https://github.com/kirodotdev/KiroCrew/issues/49972), which both ask for a
