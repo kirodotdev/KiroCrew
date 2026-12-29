@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom'
 import { appPathname } from './basePath'
-import { openModalDialog } from '../guide/openModalDialog'
+import { modalDialogOpen } from '../guide/openModalDialog'
 import { registerModuleStateReset } from './moduleStateReset'
 
 /**
@@ -77,21 +77,6 @@ export function leadingEdge(root: HTMLElement = document.documentElement): 'left
   return dir === 'rtl' ? 'right' : 'left'
 }
 
-/** A modal dialog covers the page. Named view-transition snapshots paint above
- *  the root snapshot, and the dialog lives in the root one, so animating under
- *  it would draw the transcript and composer over the dialog for the length of
- *  the transition. `openModalDialog` is the shared ARIA test; a Radix dialog
- *  (`ui/dialog`) marks itself `role="dialog"` with `data-state="open"` instead,
- *  and a Radix popover, which renders the same pair inside its popper wrapper,
- *  is not modal. */
-function modalDialogOpen(): boolean {
-  if (openModalDialog()) return true
-  for (const el of document.querySelectorAll('[role="dialog"][data-state="open"]')) {
-    if (!el.closest('[data-radix-popper-content-wrapper]')) return true
-  }
-  return false
-}
-
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true
 }
@@ -159,6 +144,9 @@ export function runLayoutFormChange(apply: () => void, change: LayoutFormChange)
   }
 
   const start = (document as Document & { startViewTransition?: StartViewTransition }).startViewTransition
+  // Named view-transition snapshots paint above the root snapshot, and a
+  // dialog lives in the root one, so animating under an open dialog would draw
+  // the transcript and composer over it for the length of the transition.
   if (typeof start !== 'function' || prefersReducedMotion() || modalDialogOpen() || appPathname().startsWith('/embed/')) {
     update()
     return

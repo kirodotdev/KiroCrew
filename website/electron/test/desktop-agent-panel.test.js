@@ -139,6 +139,23 @@ test("while only sub-agents work the first press opens the field with the keys, 
   assert.equal(h.gateway.seen().length, 2);
 });
 
+test("a routine's sub-agents at work: the first press opens the field with the keys, the next one stops", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  // The routine started by itself, and its own turn is over.
+  await h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false, tray: "rest", show: true });
+  await h.invoke("desktop-agent:state", win.webContents, { live: true, listening: false, tray: "rest", askFirst: true });
+  press();
+  assert.equal(sentChannels(win.webContents).at(-1), "desktop-agent:open-field");
+  assert.deepEqual(h.gateway.seen(), []);
+  press();
+  await h.agent.whenStopSettled();
+  assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
+});
+
 test("a press during a run is the shell's one stop: the panel shows if hidden, keeps off the keys, and hears it", BOUNDED, async () => {
   const { h, press } = await turnedOn();
   press();

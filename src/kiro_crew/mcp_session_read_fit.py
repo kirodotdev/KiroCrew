@@ -25,7 +25,7 @@ _CUT_MARK = " …[truncated]"
 
 
 def fit_read_reply(
-    head: str,
+    head: str | Callable[[range], str],
     rows: list[str],
     indexes: list[int | None],
     cursor_line: Callable[[int | None], str],
@@ -38,9 +38,11 @@ def fit_read_reply(
     a ``since`` read at row *n*. A reply that fits is returned exactly as joined.
     Otherwise a tail read leaves out its oldest rows, keeping its cursor, and a
     ``since`` read its newest, resuming at the first row left out. One row always
-    stays, cut short when it passes the cut by itself.
+    stays, cut short when it passes the cut by itself. A callable *head* is given the
+    positions of the rows the reply keeps, for a head that speaks about them.
     """
-    text = "\n".join([head, *rows, cursor_line(None)])
+    head_of = head if callable(head) else lambda _kept: head
+    text = "\n".join([head_of(range(len(rows))), *rows, cursor_line(None)])
     if length(sanitize_string(text)) <= reply_limit():
         return text
     limit = page_limit()
@@ -53,11 +55,11 @@ def fit_read_reply(
         return text
     sizes = [_sent_len(row) + 1 for row in rows]
     lo, hi = 0, len(rows)
-    used = _sent_len(head) + sum(sizes)
+    used = sum(sizes)
     while hi - lo > 1:
         resume = indexes[hi - 1] if resumable else None
         cursor = cursor_line(resume + 1 if resume is not None else None)
-        if used + 1 + _sent_len(cursor) <= limit:
+        if _sent_len(head_of(range(lo, hi))) + used + 1 + _sent_len(cursor) <= limit:
             break
         if resumable:
             hi -= 1
@@ -68,15 +70,16 @@ def fit_read_reply(
     last = indexes[hi - 1] if resumable else None
     cursor = cursor_line(last + 1 if last is not None else None)
     kept = rows[lo:hi]
+    top = head_of(range(lo, hi))
     # One row past an engine's own limit goes out whole: the dispatcher saves it and says
     # where, and the cursor passes it.
-    room = MAX_READ_REPLY_CHARS - _sent_len(head) - _sent_len(cursor) - 2
+    room = MAX_READ_REPLY_CHARS - _sent_len(top) - _sent_len(cursor) - 2
     if not limited() and _sent_len(kept[0]) > room:
         # The one row left passes the cut alone (a crew row has no length cap). It
         # is cut as the sanitizer will send it, so a row sanitizing lengthens fits too.
         sent = sanitize_string(f".{kept[0]}.")[1:-1]
         kept = [sent[: max(room - len(_CUT_MARK), 0)] + _CUT_MARK]
-    return "\n".join([head, *kept, cursor])
+    return "\n".join([top, *kept, cursor])
 
 
 def _sent_len(line: str) -> int:

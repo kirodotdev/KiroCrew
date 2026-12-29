@@ -118,6 +118,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     from kiro_crew import bot_pause, crew_pause
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
+        continues_first,
         drain_held_queue,
         memory_ready_for_drain,
     )
@@ -128,6 +129,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
         return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
     released: dict[str, dict[str, Any]] = {}
+    past_automatic = False
     async with contextlib.AsyncExitStack() as root_locks:
         if not request.get("app", "") and crew_pause.holds_turn(slot.key):
             # The release, the Continue and its rollback take the lock Pause all
@@ -155,7 +157,11 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
             restored = bool(queue) and all(e.get(RESTORED_QUEUE_KEY) for e in queue)
-            if queue and not slot.running and (owed or not restored):
+            if owed and not slot.running:
+                # As on Resume all: the stopped turn goes on before what queued by itself.
+                past_automatic = await continues_first(state, slot)
+                queue = list(slot._queue or [])
+            if queue and not slot.running and (owed or not restored) and not past_automatic:
                 # What queued while it was paused carries the thread on, as on resume.
                 # A member the pause stopped sends its first restored card too (a
                 # restart during the pause); otherwise Continue below runs over a
@@ -180,6 +186,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 # restored cards stay queued for the user to send; the drain never
                 # sends them on its own. Agent tools keep the default False.
                 allow_restored_queue=True,
+                past_automatic_queue=past_automatic,
                 below_wakes=True,
                 # Same-name registration can change while the lock or child probe waits.
                 replaced=lambda: _slot_replaced_while_queued(
@@ -237,6 +244,7 @@ async def continue_slot_turn(
     via: str = "",
     require_interrupted: bool = False,
     allow_restored_queue: bool = False,
+    past_automatic_queue: bool = False,
     before_dispatch: Callable[[], None] | None = None,
     prepare_dispatch: Callable[[], Awaitable[None]] | None = None,
     dispatch_guard: Callable[[], AbstractContextManager[Any]] | None = None,
@@ -261,7 +269,9 @@ async def continue_slot_turn(
     (``turn_not_failed``); Continue leaves it off. ``allow_restored_queue``
     allows Resume on an interrupted slot whose queue was fully restored from
     disk (``RESTORED_QUEUE_KEY=True``); agent tools leave it off to keep the
-    original refusal. ``before_dispatch`` runs
+    original refusal. ``past_automatic_queue`` (Resume all) goes ahead of a queue that
+    holds nothing a person sent (``crew_pause.only_automatic_queued``); those entries
+    follow this turn. ``before_dispatch`` runs
     synchronously under the slot lock immediately before the queue insert and
     may raise :class:`SlotContinueRefusal`. ``prepare_dispatch`` is awaited
     under the lock after the sub-agent probe, for a re-check that cannot run on
@@ -340,7 +350,10 @@ async def continue_slot_turn(
             # session_retry, session_continue): any queue is refused, matching
             # the pre-PR behavior. Restored cards must not be auto-dispatched
             # by an agent call without explicit human choice.
-            if (
+            # Imported here: this body runs on chat_handlers' globals.
+            from kiro_crew import crew_pause
+
+            if not (past_automatic_queue and crew_pause.only_automatic_queued(slot)) and (
                 not allow_restored_queue
                 or not _is_interrupted(slot, below_wakes=below_wakes)
                 or not (put_back or all(e.get(RESTORED_QUEUE_KEY) for e in slot._queue))
@@ -532,10 +545,13 @@ async def continue_slot_turn(
                 **_card_meta,
                 OUTSIDE_TEXT_META_KEY: _outside,
             }
+            from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
+            # And its mark: only a Stop pressed from here on ends this recovery.
+            _crew_pause.forget_stop(slot)
             if not put_back:
                 _queue_id = slot.queue_insert(
                     0,

@@ -128,16 +128,21 @@ def wait_out_hold(path: Path, exc: OSError) -> None:
     read until it lets go, which can outlast :data:`METADATA_READ_ATTEMPTS` short pauses.
     Windows only, off the event loop only, at most :data:`METADATA_HELD_WAIT_SECS`, and
     only while ``platform_compat.file_held_open_elsewhere`` sees a hold that refuses reads.
+    The reads of one chat list, or of the start's restore, share that one limit
+    (``history_patience.HeldWait``), so many held files do not add their waits together.
     """
     if not isinstance(exc, PermissionError):
         return
-    from kiro_crew import platform_compat
+    from kiro_crew import history_patience, platform_compat
     from kiro_crew.atomic_write import on_event_loop
 
     if not platform_compat.IS_WINDOWS or on_event_loop():
         return
-    deadline = time.monotonic() + METADATA_HELD_WAIT_SECS
+    shared = history_patience.shared_held_wait() or history_patience.HeldWait()
+    began = time.monotonic()
+    deadline = began + METADATA_HELD_WAIT_SECS - shared.spent
     while time.monotonic() < deadline and platform_compat.file_held_open_elsewhere(
         path, refuses_reads=True
     ):
         time.sleep(METADATA_READ_RETRY_SECS)
+    shared.spent += time.monotonic() - began

@@ -60,12 +60,17 @@ The electron-builder configuration lives in
   ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
   the wizard's decision pages, shows the native extraction progress and closes by
   itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
-  again with `--force-run` (a restart was asked for), and when the switch of an update that
-  lay unpacked ended an app a person had just opened: it comes back as the new version.
+  again with `--force-run`, which every quit of the app asks for, and when the switch of an
+  update that lay unpacked ended an app a person had just opened: it comes back as the new
+  version. After a plain quit nobody waits for it, so the quit adds `--open-behind`, the
+  installer hands that on to the app, and its window opens behind the others without the
+  keyboard (`opened-behind.js`). With `--open-behind=without-update` the installer says that
+  the update could not go in; the next quit then leaves out `--force-run`, and the app comes
+  back only when the update goes in. When Windows ends the session no installer is started.
   An app that a person opens while the update unpacks is left alone, and the update goes
   in at the next quit. The runs that the app starts change nothing in an install with the
-  `EXTERNALLY-MANAGED` marker beside the app; a person's or a packager's own run installs
-  there.
+  `EXTERNALLY-MANAGED` marker beside the app and open no app there; a person's or a
+  packager's own run installs there.
 - linux targets: `AppImage`, `deb`, `rpm` (category `Development`). One backend
   tree is packaged three times, with `scripts/stamp-distribution.sh` re-run
   between electron-builder invocations so each artifact's beacon `dist` names
@@ -105,6 +110,19 @@ The electron-builder configuration lives in
   on the same Electron, so any other Electron app's rpm (and the nightly rpm)
   claims the same link paths and rpm refuses the second install, in-app
   updates included, as a file conflict.
+  In an update rpm runs the old package's removal script after the new package's
+  post-install, and electron-builder's removal script takes the
+  `/usr/bin/kirocrew-desktop` link and the AppArmor profile away without asking
+  whether this is an update. The `build.afterPack` step
+  `website/electron/scripts/rpm-update-scripts.js` therefore gives fpm two more
+  scripts. `--rpm-posttrans` runs after the old package's removal script and does
+  the post-install again when the command is gone, which also repairs an update
+  from a package without this step. `--after-upgrade` makes fpm run our own
+  removal script at an uninstall only, so a downgrade keeps the command too. A
+  deb needs neither: dpkg runs the old package's removal script before the new
+  package's post-install. `website/electron/test/rpm-update-scripts.test.js` runs
+  the scripts in rpm's order, and `scripts/smoke-linux-packages.sh` updates and
+  downgrades a real rpm.
   Both lists name libgbm (`libgbm1` / `mesa-libgbm`) because the desktop
   binary links `libgbm.so.1` and no other entry requires it: Ubuntu 24.04,
   Debian 12 and Amazon Linux 2023 bring it in only as a recommendation or weak
@@ -2041,6 +2059,12 @@ time when that limit is unbounded, as it is in many containers.
   stops the gateway first owns the stop, so the other adds no second
   `/api/shutdown`. Pinned by
   `website/electron/test/session-end-gateway-stop.test.js`.
+- On macOS and Windows a quit that puts in an update opens the app again, behind the other
+  windows when it was a plain quit ([release.md](release.md), "On macOS every quit that puts
+  in an update opens the app again" and "Two Windows details do not generalise"). To the
+  gateway that quit stays a user stop, so the YOLO and chat trust it keeps end with it, and
+  the connection windows are not reopened. The app that comes back starts its gateway as at
+  any start.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the
@@ -2540,7 +2564,7 @@ ones the packager never reads). The body is optional JSON:
 
 `relaunchPath` is for an install whose launch path changes with each version,
 such as a version-pinned payload behind a stable launch link. When the app
-relaunches after an apply (the start-time apply, or Restart now) it normally calls Electron's `app.relaunch()`, which
+relaunches after an apply (the start-time apply, or Restart now) it normally calls `app.relaunch()`, which
 re-runs the path the app was started as. A macOS app opened from the Dock is
 started as its version's own payload path, so it would come back on the version
 the apply just replaced, and the dashboard would keep offering Restart to update. With
@@ -2721,12 +2745,15 @@ the 2026-11-10 decision "updates never restart a running gateway"):
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it
-  triggers, and the relaunch uses `relaunchPath` as above. The relaunch is
+  triggers, and the relaunch uses `relaunchPath` as above. While work is running
+  the page asks first, as **Restart gateway** does
+  (`api.confirmRestartIfWorkRunning`), and it asks too when that read fails or takes
+  over 15 seconds; a "no" there is a quiet cancel. The relaunch is
   requested before the quit, so a quit-time apply that is refused (governance,
   a newer feed, a gateway still running) still brings the app back; the feed
   lane asks for it explicitly on each of those stand-downs, because only
-  `quitAndInstall` honors its relaunch flag. The update modal and Settings →
-  About show Restart now only where that IPC would accept the window:
+  `quitAndInstall` honors its relaunch flag. Settings → About shows
+  Restart now only where that IPC would accept the window:
   `updateAPI.canRelaunch()` (the `update:can-relaunch` IPC) runs the same
   `assertLocalDashboard` check and answers a boolean, like
   `gateway:can-restart`. `useInstallDispatch` asks it when the update arms and
@@ -2736,6 +2763,19 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   a port another process forwards, say), only "Install when I quit" is
   offered. A shell without `canRelaunch` offers Restart now whenever
   `relaunch` exists.
+- **A .deb or .rpm never starts its next copy through Electron.** Electron's own
+  `app.relaunch()` sets the kernel flag `no_new_privs` on the new copy. The flag cannot be
+  taken off and every child inherits it, so `pkexec` could not become root and each later
+  update failed without a password dialog, as did `sudo` in the app's terminal.
+  `relaunchAsChild` (`relaunch-intent.js`) replaces `app.relaunch` at startup with an
+  ordinary child process that waits for this one to end. It starts through `bash`, which
+  first closes the open files and sockets that Chromium would hand on. Every caller goes
+  through it, the start that electron-updater makes after it has installed the package
+  included. An AppImage keeps Electron's, because its program is gone once the process
+  ends. A copy that has the flag all the same (an older version restarted it) refuses to
+  arm an update (`cannotBecomeRoot`, code `reopen-first`), and About says to quit the
+  app and open it from the applications menu, without a Retry button. Its quit leaves the
+  downloaded package out.
 - **Every apply is logged to `gateway-launch.log`.** `updateCommand` writes
   `[update] managed update command started (pid N)` when it spawns and
   `... ended: <outcome>, ran N ms, N bytes of output` when it ends, on quit and

@@ -96,11 +96,11 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
       fx.setRecording = setRecording
       const startVoice = React.useCallback(async (opts?: { duplex?: boolean }) => {
         fx.startVoice(opts)
+        if (!fx.sttReady) { setSetupOpen(true); return }
         // A start clears the last error, as `useVoiceInput.start` does.
         fx.voiceError = null
         fx.voiceErrorCode = ''
         setStartError(null)
-        if (!fx.sttReady) { setSetupOpen(true); return }
         if (fx.startFails === 'error') {
           setStartError(t('hooks.mic.could_not_start_the_microphone'))
           return

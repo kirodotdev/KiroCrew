@@ -614,6 +614,11 @@ class KiroPrerequisiteService:
         # remedy, and its empty answer (a timeout, an unnamed failure) stands.
         if remedy and not result.get("installed") and not result.get("sandbox_remedy"):
             result["sandbox_remedy"] = remedy
+        if result.get("sandbox_remedy") == sandbox.REMEDY_WSL_NO_USER_NS:
+            from kiro_crew.sandbox_probe import wsl_distro_name
+
+            # The dashboard fills the switch command in with this name.
+            result["wsl_distro_name"] = wsl_distro_name()
         from kiro_crew.service.apparmor import bundled_cli, default_exec_path, userns_fix_command
 
         # An AppImage puts no `kirocrew` on the user's PATH, and `service install`

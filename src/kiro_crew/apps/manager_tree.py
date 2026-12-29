@@ -516,6 +516,11 @@ def _update_trees(name: str, stem: str) -> tuple[Path, Path, Path]:
     return new, out, old
 
 
+def _keep_mark(staging: Path, name: str, stem: str) -> Path:
+    """The file in *staging* saying the old files of *stem*'s swap of *name* are kept."""
+    return staging / f".{name}-keep-{stem}"
+
+
 def _pinned_app_dir(name: str) -> Path:
     """*name*'s app directory with its ancestors canonical, the form :func:`_pin` takes."""
     from kiro_crew.apps.backend import _pinned_ancestors  # deferred: backend imports the facade

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -45,6 +46,7 @@ from kiro_crew.apps.manager_records import (
     holds_app_record_locks,
 )
 from kiro_crew.apps.manager_tree import (
+    _keep_mark,
     _owned_data_dir,
     _pin,
     _pinned_app_dir,
@@ -53,7 +55,7 @@ from kiro_crew.apps.manager_tree import (
     _update_trees,
 )
 from kiro_crew.atomic_write import rename_with_retry
-from kiro_crew.platform_compat import is_link_or_junction, pid_exists
+from kiro_crew.platform_compat import is_link_or_junction, pid_exists, pinned_directory
 
 if TYPE_CHECKING:
     from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -94,6 +96,43 @@ def adopt_builtin_record(
         expected_name=name,
         source_repository=repository,
         _adoption=AdoptionProvenance(repository=repository, commit=commit, baseline=baseline),
+    )
+
+
+@holds_app_record_locks
+def readopt_record(
+    name: str,
+    source: Path,
+    *,
+    repository: str,
+    commit: str,
+    baseline: GrantBaseline | None = None,
+    keep_old: Path,
+    kept: list[str],
+) -> AppResult:
+    """:func:`adopt_builtin_record` again, for a record already on *repository*. Blocking.
+
+    For ``builtin_adoption_heal``: the record lost its trust, and the verified tree
+    replaces whatever its directory holds before it is granted again. The old app files
+    are moved to *keep_old*; *kept* receives the path they ended up at.
+    """
+    from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+
+    hold_app_record_lock(name)
+    if not record_is_adopted_from(_read_installed(name), repository):
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} is not installed from its pinned repository",
+            error_code="not_adopted_record",
+        )
+    return update_app(
+        source,
+        expected_name=name,
+        source_repository=repository,
+        _adoption=AdoptionProvenance(
+            repository=repository, commit=commit, baseline=baseline, keep_old=keep_old, kept=kept
+        ),
     )
 
 
@@ -349,11 +388,48 @@ def _sweep_dead_leftovers(name: str) -> bool:
         if is_link_or_junction(tree.parent):
             continue
         if _leftover_owner_dead(_tree_stem(tree)):
-            _remove_any_shape(tree)
+            # "new" is the fetched tree; under a mark the others are the only copy.
+            mark = _keep_mark(tree.parent, name, _tree_stem(tree))
+            if os.path.lexists(mark) and not tree.name.startswith(_update_tree_prefix(name, "new")):
+                # Phase and stem only: the full tree name would read as a leftover again.
+                phase = "old" if tree.name.startswith(_update_tree_prefix(name, "old")) else "out"
+                kept = tree.with_name(f".{name}-kept-{phase}-{_tree_stem(tree)}")
+                rename_with_retry(tree, kept)
+                logger.warning("The old files of %s are kept in %s", name, kept)
+            else:
+                _remove_any_shape(tree)
             removed = True
+    _sweep_dead_keep_marks(name)
     if removed:
         logger.info("Removed what an interrupted update of %s left beside its directory", name)
     return removed
+
+
+def _sweep_dead_keep_marks(name: str) -> None:
+    """Remove *name*'s keep marks that no dead or live swap's old tree needs any more."""
+    staging = app_dir(name).parent / UPDATE_STAGING_DIRNAME
+    try:
+        # Held open across the listing and the deletes: both act on this folder, not its name.
+        pin = pinned_directory(staging, links_only=True)
+    except OSError as exc:
+        # Absent, or a link at the name (the errno differs by platform): nothing of ours.
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EMLINK):
+            return
+        raise
+    with pin:
+        entries = pin.names()
+        held = {
+            entry[len(tree) :]
+            for tree in (_update_tree_prefix(name, phase) for phase in ("out", "old"))
+            for entry in entries
+            if entry.startswith(tree) and _LEFTOVER_STEM_RE.fullmatch(entry[len(tree) :])
+        }
+        prefix = _keep_mark(staging, name, "").name
+        for entry in entries:
+            stem = entry[len(prefix) :]
+            if entry.startswith(prefix) and stem not in held and _leftover_owner_dead(stem):
+                with contextlib.suppress(FileNotFoundError):
+                    pin.unlink(entry)
 
 
 async def sweep_interrupted_updates(names: Iterable[str] | None = None) -> None:

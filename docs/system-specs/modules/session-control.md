@@ -39,7 +39,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_adopt` | `POST /api/session-control/adopt` | Take another session under the caller in the session tree, keeping the parent it had on record; refused when the target is already above the caller |
 | `session_handoff` | `POST /api/session-control/handoff` | Make another session the manager of a target the caller manages, so the verbs that run the target answer to the new manager; `_created_by` does not move |
 | `session_release` | `POST /api/session-control/release` | Let a session the caller holds, or the caller itself, out from under its parent; the released session keeps its own subtree |
-| `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself |
+| `session_read_message` | `GET /api/session-control/read` | Read another session's transcript tail + liveness; `running` covers all current session-owned execution and `activity` names which kind, `turn` for the model turn itself. `typed_by_person` marks a row the gateway recorded as a person's (`history.HUMAN_TURN_META_KEY`), and the tool lists those rows above the transcript, because a row's own text proves nothing about who wrote it. A typed row left out of a long reply is named there with the `since` that reads it. A conductor keeps what such a row asked its worker for; that is a prompt rule, not a check |
 | `session_summary` | `GET /api/session-control/summary` | Read another session's cached intent summary + the same liveness fields as `session_read_message`, authorized as that verb is; never generates one |
 | `work_dispatch` | `POST /api/work-ledger/record`, then `POST /api/session-control/create`, `record` again and `POST /api/session-control/send` | Create a work item, open its worker, bind it and seed it in one call ([rfc-work-dispatch](../../request-for-change/rfc-work-dispatch.md)). No route of its own: the MCP process calls the four routes in order as the caller, sends the seed only after `bind` succeeded and only to the key `create` returned, and on a failure names the step and closes what it made (session, then item). The step-1 create carries `dispatch`; `/api/work-ledger/record` strips it before schema validation and refuses `no_ledger` when the verified caller owns no ledger, so `work_dispatch` never opens one and only `kirocrew-work`'s `work_ledger_record` does (rfc-work-dispatch amendment 2026-10-28); not auto-approved |
 | `session_queue` | `POST /api/session-control/queue` | List or move queue entries on a session the caller manages (its creator until `session_handoff` names another manager; with `agent.session_manager_chain` on, any manager up the line); move reaches only entries the caller queued (sender stamp), and a move earlier may pass only the caller's own entries |
@@ -97,7 +97,9 @@ to a session that is not open first runs `session_revive` on it, under revive's
 own ownership fence (created by the caller AND named by the gateway-written
 lineage) and with the fence the send was admitted under (`_carried_fence`, as on
 every route), then sends in the revived conversation
-(`session_revive.revive_own_archived_worker`). A refused revive, and every
+(`session_revive.revive_own_archived_worker`). A send that opened the worker leaves
+its caller patrolled, before the delivery and even when the delivery is refused, and
+its reply names the patrol outcome ([monitor-architecture](monitor-architecture.md)). A refused revive, and every
 other caller, keeps `target_not_found`.
 
 **Two verbs here write into another session's conversation: `session_send` and
@@ -3316,8 +3318,9 @@ the History tab. It reuses the dashboard's own resume core
 (`chat_handlers.resume_slot_from_history`, the request-free half of
 `POST /api/chat/slots/{slot}/resume`), so a controlled revive and a human click
 share one materialisation, one set of member-pin and delete/recreate barriers and
-one set of refusal codes. The revived slot is idle — nothing runs until a
-`session_send` — and the reply carries its live key so every other verb can
+one set of refusal codes. A caller that runs a work ledger is left with a patrol, as
+after a create ([monitor-architecture](monitor-architecture.md)). The revived slot is
+idle — nothing runs until a `session_send` — and the reply carries its live key so every other verb can
 address it. A `folder_id` files it as part of the same call, after the revive
 has landed and only after the folder's existence was confirmed BEFORE anything
 was revived, so a refused filing leaves history untouched. A filing refused after

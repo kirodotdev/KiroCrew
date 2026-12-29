@@ -2409,8 +2409,22 @@ the account the newest caller read.
   itself. A Bot's worker session (`members.is_crewmate_worker_session`) gets the
   same delivery: nobody reads its transcript, and its Bot learns of it only
   through the worker's own reports, so a refusal it never sees is a lost watch.
-  The notice and the delivery cover every arm, revision or stop that did not
-  land, whether it was refused, returned an `Error:` or raised. A stop that did
+  The notice and the delivery cover every arm, revision, stop or project change
+  (`set_project`: a running background job, a bad path, a failed save) that did not
+  land, whether it was refused, returned an `Error:` or raised. In every other
+  session the agent gets one line at the start of its next prompt
+  (`refused_request.tell`, in the gateway's own notices), because a `notice` row is never
+  replayed to the model and its tool said only "requested". That line, and what a Bot
+  reads of a failed project change, is fixed host text chosen by the kind of failure. It
+  repeats no path, name or error text, which a repository or another person can have
+  written; the notice row does. It also never says that the person knows, because a
+  Bot's chat hides that row and a linked Slack thread gets none: it asks the agent to say
+  so. It is no other sender's words: a scheduled job's
+  report turn keeps the job's mode, and a Slack member keeps their own cards. A later
+  request of that kind that lands, or any project change, drops a line still waiting. A
+  turn with no slot (a messaging channel) gets neither, and cannot switch projects.
+  `chat_tag`, `chat_rename`, `suggest_followup` and `section_marker` failures past the
+  user-origin gate show on their tool row alone. A stop that did
   land is delivered too, in those two kinds of session only, as
   `Automation loop stop applied: <outcome>`
   (`session_directive_apply.STOP_OUTCOME_NOTICE_PREFIX`), because the stop tool
@@ -4099,7 +4113,7 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
    `turn_owner`, which the release ending a recorded holding clears in the same
    step, so a permit the releasing turn hands to the parked compaction is the
    compaction's from that release on and a Stop in the hand-off is declined.
-1. Record the Stop: `stop_requests[key] += 1` (per folded key, on
+1. Record the Stop: `stop_requests[key] += 1` (per canonical key, on
    `SessionLifecycleState`). This runs BEFORE anything is awaited so the
    dashboard runner's end-of-turn gates -- which may run the moment the
    provider's cancel lands -- already see it; `stop_turn()` sets
@@ -4149,7 +4163,13 @@ Lifetime: the record is keyed by session key rather than stored on the
 the session would vanish with the very turn it stopped). It is popped on the
 teardown paths that end the key's conversation for good -- `remove()`,
 `remove_if_unclaimed()`, `destroy()`, and the identity-sweep retirement --
-beside the sibling per-key dicts. `cancel_current()` does NOT record a stop: it
+beside the sibling per-key dicts. A Stop on a key with no live session is
+recorded only while a replay gap is open on it or when the key already has a
+count; the dashboard gives it one before a retry's teardown
+(`keep_stops_recordable(key)`), because that retry runs in another task and so
+cannot hold a gap. The count is kept, read and dropped under the canonical key, so a
+Slack thread has one count whether its live session is under the bare thread ts, under
+`slack:<ts>` or gone. `cancel_current()` does NOT record a stop: it
 is the host's own best-effort abort (queue drain, injection retry, run
 teardown), not a person pressing Stop, and must not suppress a continuation
 the way a Stop does.
@@ -4416,8 +4436,13 @@ Resume belongs to the turn right above it. The Resume keeps the limits of the cu
 (`rows_to_continue`), and its prompt names that request (next section), because the newest
 one the session holds is the wake-up's. `is_turn_interrupted` itself is unchanged: its
 other readers ask about the newest turn. The bulk Resume's age limit reads the cut turn,
-not the wake-up after it. The restored tail of an unopened chat keeps the
-delivery ids for this.
+not the wake-up after it. When the newest wake-up finished and the reply that offers
+choices came after the cut turn, the row says `interrupted_below_wakes` too:
+`interrupted` is then about the older turn, for Resume only, and those choices stay open
+(`_offered` of the inbox route, `offeredReplyOptions` in the dashboard). A wake-up that
+wrote no reply does not reopen the choices of the cut turn: the field is false, and the
+send gate refuses them (`offered_above_cut`, which `live_choice` reads too). The
+restored tail of an unopened chat keeps the delivery ids for this.
 
 ### Interrupted-turn context restore
 
@@ -5575,7 +5600,7 @@ attempts logs a single grep-able WARNING before migrating to Phase 2.
 
 ### Lost backend session ("Session not found")
 
-A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. `llm_helpers.acp_error_is_session_not_found` names both answers, scoped to `AcpError`.
+A live backend can answer every prompt with `Session not found` for the backend session id a conversation is bound to. Newer claude-agent-acp releases (verified on 0.107.0) send the ACP SDK's structured form instead, `code -32002` `Resource not found` with `data.sessionId`, which `_raise_acp_error` and the dedicated client's request path tag `session_unknown` from the frame, not the prose. The process is up, so the dead-provider eviction never runs. A second answer takes the same road: a frame whose `data` names `errorKind: cloud_credential_error` (`_raise_acp_error` reads it structurally and tags the `AcpError` `credential_reload`) reports a process whose cached credentials cannot be re-loaded — every retry on that same process draws the failure again, while a chat started fresh in the same window works, so the remedy is a fresh process, not a retry. A prompt Kiro refused with a token Crew has since renewed carries the same tag plus `signed_in_refused` (kas-auth.md): the engine did not ask for the new token itself, and `credential_retry_notice` words the retry for it. `llm_helpers.acp_error_is_session_not_found` names all of them, scoped to `AcpError`.
 
 The remedy is the same on every surface: `SessionManager.reset(key)` drops the live binding and keeps the session-map entry, so the next claim spawns a fresh runtime that `session/load`s the SAME id; Load Recovery above falls back to a new session plus history replay only when that load fails. The turn is re-run once. A second loss ends on a clear error. Both answers above ride this one path under the same budget: one reload per turn, and the tool-activity invariant below applies to a credential-stale process exactly as it does to a dropped session.
 
@@ -5815,7 +5840,11 @@ never crosses the thread boundary. Coalescing never drops a trailing mutation
 (the task loops until it observes a clean map), and a per-snapshot ticket keeps
 a slow in-flight write from landing an older map over a newer forced one.
 `SessionMap.flush()` (sync contexts) and `SessionMap.aflush()` (awaited) are the
-deterministic durability points. `SessionMap.aclose()` is the shutdown boundary
+deterministic durability points. A flush in a worker thread also syncs its temp file to
+the disk before the rename, outside the lock an inline write takes, so a power cut leaves
+an older map and never an empty one; an inline write and a write on the loop skip the
+sync, because a slow disk would stall the loop. The next `aflush()`, or `flush()` off the
+loop, writes such a map again, synced. `SessionMap.aclose()` is the shutdown boundary
 used by `SessionManager.close_all()`: it cancels and awaits the registered
 debounce task, preserves an unstarted or claimed-but-unwritten snapshot, lands
 it through `aflush()`, and returns only after the task registration is retired.
@@ -8803,10 +8832,10 @@ in this order of authority: task rows (`taskq.TaskStore`), slot state
 (`_ChatSlot.running`, open `_approval_futures`, `_question_pending`,
 `_wait_state`, the recovery retry counters, children running for the slot), and
 ACP handle liveness (`awaiting_permission`, the in-flight tool and its dispatch
-age, `parked_for_secs`, the `_ingress_seq` / text-chunk / transcript progress
-markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
-`waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
-`stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
+age, `parked_for_secs`, the `_ingress_seq` / text-chunk / thinking-chunk /
+transcript progress markers). Each slot is exactly one of `running`, `queued`,
+`waiting_children`, `waiting_permission`, `waiting_dependency`, `waiting_input`,
+`recovering`, `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait
 reason and no liveness-oracle `WORKING` verdict (`AcpSessionHandle.last_liveness_verdict`:
 the turn's watchdog held off within the last minute because the oracle saw the call work,
@@ -8827,6 +8856,13 @@ turn that goes silent is `stalled`. A scheduled retry wait (`slot_ladder.retry_w
 around the retry backoff sleeps, a throttle's included) is not silence: the window
 starts when the wait ends. A row the gateway writes to say a turn is silent (the
 first-event wait and stuck-turn notices) is not progress either.
+
+The turn's own streamed thinking is progress on every client: each chunk raises
+`AcpPromptStats.thinking_chunks`, a number in memory, with no write and no event.
+A native child's thinking is not counted, as its text is not, nor is a chunk on a
+shared engine that names no session: it may be another chat's.
+Known limit: an engine told to show no thinking sends no chunk, so a turn that only
+thinks for `STALL_AFTER_SECS` still reads `stalled`.
 
 Payload: `{generated_at, stalled{slot: {reason, since_ts, evidence, age_secs}},
 slots{slot: {classification, evidence, age_secs, since_ts, source, native_children?}},

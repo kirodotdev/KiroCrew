@@ -8,7 +8,7 @@ The desktop app opens much faster, and the agent can keep working while it waits
 
 ### Your chats load first
 
-The desktop app now loads your chat list and your open chat first. In our test with 2,500 saved chats, the wait from opening the app to a chat you can use fell from 24 to 2 seconds on Windows, 12 to 2 on Linux and 9 to 1 on a Mac. On Windows, later updates are faster too: in our test, the restart took 6 seconds instead of 128.
+The desktop app now loads your chat list and your open chat first. In our test with 2,500 saved chats, the wait from opening the app to a chat you can use fell from 24 to 2 seconds on Windows, 12 to 2 on Linux and 9 to 1 on a Mac. Later updates are faster too: in our tests, the restart took 6 seconds instead of 128 on Windows, and about 5 instead of 59 on a Mac.
 
 ### The agent keeps working while you decide
 
@@ -35,7 +35,7 @@ Smart notification is off by default. Turn it on under Settings > Notifications 
 ### In the chat
 
 - **Write during a long command**: when you send a message, Kiro Agent can now move the running command to the background and read your message sooner. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
-- **After your own command**: run a command from the chat with `!` in front of it, or press Run in terminal. On a Mac or Linux, the agent now reads the result and continues by itself. The approval mode of the chat still decides when it asks you first.
+- **After your own command**: run a command from the chat with `!` in front of it, or press Run in terminal. On a Mac or Linux, the agent now reads the result and continues by itself. In zsh, the usual shell on a Mac, you may need to send another message before the agent sees the result of a loop, `source` or a command with `$(...)`.
 
 ### Get your settings back
 
@@ -94,19 +94,41 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 **MCP servers.** When you add a server on the MCP Servers page, its tools now show Always allow, which means Kiro Agent can use them without asking you first. To approve a tool each time in Normal mode, open the server there and choose Ask for that tool. When you restore a backup or import a Crew, new or changed servers on that page arrive switched off, so turn on only the ones you trust.
 
-**Settings to check after the update.** The agent may now see Docker, gcloud, `gh`, kubectl or AWS as signed out if you moved that tool's sign-in files with a setting such as `DOCKER_CONFIG`. If you use Decisions (Preview), two of its sharing switches are off again: one for the chats and pull requests a loop watches, and one for pieces of your memories. Under Settings > Developer > Feature Previews, read what each one sends and turn on only what you want.
+**Company networks.** If your network needs an HTTP proxy, you can now check a public `https://` server on the MCP Servers page and use its tools in a Kiro Agent chat. On the computer running Kiro Crew, you can set the `HTTPS_PROXY` environment variable or use the proxy settings in Windows or macOS. If the proxy needs a password, set `HTTPS_PROXY` to an address such as `http://user:password@proxy.example.com:8080`, then restart Kiro Crew and open a new chat.
+
+**Command-line sign-ins.** On a Mac or Linux, Docker or gcloud can now look signed out to the agent if you use `DOCKER_CONFIG` or `CLOUDSDK_CONFIG` to keep their settings in another folder. In the strict sandbox, the same can happen with `gh`, kubectl and the AWS CLI.
+
+**Decisions (Preview).** If you use Decisions, two of its sharing switches are off again: one for the chats and pull requests a loop watches, and one for excerpts from your saved memories. Under Settings > Developer > Feature Previews, open Decisions and read what each one sends before you turn it on.
+
+**AWS GovCloud (US).** Under Settings > Kiro account, Company SSO and Work account now accept a Kiro profile in us-gov-west-1 or us-gov-east-1. Chat and your credit balance work with that sign-in too. If you leave AWS Region empty for Company SSO, Kiro Crew uses the Region in your start URL, or us-gov-west-1 if the URL names none.
 
 **Apps.** If Auto-Improvement or Dev Fleet shows Permissions waiting for approval after you install 0.18.0, open the app's page and approve only if you agree to the list. Until then, the features that need these permissions do not work. If a later update gives an app new permissions that work right after the update, Update on the app's page first lists them and asks you.
+
+**Faster first answers.** When you reopen a chat or Bot after Kiro Crew starts, its first answer now begins sooner. In our tests it began about 1 to 3 seconds earlier.
 
 **Chat.** When you write after midnight in a chat from the day before, the agent now knows the new date and time. If you close a busy chat, your waiting messages no longer start, and you find them there when you open it again. In our test with a very long chat (50 MB), one message now writes about 1 KB to the disk instead of 207 MB.
 
 **Background jobs.** When several jobs end close together, the chat now shows the agent's replies about the later jobs too. If an update interrupts a job, the waiting chat can now continue and tell you which job stopped.
 
-**Approvals.** When you ask the agent to delete something in AWS, it can now run the command under your approval mode instead of refusing. Wherever you approve a cloud delete in the dashboard, you now see a warning if it cannot be undone. If a restart closes an open approval request, the chat now says so, and the agent knows that the command did not run.
+**YOLO in one chat.** With YOLO set to Per chat under Settings > Security, turning it on in a chat now also covers the background chats its agent creates. This ends when you turn YOLO off in that chat. If you turned on a denied command rule for wiping a disk, for example, that command still asks you first.
+
+**Approvals.** When you ask the agent to delete something in AWS, it can now run the command under your approval mode instead of refusing. Every approval card in the dashboard now warns you when the command is on Kiro Crew's list of cloud commands that cannot be undone. If a restart closes an open approval request, the chat now says so, and the agent knows that the command did not run.
 
 **Schedules.** If Kiro Crew restarts just before a one-time job starts, the job can now still run afterward. A run that you cancel no longer counts as a failure.
 
-**Desktop app.** On Windows, the window no longer grows a little at each restart, and the app no longer hangs on the loading screen after an update. On a Mac, the background service now starts the updated version. If you still get the old version, run `kirocrew service install` once in a terminal.
+**A Bot's scheduled results.** When a Bot's scheduled job reports its result in the Bot's chat, you no longer get a second copy as a Slack direct message. To get it in Slack too, edit the job on the Schedule page, enter the Slack channel's ID in Channel ID, and keep Silent mode off.
+
+**Desktop app.** On Windows, the app now opens again by itself if it installs an update when you quit, its window no longer grows a little at each restart, and it no longer hangs on the loading screen after an update. On a Mac, the background service now starts the updated version. If you still get the old version, run `kirocrew service install` once in a terminal.
+
+## [0.17.1] - 2026-12-28
+
+You can now sign in to Kiro Crew with a Kiro profile in AWS GovCloud (US). This hot patch for 0.17.0 also fixes a retry issue in Bots that run on Claude Code.
+
+### Notable fixes
+
+**AWS GovCloud (US).** Under Settings > Kiro account, Company SSO and Work account now accept a Kiro profile in either us-gov-west-1 or us-gov-east-1 instead of stopping at "Kiro refused to list your profiles". Chat and your credit balance work with that sign-in too. With Company SSO you can leave AWS Region empty, and Kiro Crew takes the GovCloud Region from your start URL.
+
+**Bots on Claude Code.** If a request fails before Claude answers, the Bot no longer resends its background information on the next try. Repeated failures, such as those caused by an expired Claude sign-in, no longer fill the chat's history with copies of that information.
 
 ## [0.17.0] - 2026-12-17
 

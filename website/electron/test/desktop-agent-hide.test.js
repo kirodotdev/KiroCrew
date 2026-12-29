@@ -99,6 +99,35 @@ test("a Hide behind a live report still at the gate keeps the panel: the run tha
   assert.deepEqual(labels(h), ["Ask Kiro Crew", "Stop"]);
 });
 
+test("a run that starts by itself brings a hidden panel up, without the keys: its Stop is seen", BOUNDED, async () => {
+  const { h, win, wc } = await onScreen();
+  await h.agent.trayItems()[0].click();
+  assert.equal(win.visible, false);
+  const focused = win.calls.filter(([call]) => call === "focus").length;
+  assert.equal(await h.invoke("desktop-agent:state", wc, { live: true, listening: false, tray: "rest", show: true }), true);
+  assert.equal(win.visible, true);
+  assert.equal(win.calls.filter(([call]) => call === "focus").length, focused, "the app in front keeps the keys");
+  h.agent.dispose();
+});
+
+test("a run that starts by itself is refused where the panel does not come on the screen, and leaves no Stop behind", BOUNDED, async () => {
+  const cases = {
+    "its window does not show": (_h, win) => { win.showInactive = () => {}; },
+    "the screen is locked": (h) => { h.powerMonitor.emit("lock-screen"); },
+    "the agent is off": (h) => h.invoke(SET, h.dashboard(), { enabled: false }),
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const { h, win, wc } = await onScreen();
+    await h.agent.trayItems()[0].click();
+    await set(h, win);
+    const took = await h.invoke("desktop-agent:state", wc, { live: true, listening: false, tray: "rest", show: true });
+    assert.equal(took, false, name);
+    assert.equal(win.visible, false, name);
+    assert.equal(labels(h).includes("Stop"), false, name);
+    h.agent.dispose();
+  }
+});
+
 test("a panel the person hid stays hidden until a summons", BOUNDED, async () => {
   const again = {
     "a wake and an unlock": (h) => {

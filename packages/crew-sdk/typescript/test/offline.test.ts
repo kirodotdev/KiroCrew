@@ -158,6 +158,29 @@ test('a refusal is typed, and unwrap throws it', async () => {
   );
 });
 
+test('a refusal whose error is text gives its code and message', async () => {
+  const cases = [
+    [{ error: 'The door is closed.', code: 'door_closed' }, 'door_closed', undefined, '403 door_closed: The door is closed.'],
+    [{ error: 'invalid_grant', code: 'invalid_grant', error_description: 'used' }, 'invalid_grant', 'oauth_error', '403 invalid_grant: used'],
+    [{ error: 'invalid_grant' }, 'invalid_grant', 'oauth_error', '403 invalid_grant'],
+  ] as const;
+  for (const [body, code, type, message] of cases) {
+    const { fetch } = fake(() => json(403, body));
+    const crew = createCrew({ baseUrl: 'http://crew.test', fetch });
+    const read = async () => unwrap(await listModels({ client: crew.client }));
+    const stream = async () => {
+      for await (const event of crew.streamResponse({ model: 'agent', input: 'hi' })) assert.fail(event.type);
+    };
+    for (const call of [read, stream]) {
+      await assert.rejects(call, (error: unknown) => {
+        assert.ok(error instanceof CrewApiError);
+        assert.deepEqual([error.status, error.code, error.type, error.message], [403, code, type, message]);
+        return true;
+      });
+    }
+  }
+});
+
 test('streamResponse asks for a stream once and yields each event', async () => {
   const text =
     ': keep-alive\n\n' +

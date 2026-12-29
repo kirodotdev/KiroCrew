@@ -121,7 +121,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/launch_cred_keys.py` | The `.env` credential names a container launch wrote (`.env-launch-keys`, names only), kept across starts so a launch hand-over never sends such a line; Kiro Crew's own `.env` writer drops a name it writes. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
-| `config/bot_loss.py` | `holdings`: the Bots and named memory stores of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store |
+| `config/bot_loss.py` | `holdings`: the Bots, named memory stores and adopted apps of a document, names only; `bot_loss` / `bot_loss_refusal`: whether a `config.json` write would drop every Bot or every named memory store, and `bot_loss_refusal` also whether it drops an `adopted` entry of `agent.apps_builtin_adoption` (an owner's write may) |
 | `config/config_history.py` | The kept earlier versions of `config.json`: which there are (`copies`), keeping one (`keep`), and why the last one could not be kept (`failure`). See "Earlier versions" below. |
 | `config/config_history_writes.py` | When a version is kept: `keep_replaced` and `keep_version` around each write (called by `endorsing` alone), `keep_loaded_config` at each gateway load. Imported only by a write or the gateway, never by a process that just reads settings. |
 | `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
@@ -3570,6 +3570,14 @@ Windows it also applies a real owner-only DACL via
 `platform_compat.restrict_to_owner` (`restrict_on_error="warn"`, so a DACL that
 cannot be applied warns rather than making the config unwritable).
 
+**Off the event loop the file is synced before the rename**, so a power cut leaves the old
+or the new file and never an empty one. On the loop it is not, because a slow disk would
+stall every chat; `fsync=True` syncs there too. The writers of the other files whose loss
+stops chats or loses a person's work follow the same rule (`fsync=not on_event_loop()`):
+`agent_model_state.json`, `mcp.json`, agent specs, skills, memory files and lessons. Caches,
+markers and UI preferences are written without a sync
+(`test_state_files_survive_power_cut.py`).
+
 **On POSIX it records the inode it is about to publish** for `config.json` and
 `config.local.json` under the data home (`config/write_provenance.py`,
 `staging_hook`, passed to `atomic_write` as `on_staged`), read off the staged file's
@@ -4801,7 +4809,7 @@ class MemoryConfig:
     lesson_fold: str = "enforce"  # off | enforce (default enforce since 2026-11-20): whether the session-start rule block leaves out near-duplicate rules (memory_item_identity.same_item, visited user-taught first then newest first, each row compared only with kept leaders); off keeps every copy, enforce leaves folded rows out, prints a fold line and records the (leader, folded) id pairs in the injection receipt; a folded row is not a budget omission; user_explicit rows are never folded; a row with a NOT-clause its leader lacks stays; unknown values, including the removed shadow, read as enforce (memory_lesson_fold.py)
     pinned_memory: str = "enforce"  # enforce (default) | off: whether each session keeps pinned memory, existing memories of its own store the agent pins and unpins with the pinned_memory tool, each sent again as it reads now after every compaction and right after a mid-turn compaction on a steer-capable dashboard backend (each entry whole; past 30,000 characters together the most recently pinned that fit, the rest named to the agent on the block's last line); off stops sending and changing and keeps each chat's list; unknown values read as enforce; Settings -> Memory switch through /api/memory/settings (pinned_memory.py)
     lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)
-    rule_authority_order: str = "enforce"  # off | enforce (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; an agent-triggered learn_add is user_explicit while lesson_origin_gate is off; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
+    rule_authority_order: str = "enforce"  # off | enforce | newest_first (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; newest_first is enforce with the 5 most recently written user_explicit standing rules at the head of the block, newest first, every other row keeping its place; an agent-triggered learn_add is user_explicit while lesson_origin_gate is off; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
     member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, when the matched group's leader is user_explicit or newer than it (a match with an older inferred leader keeps both and counts kept_newer), and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
     relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
@@ -4932,7 +4940,7 @@ class DashboardConfig:
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows stay on top and follow the selected sort, keeping their own drag order only under "manual". See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
-    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
+    update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies its learned rules. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
@@ -6772,3 +6780,42 @@ the test's reviewed list; an editable key whose help says a plain config write
 must not set it fails outright; and an editable top-level key that
 `KiroCrewConfig.to_dict` does not save at the top level (an alias of another
 section's key) fails too.
+
+### Owner settings over the Crew API
+
+`GET /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) lets the machine
+owner read the keys in `SETTINGS`, and no others, on a gateway with no dashboard. The list
+is closed. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
+approval, deny rules, policy, MCP servers or commands.
+
+- **What `value` says.** It is the value `KiroCrewConfig.load()` gives, so a value the
+  loader does not take as written differs from `saved`. A harness this machine's policy
+  denies is one: `value` is the harness new sessions use, installed or not. A policy that denies every
+  harness leaves KAS selectable as a placeholder that starts no session
+  (`policy_denied_placeholder`), and `value` is then null. The policy narrows the harnesses
+  at start and rules on no other listed setting.
+- **One read, no write.** `value`, `saved` and `source` all come from one read of each file,
+  parsed as the loader parses it, so they cannot disagree. The route calls neither
+  `KiroCrewConfig.load()`, which saves an old-format file in the new format, nor
+  `read_config_document()`, which gives no stored value and can take over an endorsed copy or
+  file a security event. It gives the sections it lists to the loader's own merge, validation
+  and `build_config`, and `test_the_value_is_the_one_the_loader_gives` compares the answer
+  with `KiroCrewConfig.load()`.
+- **Which version of the files.** The one the loader parses: where the sandbox seals the
+  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no
+  field. A save endorses before it publishes, so while one is on its way the answer may show a
+  value that is not saved yet, or one that then fails; read again for the settled one. After a
+  save killed in between, the loader and this route both use the copy until the gateway starts
+  again. A `config.json` that is no settings file is `500 config_unreadable`; such a
+  `config.local.json` is left out, as the loader does. The read takes no lock and never waits.
+- **A deeply nested value.** A stored value past the document nesting bound
+  (`user_json.MAX_DOCUMENT_NESTING`) is answered as the text
+  `(a value nested too deeply to show)`. It fails no other setting.
+- **Teammates.** The `gateway_settings.access` owner rule refuses them on every method.
+- **What a restart changes.** `cron.max_workers` is read at start
+  (`executors.cron_pool_size`). While the files give another number, the read answers
+  `restart_pending: true`. A test holds it to be the one listed key with `requires_restart`.
+  `agent.max_subagents` is not one: its cap moves at once, and only the MCP gateway's spawn
+  ceiling follows at a restart.
+- **A replaced section.** A section of `config.local.json` that is not an object replaces the
+  whole one of `config.json`, so each setting in it answers `source: local_override`.
