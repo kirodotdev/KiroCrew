@@ -161,6 +161,8 @@ class AcpClient:
     _agent_turn_gate: asyncio.Lock | None = None
     # Prompts past that gate and not yet finished.
     _prompts_in_flight: int = 0
+    # The prompt written last, until the engine answers it, an error included.
+    _owed_prompt: int | None = None
 
     #: The subclass that serves a backend whose session contract lives in a client
     #: class of its own, keyed by backend and filled by ``__init_subclass__`` when
@@ -756,6 +758,8 @@ class AcpClient:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        # The folders this spawn handed its wrap as its own (project, scratch).
+        self._spawn_write_dirs: tuple[str, ...] = ()  # set by the launch tail
         self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
@@ -1631,6 +1635,7 @@ class AcpClient:
     background_launch = _client_turn_control.background_launch
     has_active_turn = _client_turn_control.has_active_turn
     has_unfinished_turn = _client_turn_control.has_unfinished_turn
+    prompt_owed = _client_turn_control.prompt_owed
 
     # The prompt request whose read loop takes ``_session/steering`` steers right
     # now, or None: set when a prompt turn's dispatch starts, cleared when its

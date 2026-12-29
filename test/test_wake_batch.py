@@ -14,17 +14,17 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import inbox_worker, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+from kiro_crew.channel_host.wake_batch import Row, plan
+from kiro_crew.channel_host.wake_receiver import build
 from kiro_crew.dashboard import resource_event_sink as sink
 from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 from kiro_crew.events.local import LocalEvents
-from kiro_crew.events.resource_source import SOURCE_RESOURCE, ResourceSource
+from kiro_crew.events.resource_source import SOURCE_RESOURCE, THIS, ResourceSource
 from kiro_crew.portable_events.api import Fault
 from kiro_crew.portable_events.store import SqliteStore
 from kiro_crew.portable_events.worker import Message, NotNow
-from kiro_crew.scheduling import wake_batch
 from kiro_crew.scheduling.chat_wakes import ChatWakes, Conversation
-from kiro_crew.scheduling.wake_batch import Row, plan
 from kiro_crew.testing.wait import async_wait_until
 
 CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
@@ -105,9 +105,9 @@ def _left(store: Any, address: str) -> tuple[int, int]:
 
 
 async def _run(orch: Any, chat: Chat, turns: int) -> ChatWakes:
-    wakes = ChatWakes(orch, ENTRY)
+    wakes = build(orch, ENTRY)
     await wakes.start()
-    await async_wait_until(lambda: len(chat.taken) >= turns and not wakes._tasks)
+    await async_wait_until(lambda: len(chat.taken) >= turns and not wakes.reader._tasks)
     return wakes
 
 
@@ -239,8 +239,11 @@ class Holders:
     def paused(self, session_key: str, server: str, uri: str) -> bool:
         return False
 
-    async def charge_wake(self, *a: Any, **k: Any) -> int | None:
-        return 1
+    async def charge_wake(self, *a: Any, **k: Any) -> tuple[int, Any] | None:
+        return 1, self.held[(a[0], a[1], a[2])]
+
+    async def bind_address(self, *a: Any) -> str | None:
+        return a[4]
 
 
 def _busy_slot() -> SimpleNamespace:
@@ -256,20 +259,20 @@ async def test_a_chat_busy_for_an_hour_gets_one_turn_with_the_newest(
     """Ten changes of one subscribed resource while the chat runs a turn: one wake after."""
     monkeypatch.setattr(inbox_worker, "RETRY_MAX_SECS", 0.2)  # flake-ok: the reader's retry
     slot = _busy_slot()
-    wakes = ChatWakes(_orch(slot), ENTRY)
+    wakes = build(_orch(slot), ENTRY)
     await wakes.start()
     holders = Holders()
     session = "dashboard:tab-1"
 
-    async def address_of(_key: str) -> str:
-        return CHAT.inbox
+    async def where(_key: str, _to: str) -> str:
+        return THIS
 
     inbox = sink.ChatInbox(lambda: wakes)
     events = LocalEvents(sink.store_path(home), inbox)
     source = ResourceSource(
         events,
         holders,
-        address_of,
+        where,
         build_event=sink.signed_event,
         async_send=inbox,
         window_secs=0.0,
@@ -277,12 +280,12 @@ async def test_a_chat_busy_for_an_hour_gets_one_turn_with_the_newest(
     await source.start()
     store, address = _store(home)
     try:
-        holders.held[(session, "files", "file:///a")] = SimpleNamespace(
-            id="rs1", instruction="read it"
-        )
         said = sink._said("files", "rs1", "file:///a", "read it")
         grant = wake_rights.sign_grant(CHAT.inbox, "rs1", said, follows=True)
-        await source.put(session, "files", "file:///a", "rs1", grant=grant, to=CHAT.inbox)
+        # The right is the subscription's own; the row comes with the first update.
+        holders.held[(session, "files", "file:///a")] = SimpleNamespace(
+            id="rs1", instruction="read it", grant=grant, to=CHAT.inbox
+        )
         for _ in range(10):
             fields = {"session_key": session, "server": "files", "uri": "file:///a"}
             source.handle(
@@ -349,10 +352,10 @@ async def test_an_event_a_turn_already_took_starts_none(key: None, home: Path, c
         _queue=[],
         messages=[{"meta": {DELIVERY_ID_META_KEY: ["evt_rs1_1", "evt_rs2_1"]}}],
     )
-    wakes = ChatWakes(_orch(slot), ENTRY)
+    wakes = build(_orch(slot), ENTRY)
     await wakes.start()
     try:
-        await async_wait_until(lambda: _left(store, address) == (0, 0) and not wakes._tasks)
+        await async_wait_until(lambda: _left(store, address) == (0, 0) and not wakes.reader._tasks)
         assert chat.taken == []
     finally:
         await wakes.stop()
@@ -392,7 +395,7 @@ async def test_other_senders_see_no_change(key: None, home: Path, chat: Chat) ->
 async def test_a_busy_chat_hands_nothing_over(key: None, home: Path, chat: Chat) -> None:
     store, address = _store(home)
     store.send(address=address, event=_resource("rs1", 1))
-    batcher = wake_batch.Batcher(ChatWakes(_orch(_busy_slot()), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(_busy_slot()), ENTRY), CHAT)
     handed: list[Any] = []
 
     async def receive(message: Any) -> NotNow | None:
@@ -416,7 +419,7 @@ async def test_a_refusal_of_one_kind_lets_another_kind_start(
     store.send(address=address, event={"id": "x1", "type": "other", "data": {}})
     job = wake_rights.wake_event(CHAT.inbox, "sch_j1_60", NOW, "check", follows=follows)
     store.send(address=address, event=job)
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     taken: list[str] = []
 
     async def receive(message: Any) -> NotNow | None:
@@ -449,7 +452,7 @@ async def test_an_unloaded_chat_finds_a_turn_it_took_on_disk(
 
     orch = _orch()
     orch.dashboard_state.conversation_log = Log()
-    batcher = wake_batch.Batcher(ChatWakes(orch, ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(orch, ENTRY), CHAT)
 
     async def receive(message: Any) -> NotNow | None:
         raise AssertionError("no second turn")
@@ -472,7 +475,7 @@ async def test_fresh_wakes_take_one_read_of_the_disk(key: None, home: Path, chat
 
     orch = _orch()
     orch.dashboard_state.conversation_log = Log()
-    batcher = wake_batch.Batcher(ChatWakes(orch, ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(orch, ENTRY), CHAT)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(inbox_worker, "_receive", chat.receive)
         assert await batcher.dispatch(store, address, lambda m: None) is True  # type: ignore[arg-type]
@@ -501,7 +504,7 @@ async def test_a_lost_answer_to_setting_a_refused_row_aside_loses_it_not(
     async def refuse(message: Any) -> NotNow | None:
         return NotNow("the policy does not permit it for this session's agent")
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     with pytest.raises(Fault):
         await batcher.dispatch(LostPark(), address, refuse)  # type: ignore[arg-type]
     box = store.backlog(address=address)["inboxes"][0]
@@ -514,7 +517,7 @@ async def test_a_row_that_keeps_failing_is_parked_after_five_tries(
 ) -> None:
     store, address = _store(home)
     store.send(address=address, event=_resource("rs1", 1))
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
 
     async def broken(message: Any) -> NotNow | None:
         raise RuntimeError("bad row")
@@ -544,7 +547,7 @@ async def test_a_store_fault_mid_look_leaves_nothing_set_aside(
                 raise OSError("disk")
             store.park(**kw)
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
 
     async def take(message: Any) -> NotNow | None:
         return None
@@ -561,7 +564,7 @@ async def test_a_closed_chat_takes_the_first_event_alone(key: None, home: Path, 
     store.send(address=address, event=_resource("rs1", 1))
     store.send(address=address, event=_resource("rs2", 1))
     chat.answer = NotNow(inbox_worker.NOT_OPEN)
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     alone: list[str] = []
 
     async def first_only(message: Any) -> NotNow | None:
@@ -612,12 +615,12 @@ async def test_a_crash_after_the_shared_turn_starts_runs_no_event_twice(
         raise asyncio.CancelledError  # the process is gone: no ack, no requeue owed
 
     monkeypatch.setattr(inbox_worker, "_receive", start_then_die)
-    first = wake_batch.Batcher(ChatWakes(_orch(slot), ENTRY), CHAT)
+    first = wake_batch.Batcher(build(_orch(slot), ENTRY), CHAT)
     with pytest.raises(asyncio.CancelledError):
         await first.dispatch(store, address, lambda m: None)  # type: ignore[arg-type,return-value]
     clock.now += 3600  # the dead process's lease runs out
     monkeypatch.setattr(inbox_worker, "_receive", chat.receive)
-    again = wake_batch.Batcher(ChatWakes(_orch(slot), ENTRY), CHAT)
+    again = wake_batch.Batcher(build(_orch(slot), ENTRY), CHAT)
 
     async def receive(message: Any) -> NotNow | None:
         raise AssertionError("no second turn")
@@ -652,7 +655,7 @@ async def test_a_lost_ack_answer_runs_no_event_twice(key: None, home: Path, chat
         chat.taken.append({"delivery_id": "\n".join(ids)})
         return None
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(slot), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(slot), ENTRY), CHAT)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(inbox_worker, "_receive", record)
         with pytest.raises(Fault):
@@ -672,7 +675,7 @@ async def test_a_look_cut_off_while_rows_are_set_aside_loses_none(
     store, address, clock = _clocked(home)
     store.send(address=address, event=_wake("sch_j1_60"))
     store.send(address=address, event=_resource("rs1", 1))
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
 
     async def cut(message: Any) -> NotNow | None:
         raise asyncio.CancelledError
@@ -719,7 +722,7 @@ async def test_a_row_that_cannot_be_put_back_stops_no_later_wake(
         taken.append(message.event["id"])
         return None
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     assert await batcher.dispatch(Stuck(), address, take) is True  # type: ignore[arg-type]
     assert taken == ["evt_rs2_1"]
     # The store answers again: the row set aside comes too.
@@ -751,7 +754,7 @@ async def test_an_outside_event_with_no_text_reaches_the_chat_whole(
 async def test_a_schedule_is_saved_with_its_grant_in_one_write(
     key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    wakes = ChatWakes(_orch(), ENTRY)
+    wakes = build(_orch(), ENTRY)
     await wakes.start()
     try:
         assert wakes.cron is not None
@@ -767,7 +770,7 @@ async def test_a_schedule_is_saved_with_its_grant_in_one_write(
         job = wakes.cron.get_job(made["id"])
         assert job is not None and job.header.startswith("w1:1:")
         # As read back from the store a restart reads.
-        again = ChatWakes(_orch(), ENTRY)
+        again = build(_orch(), ENTRY)
         await again.start()
         try:
             assert again.cron is not None
@@ -797,7 +800,7 @@ async def test_pages_of_refused_rows_do_not_hide_a_schedule_behind_them(
         taken.append(message.event["id"])
         return None
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     assert await batcher.dispatch(store, address, receive) is True
     assert taken == ["sch_j1_60"]
     box = store.backlog(address=address)["inboxes"][0]
@@ -820,12 +823,12 @@ async def test_a_row_whose_due_time_no_float_holds_blocks_no_later_row(
 
     async def receive(message: Any) -> NotNow | None:
         if message.event["id"] == "sch_x_1":
-            # As ChatWakes._receive meets it: the signature check cannot read its time.
+            # As WakeReceiver._receive meets it: the signature check cannot read its time.
             wake_rights.event_follows(CHAT.inbox, message.event)
         taken.append(message.event["id"])
         return None
 
-    batcher = wake_batch.Batcher(ChatWakes(_orch(), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(), ENTRY), CHAT)
     for _ in range(10):
         await batcher.dispatch(store, address, receive)
         if store.backlog(address=address)["inboxes"][0]["parked"]:
@@ -863,7 +866,7 @@ async def test_a_receipt_check_never_loads_a_window_on_the_loop(
     store, address = _store(home)
     store.send(address=address, event=_resource("rs1", 1))
     slot = _LazySlot([{"meta": {DELIVERY_ID_META_KEY: "evt_rs1_1"}}])
-    batcher = wake_batch.Batcher(ChatWakes(_orch(slot), ENTRY), CHAT)
+    batcher = wake_batch.Batcher(build(_orch(slot), ENTRY), CHAT)
 
     async def receive(message: Any) -> NotNow | None:
         raise AssertionError("no second turn")
@@ -931,11 +934,11 @@ async def _taken_ids(
     store, address = _store(home)
     for event in wakes:
         store.send(address=address, event=event)
-    wakes = ChatWakes(_orch(_open_tab(reused)), ENTRY)
+    wakes = build(_orch(_open_tab(reused)), ENTRY)
     batcher = wake_batch.Batcher(wakes, CHAT)
 
     async def receive(message: Any) -> NotNow | None:
-        return await wakes._receive(CHAT, message, audited={})
+        return await wakes.reader._receive(CHAT, message, audited={})
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(inbox_worker, "_receive", chat.receive)

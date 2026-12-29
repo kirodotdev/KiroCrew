@@ -28,6 +28,7 @@
         "provider": "acp",
         "mcp_registry_mode": false,
         "mcp_quarantine_after_failures": 3,
+        "scratch_rescue_cap_gb": 10,
         "acp_backend": "kas",
         "member_acp_backend": "kas",
         "acp_failover": {},
@@ -432,6 +433,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 3
+    },
+    {
+      "path": "agent.scratch_rescue_cap_gb",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Scratch Rescue Size Cap (GB)",
+      "help": "Total size, in GB, of <data home>/rescue, where the hourly scratch sweep saves the unpushed commits (a git bundle) and uncommitted changes (a patch) of a dead agent's git repositories before it deletes them. Each saved entry is deleted 14 days after it was saved; while the folder is over this size, the oldest entries are deleted first. Work larger than this on its own is moved whole into the scratch quarantine instead. Values below 1 count as 1.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 10
     },
     {
       "path": "agent.acp_backend",
@@ -1620,7 +1635,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Pressure Threshold (GB)",
-      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the line also fires while the kernel reports memory pressure. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
+      "help": "Available memory (GB) at or below which the agent is told host memory is 'tight' via a compact [RESOURCES] context line, so it can prefer the lighter path for heavy work (targeted tests, smaller sub-agent waves). On macOS the kernel's own memory pressure level decides instead, and this figure only when that level cannot be read. Advisory only — not enforced. At the default 4.0 this is a floor under resource_pressure_pct; any other value is used exactly, and resource_pressure_pct 0 pins 4 GB. 0 disables the context line, that macOS case included. Lower this on small-memory hosts / memory-limited containers (e.g. a 2-4 GB pod) so the advisory only fires under genuine pressure.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4.0
@@ -1634,7 +1649,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Resource Critical Threshold (GB)",
-      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
+      "help": "Available memory (GB) at or below which the [RESOURCES] context line escalates to 'critically low' and advises against starting heavy work at all; on macOS critical kernel memory pressure with too little room left for swap to grow decides that instead, and this figure only when the level cannot be read. At the default 2.0 this is a floor under resource_critical_pct; any other value is used exactly, and resource_critical_pct 0 pins 2 GB. Should be <= resource_pressure_gb; the posture lowers a higher figure to it, the adaptive spawn gate does not. It also arms the host memory guard, which on Linux stops the largest Crew tool or test tree at critical memory, or at tight memory with PSI full avg10 >= 10, or, with no memory controller in view, when the cgroup in view stalls 10% of the time between samples. 0 disables the critical tier and turns the memory guard off. When the container's memory limit is at or under it, the gateway logs one start-up warning naming the settings to lower.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2.0
@@ -6810,7 +6825,8 @@
           "event_service": false,
           "max_pinned_backends": 16,
           "wake_window_secs": 60.0,
-          "wakes_per_day": 48
+          "wakes_per_day": 48,
+          "remote_enabled": false
         },
         "event_subscriptions": {
           "enabled": false
@@ -7319,7 +7335,8 @@
         "event_service": false,
         "max_pinned_backends": 16,
         "wake_window_secs": 60.0,
-        "wakes_per_day": 48
+        "wakes_per_day": 48,
+        "remote_enabled": false
       }
     },
     {
@@ -7394,6 +7411,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 48,
+      "requiresRestart": true
+    },
+    {
+      "path": "mcp_gateway.resource_subscriptions.remote_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remote Server Subscriptions",
+      "help": "Also let a session subscribe on a remote (url) MCP server, not only on servers the gateway runs. Kiro Crew then holds one connection per server and sign-in, and presents, in this order, a bearer from this build's sign-in provider for that url, or one the server entry's own headersHelper prints (run in the sandbox stdio MCP servers run in; on POSIX hosts only, never on Windows), renewed when it expires; it never uses the chats' own sign-in. A server with neither is refused (not_signed_in). Needs Resource Subscriptions on; no stdio MCP server has to be routed through the gateway. Takes effect after a restart; a subscribe made after turning it off is refused at once. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
       "requiresRestart": true
     },
     {
@@ -10004,7 +10036,7 @@
         "slack"
       ],
       "label": "Slack Tools For Your Agents",
-      "help": "Let the same Slack app serve Slack's MCP server, so each person can connect their agents to Slack as themselves. Adds settings.is_mcp_enabled, oauth_config.pkce_enabled and the redirect URL http://localhost:48106/callback to the generated app manifest, and replaces its user scopes with the read-only ones Slack's MCP server needs (search, history, channel and user lists, files, canvases, lists); off, the manifest is unchanged. PKCE cannot be turned off again in Slack without Slack support, the app must stay internal (not publicly distributed), each person still connects on the Slack card under Settings > Connections with the app's Client ID and Client Secret, and Slack ends those sign-ins after 30 days. The settings page shows this switch only while Connections offers the Slack card, or while it is on. The gateway runs nothing for it. Off by default; no restart.",
+      "help": "Let the same Slack app serve Slack's MCP server, so each person can connect their agents to Slack as themselves. Adds settings.is_mcp_enabled, oauth_config.pkce_enabled and the redirect URL http://localhost:48106/callback to the generated app manifest, and replaces its user scopes with the read-only ones Slack's MCP server needs (search, history, channel and user lists, files, canvases, lists); off, the manifest is unchanged. PKCE cannot be turned off again in Slack without Slack support, the app must stay internal (not publicly distributed), each person still connects on the Slack card under Settings > Connections & MCP with the app's Client ID and Client Secret, and Slack ends those sign-ins after 30 days. The settings page shows this switch only while Connections offers the Slack card, or while it is on. The gateway runs nothing for it. Off by default; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12360,7 +12392,6 @@
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
-          "bot_messaging": true,
           "installed_app_crew_api": true
         },
         "qr_session_until_restart": true,
@@ -12441,6 +12472,7 @@
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
         "update_reminders": true,
+        "note_feedback": false,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -12473,7 +12505,8 @@
         "bitbucket_server_hosts": [],
         "gerrit_hosts": [],
         "jira_auth": [],
-        "link_patterns": []
+        "link_patterns": [],
+        "session_favorites": []
       }
     },
     {
@@ -12945,11 +12978,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except bot_messaging and installed_app_crew_api, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "bot_messaging": true,
         "installed_app_crew_api": true
       }
     },
@@ -13035,7 +13067,7 @@
       "help": "Turn on the 'bot_messaging' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.feature_previews.bridge_approvals",
@@ -13299,6 +13331,20 @@
       "tags": [],
       "label": "Feature preview: visual_refresh",
       "help": "Turn on the 'visual_refresh' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.wecom_v2",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: wecom_v2",
+      "help": "Turn on the 'wecom_v2' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13597,7 +13643,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Cautious Boot After Crash",
-      "help": "When the gateway starts and finds a recent loop-stall crash dump (under 30 minutes old) from the previous instance, stagger the startup burst — MCP servers, cron scheduler, app backends, session restores — with short pauses instead of launching everything at once, so a host still under memory pressure is not pushed straight back into the same collapse.",
+      "help": "When the gateway starts and finds a recent loop-stall crash dump (under 30 minutes old) from the previous instance, stagger the startup burst (MCP servers, cron scheduler, app backends) with short pauses instead of launching everything at once, so a host still under memory pressure is not pushed straight back into the same collapse.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true,
@@ -14599,6 +14645,20 @@
       "defaultValue": true
     },
     {
+      "path": "dashboard.note_feedback",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Learn when to ping from my answers",
+      "help": "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers in a row of one kind make a rule for that Bot's later notes from that source.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.translucent_panels",
       "kind": "core",
       "type": "string",
@@ -14653,7 +14713,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Privacy Acknowledged",
-      "help": "Whether the user has seen the mandatory first-run Privacy chapter, which discloses the anonymous heartbeat and offers the opt-out. Server-backed rather than browser-local because the gateway gates the very FIRST heartbeat on it: until this is true the user has not yet been shown the opt-out, and a ping sent before the offer makes the offer meaningless.",
+      "help": "Legacy marker from builds that showed a first-run privacy screen. It still loads but decides nothing: the heartbeat and metrics wait for no acknowledgement. telemetry.enabled stops metric recording; telemetry.beacon_enabled stops the heartbeat; kirocrew telemetry disable or DO_NOT_TRACK=1 stops both.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -14667,7 +14727,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Privacy Notice Version Acknowledged",
-      "help": "The version of the Privacy chapter text, the one saying local metric recording is on, that the user last acknowledged (0 = none). When the dashboard's notice version is higher, the chapter is shown once more at the next dashboard load, but only while local recording is on. Written by the Privacy chapter and by kirocrew telemetry enable.",
+      "help": "Legacy marker: the privacy notice version an older build's privacy screen recorded (0 = none). It gates nothing that is sent. Its one use: at or above the current notice version, the one-line start-up notice about local metric recording is not printed.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -14681,7 +14741,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Telemetry Notice Version Acknowledged",
-      "help": "The privacy notice version the user acknowledged while its text named the built-in Kiro telemetry destination (0 = none). Product usage metrics go to that destination only once this is at least the version that names it, or a start with no dashboard printed the line naming it on a terminal. Written by the Privacy chapter and by kirocrew telemetry enable.",
+      "help": "Legacy marker: the privacy notice version an older build recorded while its text named the built-in Kiro telemetry destination (0 = none). It still loads but decides nothing: it does not enable or block export to Kiro.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -15243,6 +15303,147 @@
       "tags": [],
       "label": "URL Template",
       "help": "Link target for each match: an absolute http(s) URL in which '{match}' inserts the matched text, percent-encoded (e.g. 'https://tracker.example.com/browse/{match}'). The renderer additionally requires the placeholder outside the host and refuses userinfo.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Favorite Sessions",
+      "help": "Saved ways to start a chat, listed under New chat with favorite in the Sessions create menu: an agent template or Bot, a model, a reasoning effort and a memory mode. At most 20; the order is the menu order.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "dashboard.session_favorites.*",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "dashboard.session_favorites.*.label",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Label",
+      "help": "Name shown in the create menu. Empty = the menu shows the agent, model, effort and mode instead.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent",
+      "help": "Agent template or Bot the chat starts with. Empty = the default agent.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.agent_kind",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Agent kind",
+      "help": "'template' for an agent template, 'member' for a Bot. Empty = the agent name is resolved as a plain New chat would resolve it.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "member",
+        "template"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.model",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model",
+      "help": "Model the chat starts on, as the model picker names it. Empty = the usual default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.reasoning_effort",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Reasoning effort",
+      "help": "Reasoning effort the chat starts on. Empty = the model's own default.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.memory_mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Memory mode",
+      "help": "'incognito' reads memory but does not write it, 'temporary' neither reads nor writes. Empty = the Default Memory Mode, as for a plain New chat.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "incognito",
+        "temporary"
+      ],
+      "defaultValue": ""
+    },
+    {
+      "path": "dashboard.session_favorites.*.project",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project",
+      "help": "Project directory the chat starts in, for an agent template that project's own spec defines. Set only with agent_kind 'template'. Empty = the chat starts where a plain New chat would.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

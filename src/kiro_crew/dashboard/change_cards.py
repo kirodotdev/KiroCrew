@@ -113,6 +113,7 @@ from kiro_crew.dashboard.change_cards_records import (
     rebuild_record,
     valid_card_id,
 )
+from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
 logger = logging.getLogger("kiro_crew.dashboard.change_cards")
 
@@ -325,12 +326,9 @@ class CardStore:
         return json.dumps({"version": 1, "cards": signed}, ensure_ascii=False)
 
     async def flush(self, *, strict: bool = False) -> None:
-        """Write the current state if it changed.
-
-        By default a failed write is logged and swallowed. With ``strict`` it
-        raises :class:`CardError` (``503 checkpoint_failed``): the caller is
-        about to act on this state being durable and must not.
-        """
+        """Write the current state if it changed. A failed write is logged and swallowed; with
+        ``strict`` it raises :class:`CardError` (``503 checkpoint_failed``), as the caller is
+        about to act on this state being durable and must not."""
         if self._path is None:
             return
         target = self._seq
@@ -344,15 +342,19 @@ class CardStore:
                 # Read after the await: a change made while the key loaded is in this payload.
                 seq = self._seq
                 payload = self.serialize(key)
-                await asyncio.to_thread(_write_locked, self._path, payload)
+                await run_to_completion(self._write(self._path, payload, seq))
             except Exception:
                 logger.warning("could not persist change cards", exc_info=True)
                 if strict:
                     raise CardError(
                         503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
                     ) from None
-                return
-            self._written_seq = max(self._written_seq, seq)
+
+    async def _write(self, path: Path, payload: str, seq: int) -> None:
+        """Save *payload* and note it holds change *seq*. Run to its end under the write lock:
+        its thread goes on when the caller is cancelled."""
+        await asyncio.to_thread(_write_locked, path, payload)
+        self._written_seq = max(self._written_seq, seq)
 
     # ── reads ──
 
@@ -604,7 +606,7 @@ class CardStore:
                     nothing_applied=True,
                 )
                 return True
-            # No Undo: it needs rec["after"], which only complete_apply sets.
+            # No Undo: only complete_apply builds its plan.
             self.mark_needs_review(rec, CODE_STOPPED, _STOPPED_MESSAGE)
             return True
         if clear_inflight:
@@ -953,6 +955,11 @@ class CardStore:
     def dismiss(self, rec: dict[str, Any]) -> dict[str, Any]:
         if rec["status"] not in FINISHED_STATUSES:
             raise CardError(409, "card_open", "only a finished card can be dismissed")
+        progress = rec.get("progress") or {}
+        if rec.get("inflight") or (progress.get("op") == catalog.OP_UNDO and progress.get("done")):
+            # An Undo runs, or is between two of its steps: hidden now, a failed Undo's
+            # Retry and its reason would be out of the person's sight.
+            raise CardError(409, "card_busy", "a step of this card is still running")
         rec["dismissed"] = True
         self._dirty()
         self._answered[rec["id"]] = self._seq
@@ -977,37 +984,42 @@ class CardStore:
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
 
-    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
-        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+    def change_mark(self) -> int:
+        """The newest change's number, for :meth:`save_restored` to ask about later."""
+        return self._seq
 
-        While the write runs, memory still holds *rec* as it is (an admitted card is
-        busy, so no owner press acts on it). A failed write raises :class:`CardError`
-        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any], mark: int) -> None:
+        """Put *rec*, admitted at *mark* (:meth:`change_mark`), back to *snapshot*.
+
+        Decided once earlier saves ended: any may have written the admission. If none did,
+        memory is put back at once, so a full disk leaves the card usable. If one did,
+        *snapshot* is saved first, while memory still holds *rec* busy; a failed save raises
+        :class:`CardError` (``503 checkpoint_failed``) and leaves *rec* as it was in both.
         """
-        if self._path is None:
-            self.restore(rec, snapshot)
-            return
         async with self._write_lock:
-            try:
-                key = await asyncio.to_thread(self._store_key)
-                live = copy.deepcopy(rec)
-                # No await while *rec* reads as the snapshot: only the payload sees it.
-                rec.clear()
-                rec.update(copy.deepcopy(snapshot))
+            path = self._path if self._written_seq >= mark else None
+            if path is not None:
                 try:
-                    seq = self._seq
-                    payload = self.serialize(key)
-                finally:
+                    key = await asyncio.to_thread(self._store_key)
+                    live = copy.deepcopy(rec)
+                    # No await while *rec* reads as the snapshot: only the payload sees it.
                     rec.clear()
-                    rec.update(live)
-                await asyncio.to_thread(_write_locked, self._path, payload)
-            except Exception:
-                logger.warning("could not persist change cards", exc_info=True)
-                raise CardError(
-                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
-                ) from None
-            self._written_seq = max(self._written_seq, seq)
-        self.restore(rec, snapshot)
+                    rec.update(copy.deepcopy(snapshot))
+                    try:
+                        seq = self._seq
+                        payload = self.serialize(key)
+                    finally:
+                        rec.clear()
+                        rec.update(live)
+                    await run_to_completion(self._write(path, payload, seq))
+                except Exception:
+                    logger.warning("could not persist change cards", exc_info=True)
+                    raise CardError(
+                        503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                    ) from None
+            self.restore(rec, snapshot)
+        if path is None:
+            await self.flush()
 
     def discard(self, card_id: str) -> list[dict[str, Any]]:
         """Forget a card that was never saved (its proposal's checkpoint failed). Puts back
@@ -1512,6 +1524,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FIND_STOPWORDS,
         _FIND_TAILS,
         _FINDING_RANK,
+        _FORMER_NAMES,
         _KIROCREW_STORE,
         _REGISTRY_PATH,
         _SENSITIVE_SEGMENTS,

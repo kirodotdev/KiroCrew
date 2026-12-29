@@ -3,6 +3,7 @@
  * "Connecting to the gateway…", so the chat page's dimmed controls and the create
  * refusal say the same instead of "Gateway offline". They stay refused until the
  * socket opens; a first socket that fails, and any later drop, read as before.
+ * A session row is live meanwhile, because a chat is read over HTTP.
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, within, cleanup } from '@testing-library/react'
@@ -18,9 +19,10 @@ import ja from '../i18n/locales/ja.json'
 import type { ChatFolder, ChatHistoryItem, ChatSlot } from '../types'
 import type { RootState } from '../store'
 
+const chatSlotDetail = vi.hoisted(() => vi.fn())
 vi.mock('../api/client', () => ({
   SEARCH_MIN_CHARS: 2,
-  api: new Proxy({} as Record<string, unknown>, {
+  api: new Proxy({ chatSlotDetail } as Record<string, unknown>, {
     get: (t, p: string) => (p in t ? t[p] : vi.fn().mockResolvedValue([])),
   }),
 }))
@@ -47,7 +49,7 @@ function renderSidebar(sessions = slots) {
   expect(booted.firstSocketPending).toBe(true)
   const store = createTestStore({
     dashboard: { ...booted, slots: sessions, slotsLoaded: true } as RootState['dashboard'],
-    chat: { activeSlot: null, creatingSlot: false, history, historyHasMore: false, slotActivity: {} } as unknown as RootState['chat'],
+    chat: { ...createTestStore().getState().chat, history },
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } })
   qc.setQueryData(['chat-folders'], folders)
@@ -66,6 +68,7 @@ function renderSidebar(sessions = slots) {
 }
 
 const newChat = (name: string) => screen.getByLabelText(name, { selector: 'button' })
+const rowOf = (title: string) => screen.getByText(title).closest('[data-session-row]') as HTMLElement
 const notice = () => screen.getByTestId('folder-action-offline').textContent
 /** The open menu holding reason row `id`: the title of each refused row in it, and the reason. */
 function refusals(id: string) {
@@ -80,7 +83,7 @@ const OUTAGES: [string, ReturnType<typeof sseDisconnected | typeof sseConnected>
   ['a later drop', [sseConnected(), sseDisconnected()]],
 ]
 
-beforeEach(() => { localStorage.setItem('mc-session-stale-collapse-ms', '0') })
+beforeEach(() => { localStorage.setItem('mc-session-stale-collapse-ms', '0'); chatSlotDetail.mockReset().mockResolvedValue({ messages: [] }) })
 afterAll(async () => { await i18next.changeLanguage('en') })
 
 describe('ChatSidebar – while the first socket opens (#52479)', () => {
@@ -94,13 +97,11 @@ describe('ChatSidebar – while the first socket opens (#52479)', () => {
     expect(notice()).not.toContain('offline')
   })
 
-  it('the folder, session, history and create-menu controls say the same', () => {
+  it('the folder, history and create-menu controls say the same', () => {
     renderSidebar()
     const plus = screen.getByTestId('folder-new-chat-f1')
     expect(plus).toHaveAccessibleName('New chat in Drafts')
     expect(plus).toHaveAttribute('title', CONNECTING)
-    const row = screen.getByText('Session 1').closest('[data-slot-key]')!.querySelector('.session-row')!
-    expect(row).toHaveAttribute('title', CONNECTING)
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     expect(screen.getByText('History 1').closest('[aria-disabled]')).toHaveAttribute('title', CONNECTING)
     // Synchronous: Radix tears the menu down on the first macrotask in jsdom.
@@ -110,6 +111,29 @@ describe('ChatSidebar – while the first socket opens (#52479)', () => {
     const create = refusals('new-menu-offline-reason')
     expect(create.titles.length).toBeGreaterThan(1)
     expect(new Set([...create.titles, create.reason])).toEqual(new Set([CONNECTING]))
+  })
+
+  it('a session row opens its chat', async () => {
+    const store = renderSidebar()
+    const row = rowOf('Session 1')
+    expect(row).toHaveAttribute('aria-disabled', 'false')
+    expect(row).not.toHaveAttribute('title')
+    fireEvent.click(row)
+    expect(store.getState().chat.activeSlot).toBe('s1')
+    expect(chatSlotDetail.mock.calls[0][0]).toBe('s1')
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(chatSlotDetail).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(OUTAGES)('after %s a session row refuses', (_, actions) => {
+    const store = renderSidebar()
+    act(() => { for (const a of actions) store.dispatch(a) })
+    const row = rowOf('Session 1')
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(row)
+    fireEvent.keyDown(row, { key: 'Enter' })
+    expect(store.getState().chat.activeSlot).toBeNull()
+    expect(chatSlotDetail).not.toHaveBeenCalled()
   })
 
   it('a folder menu, its Move and Recently closed rows included, says the same (#53269)', () => {
@@ -198,7 +222,7 @@ describe('ChatSidebar – while the first socket opens (#52479)', () => {
     flagReads.n = 0
     renderSidebar(sessions(4))
     for (let i = 1; i <= 4; i++) {
-      expect(screen.getByText(`Session ${i}`).closest('[data-slot-key]')!.querySelector('.session-row')).toHaveAttribute('title', CONNECTING)
+      expect(rowOf(`Session ${i}`)).toHaveAttribute('aria-disabled', 'false')
     }
     expect(flagReads.n).toBe(oneRow)
   })

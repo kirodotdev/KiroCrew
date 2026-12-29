@@ -71,8 +71,17 @@ def _snapshot() -> dict[str, Any]:
     loss = bots_missing.loss()
     if loss is None:
         return {"loss": None}
+    from kiro_crew.config.loader_document import content_refusal
+
     kept = bots_missing.kept_version(loss.version)
     current = config_put_back.in_effect()
+    # Asked over the kept copy: it is what an undo would replace.
+    refused = current is not None and kept and content_refusal(current, kept[0].path)
+    if refused and kept and not kept[0].path.exists():
+        # A save renamed it since it was found: asked again over its new name.
+        kept = bots_missing.kept_version(loss.version)
+        refused = current is not None and kept and content_refusal(current, kept[0].path)
+    undoable = current is not None and not refused
     version = config_put_back.shown(current or {})
     return {
         "loss": {
@@ -82,7 +91,7 @@ def _snapshot() -> dict[str, Any]:
             "since": kept[0].since.isoformat() if kept else None,
             "over": version,
             "changed_since": version != loss.now_version,
-            "can_undo": current is not None and not config_put_back.edit_waits(),
+            "can_undo": undoable and not config_put_back.edit_waits(),
         }
     }
 

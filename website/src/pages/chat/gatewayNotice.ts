@@ -79,6 +79,8 @@ const NOTICE_FAMILIES = {
   credentials_reloading: { role: 'error', card: 'error' },
   reasoning_mismatch_rebuilding: { role: 'error', card: 'error' },
   image_history_restarting: { role: 'error', card: 'error' },
+  context_overflow_removing_images: { role: 'notice', card: 'notice', tone: 'info' },
+  context_overflow_compacting: { role: 'notice', card: 'notice', tone: 'info' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
   compaction_failed_turn_ended: { role: 'error', card: 'error' },
@@ -166,6 +168,8 @@ const NOTICE_FAMILIES = {
   queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
+  chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
+  bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -205,6 +209,8 @@ const COPY_KEY = {
   credentials_reloading: 'pages.chat.gatewayNotice.credentials_reloading',
   reasoning_mismatch_rebuilding: 'pages.chat.gatewayNotice.reasoning_mismatch_rebuilding',
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
+  context_overflow_removing_images: 'pages.chat.gatewayNotice.context_overflow_removing_images',
+  context_overflow_compacting: 'pages.chat.gatewayNotice.context_overflow_compacting',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
   compaction_failed_turn_ended: 'pages.chat.gatewayNotice.compaction_failed_turn_ended',
@@ -292,6 +298,8 @@ const COPY_KEY = {
   queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
+  chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
+  bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -552,6 +560,8 @@ const LEGACY: readonly Legacy[] = [
     re: /^⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…$/u,
     token: 'image_history_restarting',
   },
+  { re: /^ℹ\uFE0F? This chat got too big to send\. Images are removed to continue\.$/u, token: 'context_overflow_removing_images' }, // emoji-ok: the gateway's oversized-chat notice
+  { re: /^ℹ\uFE0F? This chat got too big to send\. It is compacted to continue\.$/u, token: 'context_overflow_compacting' }, // emoji-ok: the gateway's oversized-chat notice
   {
     re: /^⟳ The backend keeps rejecting this conversation — restarting the model session and retrying \(this chat's messages are kept; the model rebuilds its working context from them\)…$/u,
     token: 'conversation_rejected_restarting',
@@ -760,6 +770,14 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^A queued message was removed, but this is not saved yet\. If it runs after a restart, stop it\.$/u,
     token: 'queue_removal_unsaved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Start a new chat to write messages that are saved\.$/u,
+    token: 'chat_not_saved',
+  },
+  {
+    re: /^New messages in this chat are not saved\. Copy what you want to keep\.$/u,
+    token: 'bot_chat_not_saved',
   },
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,

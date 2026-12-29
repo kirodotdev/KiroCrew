@@ -98,6 +98,27 @@ CASES = [
         json=_ask(store=False),
     ),
     Case(
+        "a turn under a credit cap runs",
+        OWNER,
+        200,
+        json=_ask(crew={"max_credits": 5}),
+        check=_completed,
+    ),
+    Case(
+        "a credit cap that is not above 0 is refused",
+        OWNER,
+        400,
+        "invalid_request",
+        json=_ask(crew={"max_credits": 0}),
+    ),
+    Case(
+        "a crew field a turn does not take is refused",
+        OWNER,
+        400,
+        "unsupported_parameter",
+        json=_ask(crew={"workdir": "/x"}),
+    ),
+    Case(
         "a tool type the API refuses is named",
         OWNER,
         400,

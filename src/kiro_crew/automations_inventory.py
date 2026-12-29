@@ -538,24 +538,57 @@ def _chat_link(session_key: str) -> str | None:
     return f"/chat?sid={quote(session_key.removeprefix('dashboard:'), safe='')}"
 
 
+def _remote_store_raw(home: Path) -> bytes:
+    """The remote (url) subscription file beside the store, ``b""`` when there is none."""
+    from kiro_crew.mcp_gateway.resource_subscription_store import (
+        REMOTE_STORE_LEAF,
+        STORE_DIR_LEAF,
+    )
+
+    try:
+        return (home / STORE_DIR_LEAF / REMOTE_STORE_LEAF).read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _store_holders(raw: bytes) -> list[Any]:
+    doc = json.loads(raw.decode("utf-8"))
+    holders = doc.get("holders") if isinstance(doc, dict) else None
+    if not isinstance(holders, list):
+        raise ValueError("not a subscription store")
+    return holders
+
+
 def _resource_rows(
-    raw: bytes, service_running: bool = True, wakes_per_day: int | None = None
+    raw: bytes,
+    service_running: bool = True,
+    wakes_per_day: int | None = None,
+    remote_raw: bytes = b"",
+    dormant: Mapping[tuple[str, str], str] | None = None,
 ) -> list[AutomationRow]:
     """Each held and each paused URI, in the state the subscription list itself
     shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
     daily wake limit). *service_running*: this gateway holds a live subscription
     service; the configured switch alone is not read, since a change to it takes
     effect only when the gateway restarts. *wakes_per_day*: the running service's
-    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does."""
+    daily limit (0 = none); None infers no limit pause, as ``rows_for`` does.
+    *dormant*: the running service's reasons for records it keeps unstarted, by
+    (session, server); the store does not hold them."""
     from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
-    from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
+    from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord, merge_records
 
-    doc = json.loads(raw.decode("utf-8"))
-    holders = doc.get("holders") if isinstance(doc, dict) else None
-    if not isinstance(holders, list):
-        raise ValueError("not a subscription store")
-    records = [r for r in (HolderRecord.from_json(entry) for entry in holders) if r is not None]
+    # Remote records live in their own file beside the store (a build that predates
+    # them never rewrites it), merged as the store merges them: a stdio and a remote
+    # row under one name make this store unreadable here too, as at a service start.
+    def parsed(text: bytes) -> list[Any]:
+        return [
+            r for r in (HolderRecord.from_json(e) for e in _store_holders(text)) if r is not None
+        ]
+
+    records = merge_records(parsed(raw), parsed(remote_raw) if remote_raw else [])
     rows = []
+    for record in records:
+        record.dormant_reason = (dormant or {}).get(record.key, record.dormant_reason)
     for sub in rows_for(records, wakes_per_day):
         if not service_running:
             state = _NOT_RUNNING.format(service="Resource subscriptions")
@@ -649,6 +682,7 @@ def collect(
     heartbeat_running: bool = True,
     subscriptions_running: bool = True,
     subscriptions_wakes_per_day: int | None = None,
+    subscriptions_dormant: Mapping[tuple[str, str], str] | None = None,
     bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
@@ -660,7 +694,8 @@ def collect(
     *subscriptions_running* say the gateway runs that service: a saved row of a
     service that is not running is listed, as not running. *autonudge_loaded* is
     what :func:`_loop_rows` takes as *loaded*. *subscriptions_wakes_per_day* is
-    the running service's daily wake limit, as :func:`_resource_rows` takes it.
+    the running service's daily wake limit, *subscriptions_dormant* its unstarted
+    records' reasons, as :func:`_resource_rows` takes them.
     The caller reads config and the
     environment; this module reads only stores. *bot_names* maps each Bot's slug
     to its roster name, for a check-in's link.
@@ -674,7 +709,11 @@ def collect(
         "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
         "resource_subscription": lambda raw: _resource_rows(
-            raw, subscriptions_running, subscriptions_wakes_per_day
+            raw,
+            subscriptions_running,
+            subscriptions_wakes_per_day,
+            remote_raw=_remote_store_raw(home),
+            dormant=subscriptions_dormant,
         ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]

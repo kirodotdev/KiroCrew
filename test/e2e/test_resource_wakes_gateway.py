@@ -327,6 +327,18 @@ def test_one_change_wakes_the_chat_once_through_the_event_service(tmp_path: Path
         wait_until(lambda: _nothing_waits(handle.home), timeout=FALLBACK_TIMEOUT_SECS)
         assert _wakes_in(gateway, chat) == 1
         assert _stored(handle.home)
+        # Close the chat, reopen it, then a change: the close ended the subscription (as
+        # on main), so no wake reaches the reopened chat or any other tab, and no Event
+        # row is left for the old address.
+        _dash(gateway, "DELETE", f"/api/chat/slots/{chat}")
+        wait_until(lambda: _held_uris(handle.home) == [], timeout=FALLBACK_TIMEOUT_SECS)
+        wait_until(lambda: _resource_rows(handle.home) == [], timeout=FALLBACK_TIMEOUT_SECS)
+        _dash(gateway, "POST", f"/api/chat/slots/{chat}/resume", {})
+        before = gateway._chat_ids()
+        asyncio.run(_emit_update(handle.home, _socket(handle.home)))
+        wait_until(lambda: _nothing_waits(handle.home), timeout=FALLBACK_TIMEOUT_SECS)
+        assert _wakes_in(gateway, chat) == 1
+        assert gateway._chat_ids() == before
 
 
 def _stored(home: Path) -> bool:
@@ -397,3 +409,22 @@ def test_with_the_switch_off_a_change_wakes_the_chat_once_as_today(tmp_path: Pat
         wait_until(lambda: _wakes_in(gateway, chat) >= 1, timeout=default_timeout())
         assert _wakes_in(gateway, chat) == 1
         assert not (handle.home / "events").exists()
+
+
+def _held_uris(home: Path) -> list[str]:
+    path = home / "mcp-resource-subscriptions" / "subscriptions.json"
+    if not path.exists():
+        return []
+    return [u for h in json.loads(path.read_text())["holders"] for u in h["subscriptions"]]
+
+
+def _resource_rows(home: Path) -> list[tuple[str, str]]:
+    import sqlite3
+
+    path = home / "events" / "events.db"
+    if not path.exists():
+        return []
+    with sqlite3.connect(path) as db:
+        return db.execute(
+            "SELECT id, to_address FROM subscription WHERE source_key LIKE 'resource:%'"
+        ).fetchall()

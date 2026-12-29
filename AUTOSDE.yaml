@@ -163,13 +163,23 @@ custom-rules:
       - "src/kiro_crew/dashboard/file_api/**/*.py"
       - "src/kiro_crew/dashboard/agent_admin/**/*.py"
       - "src/kiro_crew/cli.py"
+      - "src/kiro_crew/cli_gateway_arguments.py"
       - "src/kiro_crew/cli_gateway_boot.py"
       - "src/kiro_crew/cli_jail.py"
       - "src/kiro_crew/cli_knowledge.py"
       - "src/kiro_crew/cli_logging.py"
       - "src/kiro_crew/cli_parser_*.py"
+      - "src/kiro_crew/cli_prologue.py"
       - "src/kiro_crew/cli_server.py"
       - "src/kiro_crew/cli_server_*.py"
+      - "src/kiro_crew/gateway_early_start.py"
+      - "src/kiro_crew/gateway_entry.py"
+      - "src/kiro_crew/gateway_imports.py"
+      - "src/kiro_crew/signing_key_preflight.py"
+      - "src/kiro_crew/staged_start.py"
+      - "src/kiro_crew/dashboard/first_stage*.py"
+      - "src/kiro_crew/dashboard/page_files.py"
+      - "src/kiro_crew/dashboard/start_announcement.py"
       - "src/kiro_crew/dashboard/routes/**/*.py"
       - "src/kiro_crew/deploy/handlers.py"
       - "src/kiro_crew/deploy/handlers_*.py"
@@ -190,8 +200,13 @@ custom-rules:
         `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
-      - `cli.py`'s gateway command before `asyncio.run()`, and
+      - `cli.py`'s gateway command before `asyncio.run()`: `cli.main()` up to
+        `gateway_entry.start()`, `gateway_entry.start()` up to `asyncio.run()`, and
         `cli_server._gateway()` up to `run_gateway()`
+      - `FirstStage.begin()`, `FirstStage.open_chats()` and what they answer before
+        the takeover: a plain start serves the page, the session list and the open
+        chat from there, ahead of all of the above, so an import or a read added to
+        `first_stage.py` or `first_stage_chat.py` delays them for everybody
 
       Reject a diff that puts any of these on that path:
 
@@ -1289,6 +1304,7 @@ custom-rules:
       - "src/kiro_crew/dashboard/chat_turn/override_card.py"
       - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/approval_defer.py"
+      - "src/kiro_crew/dashboard/approval_news.py"
       - "src/kiro_crew/dashboard/deferred_approvals.py"
       - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
       - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
@@ -1497,6 +1513,14 @@ custom-rules:
         `test_boot_smoke.py`'s `_KNOWN_SECOND_BOOT_CHANGES` with its reason.
         The second-boot witness sees it only when the job lands late, so the
         PR that adds it usually passes and later PRs go red.
+      - Work handed to a thread pool or a new thread that resolves the data home
+        (`config_dir()`, `data_home()`, or code that reaches them) only when it
+        runs. It can run after its caller is cancelled or the test that queued it
+        has ended, and then reads or writes another home
+        (`test_crew_api_owner_remote_table.py` answered 401 `token_revoked`, fixed
+        in #60765). Resolve the home on the caller's thread and pass it in, or run
+        the work through `config.paths.run_with_data_home`
+        (`executors.submit_crew_stream` already does).
       - A call that forwards its caller's own parameters by hand (`x=x`, usually a
         re-entry such as `load_session(self, ..., channel_id=channel_id)`) and
         leaves out one the callee also accepts. A keyword added to the callee later
@@ -2628,3 +2652,80 @@ custom-rules:
 
       Allowed (do NOT flag): a person's own record with no marker, judged as
       before; the fork and lane `all` refusals.
+  - id: one-reaper-for-an-asyncio-child
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**"
+    rule: |
+      The loop's child watcher reaps a child made by
+      `asyncio.create_subprocess_exec` / `_shell`. `Process.kill()`,
+      `.terminate()` and `.send_signal()` poll first, and that poll is a
+      `waitpid`. Sent just after another signal killed the child, it can take
+      the exit status from the watcher, and the caller reads returncode 255
+      instead of `-SIGKILL`. A test read `assert 255 == -9` on four macOS pull
+      requests. See "Two reapers for one asyncio child" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG added or changed code that calls `.kill()`, `.terminate()` or
+        `.send_signal()` on an asyncio `Process` after a group or tree kill that
+        succeeded already ended it.
+      - FLAG `os.waitpid` on a pid that an asyncio `Process` or a `Popen` owns.
+      - FLAG a change that answers a `returncode 255` failure with a retry or a
+        wider `assert rc in (...)` and leaves the second reaper in place.
+
+      Allowed (do NOT flag): the pid-scoped `kill()` that runs only when the
+      tree kill was skipped or failed; a signal to a running child that nothing
+      else has signalled; `os.waitpid` on a child the code forked or spawned
+      itself, with no `Process` or `Popen` object that owns it.
+  - id: a-per-platform-list-runs-every-branch
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      A test that asserts an exact list the product builds per platform must run
+      every platform branch that changes the list. The pull request CI that runs
+      on Linux takes only the Linux branch, so a stale macOS list merges green
+      and then fails the macOS shards of every open pull request.
+      `test_mcp_tools_desktop_sessions.py` expected three tools, a Mac listed
+      five, and three tests failed (fixed in #59951). See "An exact list built
+      per platform runs every branch" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that compares an exact list, set, tuple, dict
+        or count with what the product builds differently by platform
+        (`platform_compat.IS_MACOS` / `IS_LINUX` / `IS_WINDOWS`,
+        `sys.platform`), and reads that platform value from the host: it does
+        not set the value for each branch that gives a different result.
+
+      Allowed (do NOT flag): a test parametrized or looped over the platform
+      values (for example `IS_MACOS` set to `True` and to `False`); a
+      membership check on entries every platform has; a test whose subject needs
+      the real host and is skipped elsewhere with a stated reason, when another
+      test sets the platform value and covers that branch's list.
+  - id: a-platform-branch-pins-the-tests-that-reach-it
+    blocking: false
+    file-patterns:
+      - "src/kiro_crew/**/*.py"
+      - "test/**"
+    rule: |
+      A test of a platform-branched path sets the platform value. The macOS shards
+      can be skipped on a pull request, so a test that leaves the value to the host
+      merges green on Linux and then fails macOS on other pull requests.
+      `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one` gave
+      its jobs no `tool_call_id`, which a new macOS condition needs (#60835, fixed
+      in #61107). See "A test of a platform-branched path pins the branch" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a change that adds a branch on `platform_compat.IS_MACOS` /
+        `IS_LINUX` / `IS_WINDOWS` or `sys.platform`, or a new condition inside
+        one, when an existing test reaches it, reads that value from the host and
+        does not give its fake every field the condition reads.
+      - FLAG a new or edited test of such a path that reads the platform value
+        from the host, so that each host checks only one branch.
+
+      Allowed (do NOT flag): a test parametrized or looped over the platform
+      values; a test that needs the real host and is skipped elsewhere with a
+      stated reason, when another test sets the value and covers that branch.
+      A test that compares an exact per-platform list belongs to
+      `a-per-platform-list-runs-every-branch`: do not report it twice.

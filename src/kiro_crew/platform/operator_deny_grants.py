@@ -17,13 +17,18 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from types import MappingProxyType
 
 #: The names that become an exact grant: the characters MCP allows in a tool name,
 #: none of which kiro-cli's glob matcher reads as syntax. Anything else (``*``,
 #: ``?``, ``[``, ``{``, a backslash escape, ``/``, whitespace) could make the ref
 #: name a tool other than the one listed, a denied one included, so it gets none.
 _EXACT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+#: The same for a server's name, which may also hold a colon (``team:notes``) or an at sign
+#: (``notes@latest``): every name the MCP Servers page takes, less the slash an alias drops.
+_EXACT_SERVER = re.compile(r"[A-Za-z0-9_.:@-]{1,128}")
 
 #: Servers a grant writer found withheld by a deny while the probe cache held no
 #: tool list for them (a spec built at boot, before the first probe). The spec
@@ -59,6 +64,20 @@ def sibling_tool_grants(
     if not _EXACT_NAME.fullmatch(server):
         return []
     if not withheld_by_auto_deny_tools(ref) or withheld_by_confirm_tools(ref):
+        return []
+    return exact_tool_grants(server, permits, remembered=remembered)
+
+
+def exact_tool_grants(
+    server: str, permits: Callable[[str], bool], *, remembered: bool = False
+) -> list[str]:
+    """``@server/<tool>`` for each known tool of *server* that *permits* grants.
+
+    For a server whose whole grant something withholds: a deny rule
+    (:func:`sibling_tool_grants`) or a tool the person set to Ask
+    (``mcp_provenance.ASK_TOOLS_KEY``).
+    """
+    if not _EXACT_SERVER.fullmatch(server):
         return []
     # Deferred: the probe cache loads MCP discovery, which a plain grant never needs.
     from kiro_crew.agent_sdk import cached_mcp_tool_names
@@ -125,17 +144,35 @@ def stand_in_note(stand_ins: list[str]) -> str:
     )
 
 
-def add_sibling_grants(config: dict, refs: list[str], permits: Callable[[str], bool]) -> list[str]:
-    """Append :func:`sibling_tool_grants` of each of *refs* to *config*'s
-    ``allowedTools``; the refs added, each once.
+def add_sibling_grants(
+    config: dict,
+    refs: list[str],
+    permits: Callable[[str], bool],
+    *,
+    split: Sequence[str] = (),
+    asked: Mapping[str, set[str]] = MappingProxyType({}),
+) -> list[str]:
+    """Append :func:`sibling_tool_grants` of each of *refs*, and
+    :func:`exact_tool_grants` of each server of *split*, to *config*'s
+    ``allowedTools``; the refs the deny stand-ins added, each once. *asked* names the
+    tools of a server that a person set to Ask, which get none.
 
     The user-server sync is the one caller, and the user's own ``mcp.json`` servers
     are the ones whose remembered tool names it reads after a restart."""
     allowed = config.setdefault("allowedTools", [])
     added: list[str] = []
+
+    def _grants(ref: str) -> bool:
+        server, _, tool = ref[1:].partition("/")
+        return tool not in asked.get(server, ()) and permits(ref)
+
     for ref in dict.fromkeys(refs):
-        for exact in sibling_tool_grants(ref, permits, remembered=True):
+        for exact in sibling_tool_grants(ref, _grants, remembered=True):
             if exact not in allowed:
                 allowed.append(exact)
                 added.append(exact)
+    for server in dict.fromkeys(split):
+        for exact in exact_tool_grants(server, _grants, remembered=True):
+            if exact not in allowed:
+                allowed.append(exact)
     return added

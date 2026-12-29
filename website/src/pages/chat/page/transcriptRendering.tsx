@@ -54,6 +54,7 @@ import type { TurnLive } from '../turnLiveCards'
 import { i18nT } from '../../../i18n/t'
 import { fmtMessageTime, fmtMessageTimeFull } from '../messageTime'
 import { quoteMarkRef } from '../quotedReply'
+import { useTranscriptPainted } from './transcriptPainted'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
@@ -168,6 +169,8 @@ interface TranscriptRenderingOptions {
   handleSpeak: (content: string) => void
   handleApplyPlan: (steps: PlanStepInput[]) => Promise<boolean>
   renderedDisplayItems: DisplayItem[]
+  /** The open chat's own rows are the ones drawn now, and there are some. */
+  rowsShown: boolean
   turnLive?: (item: DisplayItem) => TurnLive | undefined
   stableMsgKey: (m: ChatMessage) => string
   handleLoadEarlier: () => void
@@ -214,7 +217,7 @@ export function useTranscriptRendering({
   decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
   openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
   setProject, openProjectPickerFromError, projectLocked,
-  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, turnLive, rowsShown, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
   handleTogglePinForMessage, markedReply, toggleUnreadReply, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
   editSkillAgent, editSkillProject,
 }: TranscriptRenderingOptions) {
@@ -248,12 +251,15 @@ export function useTranscriptRendering({
   const activeSlotMemoryMode = activeSlotRow?.memory_mode
   const admissionQueued = !!activeSlotRow?.admission_queued
   const admissionWorkId = activeSlotRow?.admission_work_id ?? ''
+  // Each slot-list push sends a new admission_queue_ids array, so the memo keys on its contents.
+  const admissionQueueKey = activeSlotRow?.admission_queue_ids?.join('\n')
   const queuedAnchorRef = useRef<QueuedLabelAnchor | null>(null)
   const queuedLabel = useMemo(() => {
-    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current)
+    const queueIds = admissionQueueKey === undefined ? undefined : admissionQueueKey ? admissionQueueKey.split('\n') : []
+    const next = queuedLabelRow(messages, activeSlot || '', admissionQueued, admissionWorkId, queuedAnchorRef.current, queueIds)
     queuedAnchorRef.current = next.anchor
     return { row: next.row, workId: next.anchor?.workId || undefined }
-  }, [messages, activeSlot, admissionQueued, admissionWorkId])
+  }, [messages, activeSlot, admissionQueued, admissionWorkId, admissionQueueKey])
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and
@@ -271,10 +277,12 @@ export function useTranscriptRendering({
   // PR body) rather than source-file edits. Shares the ['session-artifacts',
   // slot] query key with the Artifacts tab so it's a single deduped fetch; the
   // memoized Set keeps AssistantMessage's memo stable across renders.
+  // Read once the text it decorates is on screen.
+  const transcriptPainted = useTranscriptPainted(activeSlot, rowsShown)
   const { data: sessionDocs } = useQuery({
     queryKey: ['session-artifacts', activeSlot],
     queryFn: () => api.artifactSessionDocs(activeSlot || undefined),
-    enabled: !!activeSlot,
+    enabled: transcriptPainted,
     staleTime: 15_000,
   })
   // Whether Kiro's own sign-in works now, read only while the chat's latest

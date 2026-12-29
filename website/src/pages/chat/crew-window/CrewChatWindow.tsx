@@ -177,15 +177,15 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // detail carries the transcript. Both are the peer's own answers.
   const slotQ = useQuery({
     queryKey: slotKeyQ,
-    queryFn: async () => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all')) as PeerSlot[]).find(s => s.key === key) ?? null,
+    queryFn: async ({ signal }) => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all', signal)) as PeerSlot[]).find(s => s.key === key) ?? null,
     enabled: versionOk,
   })
   // The newest page, under the older pages the window already holds, so every
   // refresh (feed frame, settle, reopen) keeps them.
   const detailQ = useQuery({
     queryKey: detailKeyQ,
-    queryFn: async (): Promise<WindowDetail> => {
-      const page = await api.crewPeerGet(instanceId, slotPath + '?limit=' + EMBED_PAGE_LIMIT) as PeerDetail
+    queryFn: async ({ signal }): Promise<WindowDetail> => {
+      const page = await api.crewPeerGet(instanceId, slotPath + '?limit=' + EMBED_PAGE_LIMIT, signal) as PeerDetail
       // Read after the await, so an older page that landed meanwhile is kept.
       return joinNewestPage(queryClient.getQueryData<WindowDetail>(detailKeyQ), page)
     },

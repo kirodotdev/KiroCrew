@@ -138,7 +138,7 @@ def _tag(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:_TAG_HEX]
 
 
-def _app_prefix(app_name: str) -> str:
+def app_launch_prefix(app_name: str) -> str:
     return f"{APP_AGENT_LAUNCH_PREFIX}{_tag(app_name)}-"
 
 
@@ -271,7 +271,7 @@ def app_agent_launch_name(app_name: str, agent: str, *, unattended: bool = False
     """
     source = f"{app_name}/{agent}/unattended" if unattended else f"{app_name}/{agent}"
     agent_tag = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    return f"{_app_prefix(app_name)}{agent_tag[:_AGENT_TAG_HEX]}"
+    return f"{app_launch_prefix(app_name)}{agent_tag[:_AGENT_TAG_HEX]}"
 
 
 def is_owned_launch_spec(data: object) -> bool:
@@ -545,7 +545,7 @@ def app_agent_launch_copy_predicate(
     app_name: str, *, keep_agents: Collection[str] = ()
 ) -> Callable[[Path], bool]:
     """Build the launch-copy ownership check for one app removal sweep."""
-    prefix = _app_prefix(app_name)
+    prefix = app_launch_prefix(app_name)
     kept = {
         f"{app_agent_launch_name(app_name, agent, unattended=unattended)}.json"
         for agent in keep_agents
@@ -568,10 +568,10 @@ def remove_app_agent_launches(app_name: str, *, keep_agents: Collection[str] = (
     removed = 0
     with _LAUNCH_FILE_LOCK:
         try:
-            entries = list(agents_dir.iterdir())
+            names = bridges._agents_dir_names()
         except OSError:
             return 0
-        for path in entries:
+        for path in (agents_dir / name for name in names):
             try:
                 if not is_launch_copy(path):
                     continue
@@ -692,6 +692,17 @@ def launch_provider_backend(provider: Any) -> str | None:
     if not isinstance(caps, SessionCapabilities):
         return None
     return caps.backend
+
+
+def provider_bills_credits(provider: Any) -> bool:
+    """Whether the harness serving *provider* reports what a prompt cost in credits.
+
+    One that names no backend does not (:func:`launch_provider_backend`).
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_BILL_CREDITS
+
+    backend = launch_provider_backend(provider)
+    return backend is not None and backend in ACP_BACKENDS_BILL_CREDITS
 
 
 def app_agent_backend_allowed(backend: str | None) -> bool:

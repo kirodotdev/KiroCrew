@@ -175,7 +175,7 @@ describe("loadDashboardWithToken", () => {
   it("signs in through the window's session, then loads the page without the token", async () => {
     // Chromium logs the page's address beside every console line, so the token
     // goes on a request on the page's own origin and never into the address.
-    const contents = fakeContents(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }));
+    const contents = fakeContents(async () => ({ ok: true, headers: new Headers(), text: async () => "" }));
     const token = "token with spaces & punctuation?";
     await loadDashboardWithToken(contents, "http://localhost:5476/chat?new=1", token);
 
@@ -194,11 +194,30 @@ describe("loadDashboardWithToken", () => {
   });
 
   it("loads nothing into a window closed during the exchange", async () => {
-    const contents = fakeContents(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }));
+    const contents = fakeContents(async () => ({ ok: true, headers: new Headers(), text: async () => "" }));
     contents.isDestroyed = () => contents.calls.length > 0;
     await loadDashboardWithToken(contents, "http://localhost:5476", "secret-link");
 
     assert.deepEqual(contents.calls.map(([kind]) => kind), ["fetch"]);
+  });
+
+  it("hands the caller the page the sign-in was answered with, and loads only if the caller says so", async () => {
+    const headers = new Headers({ "Content-Security-Policy": "default-src 'self'" });
+    for (const [fetchImpl, served] of [
+      [async () => ({ ok: true, headers, text: async () => "<html>" }), { text: "<html>", policy: "default-src 'self'" }],
+      [async () => ({ ok: false, headers, text: async () => "<html>" }), null],
+      [async () => { throw new Error("net::ERR_CONNECTION_REFUSED"); }, null],
+    ]) {
+      const contents = fakeContents(fetchImpl);
+      const asked = [];
+      const load = await loadDashboardWithToken(contents, "http://localhost:5476", "secret-link", (page) => {
+        asked.push(page);
+        return false;
+      });
+      assert.deepEqual(asked, [served]);
+      assert.deepEqual(load, {});
+      assert.deepEqual(contents.calls.map(([kind]) => kind), ["fetch"]);
+    }
   });
 
   it("never puts the token in the address when the exchange fails", async () => {

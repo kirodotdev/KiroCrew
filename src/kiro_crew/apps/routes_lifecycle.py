@@ -133,19 +133,21 @@ def _announce_app_ui_changed_to(state: Any, name: str, *, unattended: bool = Fal
 async def _backend_platform_refusal(name: str, backend: Any) -> str | None:
     """The reason *name*'s backend was refused on this host, for a route's response.
 
-    ``start_app_backend`` returns None both for "no backend declared" and for a native
-    Windows exec (shell launcher) refusal, which it only logs. After a None this reads
-    the refusal so the enable, install and update responses can carry it as
-    ``backend_refused``. The app still enables: its other parts may work without the
-    backend. Off the loop because it reads the manifest and the entry file.
+    ``start_app_backend`` returns None both for "no backend declared" and for a refusal it
+    only logs: a native Windows exec (shell launcher) backend, or no free port left for
+    app backends. After a None this reads the refusal so the enable, install and update
+    responses can carry it as ``backend_refused``. The app still enables: its other parts
+    may work without the backend. Off the loop because it reads the manifest and the
+    entry file.
     """
     if backend is not None:
         return None
-    from kiro_crew.apps.backend import exec_backend_platform_refusal
+    from kiro_crew.apps.backend import exec_backend_platform_refusal, port_shortage
 
     try:
         return await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), exec_backend_platform_refusal, name
+            subprocess_executor(),
+            lambda: exec_backend_platform_refusal(name) or port_shortage(name),
         )
     except Exception:
         logger.warning("Backend refusal lookup failed for app %s", name, exc_info=True)

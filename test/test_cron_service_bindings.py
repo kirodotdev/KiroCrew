@@ -134,6 +134,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reset_and_kill_once": ("function", True, "3b055aa25104", "run_kill"),
     "_reset_fingerprint": ("function", False, "b60c5fea256e", "store_sync"),
     "_run_claimed_manual": ("function", True, "e89a271c4853", "run_registry"),
+    # The wait of an app's job for its app, which the run begins with.
+    "_once_its_app_is_up": ("function", True, "322e26912167", "run_execution"),
     "_run_job_isolated": ("function", True, "3e2c7932e9d5", "run_execution"),
     "_run_session_keys": ("function", False, "abecf674945c", "run_registry"),
     "_save": ("function", False, "ce13e6013574", "store_sync"),
@@ -221,6 +223,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_app_starter": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     # The save's rising-edge auto-pause notice callback, per-service like the
     # timeout and interrupt alerts.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
+from kiro_crew import platform_compat_bundle, sandbox_tiers, served_dist
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 
@@ -56,7 +56,7 @@ def test_the_choice_reads_nothing_from_disk(tmp_path: Path) -> None:
 
 def test_the_layout_names_match_the_build_script_and_platform_compat() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert served_dist.BACKEND_DIST_DIRNAME == platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME
+    assert served_dist.BACKEND_DIST_DIRNAME == platform_compat_bundle.BUNDLED_BACKEND_DIST_DIRNAME
     for backend in served_dist.UNIVERSAL_BACKEND_DIRNAMES:
         assert (
             f'build_backend "$PBS_{"ARM64" if backend.endswith("arm64") else "X64"}" "$ELECTRON_DIR/backend-dist/{backend}"'

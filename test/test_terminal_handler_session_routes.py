@@ -30,6 +30,23 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
 
 
+class _OsWithClose:
+    """``os`` with ``close`` replaced, for the terminal handler modules alone.
+
+    It is set through the ``terminal`` facade, which mirrors ``os`` into every
+    handler module. Patching ``os.close`` itself would reach every thread of the
+    worker. The OS hands a freed descriptor number out again at once, so another
+    thread's close of that number would be held, failed or counted as the
+    handler's.
+    """
+
+    def __init__(self, close):
+        self.close = close
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
 class TestApiTerminalDelete:
     @pytest.mark.asyncio
     async def test_rejects_unauthenticated(self):
@@ -159,6 +176,12 @@ class TestTerminalReservationOwnership:
         tasks = []
         sessions = []
         fds = []
+        # A descriptor leaves ``owned`` once its real close returns. The OS may give
+        # its number to another thread at once, so nothing here probes or closes
+        # that number again; ``closed`` is what the tests assert on.
+        owned = set()
+        closed = []
+        real_close = os.close
         ws_type = web.WebSocketResponse
 
         def make_ws():
@@ -174,7 +197,14 @@ class TestTerminalReservationOwnership:
         def allocate():
             pair = os.pipe()
             fds.extend(pair)
+            owned.update(pair)
             return pair
+
+        def close(fd):
+            real_close(fd)
+            if fd in owned:
+                owned.discard(fd)
+                closed.append(fd)
 
         session_type = terminal._TerminalSession
         real_kill = terminal._kill_session
@@ -190,9 +220,9 @@ class TestTerminalReservationOwnership:
             return task
 
         async def kill(sess):
-            if sess.master_fd in fds:  # wokeignore:rule=master
+            if sess.master_fd in owned:  # wokeignore:rule=master
                 with contextlib.suppress(OSError):
-                    os.close(sess.master_fd)  # wokeignore:rule=master
+                    close(sess.master_fd)  # wokeignore:rule=master
 
         ws = make_ws()
         constructor = MagicMock(return_value=ws)
@@ -213,6 +243,7 @@ class TestTerminalReservationOwnership:
         monkeypatch.setattr(terminal.asyncio, "create_subprocess_exec", spawn)
         monkeypatch.setattr(terminal, "_kill_session", AsyncMock(side_effect=kill))
         monkeypatch.setattr(terminal, "_sel", MagicMock())
+        monkeypatch.setattr(terminal, "os", _OsWithClose(close))
 
         async def drain():
             for task in tasks:
@@ -237,15 +268,17 @@ class TestTerminalReservationOwnership:
                 spawn=spawn,
                 pty=pty,
                 fds=fds,
+                closed=closed,
+                close=close,
                 real_kill=real_kill,
             )
         finally:
             try:
                 event_loop.run_until_complete(drain())
             finally:
-                for fd in set(fds):
+                for fd in owned:
                     with contextlib.suppress(OSError):
-                        os.close(fd)
+                        real_close(fd)
 
     @pytest.mark.parametrize("stage", ["prepare", "close"])
     @pytest.mark.asyncio
@@ -503,9 +536,7 @@ class TestTerminalReservationOwnership:
             await task
         assert o.registry == {}
         assert len(o.fds) == 2
-        for fd in o.fds:
-            with pytest.raises(OSError):
-                os.fstat(fd)
+        assert sorted(o.closed) == sorted(o.fds)
 
     @pytest.mark.parametrize(
         "outcome",
@@ -526,7 +557,7 @@ class TestTerminalReservationOwnership:
         o = opening
         loop = asyncio.get_running_loop()
         loop_thread = threading.get_ident()
-        real_close = os.close
+        real_close = o.close
         entered, spawning = asyncio.Event(), asyncio.Event()
         release = threading.Event()
         closed = []
@@ -572,7 +603,7 @@ class TestTerminalReservationOwnership:
             scoped.setattr(terminal, "subprocess_executor", lambda: pool)
             scoped.setattr(terminal, "_kill_session", kill)
             scoped.setattr(terminal.platform_compat, "kill_process_tree_async", kill_tree)
-            scoped.setattr(terminal.os, "close", close)
+            scoped.setattr(terminal, "os", _OsWithClose(close))
             if outcome == "environment_error":
                 scoped.setattr(
                     terminal, "_pty_child_env", MagicMock(side_effect=RuntimeError("env failed"))
@@ -611,8 +642,7 @@ class TestTerminalReservationOwnership:
                 assert result is o.ws
             worker_fd = o.fds[1]
             assert [fd for fd, _ in closed].count(worker_fd) == 1
-            with pytest.raises(OSError):
-                os.fstat(worker_fd)
+            assert o.closed.count(worker_fd) == 1
             if outcome == "success":
                 sess = o.registry["abc123"]
                 assert sess.proc is o.spawn.return_value
@@ -626,8 +656,7 @@ class TestTerminalReservationOwnership:
             else:
                 assert o.registry == {}
                 assert [fd for fd, _ in closed].count(o.fds[0]) == 1
-                with pytest.raises(OSError):
-                    os.fstat(o.fds[0])
+                assert o.closed.count(o.fds[0]) == 1
                 kill.assert_awaited_once()
                 owned_session = kill.await_args.args[0]
                 if outcome in {"cancel_close", "close_error", "cancel_close_cleanup_error"}:
@@ -665,7 +694,7 @@ class TestTerminalReservationOwnership:
         o = opening
         loop = asyncio.get_running_loop()
         loop_thread = threading.get_ident()
-        real_close = os.close
+        real_close = o.close
         queued = asyncio.Event()
         expire = asyncio.Event()
         release = threading.Event()
@@ -724,7 +753,7 @@ class TestTerminalReservationOwnership:
             scoped.setattr(terminal, "subprocess_executor", lambda: pool)
             scoped.setattr(terminal, "_kill_session", kill)
             scoped.setattr(terminal.platform_compat, "kill_process_tree_async", AsyncMock())
-            scoped.setattr(terminal.os, "close", close)
+            scoped.setattr(terminal, "os", _OsWithClose(close))
             scoped.setattr(terminal, "_TERMINAL_FD_CLOSE_TIMEOUT_S", 997.0)
             # flake-ok: pre-existing patch of asyncio.wait_for via the handler's binding that holds the close deadline until the test expires it, moved verbatim; tracked for a de-flake pass
             scoped.setattr(terminal.asyncio, "wait_for", close_deadline)
@@ -779,9 +808,7 @@ class TestTerminalReservationOwnership:
                 )
             assert o.registry == {}
             assert sorted(closed) == sorted(o.fds)
-            for fd in o.fds:
-                with pytest.raises(OSError):
-                    os.fstat(fd)
+            assert sorted(o.closed) == sorted(o.fds)
             kill.assert_awaited_once()
             assert not any(
                 json.loads(call.args[0])["type"] == "ready"

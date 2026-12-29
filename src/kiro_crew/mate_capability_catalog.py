@@ -31,7 +31,7 @@ from typing import Any
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
-from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, MOUNT_ONLY_KEY
 from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
@@ -39,8 +39,11 @@ logger = logging.getLogger(__name__)
 #: Server-entry keys a crewmate file's capability edit does not take on a
 #: transport (``mate_capabilities._apply_operations`` refuses ``autoApprove``;
 #: the rest are per-scope switches the gateway's own copy carries, and the MCP
-#: page's record that a change card added the server, ``MOUNT_ONLY_KEY``).
-_TRANSPORT_DROP = frozenset({"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY})
+#: page's records that a change card added the server, ``MOUNT_ONLY_KEY``, and which
+#: tools ask, ``ASK_TOOLS_KEY``).
+_TRANSPORT_DROP = frozenset(
+    {"autoApprove", "disabled", "disabledTools", MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
+)
 
 #: Where an addition comes from.
 SOURCE_GATEWAY = "gateway"
@@ -434,7 +437,7 @@ def sign_in_servers(spec: dict[str, Any], unusable: dict[str, str]) -> list[str]
 
     Only a name already in the summary's plain character set: the line asks the owner
     to send it verbatim, and a name the summary would cut or rewrite names no server
-    (``session_handle_mcp.text_names_mcp_server`` matches the whole name). The session
+    (``session_handle_mcp_ask.text_names_mcp_server`` matches the whole name). The session
     report bounds each name's length (``mcp_session_report.NAME_CAP``).
     """
     mounted = _mounted(spec)
