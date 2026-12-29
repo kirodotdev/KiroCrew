@@ -15,6 +15,7 @@
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
  * ?suggestions=en|de  with `page` or `german`: Crew serves a stand-in set written for that language (`en` also chooses English).
+ * ?github=on  the GitHub CLI is signed in: the code card's other text.
  * ?gateway=away  with `discover` or `schedule`: the gateway is disconnected.
  * ?theme=dark|light
  */
@@ -79,7 +80,7 @@ Object.assign(api, { suggestions: async () => {
   const suggestions = writtenFor === 'de'
     ? ['Meine offenen Pull Requests prüfen', 'Das Release dieser Woche planen', 'Instabile Tests in meinem Repo finden']
     : scene === 'crew' || writtenFor ? ['Review my open pull requests', 'Plan this week\'s release', 'Find flaky tests in my repo'] : []
-  return { suggestions, generated_at: 1, stale: false, ...(writtenFor ? { language: writtenFor } : {}) }
+  return { suggestions, generated_at: 1, stale: false, github_signed_in: params.get('github') === 'on', ...(writtenFor ? { language: writtenFor } : {}) }
 } })
 // One untried feature, so the start screen has a Try today card.
 if (scene === 'try') Object.assign(api, { milestones: async () => ({ enabled: true, groups: [{ id: 'features', items: [{ id: 'mate', state: 'open', done_at: null, source: null, video: null, starter: { kind: 'route', send: 'prefill' } }] }] }) })
@@ -136,7 +137,7 @@ createRoot(document.getElementById('root')!).render(
       ) : scene === 'phone' ? (
         // A frame has its own viewport, so the page inside lays out at phone width.
         // Sized by style: a class named only under capture/ is not in the built CSS.
-        <iframe title="phone" src={`first-run-cards.html?theme=${theme}`} style={{ width: 390, height: 760 }} className="block mx-auto border border-border" />
+        <iframe title="phone" src={`first-run-cards.html?theme=${theme}${params.get('github') === 'on' ? '&github=on' : ''}`} style={{ width: 390, height: 760 }} className="block mx-auto border border-border" />
       ) : scene === 'settings' ? (
         // The width mirrors the Settings content column.
         <div className="bg-bg text-text" style={{ minHeight: '100vh', padding: 32 }}>

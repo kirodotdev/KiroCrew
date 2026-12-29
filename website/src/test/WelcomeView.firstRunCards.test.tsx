@@ -294,6 +294,17 @@ describe('WelcomeView with the first_run_cards preview on', () => {
     expect(setInput).not.toHaveBeenCalled()
   })
 
+  it.each([[true, 'first_run_code_signed_in'], [false, 'first_run_code']])('words the code card by GitHub\'s sign-in (%s), and a click sends it', async (github_signed_in, key) => {
+    vi.spyOn(api, 'suggestions').mockResolvedValue({ suggestions: [], generated_at: 1, stale: false, github_signed_in })
+    const onSend = vi.fn()
+    renderWithProviders(<WelcomeView setInput={vi.fn()} onSend={onSend} />)
+    const card = await screen.findByRole('button', { name: text(key) })
+    expect(cardNames()).toEqual([key, ...FIRST_RUN.slice(1)].map(text))
+    later()
+    fireEvent.click(card)
+    expect(onSend.mock.calls).toEqual([[text(key)]])
+  })
+
   it('starts a card\'s first moments again after the preview goes off and on, and in another chat', async () => {
     serve([])
     const onSend = vi.fn()

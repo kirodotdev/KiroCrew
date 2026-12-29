@@ -6037,6 +6037,7 @@
       "suggestion_what_next": "Woran sollte ich als Nächstes arbeiten?",
       "suggestion_write_design_doc": "Mir beim Schreiben eines Design-Dokuments helfen",
       "first_run_code": "Ein GitHub-Repo verbinden und Fehler finden",
+      "first_run_code_signed_in": "Ein Repo auswählen und Fehler finden",
       "first_run_schedule": "Ein tägliches Briefing für mich einrichten",
       "first_run_bot": "Einen Bot erstellen, der meine Entwicklertools auf Updates prüft",
       "more_idea_compare_tools": "Zwei Tools vergleichen, die ich gerade prüfe",

@@ -5930,6 +5930,7 @@
       "suggestion_what_next": "我接下来该做什么？",
       "suggestion_write_design_doc": "帮我写一份设计文档",
       "first_run_code": "连接 GitHub 仓库并查找 bug",
+      "first_run_code_signed_in": "选择仓库并查找 bug",
       "first_run_schedule": "为我设置每日简报",
       "first_run_bot": "创建一个检查我的开发工具是否有更新的 Bot",
       "more_idea_compare_tools": "比较我正在评估的两个工具",

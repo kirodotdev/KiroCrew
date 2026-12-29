@@ -5930,6 +5930,7 @@
       "suggestion_what_next": "다음에 어떤 작업을 해야 할까요?",
       "suggestion_write_design_doc": "설계 문서 작성 지원",
       "first_run_code": "GitHub 리포지토리를 연결하고 버그 찾기",
+      "first_run_code_signed_in": "리포지토리를 선택하고 버그 찾기",
       "first_run_schedule": "나를 위한 일일 브리핑 설정",
       "first_run_bot": "내 개발 도구의 업데이트를 확인하는 Bot 만들기",
       "more_idea_compare_tools": "평가 중인 두 도구 비교",

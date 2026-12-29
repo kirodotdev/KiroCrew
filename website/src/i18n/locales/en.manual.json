@@ -3159,6 +3159,7 @@
       "suggestion_what_next": "What should I work on next?",
       "suggestion_write_design_doc": "Help me write a design doc",
       "first_run_code": "Connect a GitHub repo and find bugs",
+      "first_run_code_signed_in": "Pick a repo and find bugs",
       "first_run_schedule": "Set up a daily brief for me",
       "first_run_bot": "Make a bot that checks my dev tools for updates",
       "more_idea_compare_tools": "Compare two tools I am evaluating",

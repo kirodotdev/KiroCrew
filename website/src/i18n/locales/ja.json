@@ -5930,6 +5930,7 @@
       "suggestion_what_next": "次は何に取り組むべきですか？",
       "suggestion_write_design_doc": "設計ドキュメントの作成を支援",
       "first_run_code": "GitHub リポジトリを接続してバグを見つける",
+      "first_run_code_signed_in": "リポジトリを選んでバグを見つける",
       "first_run_schedule": "毎日のブリーフを設定",
       "first_run_bot": "開発ツールの更新を確認する Bot を作成",
       "more_idea_compare_tools": "評価中の 2 つのツールを比較",

@@ -6144,6 +6144,7 @@
       "suggestion_what_next": "Su cosa dovrei lavorare dopo?",
       "suggestion_write_design_doc": "Aiutami a scrivere un documento di progettazione",
       "first_run_code": "Collega un repository GitHub e trova i bug",
+      "first_run_code_signed_in": "Scegli un repository e trova i bug",
       "first_run_schedule": "Imposta un riepilogo quotidiano per me",
       "first_run_bot": "Crea un Bot che controlli gli aggiornamenti dei miei strumenti di sviluppo",
       "more_idea_compare_tools": "Confronta due strumenti che sto valutando",
