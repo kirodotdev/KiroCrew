@@ -2,7 +2,7 @@
 
 A ``global`` click or drag posts real events to the system-wide HID event tap
 (:func:`macos_ffi.post_mouse_global`, :func:`macos_ffi.post_mouse_drag_global`), so
-they show in the same HID idle times the person's own input does. An idle time
+they show in the same idle times the person's own input does. An idle time
 carries no field that says who made the event it names, so the poster says it: each
 global gesture runs inside :func:`gesture`, which tells the witness set for the
 current context (:func:`witnessing`) about each event it posts, just before the
@@ -14,7 +14,8 @@ own only an event of a type it posted whose time falls between those two moments
 newest event of that type just before each post, so a person's event the post is
 about to hide from the idle time is kept as theirs. On a Mac a posted event's idle
 time names the moment it was posted, not the moment it was built: measured on
-macOS 26 for a posted mouse move, 0.04 to 7 ms after ``CGEventPost`` was called.
+macOS 26 for a posted mouse move, 0.04 to 7 ms after ``CGEventPost`` was called, and the
+same moment in the HID system state and in the combined session state.
 
 Nothing is told outside :func:`witnessing`, and a witness that raises is logged and
 ignored: it never stops a gesture part way, which could leave a button held. The

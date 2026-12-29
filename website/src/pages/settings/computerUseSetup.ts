@@ -95,7 +95,7 @@ async function startedTheGateway(): Promise<boolean> {
   }
 }
 
-/** Whether a click here can have macOS ask for Accessibility: the bridge, on a
+/** Whether a click here can have macOS ask for a grant: the bridge, on a
  *  gateway the desktop app started. On any other gateway the app answers
  *  `not_owner` to every click, so no Ask button is offered there; the answer
  *  still covers a gateway that changed hands after this read. */
@@ -507,20 +507,25 @@ export type PermissionNeed = 'grant' | 'reopen' | 'start_again'
 export type PermissionAction = 'run_check' | 'open_settings' | 'ask' | 'close'
 
 /** The one label of each action, on the card and in the dialog, so a button is
- *  named for what its click does. Literal keys so the i18n key checker resolves
- *  them. */
-export const STEP_ACTION_LABEL: Record<PermissionAction, string> = {
+ *  named for what its click does; `ask` names its grant (`ASK_LABEL`). Literal
+ *  keys so the i18n key checker resolves them. */
+export const STEP_ACTION_LABEL: Record<Exclude<PermissionAction, 'ask'>, string> = {
   run_check: 'pages.settings.computerUseSetup.verify_action',
   open_settings: 'pages.settings.computerUseSetup.open_settings',
-  ask: 'pages.settings.computerUseSetup.ask_accessibility',
   close: 'pages.settings.computerUseSetup.close',
+}
+
+/** The label of the button that has macOS ask, for each grant. */
+export const ASK_LABEL: Record<AskableGrant, string> = {
+  accessibility: 'pages.settings.computerUseSetup.ask_accessibility',
+  screen_recording: 'pages.settings.computerUseSetup.ask_screen_recording',
 }
 
 /** One permission step, whole: the dialog renders it, and the card's line under the
  *  first missing grant renders its title, hint, line and grant buttons.
  *  - `title`: the heading's catalog key and its variables;
- *  - `line`: the one line under it: the desktop app's answer to the ask, on the
- *    Accessibility step once there is one, or what a restart does to open chats;
+ *  - `line`: the one line under it: the desktop app's answer to the ask, on a
+ *    grant's step once there is one, or what a restart does to open chats;
  *  - `hint`: the catalog key of the InfoTip beside the title: why macOS wants the
  *    grant on that app;
  *  - `primary`, `secondary`: the buttons, at most two. */
@@ -553,11 +558,13 @@ const HOLDER_HINT_UNKNOWN = 'pages.settings.computerUseSetup.holder_hint_unknown
 
 /** The one table for a permission step's title, line, hint and buttons, so a
  *  heading never asks for one thing while a button does another. `askOffered` is
- *  `useAccessibilityAsk`'s `offered`. A step that asks for a restart offers Close
+ *  `useGrantAsk`'s `offered` for the step's grant; the ask opens the pane too, so with
+ *  `noticeAsksForCheck` (a shown notice says to run the check, `checkFailedKey`) Run
+ *  check stands beside it. A step that asks for a restart offers Close
  *  alone: only the person can quit the app, and the status push ends the step once
  *  Kiro Crew started again (`watchScreenRecording`). The desktop app needs no hint,
  *  being Kiro Crew's own. */
-export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean): PermissionStep {
+export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean, noticeAsksForCheck = false): PermissionStep {
   if (responsible?.kind === 'self') {
     return { need: 'start_again', title: { key: START_AGAIN_TITLE }, line: 'restart_cost', hint: null, primary: 'close', secondary: null }
   }
@@ -567,14 +574,13 @@ export function permissionStep(step: GrantStep, responsible: ComputerUseResponsi
       ? { need: 'reopen', title: { key: REOPEN_TITLE_NAMED, vars: { name: holder } }, line: 'restart_cost', hint: null, primary: 'close', secondary: null }
       : { need: 'reopen', title: { key: REOPEN_TITLE }, line: 'restart_cost', hint: HOLDER_HINT, primary: 'close', secondary: null }
   }
-  const line = step === 'accessibility' ? 'grant_answer' : null
   if (!holder) {
-    return { need: 'grant', title: { key: GRANT_TITLE[step].plain }, line, hint: HOLDER_HINT_UNKNOWN, primary: 'open_settings', secondary: 'run_check' }
+    return { need: 'grant', title: { key: GRANT_TITLE[step].plain }, line: 'grant_answer', hint: HOLDER_HINT_UNKNOWN, primary: 'open_settings', secondary: 'run_check' }
   }
   const title = { key: GRANT_TITLE[step].named, vars: { name: holder } }
   const hint = responsible?.kind === 'this_app' ? null : HOLDER_HINT
-  if (step === 'accessibility' && askOffered) return { need: 'grant', title, line, hint, primary: 'ask', secondary: 'open_settings' }
-  return { need: 'grant', title, line, hint, primary: 'open_settings', secondary: 'run_check' }
+  if (askOffered) return { need: 'grant', title, line: 'grant_answer', hint, primary: 'ask', secondary: noticeAsksForCheck ? 'run_check' : 'open_settings' }
+  return { need: 'grant', title, line: 'grant_answer', hint, primary: 'open_settings', secondary: 'run_check' }
 }
 
 /** Whether the document's problem is a desktop check that did not pass: one that

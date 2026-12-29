@@ -17661,6 +17661,7 @@
         "holder_hint": "macOS da este permiso a la app que inició {{productName}}.",
         "holder_hint_unknown": "macOS da este permiso a la app que inició {{productName}}, como Terminal o la app de escritorio.",
         "ask_accessibility": "Pedir Accesibilidad a macOS",
+        "ask_screen_recording": "Pedir Grabación de pantalla a macOS",
         "grant_asked": "macOS lo está pidiendo ahora.",
         "grant_already_granted": "Ya está permitido.",
         "grant_already_asked": "Ya se pidió. Actívalo en Ajustes del Sistema.",

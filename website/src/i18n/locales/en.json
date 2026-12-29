@@ -8209,6 +8209,7 @@
         "holder_hint": "macOS gives this permission to the app that started {{productName}}.",
         "holder_hint_unknown": "macOS gives this permission to the app that started {{productName}}, such as Terminal or the desktop app.",
         "ask_accessibility": "Ask macOS for Accessibility",
+        "ask_screen_recording": "Ask macOS for Screen Recording",
         "grant_asked": "macOS is asking now.",
         "grant_already_granted": "Already allowed.",
         "grant_already_asked": "Already asked. Turn it on in System Settings.",

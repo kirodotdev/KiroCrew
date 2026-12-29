@@ -17222,6 +17222,7 @@
         "holder_hint": "macOS gibt diese Berechtigung der App, die {{productName}} gestartet hat.",
         "holder_hint_unknown": "macOS gibt diese Berechtigung der App, die {{productName}} gestartet hat, etwa Terminal oder der Desktop-App.",
         "ask_accessibility": "macOS nach Bedienungshilfen fragen",
+        "ask_screen_recording": "macOS nach Bildschirmaufnahme fragen",
         "grant_asked": "macOS fragt jetzt.",
         "grant_already_granted": "Bereits erlaubt.",
         "grant_already_asked": "Bereits gefragt. Schalte es in den Systemeinstellungen ein.",

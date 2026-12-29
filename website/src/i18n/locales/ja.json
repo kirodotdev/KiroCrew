@@ -16783,6 +16783,7 @@
         "holder_hint": "macOS はこの権限を、{{productName}} を起動したアプリに与えます。",
         "holder_hint_unknown": "macOS はこの権限を、ターミナルやデスクトップアプリなど、{{productName}} を起動したアプリに与えます。",
         "ask_accessibility": "macOS にアクセシビリティを求める",
+        "ask_screen_recording": "macOS に画面収録を求める",
         "grant_asked": "macOS が今たずねています。",
         "grant_already_granted": "すでに許可されています。",
         "grant_already_asked": "すでにたずねました。システム設定でオンにしてください。",
