@@ -106,7 +106,7 @@ A command may report `bwrap: Failed to make / …: Operation not permitted` on
 Linux, or `sandbox-exec: sandbox_apply: Operation not permitted` on macOS. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
 and the command still runs inside Crew's sandbox. A command you approve can read
-every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
+every file Codex reads, including `~/.codex/auth.json`. Avoid Trust mode in
 Codex chats.
 
 `agent.codex_external_sandbox` fixes it on macOS and Linux. It is off by default. In

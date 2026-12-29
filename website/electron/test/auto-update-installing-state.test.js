@@ -43,6 +43,7 @@ function installHarness(opts = {}) {
     getFlavor: () => "stable",
     stopGateway: async () => { timeline.push("stopGateway"); },
     osPlatform: "darwin",
+    preparer: null, // Squirrel does it all at the quit (see auto-update-test-helpers.js)
     feedBase: "https://cdn.example.dev/feed",
     nativeAutoUpdater: { once: () => {} },
     onUpdateState: (p) => { timeline.push(`state:${p.state}`); payloads.push(p); },

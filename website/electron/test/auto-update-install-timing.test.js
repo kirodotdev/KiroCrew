@@ -53,6 +53,7 @@ function makeDeps({ appVersion = "1.0.0", withNative = true } = {}) {
     getFlavor: () => "stable",
     stopGateway: async () => {},
     osPlatform: "darwin",
+    preparer: null, // Squirrel does it all at the quit (see auto-update-test-helpers.js)
     feedBase: "https://cdn.example.dev/feed",
     onUpdateState: (payload) => calls.states.push(payload),
     log: { info: () => {}, warn: () => {}, error: () => {} },
@@ -370,7 +371,7 @@ test("session-end on win32 neither notifies nor installs, and the next quit stil
 // TEMPORAL contract, quit half. Squirrel.Mac stages the update INSIDE
 // quitAndInstall() (about 40s for a real build), and ShipIt is armed only when
 // `before-quit-for-update` fires. A quit that lands in between -- a second Cmd+Q,
-// Dock or tray Quit, a window close, a logout -- kills the stage, and the app
+// Dock or tray Quit, a window close -- kills the stage, and the app
 // reopens on the OLD version with no error. Neither install path still listens
 // for before-quit at that point, so the lane must hold those quits itself.
 

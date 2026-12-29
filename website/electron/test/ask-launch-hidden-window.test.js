@@ -74,6 +74,9 @@ function windowHarness({
     isMaximized() { return this.maximized; }
     isAlwaysOnTop() { return false; }
     maximize() { this.calls.push("maximize"); this.maximized = true; }
+    showInactive() { this.calls.push("showInactive"); }
+    blur() { this.calls.push("blur"); }
+    setAlwaysOnTop(on) { this.calls.push(`setAlwaysOnTop:${on}`); }
     setFullScreen(on) { this.calls.push(`setFullScreen:${on}`); this.fullScreen = on; }
     getNormalBounds() { return this.frame; }
     getBounds() { return this.getNormalBounds(); }
@@ -301,6 +304,41 @@ describe("the main window of a launch for the Ask app", () => {
   });
 });
 
+// A start after a plain quit that had an update (opened-behind.js).
+describe("the main window of a start behind the other windows", () => {
+  it("is built hidden and shown at the back, without the show that would bring the app in front", () => {
+    for (const [maximized, shown] of [[false, "showInactive"], [true, "maximize"]]) {
+      const h = windowHarness({ saved: { ...SAVED, maximized } });
+      const win = h.lifecycle.createMainWindow({ behind: true });
+      assert.equal(win.opts.show, false);
+      assert.deepEqual(win.calls, [shown, "blur"]);
+      win.emit("focus");
+      assert.deepEqual(win.calls, [shown, "blur"], "and stays as it is once the person comes to it");
+    }
+  });
+
+  it("takes what would bring it in front only when the person comes to it", () => {
+    const saved = { ...SAVED, maximized: false, fullScreen: true, alwaysOnTop: true };
+    const h = windowHarness({ saved, quitting: true });
+    const win = h.lifecycle.createMainWindow({ behind: true });
+    assert.deepEqual([win.opts.fullscreen, win.opts.alwaysOnTop], [undefined, undefined]);
+    assert.deepEqual(win.calls, ["showInactive", "blur"]);
+    win.emit("close", { preventDefault() {} });
+    assert.deepEqual(h.data.windowState, saved, "a quit before that keeps the person's choice");
+    win.emit("focus");
+    assert.deepEqual(win.calls.slice(2), ["setAlwaysOnTop:true", "setFullScreen:true"]);
+  });
+
+  it("is built in front when the person asked to see it before it existed, and stays hidden for the Ask app", () => {
+    const h = windowHarness();
+    h.lifecycle.noteShowRequest();
+    const win = h.lifecycle.createMainWindow({ behind: true });
+    assert.equal("show" in win.opts, false);
+    assert.deepEqual(win.calls, ["maximize"]);
+    assert.deepEqual(h.lifecycle.createMainWindow({ show: false, behind: true }).calls, []);
+  });
+});
+
 /** The connect's collaborators: the gateway answers and a token is minted. */
 function connectDeps(overrides = {}) {
   const seen = [];
@@ -399,7 +437,7 @@ describe("main.js on a launch for the Ask app", () => {
   });
 
   it("a Dock click or a reopen shows the hidden window during the boot, not only after it", () => {
-    const built = MAIN.indexOf("windows.createMainWindow({ show: !askLaunch })");
+    const built = MAIN.indexOf("windows.createMainWindow({ show: !askLaunch, behind: openedBehind })");
     const early = MAIN.indexOf('if (askLaunch) app.on("activate", () => windows.activateMainWindow());');
     const boot = MAIN.indexOf("await gatewayStart;", built);
     assert.ok(built !== -1 && early !== -1 && boot !== -1);
