@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
 
 import { ownerGateRefusal } from '../../api/apiError'
-import { CALLER_CHANGED_EVENT, MINT_STATE_CALLER_CHANGED_EVENT } from '../../api/callerChannel'
 import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
 import { i18nT } from '../../i18n/t'
@@ -24,9 +23,7 @@ const MAX_POLLS = 30
  *  local authorize to complete: a `localhost`-callback sign-in never round-trips
  *  through this component (no relay is pasted), so without this poll the row
  *  sticks on "Authorize {{name}}". 150 polls at 2s ≈ 5 min, then stop silently —
- *  the row's badge is the source of truth and the user can re-probe. A caller
- *  change still drops the link after the cap: the phase stays `authorize`, so the
- *  caller-change listener below stays armed. Mirrors
+ *  the row's badge is the source of truth and the user can re-probe. Mirrors
  *  ConnectionsPage's post-authorize mint reconciliation. */
 const MAX_AUTHORIZE_POLLS = 150
 
@@ -230,12 +227,8 @@ function McpRowSignInControl({
       setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
       return
     }
-    await pollForUrl(attempt)
-  }
-
-  /** Poll the mint feed for the approval URL. The mint activates a one-server
-   *  spec on the backend; the URL appears once kiro-cli has produced it. */
-  const pollForUrl = async (attempt: number) => {
+    // Poll the mint feed for the approval URL. The mint activates a one-server
+    // spec on the backend; the URL appears once kiro-cli has produced it.
     for (let i = 0; i < MAX_POLLS; i += 1) {
       await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS))
       if (attemptRef.current !== attempt) return
@@ -302,30 +295,6 @@ function McpRowSignInControl({
     // Cap reached: stop quietly. The row badge is the source of truth and the
     // user can re-probe — a spurious error here would be worse than silence.
   }
-
-  // A caller change (a sign-in here or in another tab) means the link on screen
-  // may be the previous caller's: drop it at once, before or after the authorize
-  // cap, and read the feed again as the new caller, like the Connections page's
-  // caller generation. The new read shows the link again only if the owner gate
-  // lets this caller through.
-  const awaitingFeed = phase === 'minting' || phase === 'authorize'
-  useEffect(() => {
-    if (!awaitingFeed) return
-    const callerChanged = () => {
-      const attempt = (attemptRef.current += 1)
-      setOauthUrl('')
-      setPhase('minting')
-      void pollForUrl(attempt)
-    }
-    window.addEventListener(CALLER_CHANGED_EVENT, callerChanged)
-    window.addEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
-    return () => {
-      window.removeEventListener(CALLER_CHANGED_EVENT, callerChanged)
-      window.removeEventListener(MINT_STATE_CALLER_CHANGED_EVENT, callerChanged)
-    }
-    // `pollForUrl` is a fresh closure every render; it reads only the row's fixed target.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [awaitingFeed])
 
   /** The relay's terminal dead-ends land here: an `error` phase with a real
    *  retry control, unlike the banner's inline "click Authorize" (there is no
