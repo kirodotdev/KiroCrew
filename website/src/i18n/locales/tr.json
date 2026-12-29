@@ -4691,7 +4691,7 @@
       "sso_region_invalid": "AWS Bölgesini kontrol edin. Bölge adı us-east-1 gibi görünür.",
       "sso_region_label": "AWS Bölgesi (isteğe bağlı)",
       "sso_region_from_url": "URL'den dolduruldu. Yanlışsa değiştirin.",
-      "sso_region_govcloud_guess": "Bu bir GovCloud URL'si, bu yüzden {{region}} seçildi. Şirketiniz {{other}} kullanıyorsa değiştirin.",
+      "sso_region_govcloud_guess": "URL'nizde bölge belirtilmediği için varsayılan olarak {{region}} kullanılıyor. Oturum açılamazsa {{other}} bölgesini deneyin veya yöneticinize danışın.",
       "sso_region_not_set": "Ayarlanmadı",
       "sso_region_search": "Bölge arayın veya yazın",
       "sso_region_use_typed": "{{region}} kullan",

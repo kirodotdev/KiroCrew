@@ -3597,7 +3597,7 @@
       "sso_start_url_prefilled": "已按你所在组织的设置填好。如有误，请修改。",
       "sso_region_label": "AWS 区域（可选）",
       "sso_region_from_url": "已根据网址填写。如有错误，请更改。",
-      "sso_region_govcloud_guess": "这是 GovCloud 网址，因此选择了 {{region}}。如果贵公司使用 {{other}}，请更改。",
+      "sso_region_govcloud_guess": "你的网址中没有区域信息，因此默认使用 {{region}}。如果登录失败，请尝试 {{other}} 或联系管理员。",
       "sso_region_not_set": "未设置",
       "sso_region_search": "搜索或输入区域",
       "sso_region_use_typed": "使用 {{region}}",

@@ -3743,7 +3743,7 @@
       "sso_start_url_prefilled": "Rellenada con la configuración de tu organización. Cámbiala si no es correcta.",
       "sso_region_label": "Región de AWS (opcional)",
       "sso_region_from_url": "Se completó a partir de la URL. Cámbiala si no es correcta.",
-      "sso_region_govcloud_guess": "Es una URL de GovCloud, por eso elegimos {{region}}. Cámbiala si tu empresa usa {{other}}.",
+      "sso_region_govcloud_guess": "Tu URL no incluye una región, por eso usamos {{region}} de forma predeterminada. Si el inicio de sesión falla, prueba con {{other}} o pregunta a tu administrador.",
       "sso_region_not_set": "Sin definir",
       "sso_region_search": "Busca o escribe una región",
       "sso_region_use_typed": "Usar {{region}}",

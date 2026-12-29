@@ -3597,7 +3597,7 @@
       "sso_start_url_prefilled": "組織の設定から入力されています。違う場合は変更してください。",
       "sso_region_label": "AWS リージョン（任意）",
       "sso_region_from_url": "URL から入力しました。違う場合は変更してください。",
-      "sso_region_govcloud_guess": "GovCloud の URL のため、{{region}} を選びました。会社が {{other}} を使っている場合は変更してください。",
+      "sso_region_govcloud_guess": "URL にリージョンが含まれていないため、既定で {{region}} を使用します。サインインに失敗した場合は、{{other}} を試すか、管理者に問い合わせてください。",
       "sso_region_not_set": "未設定",
       "sso_region_search": "リージョンを検索または入力",
       "sso_region_use_typed": "{{region}} を使用",

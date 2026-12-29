@@ -587,7 +587,7 @@ other host in `us-east-1`. The company SSO form's Region is a list that also tak
 typed name. While no Region is chosen it shows the one the host names
 (`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
 against both), with a line saying it came from the URL, or, for
-`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+`start.us-gov-home.awsapps.com`, that it is a default and which one to try next. The shown Region
 is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`

@@ -3597,7 +3597,7 @@
       "sso_start_url_prefilled": "조직 설정에서 입력되었습니다. 틀린 경우 변경하세요.",
       "sso_region_label": "AWS 리전(선택 사항)",
       "sso_region_from_url": "URL에서 가져왔습니다. 틀리면 변경하세요.",
-      "sso_region_govcloud_guess": "GovCloud URL이므로 {{region}} 리전을 선택했습니다. 회사에서 {{other}} 리전을 사용하면 변경하세요.",
+      "sso_region_govcloud_guess": "URL에 리전이 포함되어 있지 않아 기본적으로 {{region}} 리전을 사용합니다. 로그인에 실패하면 {{other}} 리전을 사용해 보거나 관리자에게 문의하세요.",
       "sso_region_not_set": "설정 안 됨",
       "sso_region_search": "리전 검색 또는 입력",
       "sso_region_use_typed": "{{region}} 사용",

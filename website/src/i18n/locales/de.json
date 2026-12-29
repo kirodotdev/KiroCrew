@@ -3670,7 +3670,7 @@
       "sso_start_url_prefilled": "Aus den Einstellungen deiner Organisation übernommen. Ändere sie, falls sie falsch ist.",
       "sso_region_label": "AWS-Region (optional)",
       "sso_region_from_url": "Aus der URL übernommen. Ändere sie, wenn sie nicht stimmt.",
-      "sso_region_govcloud_guess": "GovCloud-URL, daher haben wir {{region}} gewählt. Ändere sie, wenn deine Firma {{other}} verwendet.",
+      "sso_region_govcloud_guess": "Deine URL enthält keine Region, daher verwenden wir standardmäßig {{region}}. Wenn die Anmeldung fehlschlägt, versuche {{other}} oder frag deinen Admin.",
       "sso_region_not_set": "Nicht festgelegt",
       "sso_region_search": "Region suchen oder eingeben",
       "sso_region_use_typed": "{{region}} verwenden",

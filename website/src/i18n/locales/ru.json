@@ -3816,7 +3816,7 @@
       "sso_start_url_prefilled": "Заполнено из настроек твоей организации. Измени, если это неверно.",
       "sso_region_label": "Регион AWS (необязательно)",
       "sso_region_from_url": "Заполнено по URL. Измени, если регион неверный.",
-      "sso_region_govcloud_guess": "Это URL GovCloud, поэтому выбран {{region}}. Измени, если твоя компания использует {{other}}.",
+      "sso_region_govcloud_guess": "В твоём URL не указан регион, поэтому по умолчанию используется {{region}}. Если войти не удастся, попробуй {{other}} или обратись к администратору.",
       "sso_region_not_set": "Не задан",
       "sso_region_search": "Найди или введи регион",
       "sso_region_use_typed": "Использовать {{region}}",
