@@ -15,13 +15,13 @@ from test_kas_spec_denies import _judge, _no_profiles, _project, _shell  # noqa:
 
 from kiro_crew.acp import kas_agents
 from kiro_crew.acp.kas_permissions import _MAX_ALLOWED_COMMANDS
-from kiro_crew.acp.kas_unread_commands import is_denies_over_limit_item
 from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 from kiro_crew.agent_sdk.spec_limit_loss import kas_lost_names
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
-from kiro_crew.platform.spec_denied_gate import REFUSAL_GROUP
 
 LIMIT = _MAX_ALLOWED_COMMANDS
+#: ``spec_denied_gate.REFUSAL_GROUP``.
+GROUP = 64
 _ALLOWED = [r"python3?\b.*"]
 _RUN = "python3 ~/.kiro/crew/crons/brief_day.py"
 
@@ -120,6 +120,8 @@ def test_the_bound_is_named_only_when_shortening_the_list_lifts_the_grant(spec) 
 def test_the_count_item_is_recognized_only_whole() -> None:
     """An authored entry quoted inside another item never reads as the count item,
     so ``kas_lost_names`` keeps that item."""
+    from kiro_crew.acp.kas_unread_commands import is_denies_over_limit_item
+
     item = "toolsSettings.shell.deniedCommands past the check limit: 1025"
     assert is_denies_over_limit_item(item)
     for other in (
@@ -145,13 +147,14 @@ def test_the_leading_entries_refuse_on_their_own_budget(monkeypatch) -> None:
     names: the leading entries are matched apart from the rest."""
     from kiro_crew.platform import spec_denied_gate
 
+    assert spec_denied_gate.REFUSAL_GROUP == GROUP
     real = spec_denied_gate.shell_denies_match
 
     def judge(patterns: tuple[str, ...], command: str | None) -> bool | None:
-        return None if len(patterns) > REFUSAL_GROUP else real(patterns, command)
+        return None if len(patterns) > GROUP else real(patterns, command)
 
     monkeypatch.setattr(spec_denied_gate, "shell_denies_match", judge)
     out, grant = _project(toolsSettings=_settings(_denies(LIMIT)))
-    for i in (0, REFUSAL_GROUP - 1):
+    for i in (0, GROUP - 1):
         verdict = _judge(_shell(f"tool{i} push img"), out, grant)
         assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies"), i
