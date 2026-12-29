@@ -145,7 +145,7 @@ class TestTriggerSpellings:
         # Body-scope import, as the sibling gates in this tree use: naming it in
         # the module block puts this import beside another, and
         # two additions to one import region conflict on every rebase.
-        # The two approval events (#44088) are Hooks-page only, by decision: a
+        # The two approval events are Hooks-page only, by decision: a
         # spec or an agent cannot ask for them, so they have no trigger either.
         from kiro_crew.hooks import HOOK_EVENT_SESSION_LANE_CHANGED, HOOK_EVENTS_APPROVAL
 

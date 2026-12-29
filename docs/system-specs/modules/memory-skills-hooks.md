@@ -12578,9 +12578,12 @@ only difference.
 
 **Call sites.** `permission_prompt._on_permission_prompt` schedules
 `ApprovalRequested` in the branch where the card will really wait (after
-`schedule_pending_approval`, before the `wait_for`), and `ApprovalDecided` in the
-prompt's `finally`, beside `crew_log_emit.on_approval_decided`, only when the first
-was scheduled. Each fire is its own `asyncio` task, held in the gateway's `_background_tasks` set (else `hook_approval_events._TASKS`), as `schedule_pending_approval` holds its own;
+`schedule_pending_approval`, before the wait) and keeps the task on the card's
+`_OpenApproval`. `approval_close._close_approval` schedules `ApprovalDecided` beside
+`crew_log_emit.on_approval_decided`, only when the first was scheduled, on every
+path that closes the card: the turn's own wait, or the one `approval_defer` keeps
+for a card the turn went on from, so the second event comes at the person's late
+answer (or `expired` when the card is retired unanswered). Each fire is its own `asyncio` task, held in the gateway's `_background_tasks` set (else `hook_approval_events._TASKS`), as `schedule_pending_approval` holds its own;
 the prompt never awaits it, and the second awaits the first before it runs, so a
 hook sees the two in order. A request that is not the turn's own (`native_child_call`
 or a `sub_session_id`) fires neither.

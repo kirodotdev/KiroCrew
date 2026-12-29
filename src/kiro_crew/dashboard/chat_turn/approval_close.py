@@ -132,7 +132,9 @@ async def _close_approval(
             card.hook_event,
             card.hook_requested,
             session_key=card.hook_session_key,
-            decision=decision_of(outcome, host_deny_cause=host_cause, host_cancelled=host_cancelled),
+            decision=decision_of(
+                outcome, host_deny_cause=host_cause, host_cancelled=host_cancelled
+            ),
         )
     trace_steps.approval_closed(
         card.trace,

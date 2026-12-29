@@ -409,13 +409,14 @@ HOOK_EVENT_STOP = "Stop"
 
 HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
 
-#: Notify-only approval events (#44088). ``ApprovalRequested`` fires once when the
+#: Notify-only approval events. ``ApprovalRequested`` fires once when the
 #: approval card for a dashboard chat turn's own tool call starts waiting;
 #: ``ApprovalDecided`` fires once when that card is answered or ends, always after
 #: that prompt's ``ApprovalRequested`` run has finished. Neither can allow, deny or
 #: delay anything: exit code and stdout are ignored and both run off the prompt's
 #: path. Hooks-page only -- an agent spec or a ``~/.kiro/hooks`` file cannot name
-#: them, so the #41937 decision on ``PermissionRequest`` stands.
+#: them, so the decision that a spec hook may not use the engine's permission
+#: trigger stands.
 HOOK_EVENT_APPROVAL_REQUESTED = "ApprovalRequested"
 HOOK_EVENT_APPROVAL_DECIDED = "ApprovalDecided"
 

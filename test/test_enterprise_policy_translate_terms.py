@@ -549,7 +549,7 @@ class TestScriptHook:
             "FileDeleted",
             "UserTriggered",
         }
-        # The two notify-only approval events (#44088) are not in the policy
+        # The two notify-only approval events are not in the policy
         # language yet; they are the only difference.
         assert set(ALLOWED_HOOK_EVENTS) - kgl == {"ApprovalRequested", "ApprovalDecided"}
         assert kgl <= set(ALLOWED_HOOK_EVENTS)

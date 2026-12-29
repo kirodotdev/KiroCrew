@@ -1,7 +1,8 @@
 """Notify-only approval hook events: ``ApprovalRequested`` and ``ApprovalDecided``.
 
-Decided in #44088. ``ApprovalRequested`` fires once when the approval card for a
-dashboard chat turn's own tool call starts waiting for an answer.
+A maintainer decision (see ``docs/decisions/``). ``ApprovalRequested`` fires once
+when the approval card for a dashboard chat turn's own tool call starts waiting
+for an answer.
 ``ApprovalDecided`` fires once when that card is answered or ends, with
 ``decision`` set to ``approved``, ``rejected`` or ``expired``, and always after
 that prompt's ``ApprovalRequested`` run has finished.
@@ -20,7 +21,9 @@ sub-agent's, a scheduled run's or a task run's approvals (those are not raised
 by the dashboard prompt), an MCP server's request for input, and a
 messaging-channel turn.
 
-The caller is ``dashboard/chat_turn/permission_prompt.py``. Like
+``dashboard/chat_turn/permission_prompt.py`` starts ``ApprovalRequested`` and
+``dashboard/chat_turn/approval_close.py`` starts ``ApprovalDecided``, on every path
+that closes the card (the turn's own wait, or one that outlives it). Like
 ``notifications.bridge_approval_note.schedule_pending_approval`` it starts each
 fire as its own task and never awaits it, holding the task in the gateway's
 background set (else this module's) until it is done.

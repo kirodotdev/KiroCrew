@@ -343,9 +343,9 @@ async def api_hook_test(request: web.Request) -> web.Response:
     from kiro_crew.hooks import (  # noqa: F811
         HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_SESSION_LANE_CHANGED,
-        HOOK_EVENTS_APPROVAL,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
+        HOOK_EVENTS_APPROVAL,
         run_script_hook,
     )
     from kiro_crew.platform import redact_via_context

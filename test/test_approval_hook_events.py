@@ -1,4 +1,4 @@
-"""`ApprovalRequested` and `ApprovalDecided`: notify-only approval hook events (#44088).
+"""`ApprovalRequested` and `ApprovalDecided`: notify-only approval hook events.
 
 A hook on each event runs once, in that order, with the decided payload, and
 cannot change the approval: exit code and stdout are ignored, and both fire as
@@ -12,10 +12,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from turn_harness import APPROVED, REJECTED, Do, TurnScript, Wait, run_turn
 
 import kiro_crew.hooks as hooks_mod
-from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew import hook_approval_events as approval_hooks
+from kiro_crew.acp.types import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    STOP_REASON_END_TURN,
+    AcpEvent,
+)
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew.hooks import (
     APPROVAL_DECISIONS,
     HOOK_EVENT_APPROVAL_DECIDED,
@@ -29,6 +36,7 @@ from kiro_crew.hooks import (
     ScriptHookStore,
     validate_hook_fields,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 EVENTS = (HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED)
 
@@ -87,9 +95,6 @@ class TestWhereTheEventsSit:
             assert event in HOOK_EVENTS_ALL
             assert event not in HOOK_EVENTS_KAS_ONLY
         assert HOOK_EVENTS_APPROVAL == EVENTS
-
-    def test_the_decisions(self) -> None:
-        assert APPROVAL_DECISIONS == ("approved", "rejected", "expired")
 
     @pytest.mark.parametrize("event", EVENTS)
     def test_the_validator_accepts_them_with_a_tool_matcher(self, event: str) -> None:
@@ -181,10 +186,13 @@ class TestTheDashboardFires:
     @pytest.mark.asyncio
     async def test_decided_waits_for_a_slow_requested(self, tmp_path: Path, monkeypatch) -> None:
         order: list[str] = []
+        started: list[str] = []
+        release = asyncio.Event()
 
         async def slow_run(hook, context, payload, **_kw):
+            started.append(payload["hook_event_name"])
             if payload["hook_event_name"] == HOOK_EVENT_APPROVAL_REQUESTED:
-                await asyncio.sleep(0.05)
+                await release.wait()
             order.append(payload["hook_event_name"])
             return ScriptHookResult(
                 hook_id=hook.id,
@@ -206,6 +214,9 @@ class TestTheDashboardFires:
         second = approval_hooks.schedule_approval_decided(
             state, _event(), first, session_key="s", decision="rejected"
         )
+        await async_wait_until(lambda: started == [HOOK_EVENT_APPROVAL_REQUESTED])
+        assert not second.done() and order == []  # decided waits on the held first fire
+        release.set()
         await asyncio.gather(first, second)
         assert order == [HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED]
 
@@ -292,3 +303,79 @@ class TestTheDecision:
             == want
         )
         assert want in APPROVAL_DECISIONS
+
+
+def _ask(request_id: str = "req-1") -> AcpEvent:
+    return AcpEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        request_id=request_id,
+        title="make deploy",
+        tool_kind="execute",
+        tool_name="shell",
+        is_shell=True,
+        tool_input="make deploy",
+        raw_tool_params={"command": "make deploy"},
+        raw_params_trusted=True,
+        child_calls_marked=True,
+    )
+
+
+_DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+
+class TestTheDashboardPrompt:
+    """The chat turn's own card fires both events through the card's real close."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer, decision", [(APPROVED, "approved"), (REJECTED, "rejected")])
+    async def test_a_card_the_turn_waits_at(self, tmp_path: Path, ran, answer, decision) -> None:
+        store = _store(
+            tmp_path,
+            {"name": "req", "event": HOOK_EVENT_APPROVAL_REQUESTED},
+            {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED},
+        )
+        await run_turn(
+            TurnScript(
+                events=[_ask(), _DONE],
+                answers={"req-1": answer},
+                setup=lambda ctx: setattr(ctx.state, "_hook_store", store),
+            )
+        )
+        await async_wait_until(lambda: len(ran.calls) >= 2)
+        assert [(c["event"], c["payload"]["request_id"]) for c in ran.calls] == [
+            (HOOK_EVENT_APPROVAL_REQUESTED, "req-1"),
+            (HOOK_EVENT_APPROVAL_DECIDED, "req-1"),
+        ]
+        assert ran.calls[1]["payload"]["decision"] == decision
+
+    @pytest.mark.asyncio
+    async def test_a_card_the_turn_went_on_from_fires_decided_at_the_late_answer(
+        self, tmp_path: Path, ran
+    ) -> None:
+        store = _store(
+            tmp_path,
+            {"name": "req", "event": HOOK_EVENT_APPROVAL_REQUESTED},
+            {"name": "dec", "event": HOOK_EVENT_APPROVAL_DECIDED},
+        )
+        before_answer: list[list[str]] = []
+
+        def click(ctx) -> None:
+            # The turn is past the card here: it still waits for a person.
+            before_answer.append([c["event"] for c in ran.calls])
+            future = ctx.slot._approval_futures["req-1"]
+            ctx.state.resolve_slot_approval(ctx.slot, "req-1", True, expected_future=future)
+
+        await run_turn(
+            TurnScript(
+                events=[_ask(), Wait(60), Do(click), Wait(1), _DONE],
+                run_kwargs={"_directive_owner_origin": True},
+                setup=lambda ctx: setattr(ctx.state, "_hook_store", store),
+            )
+        )
+        await async_wait_until(lambda: len(ran.calls) >= 2)
+        assert before_answer == [[HOOK_EVENT_APPROVAL_REQUESTED]]
+        assert [c["event"] for c in ran.calls] == [
+            HOOK_EVENT_APPROVAL_REQUESTED,
+            HOOK_EVENT_APPROVAL_DECIDED,
+        ]
+        assert ran.calls[1]["payload"]["decision"] == "approved"

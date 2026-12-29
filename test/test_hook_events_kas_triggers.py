@@ -104,7 +104,7 @@ class TestTheVocabulary:
         ``fire`` -- it is the one member whose call site is not a turn boundary, and
         the order is asserted whole because the doc's event table and the picker
         both mirror it. ``ApprovalRequested`` and ``ApprovalDecided`` are in it
-        because the dashboard's approval prompt fires them (#44088).
+        because the dashboard's approval prompt fires them.
         """
         assert HOOK_EVENTS == (
             "AgentSpawn",
