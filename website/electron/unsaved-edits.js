@@ -82,17 +82,23 @@ function createUnsavedEdits({ ipcMain, webContents }) {
   });
 
   const live = () => [...unsaved].map((id) => webContents.fromId(id)).filter((c) => c && !c.isDestroyed());
-  return { count: () => live().length, titles: () => live().map((c) => c.getTitle()) };
+  // An untitled page reads back as its own address; "" keeps that address
+  // (which can carry a path or query) out of the dialog.
+  const bare = (u) => String(u).replace(/^[a-z][\w+.-]*:\/\//i, "").replace(/\/$/, "");
+  const named = (c) => { const t = c.getTitle(); return t && bare(t) !== bare(c.getURL()) ? t : ""; };
+  return { count: () => live().length, titles: () => live().map(named) };
 }
 
-// Name up to three flagged windows by title, then "and N more". An empty
-// title, a count that moved, or any throw gives the plain sentence instead.
+// Name up to three flagged windows by title, then "and N more" (untitled ones
+// are counted there, not named). No named window, a count that moved, or any
+// throw gives the plain sentence instead.
 function unsavedDetail(n, titles) {
   const plain = n === 1 ? "A window has an edit that is not saved yet." : `${n} windows have edits that are not saved yet.`;
   try {
     const t = titles();
-    if (t.length !== n || !t.every((s) => typeof s === "string" && s.trim())) return plain;
-    const names = t.slice(0, 3).map((s) => `"${s.trim()}"`).concat(n > 3 ? [`${n - 3} more`] : []);
+    const names = t.length === n ? t.filter((s) => typeof s === "string" && s.trim()).slice(0, 3).map((s) => `"${s.trim()}"`) : [];
+    if (!names.length) return plain;
+    if (n > names.length) names.push(`${n - names.length} more`);
     const last = names.pop();
     return `${names.length ? `${names.join(", ")} and ` : ""}${last} ${n === 1 ? "has an edit that is" : "have edits that are"} not saved yet.`;
   } catch {

@@ -17,7 +17,10 @@ function rig() {
     wc.destroyed = false;
     wc.isDestroyed = () => wc.destroyed;
     wc.mainFrame = { processId: 10 + wc.id, routingId: 1 };
-    wc.getTitle = () => `page ${wc.id}`;
+    wc.title = `page ${wc.id}`;
+    wc.url = `http://localhost:5476/popout/${wc.id}`;
+    wc.getTitle = () => wc.title;
+    wc.getURL = () => wc.url;
     wc.destroy = () => { wc.destroyed = true; wc.emit("destroyed"); all.delete(wc.id); };
     all.set(wc.id, wc);
     return wc;
@@ -101,12 +104,32 @@ test("titles lists the flagged live windows' titles", () => {
   assert.deepEqual(edits.titles(), ["page 1"]);
 });
 
+test("an untitled window, whose title reads back as its own address, gives no title", () => {
+  const { edits, contents, send } = rig();
+  const a = contents();
+  send(a, true);
+  for (const t of ["", "localhost:5476/popout/1", "http://localhost:5476/popout/1", "localhost:5476/popout/1/"]) {
+    a.title = t;
+    assert.deepEqual(edits.titles(), [""], `title ${JSON.stringify(t)}`);
+  }
+  a.url = "http://localhost:5476/";
+  a.title = "localhost:5476";
+  assert.deepEqual(edits.titles(), [""]);
+  a.url = "http://localhost:5476/x?token=abc";
+  a.title = "localhost:5476/x?token=abc";
+  assert.deepEqual(edits.titles(), [""]);
+  a.title = "notes.md";
+  assert.deepEqual(edits.titles(), ["notes.md"]);
+});
+
 test("the detail names up to three windows, then how many more; anything odd gives the plain sentence", () => {
   assert.equal(unsavedDetail(1, () => ["notes.md"]), '"notes.md" has an edit that is not saved yet.');
   assert.equal(unsavedDetail(3, () => ["a", " b ", "c"]), '"a", "b" and "c" have edits that are not saved yet.');
   assert.equal(unsavedDetail(4, () => ["a", "b", "c", "d"]), '"a", "b", "c" and 1 more have edits that are not saved yet.');
   assert.equal(unsavedDetail(1, () => [""]), "A window has an edit that is not saved yet.");
-  assert.equal(unsavedDetail(2, () => ["a", "  "]), "2 windows have edits that are not saved yet.");
+  assert.equal(unsavedDetail(2, () => ["", "  "]), "2 windows have edits that are not saved yet.");
+  assert.equal(unsavedDetail(2, () => ["a", ""]), '"a" and 1 more have edits that are not saved yet.');
+  assert.equal(unsavedDetail(5, () => ["", "a", "b", "", "c"]), '"a", "b", "c" and 2 more have edits that are not saved yet.');
   assert.equal(unsavedDetail(2, () => ["a"]), "2 windows have edits that are not saved yet.");
   assert.equal(unsavedDetail(1, () => { throw new Error("gone"); }), "A window has an edit that is not saved yet.");
   assert.equal(unsavedDetail(1, () => null), "A window has an edit that is not saved yet.");
