@@ -77,7 +77,12 @@ with a fixed, window-independent allowance rather than a share of the budget
 base: every document in it is an every-session rule, and on a harness that does
 not load `.kiro/steering` itself that section is the only path the global and
 project trees have to the model. Past the allowance the section still names
-what it cut or left out.
+what it cut or left out. The `[Steering resources]` load on the backends above
+is bounded too, at 64 documents and 65,000 characters, the member-essentials
+limits: documents are kept whole in load order, one that does not fit is left
+out, and a closing `[STEERING RESOURCES OMISSION: ...]` line, counted inside the
+budget, names what was left out. The chat's Steering list marks a left-out file
+as not included.
 
 ### What a document declares
 
