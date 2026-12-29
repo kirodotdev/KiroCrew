@@ -1001,11 +1001,13 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the thread's waiting messages ahead of the press start no turn, their ids are recorded
   in the same file in one write with the press, and the running turn goes on, also when
   the press is made twice, or has ended by then. `boot.may_stop` answers first, by the checks a Stop of the
-  running turn passes. When the running turn came from that same thread, or from a
-  reaction or a button press, whose event names no thread, the press stops the turn, and
-  what waits runs next. Of a turn the shim did not start (the dashboard's, or one that
-  outlived the shim before this one) the first press takes what waits and the next stops
-  the turn. The waiting messages are looked for on one page of the queue; a press for one
+  running turn passes. The running turn counts as the thread's whose message started a
+  turn last, not by its task: a turn that retries itself and the turn that reports
+  finished sub-agents are new tasks that go on with that thread's work. When that is the
+  press's own thread, or no thread is known (a reaction or a button press started the last
+  turn, or the shim has started none yet), the press stops the turn, and what waits runs
+  next. A turn from the dashboard is read the same way, so a press in the thread heard last
+  stops it. The waiting messages are looked for on one page of the queue; a press for one
   past it stops the running turn. Only Kiro Crew's own servers are supported, and every one of
   them speaks the extension (Bot messaging, the Python Slack server and its Rust
   build), so the host has no tool path and no fallback, and never probes. It stores

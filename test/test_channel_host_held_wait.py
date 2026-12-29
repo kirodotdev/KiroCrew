@@ -26,12 +26,13 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_runner_coverage_helpers import _complete, _quiet_sel, _runner_state, _slot
 from loop_clock_helpers import FakeClock, fake_clock
 
+from kiro_crew.acp.types import EVENT_TEXT_CHUNK
 from kiro_crew.channel_host import (
     auto_boot,
     boot,
@@ -45,6 +46,7 @@ from kiro_crew.channel_host import (
 )
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.dashboard.resource_wakes import slot_key_for
+from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 #: One step of the fake clock. A binary fraction, so stepped times add up exactly
@@ -407,8 +409,9 @@ class TestStopNamesItsMessage:
         """What the session was handed after the turn of *first* (message ``m1``) began,
         the messages *waiting* came behind it and *stop* was pressed behind them.
 
-        *other_turn*: a turn the shim did not start runs by then; *ended*: none does. *allowed*: what the
-        host answers when asked whether the Stop may act. *again*: a second press."""
+        *other_turn*: another task than the one *first* started runs by then; *ended*: none
+        does. *allowed*: what the host answers when asked whether the Stop may act.
+        *again*: a second press."""
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         running: list[asyncio.Future[None]] = []
         took: list[str] = []
@@ -494,14 +497,37 @@ class TestStopNamesItsMessage:
         assert took == []
 
     @pytest.mark.asyncio
-    async def test_of_a_turn_the_shim_did_not_start_the_second_press_stops_it(
+    async def test_a_new_task_of_another_threads_turn_goes_on_when_stop_is_pressed_twice(
         self, tmp_path: Path
     ) -> None:
+        # The first message's turn retried itself, say: its work is still not m2's.
         again = _stop(4, "m2")
-        took, _ = await self._pressed(
+        took, s = await self._pressed(
             tmp_path, _stop(3, "m2"), _event(2), other_turn=True, again=again
         )
-        assert took == [again["eventId"]]
+        assert took == []
+        assert await s._take({"events": [_event(2)], "cursor": "2"})
+        assert took == []
+
+    @pytest.mark.asyncio
+    async def test_a_turn_from_before_this_shims_first_message_is_stopped(
+        self, tmp_path: Path
+    ) -> None:
+        # The dashboard's, or one the shim before this one started: no thread is known.
+        turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        took: list[str] = []
+
+        async def take(event: dict[str, Any]) -> bool:
+            took.append(event["eventId"])
+            return True
+
+        server = _Server()
+        s = _Shim(server, tmp_path, take)
+        s.turn = lambda: turn
+        stop = _stop(2, "m1")
+        server.messages, server.stops = [_event(1), stop], [stop]
+        await s._answer_held_stops(server)
+        assert took == [stop["eventId"]]
 
     @pytest.mark.asyncio
     async def test_a_stop_that_may_not_act_takes_nothing_off_the_queue(
@@ -793,3 +819,74 @@ class TestBootWiring:
                 await async_wait_until(
                     lambda: not slot.running, describe=lambda: f"running={slot.running}"
                 )
+
+    @pytest.mark.parametrize("work", ["retry", "subagents"])
+    @pytest.mark.parametrize("thread", ["m1", "m2"])
+    @pytest.mark.asyncio
+    async def test_a_stop_finds_the_threads_work_in_the_turn_that_goes_on_with_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work: str, thread: str
+    ) -> None:
+        """On real chat turns: the turn of ``m1`` retries itself, or its sub-agents finish
+        and the reporting turn runs. Either is a new task that goes on with thread ``m1``:
+        a Stop there stops it though a follow-up waits, and one in ``m2`` does not."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        state._slots[slot.key] = slot
+        session = f"dashboard:{slot.key}"
+        streams: list[asyncio.Event] = []
+
+        async def reply(end: asyncio.Event) -> AsyncIterator[Any]:
+            await end.wait()
+            if work == "subagents":
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Started them.")
+            yield _complete()  # no text at all: the turn retries itself
+
+        def stream(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+            streams.append(asyncio.Event())
+            return reply(streams[-1])
+
+        client.stream = MagicMock(side_effect=stream)
+        client.stream_command = client.stream
+        if work == "subagents":
+            state.subagents = MagicMock(
+                running_agents_for=MagicMock(return_value=[]),
+                has_in_memory_pending_work_for=MagicMock(return_value=False),
+                queued_count_or_none_async=AsyncMock(return_value=0),
+            )
+            slot._pending_synthesis = True
+
+        async def resolve(_state: Any, _key: str) -> Any:
+            return slot
+
+        monkeypatch.setattr(deliver, "_resolve_slot", resolve)
+        monkeypatch.setattr(state, "get_slot", lambda key: slot if key == slot.key else None)
+        state.flush_slot_now = MagicMock(return_value=True)
+        stopped: list[str] = []
+        with _quiet_sel():
+            async with _started_host(monkeypatch, tmp_path, state, session) as (take, turn):
+
+                async def hand(event: dict[str, Any]) -> bool:
+                    if event["data"]["kind"] == "stop":
+                        stopped.append(event["eventId"])
+                        return True
+                    return bool(await take(event))
+
+                server = _Server()
+                s = _Shim(server, tmp_path, hand)
+                s.turn = lambda: turn(session)
+                assert await s._take({"events": [_event(1)], "cursor": "1"})
+                first = slot.task
+                await async_wait_until(lambda: len(streams) == 1, describe=lambda: "first turn")
+                streams[0].set()
+                await async_wait_until(lambda: len(streams) == 2, describe=lambda: "next turn")
+                running = turn(session)
+                assert running is not None and running is not first
+
+                waiting = _in_thread(_event(2), thread) if thread == "m1" else _event(2)
+                stop = _stop(3, thread)
+                server.messages, server.stops = [waiting, stop], [stop]
+                assert await hand(waiting) is False
+                await s._answer_held_stops(server)
+                assert stopped == ([stop["eventId"]] if thread == "m1" else [])
+                assert (waiting["eventId"] in s._seen) is (thread == "m2")
+                await _stopped(slot.task)

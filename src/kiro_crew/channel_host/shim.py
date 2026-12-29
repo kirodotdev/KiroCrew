@@ -257,9 +257,9 @@ class EventsShim:
         #: Whether a message on the current page started its turn (``_take``). A
         #: poll's page is its answer; a stream's is one of the server's reads.
         self._page_delivered = False
-        #: The turn the last event taken here started, and the thread it came from:
-        #: None for a reaction or a button press, whose event does not name it.
-        self._started: tuple[object, tuple[str, str] | None] | None = None
+        #: The thread of the last event that started a turn here: None before one did,
+        #: and for a reaction or a button press, whose event does not name it.
+        self._last_thread: tuple[str, str] | None = None
         #: The messages a Stop took off the queue that the held cursor has not passed.
         self._withdrawn: set[str] = set()
         # Read from the store when ``run`` starts, off the event loop.
@@ -328,14 +328,14 @@ class EventsShim:
         means the running turn, so it is delivered.
 
         It means a waiting message when one of its thread waits ahead of it and the
-        running turn is not known to come from that thread, or no turn runs any more. That
-        turn is another message's and goes on, also when Stop is pressed twice. Of a turn this
-        shim did not start (the dashboard's, or one that outlived the shim before this
-        one) the thread is unknown: the first press takes what waits, the next stops it.
+        running turn is another thread's, or no turn runs any more. That turn goes on, also
+        when Stop is pressed twice. The running turn counts as the thread's whose message
+        started a turn last, never by its task: a turn that retries itself and the turn
+        that reports finished sub-agents are new tasks that go on with that thread's work.
+        With no such thread known the press stops what runs, so it is never without effect.
         """
-        thread, turn = _thread_of(stop), self.turn()
-        started = self._started if turn and self._started and self._started[0] is turn else None
-        if started and started[1] in (thread, None):
+        thread = _thread_of(stop)
+        if self.turn() is not None and self._last_thread in (thread, None):
             return None
         if self.may_stop is not None and not await self.may_stop(stop):
             return None
@@ -351,7 +351,7 @@ class EventsShim:
             if event["data"].get("kind") == "message" and _thread_of(event) == thread:
                 ahead.append(event["eventId"])
         waiting = [e for e in ahead if e not in self._seen]
-        if not waiting and not (started and self._withdrawn.intersection(ahead)):
+        if not waiting and not self._withdrawn.intersection(ahead):
             return None
         self._withdrawn.intersection_update(e["eventId"] for e in queued)
         self._withdrawn.update(waiting)
@@ -421,9 +421,8 @@ class EventsShim:
             # A dropped message started no turn, so a Stop after it may still mean one.
             if not is_stop and taken is not DROPPED:
                 self._page_delivered = True
-                if self.stops and (turn := self.turn()) is not None:
-                    named = event["data"].get("kind") == "message"
-                    self._started = (turn, _thread_of(event) if named else None)
+                named = event["data"].get("kind") == "message"
+                self._last_thread = _thread_of(event) if named else None
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
