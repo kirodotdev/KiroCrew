@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { render, waitFor, fireEvent, within } from '@testing-library/react'
+import { act, render, waitFor, fireEvent, within } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setSlotStatusDetail, sseChatMessage, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
+import chatReducer, { setSlotStatusDetail, sseChatMessage, sseSubagentComputerUse, sseSubagentDone, sseThinkingChunk, sseToolActivity, sseToolResult, syncSlotRunningFromServer } from '../store/chatSlice'
 import dashboardReducer, { sseSlots } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 
@@ -96,6 +96,8 @@ function renderPane(opts: { onOpenCrewWorkLog?: () => void; crewmate?: boolean; 
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Each test starts from the default chat settings.
+  localStorage.removeItem('mc-chat-config')
   ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
     messages: MACHINERY, running: false, has_more: false, total: MACHINERY.length,
   })
@@ -157,7 +159,7 @@ describe("a mate's chat", () => {
     // The Members page rebinds ONE ChatPane to the newly picked crewmate
     // without remounting it. The status line holds each step briefly
     // (useHeldActivity), so without a per-slot key B's chat would open on A's
-    // held tool title for up to 1.5s while B's header pill said Thinking.
+    // held tool title for up to 2s while B's header pill said Thinking.
     const SLOT_B = 'member-sonar'
     const store = liveStore({ kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' })
     // Both crewmates busy in the slots frame (the pane's liveness for a
@@ -196,6 +198,57 @@ describe("a mate's chat", () => {
     await view.findByText('Thinking…', { selector: '[data-testid="crewmate-live-activity"] span' })
     expect(line.dataset.activity).toBe('thinking')
     expect(view.queryByText('Checking the triage queue')).toBeNull()
+  })
+
+  it('with Show Thinking Inline on, the line names the newest paragraph of the reasoning this chat does not draw', async () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ collapseAllSteps: false }))
+    const store = liveStore(
+      { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
+    )
+    const view = renderLive(store)
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: the done step keeps room for the reasoning.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).toHaveClass('max-w-[45%]')
+    expect(view.queryByTestId('crewmate-thought')).toBeNull()
+    // The first words show as they arrive, and each chunk after them moves the line on.
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: 'The queue came back empty.' }))
+    })
+    expect(await view.findByTestId('crewmate-thought')).toHaveTextContent('The queue came back empty.')
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: '\n\nNow I should check whether the label filter is too narrow' }))
+    })
+    expect(view.getByTestId('crewmate-thought')).toHaveTextContent('Now I should check whether the label filter is too narrow')
+    expect(view.getByTestId('crewmate-live-activity')).toHaveTextContent('Thinking…')
+    // The reasoning is the caption's, never a transcript row in this chat.
+    expect(view.queryByText(/The queue came back empty/)).toBeNull()
+  })
+
+  it('with Show Thinking Inline off, the default, the line keeps the step and the count and shows no reasoning; turning it on shows the reasoning at once', async () => {
+    const store = liveStore(
+      { kind: 'tool', purpose: 'Checking the triage queue', toolName: 'gh issue list', toolCallId: 'tc-1' },
+      [{ tool: 'gh issue list', tool_call_id: 'tc-1' }],
+    )
+    const view = renderLive(store)
+    const line = await view.findByTestId('crewmate-live-activity')
+    await view.findByText('Checking the triage queue')
+    // The call returns while the pane shows it: with no reasoning to make room for, the done step is not capped.
+    act(() => { store.dispatch(sseToolResult({ slot: SLOT, output: 'no issues', tool_call_id: 'tc-1' })) })
+    expect(await view.findByTestId('crewmate-last-step')).not.toHaveClass('max-w-[45%]')
+    act(() => {
+      store.dispatch(sseThinkingChunk({ slot: SLOT, content: 'Now I should check whether the label filter is too narrow' }))
+    })
+    expect(line).toHaveTextContent('Thinking…')
+    expect(view.queryByTestId('crewmate-thought')).toBeNull()
+    expect(view.queryByText(/label filter/)).toBeNull()
+    // The setting is read live, as every chat surface reads it.
+    act(() => {
+      localStorage.setItem('mc-chat-config', JSON.stringify({ collapseAllSteps: false }))
+      window.dispatchEvent(new Event('mc-config-changed'))
+    })
+    expect(await view.findByTestId('crewmate-thought')).toHaveTextContent('Now I should check whether the label filter is too narrow')
   })
 
   it('a nothing_to_do call in flight never names itself: the line reads "Thinking…", same height', async () => {
@@ -270,6 +323,32 @@ describe("a mate's chat", () => {
     expect(view.queryByTestId('crewmate-quiet-hint')).toBeNull()
     expect(detailCalls().map((c) => c[2])).toEqual([undefined, 204, 104])
     expect(detailCalls().every((c) => c[1] !== undefined)).toBe(true)
+  })
+
+  /** A sub-agent of this crewmate drove a window and ended; this page never had its picture. */
+  const endedSubagent = () => {
+    const store = makeStore()
+    store.dispatch(sseSubagentComputerUse({ slot: SLOT, id: 'aa11', child_session: 'subagent:aa11', computer_use: { since: 1790000006, started: 1790000005, row: { mid: '', ts: MACHINERY[1].ts } } }))
+    store.dispatch(sseSubagentDone({ slot: SLOT, id: 'aa11', elapsed: 9, outcome: 'completed' }))
+    return store
+  }
+
+  it('says who has not spoken, and where the work went, beside a sub-agent that ended with no picture', async () => {
+    const view = renderLive(endedSubagent())
+    expect(await view.findByTestId('crewmate-quiet-hint')).toHaveTextContent("Radar hasn't said anything to you yet.")
+    expect(view.getByTestId('crewmate-quiet-where')).toBeInTheDocument()
+  })
+
+  it('…also when the newest page holds only a sub-agent\'s card, which ended with no picture', async () => {
+    const SPEECH = { role: 'assistant', content: 'Found the cause: the label was renamed.', cls: '', ts: '2026-09-21T09:00:00Z' }
+    ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockImplementation((_key: string, _limit?: number, before?: number) =>
+      Promise.resolve(before === undefined
+        ? { messages: MACHINERY, running: false, has_more: true, total: 107, next_before: 104 }
+        : { messages: [SPEECH], running: false, has_more: false, total: 107, next_before: 0 }))
+    const view = renderLive(endedSubagent())
+    // Two reads in a row stand before this text: the newest page, and the older one that
+    // the pane asks for by itself once the first has drawn nothing.
+    await waitFor(() => expect(view.getByText(/Found the cause/)).toBeInTheDocument(), { timeout: 5000 })
   })
 
   it('…and says who has not spoken only once no older page is left', async () => {

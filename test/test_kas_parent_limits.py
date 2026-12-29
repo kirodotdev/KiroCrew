@@ -420,7 +420,7 @@ async def test_an_app_agents_limits_come_from_the_file_its_session_is_bound_to(
     monkeypatch.setattr(
         agent_launch,
         "read_bound_app_spec",
-        lambda key, agent: bound if (key, agent) == ("dashboard:p", "app--agent") else None,
+        lambda key, agent, **_kw: bound if (key, agent) == ("dashboard:p", "app--agent") else None,
     )
     sessions["dashboard:p"] = "app--agent"
     kas_parent_limits.note_parent("subagent:c1", "dashboard:p")

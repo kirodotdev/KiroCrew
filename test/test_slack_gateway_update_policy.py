@@ -9,11 +9,12 @@ badged where the gateway cannot apply it.
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
-from slack_gateway_helpers import _make_orchestrator, _mock_dashboard_state
+from slack_gateway_helpers import _HungUpTerminal, _make_orchestrator, _mock_dashboard_state
 
 
 class TestProviderFailureDoesNotFallBackToLegacy:
@@ -124,6 +125,31 @@ class TestProviderStateIsPublishedBeforeNotifying:
         assert handlers._update_info["managed_by"] == "command"
 
     @pytest.mark.asyncio
+    async def test_a_hung_up_terminal_does_not_fail_an_up_to_date_provider_check(self, monkeypatch):
+        """A gateway whose terminal has closed fails every write to stdout; the
+        up-to-date line is best-effort, so the provider's check still completes."""
+        import kiro_crew.dashboard.handlers as handlers
+        import kiro_crew.platform.update_governance as gov
+        from kiro_crew.platform.update_provider import CommandProvider, UpdateCheckResult
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        handlers._update_info.clear()
+        monkeypatch.setattr(gov, "update_required", lambda _v: False)
+        provider = CommandProvider(check_command="c", apply_command="a")
+        provider.check = AsyncMock(  # type: ignore[method-assign]
+            return_value=UpdateCheckResult(available=False)
+        )
+        monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
+
+        try:
+            await orch._check_for_updates_via_provider(provider)
+        except OSError as exc:
+            pytest.fail(f"the up-to-date line print failed the provider check: {exc}")
+
+        assert handlers._update_info["managed_by"] == "command"
+
+    @pytest.mark.asyncio
     async def test_auto_update_busy_defers_provider_apply(self, monkeypatch):
         import kiro_crew.dashboard.handlers as handlers
         import kiro_crew.platform.update_governance as gov
@@ -151,6 +177,66 @@ class TestProviderStateIsPublishedBeforeNotifying:
         provider.apply.assert_not_awaited()
         assert handlers._update_info["update_available"] is True
         assert handlers._update_info["latest_version"] == "9.9.9"
+
+
+class TestPlatformRefusalIsLoggedOncePerRun:
+    """Windows refuses every policy update command and answers the same on every
+    cycle, so the scheduled check says so once per gateway run, not per check."""
+
+    @pytest.mark.asyncio
+    async def test_two_checks_log_one_line(self, monkeypatch, caplog):
+        import logging
+        from types import SimpleNamespace
+
+        import kiro_crew.dashboard.handlers as handlers
+        import kiro_crew.platform.update_governance as gov
+        import kiro_crew.platform.update_provider as update_provider
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        handlers._update_info.clear()
+        monkeypatch.setattr(gov, "update_required", lambda _v: False)
+        # The provider's own check, run as it runs on Windows (the module reads
+        # only sys.platform).
+        monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="win32"))
+        provider = update_provider.CommandProvider(check_command="c", apply_command="a")
+
+        with caplog.at_level(logging.INFO, logger="kiro_crew.slack.gateway"):
+            await orch._check_for_updates_via_provider(provider)
+            await orch._check_for_updates_via_provider(provider)
+
+        said = [r.getMessage() for r in caplog.records if "Update check" in r.getMessage()]
+        assert said == [
+            "Update check deferred: This install's update commands do not run on "
+            "Windows. Update it with the tool that installed it."
+        ]
+
+    @pytest.mark.asyncio
+    async def test_below_the_floor_a_refused_check_publishes_no_verdict(self, monkeypatch, caplog):
+        import logging
+        from types import SimpleNamespace
+
+        import kiro_crew.dashboard.handlers as handlers
+        import kiro_crew.platform.update_governance as gov
+        import kiro_crew.platform.update_provider as update_provider
+
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        handlers._update_info.clear()
+        monkeypatch.setattr(gov, "update_required", lambda _v: True)
+        monkeypatch.setattr(gov, "min_version", lambda: "99.0.0")
+        monkeypatch.setattr(update_provider, "sys", SimpleNamespace(platform="win32"))
+        provider = update_provider.CommandProvider(check_command="c", apply_command="a")
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+            await orch._check_for_updates_via_provider(provider)
+
+        # No check ran, so neither "up to date" nor "nothing newer" is true.
+        assert "check_status" not in handlers._update_info
+        assert "update_available" not in handlers._update_info
+        said = [r.getMessage() for r in caplog.records]
+        assert not any("no newer build is available" in m for m in said)
+        assert any("below the policy minimum 99.0.0" in m for m in said)
 
 
 class TestMandatoryUpdateOnWheelInstall:

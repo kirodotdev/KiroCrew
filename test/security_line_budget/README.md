@@ -16,5 +16,9 @@ Count only your own change: the lines your diff adds under
 against a newer main after a rebase. Each row counts one change, so the rows of
 two pull requests add up to the right total once both merge.
 
+The match is exact both ways. A change that removes lines from the package
+adds a negative row too: a total under budget is headroom, and a later change
+with no row grows into it, passes on that base, and lands over budget.
+
 The test fails a row whose first line is not a non-zero whole number, and a row
 with no reason.

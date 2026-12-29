@@ -84,6 +84,8 @@ def test_a_turn_prints_as_an_indented_waterfall_with_its_gaps(_traces_dir, capsy
     ]
     # Children sit one level in; the first step starts 0.5 s into the turn.
     assert rows[3].startswith("  kirocrew.step") and "500ms" in rows[3].split()
+    # A gap sits at the depth of the children it separates.
+    assert rows[2].startswith("  · gap") and rows[4].startswith("  · gap")
     # The overlapping tool calls are two rows, not a gap between them.
     assert "gap" not in rows[5] and "gap" not in rows[6]
     # A span whose status is an error says so, with its type.

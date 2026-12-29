@@ -27,6 +27,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -86,7 +87,7 @@ def handle_validate(body: dict) -> dict:
     if not isinstance(source, str):
         return {"ok": False, "errors": ["'source' must be a string"], "meta": None}
     result = validate(source)
-    return {"ok": result.ok, "errors": result.errors, "meta": result.meta}
+    return {"ok": result.ok, "errors": result.errors, "meta": json_plain(result.meta)}
 
 
 def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
@@ -107,7 +108,12 @@ def handle_run(body: dict, *, runner: WorkflowRunner | None = None) -> dict:
     now = str(body.get("now") or _DEFAULT_NOW)
     args = body.get("args") if isinstance(body.get("args"), dict) else {}
     budget_total = body.get("budget_total")
-    if not isinstance(budget_total, int):
+    # A budget past float range would make ``Budget.remaining()`` raise mid-run.
+    if (
+        isinstance(budget_total, bool)
+        or not isinstance(budget_total, int)
+        or abs(budget_total) > sys.float_info.max
+    ):
         budget_total = None
 
     runner = runner or WorkflowRunner(agent_fn=_stub_agent)

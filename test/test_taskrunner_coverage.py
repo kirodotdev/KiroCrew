@@ -1555,6 +1555,21 @@ class TestStartBackground:
         assert "old11" in runner._runs
         assert len(runner._runs) == 11
 
+    @pytest.mark.asyncio
+    async def test_a_given_task_id_survives_pruning(self, tmp_path: Path) -> None:
+        spec = tmp_path / "spec.md"
+        spec.write_text("# do it\n", encoding="utf-8", newline="\n")
+        runner = _runner(tmp_path)
+        cron = _seed_run(runner, tmp_path, task_id="cron_done", name="c", status="completed")
+        cron.source = "cron"
+        for i in range(12):
+            _seed_run(runner, tmp_path, task_id=f"old{i:02d}", name=f"o{i}", status="completed")
+        with patch.object(TaskRunner, "run", AsyncMock()):
+            task_id = await runner.start_background(str(spec), task_id="mine")
+            await runner._tasks[task_id]
+        assert task_id == "mine"
+        assert runner._runs["mine"].task_id == "mine"
+
 
 # ── Lessons ──
 
@@ -1680,11 +1695,12 @@ class TestCallLlmForLesson:
         runner._sessions.recycle_background.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_session_failure_returns_none_and_still_recycles(self, tmp_path: Path) -> None:
+    async def test_session_failure_returns_none_and_releases_nothing(self, tmp_path: Path) -> None:
         runner = _runner(tmp_path)
         runner._sessions.get_or_create = AsyncMock(side_effect=RuntimeError("no provider"))
         assert await runner._call_llm_for_lesson("p") is None
-        runner._sessions.recycle_background.assert_awaited_once()
+        runner._sessions.release.assert_not_called()
+        runner._sessions.recycle_background.assert_not_awaited()
 
 
 # ── History logging ──

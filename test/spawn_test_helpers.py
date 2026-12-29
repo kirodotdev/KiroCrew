@@ -16,6 +16,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
+from kiro_crew import supervised_tree
 from kiro_crew.platform_compat import SIGKILL, kill_pid, pid_exists, pid_is_zombie
 from kiro_crew.testing.wait import wait_until
 
@@ -35,7 +36,10 @@ def strip_spawn_shim(args: Sequence[str]) -> tuple[str, ...]:
     so a ``--`` inside the command itself is never mistaken for the separator.
     """
     argv = tuple(args)
-    if len(argv) < 6 or argv[0] != sys.executable or argv[1:4] != _SHIM_FLAGS:
+    # The shim's interpreter: on Linux the program this process runs
+    # (``/proc/self/exe``), elsewhere ``sys.executable``.
+    interpreters = (sys.executable, supervised_tree.supervisor_interpreter())
+    if len(argv) < 6 or argv[0] not in interpreters or argv[1:4] != _SHIM_FLAGS:
         return argv
     index = 4  # argv[4] is the shim source string
     while index < len(argv) and argv[index] != _ARGV_SEPARATOR:

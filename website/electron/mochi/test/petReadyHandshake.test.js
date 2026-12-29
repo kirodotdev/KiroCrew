@@ -68,11 +68,13 @@ function stubElectron(userData) {
   ];
   const cursor = { x: 0, y: 0 };
   const ipcHandlers = new Map();
+  const screenListeners = new Map();
   return {
     created,
     displays,
     cursor,
     ipcHandlers,
+    screenListeners,
     electron: {
       app: {
         on() {},
@@ -90,7 +92,7 @@ function stubElectron(userData) {
         getPrimaryDisplay: () => displays[0],
         getAllDisplays: () => displays,
         getCursorScreenPoint: () => ({ ...cursor }),
-        on() {},
+        on(event, fn) { screenListeners.set(event, fn); },
         removeListener() {},
       },
     },
@@ -342,6 +344,95 @@ test("a drag under page zoom keeps the pet under the cursor in page pixels", (t)
     cursor.y = 890;
     ipcHandlers.get("mochi-pet:drag-end")({ sender: win.webContents });
     assert.deepStrictEqual(sentArgs(win, "mochi-pet:drag-ended"), [[2816, 1672]]);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+// At zoom 1.25 the 1440x900 display is a 1152x720 page. The page clamps walks
+// against the work area it is sent, so a screen-pixel one lets the pet walk
+// 288 px past the right edge.
+test("the display geometry an overlay is sent is in its page pixels", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { mod, created } = loadPetOverlays(t, SAVED);
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    const [win] = created;
+    win.webContents.zoomFactor = 1.25;
+    win.webContents.emit("did-finish-load");
+    const [[displays, myId]] = sentArgs(win, "mochi-pet:displays-info");
+    assert.strictEqual(myId, 1);
+    assert.deepStrictEqual(displays, [
+      {
+        id: 1,
+        index: 1,
+        primary: true,
+        x: 0,
+        y: 0,
+        width: 1152,
+        height: 720,
+        workArea: { x: 0, y: 20, width: 1152, height: 700 },
+      },
+    ]);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("with no saved position the pet starts inside the zoomed page", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { mod, created } = loadPetOverlays(t);
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    const [win] = created;
+    win.webContents.zoomFactor = 1.25;
+    win.webContents.emit("did-finish-load");
+    // 1152 - 128 - 80 and 720 - 128 - 120: the default corner of the page.
+    assert.deepStrictEqual(setActiveCalls(win), [[true, 944, 472, false]]);
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("a zoom change while the pet is open re-sends the geometry", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { mod, created } = loadPetOverlays(t, SAVED);
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    const [win] = created;
+    loadWithNoListener(t, win);
+    t.mock.timers.tick(16);
+    win.webContents.sent.length = 0;
+
+    win.webContents.zoomFactor = 1.25;
+    t.mock.timers.tick(16);
+    const resent = sentArgs(win, "mochi-pet:displays-info");
+    assert.strictEqual(resent.length, 1, "one re-send for the change");
+    assert.strictEqual(resent[0][0][0].workArea.width, 1152);
+
+    t.mock.timers.tick(16);
+    assert.strictEqual(sentArgs(win, "mochi-pet:displays-info").length, 1, "none without one");
+  } finally {
+    mod.closePetWindow();
+  }
+});
+
+test("a pet whose display is removed lands inside the zoomed primary page", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { mod, created, displays, screenListeners } = loadPetOverlays(t, {
+    x: 1300,
+    y: 760,
+    displayId: 2,
+  });
+  displays.push(SECOND_DISPLAY);
+  try {
+    mod.openPetWindow("http://localhost:6777", "tok");
+    const [primary] = created;
+    for (const w of created) w.webContents.zoomFactor = 1.25;
+    displays.pop();
+    screenListeners.get("display-removed")();
+    // 1152 - 128 and 720 - 128: the far corner of the primary's page.
+    assert.deepStrictEqual(setActiveCalls(primary), [[true, 1024, 592, false]]);
   } finally {
     mod.closePetWindow();
   }

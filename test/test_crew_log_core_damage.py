@@ -589,6 +589,15 @@ def test_repair_refuses_to_close_past_a_damaged_real_completion(caplog):
         record for record in caplog.records if "could fabricate an outcome" in record.getMessage()
     ]
     assert len(warnings) == 1, f"repair emitted {len(warnings)} refusal warnings, expected one"
+    repaired = CrewLog.open(lg.KIND_SESSION, SESSION).repair_interrupted_turn()
+    assert repaired is None, "a repair refusal looked like a successful scan"
+
+    completed = _session("s-completed")
+    completed.append("turn/started", {"turn": 1, "actor": "user", "depth": 0}, src="gateway")
+    completed.append("turn/completed", {"turn": 1, "stop_reason": "end_turn"}, src="acp")
+    assert (
+        CrewLog.open(lg.KIND_SESSION, "s-completed").repair_interrupted_turn() == 0
+    ), "a clean completed tail did not report a successful scan"
 
 
 def test_a_closer_names_every_unmatched_call_in_first_seen_order():

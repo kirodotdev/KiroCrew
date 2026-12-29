@@ -83,17 +83,26 @@ def _rows():
         return {"id": rid, "lock_reason": lock_reason}
 
     return [
-        row("pinned-by-profile", "policy"),
+        row("pinned-by-profile", "profile"),
         row("pinned-by-ceiling", "policy"),
         row("held-by-floor", "floor"),
-        row("left-on", "policy"),
+        row("left-on", "profile"),
         row("free", None),
         {"id": "no-lock-key"},
     ]
 
 
-def _state(disable_all=False, disabled=()):
-    return {"disable_all": disable_all, "disabled_ids": list(disabled), "user_added": []}
+_ROW_IDS = ["pinned-by-profile", "pinned-by-ceiling", "held-by-floor", "left-on", "free"]
+
+
+def _state(disable_all=False, disabled=(), enabled=tuple(_ROW_IDS)):
+    """``_denied_state``'s shape; by default the owner turned every row on."""
+    return {
+        "enabled_ids": list(enabled),
+        "disable_all": disable_all,
+        "disabled_ids": list(disabled),
+        "user_added": [],
+    }
 
 
 @pytest.mark.parametrize(
@@ -106,8 +115,10 @@ def _state(disable_all=False, disabled=()):
         (_state(disabled=["free"]), set()),
         (_state(), set()),
         (_state(disable_all=True), {"pinned-by-profile", "left-on"}),
+        # Every rule ships off: one the owner never turned on is not on.
+        (_state(enabled=()), {"pinned-by-profile", "left-on"}),
     ],
-    ids=["named", "only-free", "none-off", "disable-all"],
+    ids=["named", "only-free", "none-off", "disable-all", "none-turned-on"],
 )
 def test_profile_only_rule_ids_are_the_turned_off_policy_pins_the_ceiling_does_not_hold(
     monkeypatch, state, expected

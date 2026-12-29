@@ -20,6 +20,7 @@ import { errMessage } from '../../../utils/thunkError'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { ChatHeaderMenu } from '../ChatHeaderMenu'
 import SessionTitleControl from '../SessionTitleControl'
+import { heldLook, heldWhile } from './OpeningSession'
 import MilestonesIndicator from '../../../components/milestones/MilestonesIndicator'
 import MilestonesMenuItem from '../../../components/milestones/MilestonesMenuItem'
 import { useExplorePreview } from '../../../hooks/usePreviewFlag'
@@ -40,8 +41,12 @@ interface MobileTopBarProps {
   /** The shell's `#mobile-topbar-slot` and `#mobile-topbar-trail-slot`, or null off the phone chat route. */
   topbarSlot: HTMLElement | null
   topbarTrailSlot: HTMLElement | null
+  /** The page's older-messages spinner while a jump waits with no pinned card,
+   *  drawn after the title: a sign, not a third control. */
+  spinner?: ReactNode
   embedMode: 'chat' | 'sessions' | undefined
   topbarSessionsToggle: ReactNode
+  /** The chat the title is about: the open one, or with none open the one opening. */
   activeSlot: string | null
   splitMode: boolean
   splitFeatureEnabled: boolean
@@ -51,6 +56,9 @@ interface MobileTopBarProps {
   showActionError: (message: string, title?: string) => void
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
   currentSlot: ChatSlot | undefined
+  /** A closed session is opening under *title*: the menus beside it, which still act on
+   *  the chat being left, are held (`OpeningSession`). */
+  sessionOpening: boolean
   /** Pre-expand sidebar state; a user reveal clears it (see ChatPage). */
   sidebarAutoHidden: MutableRefObject<boolean | null>
   openSidebar: () => void
@@ -84,6 +92,7 @@ interface MobileTopBarProps {
 export default function MobileTopBar({
   topbarSlot,
   topbarTrailSlot,
+  spinner,
   embedMode,
   topbarSessionsToggle,
   activeSlot,
@@ -95,6 +104,7 @@ export default function MobileTopBar({
   showActionError,
   setActionError,
   currentSlot,
+  sessionOpening,
   sidebarAutoHidden,
   openSidebar,
   effectiveMode,
@@ -132,7 +142,7 @@ export default function MobileTopBar({
       <>
         {embedMode !== 'chat' && topbarSessionsToggle}
         {activeSlot && !(splitMode && splitFeatureEnabled) && (
-          <div className="group/header flex min-w-0 flex-1 items-center gap-0.5" data-testid="mobile-topbar-title">
+          <div className="group/header flex min-w-0 flex-1 items-center gap-0.5" data-testid="mobile-topbar-title" {...heldWhile(sessionOpening)}>
             {/* ONE control for title + menu: the session menu's trigger carries
                 the title text, so the bar's centre holds two controls --
                 the sessions toggle and this -- and the title has one tap
@@ -152,6 +162,7 @@ export default function MobileTopBar({
             ) : (
               <ChatHeaderMenu
                 activeSlot={activeSlot}
+                arrowClass={heldLook(sessionOpening)}
                 agent={currentSlot?.agent}
                 onReveal={listed ? () => {
                   // Same as the inline row's reveal: the phone drives its own
@@ -199,6 +210,7 @@ export default function MobileTopBar({
                 }
               />
             )}
+            {spinner}
             {/* No InboundLinkChip here: it is a third button in a two-button
                 cell, and a two-way link would make it a third trigger. Its actions are the session
                 menu's "Linked surfaces" section (LinkedSurfacesSection). */}
@@ -223,7 +235,7 @@ export default function MobileTopBar({
       <ConcurrencyCutLiveRegion />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" className="relative mc-touch-hit w-8 h-8 rounded-md flex items-center justify-center text-text hover:text-text-strong hover:bg-bg-hover bg-transparent border-none cursor-pointer shrink-0" aria-label={i18nT('pages.chatPage.more_actions')} title={i18nT('pages.chatPage.more_actions')} data-testid="mobile-topbar-more">
+          <button type="button" className={`relative mc-touch-hit w-8 h-8 rounded-md flex items-center justify-center text-text hover:text-text-strong hover:bg-bg-hover bg-transparent border-none cursor-pointer shrink-0 ${heldLook(sessionOpening)}`} aria-label={i18nT('pages.chatPage.more_actions')} title={i18nT('pages.chatPage.more_actions')} data-testid="mobile-topbar-more" {...heldWhile(sessionOpening)}>
             <MoreHorizontal size={18} />
             <ConcurrencyCutDot />
           </button>

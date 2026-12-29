@@ -102,6 +102,7 @@ from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.messaging.upload_gate import session_is_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sel import sel
+from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.start_priority import person_priority
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.attachments import (
@@ -255,10 +256,18 @@ class TeamsDispatcher:
         # actually offered. Read by _handle_card_action.
         self._active_renderers: dict[str, TeamsRenderer] = {}
         self._turn_conversations = TurnPlaces()  # the conversation a held turn answers in
+        # Session keys whose compaction prompt this dispatcher is running; the mid-turn
+        # steer reads it.
+        self._compacting: set[str] = set()
         # Owner-only dashboard-session picker + the durable resume binding. Constructed
         # here (not in the gateway) so `handle_message` can route every message through
         # it; the gateway only attaches `dashboard_state` afterwards.
-        self._session_resume = TeamsSessionResume(sessions, conv_log, set(allowed_emails or ()))
+        self._session_resume = TeamsSessionResume(
+            sessions,
+            conv_log,
+            set(allowed_emails or ()),
+            owner_id=getattr(getattr(cfg, "teams", None), "owner_id", ""),
+        )
         # The dispatcher's own copy of the roster, kept so the applier can hand
         # the same normalized set to every holder from one place.
         self._allowed_emails: frozenset[str] = frozenset(allowed_emails or ())
@@ -309,7 +318,9 @@ class TeamsDispatcher:
         emails = allowed_emails_from_config(getattr(section, "allowed_emails", None))
         if emails is not None:
             self._allowed_emails = frozenset(emails)
-            self._session_resume.reconfigure(set(self._allowed_emails))
+            self._session_resume.reconfigure(
+                set(self._allowed_emails), getattr(section, "owner_id", "")
+            )
         if self.transport is not None:
             self.transport.reconfigure(section)
 
@@ -358,7 +369,9 @@ class TeamsDispatcher:
         async def _refused_turn_restricted() -> bool:
             return await refused_resume_is_restricted(
                 native_session_key,
-                resolve=lambda: self._session_resume.route(inbound.conversation_id),
+                resolve=lambda: self._session_resume.route(
+                    inbound.conversation_id, self._identities(inbound)
+                ),
                 is_restricted=self._session_restricted,
             )
 
@@ -416,7 +429,9 @@ class TeamsDispatcher:
         # structural rather than a thing each handler has to remember.
         route = RoutingDecision()
         if cmd not in _RESUME_EXEMPT_COMMANDS:
-            route = await self._session_resume.route(inbound.conversation_id)
+            route = await self._session_resume.route(
+                inbound.conversation_id, self._identities(inbound)
+            )
             if route.refusal is not None:
                 # Settle only once the refusal actually LANDED: an unsettled record owes
                 # the same refusal again, which is the safe direction -- settling a
@@ -435,6 +450,7 @@ class TeamsDispatcher:
                     inbound.service_url,
                     command_argument(text),
                     native_key=self._session_key(email),
+                    identities=self._identities(inbound),
                 )
                 return
             if cmd == "new":
@@ -533,6 +549,8 @@ class TeamsDispatcher:
             inbound_route=inbound_route,
             drain=drain,
             resumed_key=route.resumed_key,
+            # Read with the resumed key: the attachment download can wait before the turn.
+            resumed_gen=self._conv.current_gen(email) if route.resumed_key is not None else None,
             option_session_key=option_session_key,
         )
 
@@ -545,6 +563,7 @@ class TeamsDispatcher:
         inbound_route: InboundRoute,
         drain: bool,
         resumed_key: str | None,
+        resumed_gen: int | None = None,
         option_session_key: str | None = None,
     ) -> None:
         """Fetch the attachments and run one turn for a message already admitted.
@@ -553,6 +572,7 @@ class TeamsDispatcher:
         and the busy check have passed, and the fresh-turn step of the resumed-busy
         fallback (:meth:`_handle_resumed_busy`), which must start the turn under the
         key resolved at admission rather than re-enter ``handle_message``.
+        *resumed_gen* is the conversation's generation, read with *resumed_key*.
         """
         assert self.client is not None, "TeamsDispatcher.client must be set"
         # Attachments are downloaded HERE, after the governance gate, command intercept
@@ -574,6 +594,7 @@ class TeamsDispatcher:
                 inbound_route=inbound_route,
                 drain=drain,
                 resumed_key=resumed_key,
+                resumed_gen=resumed_gen,
                 option_session_key=option_session_key,
                 images=images,
             )
@@ -592,6 +613,7 @@ class TeamsDispatcher:
         inbound_route: InboundRoute,
         drain: bool,
         resumed_key: str | None = None,
+        resumed_gen: int | None = None,
         option_session_key: str | None = None,
         images: Sequence[str] = (),
     ) -> None:
@@ -618,6 +640,8 @@ class TeamsDispatcher:
         # Decided ONCE, upstream, and not re-resolved: re-reading the binding here would
         # let it change between the decision and its use.
         session_key = resumed_key or self._session_key(email)
+        # A resumed turn's generation was read with its key, before any wait.
+        gen = self._conv.current_gen(email) if resumed_gen is None else resumed_gen
         if option_session_key is not None and session_key != option_session_key:
             # The rotation above moved this conversation to a new generation, which
             # never asked the question the chip answers.
@@ -716,7 +740,7 @@ class TeamsDispatcher:
                             session_key, user_text, reply, is_new, agent, images
                         )
                     ),
-                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
+                    notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider, gen=gen),
                     # The runtime's own `$KIROCREW_SCRATCH`, where the agent is
                     # told to stage screenshots, admitted beside the cwd root.
                     # Only the live provider knows it, so it is bound here.
@@ -804,6 +828,8 @@ class TeamsDispatcher:
             resumed_busy_reply,
         )
 
+        # Read with *session_key*, before the hand-off below can wait.
+        gen = self._conv.current_gen(principal)
         link = self._session_resume.link_for(inbound.conversation_id)
         mode = override_mode or str(self._live_cfg().messaging.queue_mode)
         outcome = await hand_to_resumed_slot(
@@ -844,6 +870,7 @@ class TeamsDispatcher:
                         inbound_route=inbound_route,
                         drain=drain,
                         resumed_key=session_key,
+                        resumed_gen=gen,
                     )
 
                 await self._handle_busy(
@@ -903,8 +930,12 @@ class TeamsDispatcher:
             # user an acknowledgement with no answer.
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
+            # A compaction (this dispatcher's or Crew's automatic one) runs a prompt
+            # that answers nothing, so a message steered into it is never answered.
             steered = bool(
                 live
+                and session_key not in self._compacting
+                and not compaction_in_flight(self.sessions, session_key)
                 and self._turn_conversations.steers(session_key, inbound.conversation_id, provider)
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
@@ -1047,6 +1078,7 @@ class TeamsDispatcher:
                 payload["nonce"],
                 int(payload["index"]),
                 native_key=self._session_key(identity),
+                identities=self._identities(inbound),
             )
             return
         # An option chip: resolve the label from what this turn actually offered,
@@ -1452,7 +1484,11 @@ class TeamsDispatcher:
             owner_mint_extra,
             parse_duration,
         )
-        from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
+        from kiro_crew.dashboard.urls import (
+            dashboard_origin,
+            login_link_host,
+            parse_dashboard_url,
+        )
 
         identity = self._identity(inbound)
         ttl_secs = min(
@@ -1486,7 +1522,7 @@ class TeamsDispatcher:
                 # No configured dashboard.url: fall back to the local port, which
                 # parse_dashboard_url resolves with the KIROCREW_PORT override.
                 _, port = parse_dashboard_url(self.cfg.dashboard.url)
-                origin = f"http://localhost:{port}"
+                origin = f"http://{login_link_host('localhost', port)}:{port}"
             sel().log_api_access(
                 caller=identity or "unknown",
                 operation="teams.dashboard_token",
@@ -1546,7 +1582,10 @@ class TeamsDispatcher:
         counterpart of the ``release_conversation_location`` that ``/unlink``
         already used; only Teams' spelling of "this conversation" is ours.
         """
-        reply = rebind_conversation_location(
+        # Off the loop: the batched whole-map write skips its rename retry on
+        # the loop, so a short Windows file hold would lose the change on disk.
+        reply = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._session_key(self._identity(inbound)),
             location=self._origin_mirror_link(inbound),
@@ -1571,14 +1610,22 @@ class TeamsDispatcher:
             await self._reply(inbound, _RELEASE_FAILURE)
             return
         key = self._session_key(self._identity(inbound))
-        with self.sessions.batched_save():
-            self.sessions.set_mirror_opt_out(key, True)
-            reply, _swept = release_conversation_location(
-                self.sessions,
-                key=key,
-                location=self._origin_mirror_link(inbound),
-                channel="teams",
-            )
+        location = self._origin_mirror_link(inbound)
+
+        # Off the loop, as for /link: on the loop the whole-map write skips its
+        # rename retry, so a short Windows file hold would lose the opt-out.
+        def _unbind() -> str:
+            with self.sessions.batched_save():
+                self.sessions.set_mirror_opt_out(key, True)
+                reply, _swept = release_conversation_location(
+                    self.sessions,
+                    key=key,
+                    location=location,
+                    channel="teams",
+                )
+            return reply
+
+        reply = await asyncio.to_thread(_unbind)
         if left_resumed is not None:
             reply = f"{reply}\nAlso left the resumed dashboard session."
         await self._reply(inbound, reply)
@@ -1683,10 +1730,15 @@ class TeamsDispatcher:
         (:func:`is_channel_owner`), matched on either form Teams attests. Read live.
         """
         return is_channel_owner(
-            (inbound.resolved_identity, inbound.user_email, inbound.aad_object_id),
+            self._identities(inbound),
             owner=getattr(self._live_cfg().teams, "owner_id", ""),
             allowed=self._allowed_emails,
         )
+
+    @staticmethod
+    def _identities(inbound: "TeamsInbound") -> tuple[str, ...]:
+        """Every form Teams attests for the sender, for an owner check."""
+        return (inbound.resolved_identity, inbound.user_email, inbound.aad_object_id)
 
     async def _reply(self, inbound: "TeamsInbound", body: str) -> bool:
         """Send a command/notice reply into the inbound conversation; did it land?
@@ -1767,20 +1819,29 @@ class TeamsDispatcher:
             title = title or "Teams"
             self.conv_log.set_title(session_key, title)
 
-    async def _maybe_notice(self, inbound: "TeamsInbound", session_key: str, provider: Any) -> None:
+    async def _maybe_notice(
+        self, inbound: "TeamsInbound", session_key: str, provider: Any, *, gen: int
+    ) -> None:
         """Context-length handling, surfaced as a separate message post-turn.
 
         Soft threshold nudges the user to /compact or /new; hard threshold
         forces a compaction so the window never overflows.
+
+        *gen* is the chat's generation when the turn began. Once ``/new`` has moved
+        the chat on, the notices and the chat's once-per-conversation flag belong
+        to the fresh conversation, so the old turn neither speaks nor touches it.
         """
         assert self.client is not None
         email = self._identity(inbound)
+        current = self._conv.current_gen(email) == gen
         pct = self.sessions.check_context_usage(session_key, provider)
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(self.sessions, self._conv, email, session_key, pct):
+            if current and recycle_warning_should_send(
+                self.sessions, self._conv, email, session_key, pct
+            ):
                 await self._reply(inbound, context_recycle_warning("`/new`"))
             return
         if pct >= soft:
@@ -1791,7 +1852,9 @@ class TeamsDispatcher:
                 logger.debug("Teams: context notice skipped — %s compacts itself", unsupported)
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(email)
+            if current:
+                self._conv.clear_awaiting(email)
+            self._compacting.add(session_key)
             try:
                 await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
@@ -1800,15 +1863,19 @@ class TeamsDispatcher:
                     timeout=self.sessions.compact_wait_budget_secs()
                 )
                 if cr["type"] == "completed":
-                    await self._reply(
-                        inbound,
-                        "🗜️ Context was near its limit, so it was compacted automatically.",
-                    )
+                    # ``/new`` may have moved the chat on while the compaction ran.
+                    if self._conv.current_gen(email) == gen:
+                        await self._reply(
+                            inbound,
+                            "🗜️ Context was near its limit, so it was compacted automatically.",
+                        )
                 else:
                     logger.warning("Teams hard-threshold compaction reported %s", cr["type"])
             except Exception:
                 logger.debug("Teams hard-threshold compaction failed", exc_info=True)
-        elif pct >= soft and not self._conv.is_awaiting(email):
+            finally:
+                self._compacting.discard(session_key)
+        elif pct >= soft and current and not self._conv.is_awaiting(email):
             self._conv.set_awaiting(email)
             await self._reply(
                 inbound,
@@ -1838,6 +1905,7 @@ class TeamsDispatcher:
             else:
                 await self._reply(inbound, "ℹ️ There's no conversation to compact yet.")
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -1867,4 +1935,5 @@ class TeamsDispatcher:
             logger.exception("Teams /compact failed for %s", session_key)
             await self._reply(inbound, "⚠️ Compaction failed — please try again.")
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)

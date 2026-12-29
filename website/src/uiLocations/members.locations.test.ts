@@ -105,6 +105,15 @@ describe('the Mates area in the index', () => {
     expect(byId.get('members.add-menu')!.terms!.en).toContain('advanced crewmate setup')
   })
 
+  it("names the Bot settings page's Workers at once and Workers can conduct rows", () => {
+    expect(byId.get('members.settings')!.terms!.en).toEqual(expect.arrayContaining([
+      'how many workers at once in a bot chat on its profile card',
+      'let workers conduct in a bot chat on its profile card',
+      'Workers at once for a bot',
+      'Workers can conduct for a bot',
+    ]))
+  })
+
   it("marks agents.delete on the Danger zone's unarmed delete only, never the armed confirm", () => {
     const editor = fs.readFileSync(path.resolve(__dirname, '../components/crew/CrewEditorNextDialog.tsx'), 'utf8')
     expect(editor.split("uiLocation('agents.delete')").length - 1).toBe(1)

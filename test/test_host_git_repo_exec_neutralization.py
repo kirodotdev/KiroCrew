@@ -12,7 +12,8 @@ commands these callers run (git 2.47):
 * ``filter.<name>.clean``/``.smudge`` bound by an in-tree ``.gitattributes`` --
   ``status``, a worktree ``diff``, ``archive`` and ``reset``. No environment pin
   reaches a repo-named key, so these callers REFUSE (or fall back) instead.
-* ``diff.<name>.textconv`` -- a content ``diff``/``show``.
+* ``diff.<name>.textconv`` -- a content ``diff``/``show``, and from git 2.46 on a
+  ``diff --quiet`` that allows external diffs.
 
 POSIX only: the markers are shell scripts.
 """
@@ -34,6 +35,7 @@ from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers 
     host_directories_out_of_the_staging_walk,
 )
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_version_helpers import git_version
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -773,7 +775,7 @@ class TestCliUpdate:
             raise self._Stop
 
         # The first step after `git reset --hard`: stop there, the git work is done.
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_bundle_route", _stop)
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.kas_selected_for_a_role", _stop)
 
     def test_fetch_status_and_reset_run_no_planted_program(self, monkeypatch, tmp_path):
         from kiro_crew import cli_server
@@ -898,7 +900,12 @@ class TestCliUpdate:
         (proj / ".git" / "info" / "attributes").write_text("* diff=pwn\n")
         _g(proj, "config", "diff.pwn.textconv", shlex.quote(str(prog)))
         _g(proj, "fetch", "-q", "origin")
-        _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
+        # Every git runs the driver for a content diff, so the fixture is live on any
+        # host. The updater's own diff is `--quiet`, which a git older than 2.46 answers
+        # from the object ids, reading no content.
+        _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main")
+        if git_version() >= (2, 46):
+            _prove_planted_vector_fires(proj, marker, "diff", "HEAD", "origin/main", "--quiet")
         self._arm(monkeypatch, proj)
         monkeypatch.setattr(
             "kiro_crew.platform.update_governance.repo_exec_config_reason",
@@ -971,6 +978,30 @@ class TestNestedProbeFailures:
         repo = _repo(tmp_path / "r")
         (repo / ".git" / "index").write_bytes(b"garbage")
         assert ug.nested_repo_exec_driver_reason(str(repo)) == ""
+
+    def test_the_host_probe_reads_attributes_through_its_own_probe_git(self, monkeypatch, tmp_path):
+        # `check-attr` goes through `_git_probe` like every other probe git, and a
+        # host call sets no runner, so its git is this process's own.
+        from kiro_crew.platform import update_governance as ug
+
+        _, prog = _marker_programs(tmp_path)
+        repo = _repo(tmp_path / "r")
+        nested = _with_nested_filter_repo(repo, prog)
+        _g(nested, "config", "--unset", "filter.pwn.clean")
+        user = tmp_path / "gitconfig"
+        user.write_text(f'[filter "pwn"]\n\tclean = {shlex.quote(str(prog))}\n')
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
+        probed: list[tuple[str, ...]] = []
+        real = ug._git_probe
+
+        def _probe(proj, *args, **kw):
+            assert ug._PROBE_RUN.get() is None
+            probed.append(args)
+            return real(proj, *args, **kw)
+
+        monkeypatch.setattr(ug, "_git_probe", _probe)
+        assert "filter.pwn.clean" in ug.nested_repo_exec_driver_reason(str(repo))
+        assert any(args[:1] == ("check-attr",) for args in probed)
 
 
 @pytest.mark.parametrize(

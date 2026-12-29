@@ -729,10 +729,15 @@ def apply_job_limits(
     cgroup v2                       Job object
     ==============================  ====================================
     ``TasksMax`` (fork bomb)        ``ActiveProcessLimit``
-    ``MemoryMax`` (RSS balloon)     ``JobMemoryLimit``
+    ``MemoryMax`` (RSS balloon)     ``JobMemoryLimit`` (commit charge)
     ==============================  ====================================
 
-    The memory row is a true equivalent; the process row is NOT one-for-one.
+    Neither row is one-for-one. ``MemoryMax`` charges pages the tree has
+    touched, while ``JobMemoryLimit`` counts memory the tree has COMMITTED,
+    touched or not, so the same ``max_memory_mb`` refuses an allocation
+    sooner here for a process that commits more than it uses (a reserve-only
+    allocation is not charged). It still bounds a memory balloon, which is
+    the control's purpose. For the process row,
     ``TasksMax`` counts tasks — every thread — while ``ActiveProcessLimit``
     counts processes, so the same numeric budget is a LOOSER bound here: a
     tree of N processes holds at least N tasks and usually many more. It still
@@ -897,14 +902,29 @@ def assign_windows_tree_job(pid: int) -> bool:
     child whose own parent exited first) and that has no ceiling to apply. The
     Job is handed to the tree :func:`platform_compat.pin_windows_process_tree`
     admitted for *pid*, which ends it after its exact-handle drain; with no such
-    tree the Job would end nothing, so it is closed and False returned. The only
-    limit set is ``BREAKAWAY_OK``, so a member that asks to leave still can.
-    ``KILL_ON_JOB_CLOSE`` stays unset, as for :func:`apply_job_limits`, and the
-    same ``CREATE_SUSPENDED`` pairing makes it race-free. Returns False, never
-    raises, on POSIX or any Win32 failure.
+    tree the Job would end nothing, so it is closed and False returned. The Job
+    is :func:`open_windows_tree_job`'s. Returns False, never raises, on POSIX or
+    any Win32 failure.
+    """
+    job = open_windows_tree_job(pid)
+    if job is None:
+        return False
+    if _adopt_job is not None and _adopt_job(pid, job):
+        return True
+    close_process_handle(job)
+    return False
+
+
+def open_windows_tree_job(pid: int) -> int | None:
+    """Put *pid* in a new Job that sets no ceiling, and return the Job's handle.
+
+    The only limit set is ``BREAKAWAY_OK``, so a member that asks to leave still
+    can. ``KILL_ON_JOB_CLOSE`` stays unset, as for :func:`apply_job_limits`, so
+    closing the handle ends nothing, and the same ``CREATE_SUSPENDED`` pairing
+    makes it race-free. Returns None, never raises, on POSIX or any Win32 failure.
     """
     if IS_POSIX:
-        return False
+        return None
     job = None
     proc_handle = None
     kernel32 = None
@@ -931,7 +951,7 @@ def assign_windows_tree_job(pid: int) -> bool:
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
             logger.warning("CreateJobObject failed for pid %d (err=%s)", pid, _windows_last_error())
-            return False
+            return None
         info = _JobObjectExtendedLimitInformation()
         info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_BREAKAWAY_OK
         if not kernel32.SetInformationJobObject(
@@ -943,7 +963,7 @@ def assign_windows_tree_job(pid: int) -> bool:
             logger.warning(
                 "SetInformationJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
             )
-            return False
+            return None
         proc_handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
         if not proc_handle:
             logger.warning(
@@ -951,19 +971,17 @@ def assign_windows_tree_job(pid: int) -> bool:
                 pid,
                 _windows_last_error(),
             )
-            return False
+            return None
         if not kernel32.AssignProcessToJobObject(job, proc_handle):
             logger.warning(
                 "AssignProcessToJobObject failed for pid %d (err=%s)", pid, _windows_last_error()
             )
-            return False
-        if _adopt_job is not None and _adopt_job(pid, job):
-            job = None
-            return True
-        return False
+            return None
+        opened, job = int(job), None
+        return opened
     except Exception:
-        logger.warning("assign_windows_tree_job failed for pid %s", pid, exc_info=True)
-        return False
+        logger.warning("open_windows_tree_job failed for pid %s", pid, exc_info=True)
+        return None
     finally:
         for handle in (proc_handle, job):
             if handle and kernel32 is not None:
@@ -1071,7 +1089,8 @@ def open_kill_on_close_job(pid: int, *, max_procs: int, max_memory_bytes: int) -
 
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
-_INVALID_HANDLE_VALUE = -1
+# Unsigned, as a HANDLE restype returns it: a literal -1 never matches a failed call.
+_INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 # ResumeThread returns the thread's PREVIOUS suspend count, or (DWORD)-1 on
 # failure. Compared as an unsigned 32-bit value because the restype is DWORD.
 _RESUME_THREAD_FAILED = 0xFFFFFFFF

@@ -211,6 +211,60 @@ class TestPathLauncherOwnership:
         assert "kirocrew CLI: ✅" in out
 
 
+class TestWindowsNotOnPathHint:
+    """`kirocrew setup` puts no launcher on PATH on Windows, so there the
+    not-on-PATH row names the folder holding this install's `kirocrew.exe`, or
+    no folder and no `kirocrew setup` when that file is not beside the
+    interpreter. Driven on any host by pinning `IS_WINDOWS`, the bundle check
+    and the interpreter's scripts folder."""
+
+    def _run(
+        self, monkeypatch, tmp_path, capsys, *, windows=True, exe=True, bundled=False, folder="venv"
+    ):
+        from kiro_crew import env, platform_compat
+        from kiro_crew.doctor_checks import render
+
+        scripts = tmp_path / "work" / folder / "Scripts"
+        scripts.mkdir(parents=True)
+        if exe:
+            (scripts / "kirocrew.exe").write_text("")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        monkeypatch.setattr(platform_compat, "is_bundled_interpreter", lambda: bundled)
+        monkeypatch.setattr(env, "_INTERPRETER_SCRIPTS_DIR", str(scripts))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: None)
+
+        cli_doctor._doctor_path_launcher()
+
+        return capsys.readouterr().out, str(scripts), render._INDENT
+
+    @pytest.mark.parametrize("folder", ["venv", "my venv"])
+    def test_names_the_scripts_folder_holding_kirocrew_exe(
+        self, monkeypatch, tmp_path, capsys, folder
+    ) -> None:
+        out, scripts, indent = self._run(monkeypatch, tmp_path, capsys, folder=folder)
+
+        # The folder sits alone on its own line, unwrapped, so it pastes whole.
+        assert (
+            out
+            == f"  kirocrew CLI: ⏹ not on PATH (add the folder below to PATH)\n{indent}{scripts}\n"
+        )
+
+    @pytest.mark.parametrize(("exe", "bundled"), [(False, False), (True, True)])
+    def test_no_usable_kirocrew_exe_names_no_folder_and_no_setup(
+        self, monkeypatch, tmp_path, capsys, exe, bundled
+    ) -> None:
+        """No `kirocrew.exe` beside the interpreter, or the desktop bundle's, whose
+        `.exe` names the build machine's interpreter: nothing to add to PATH."""
+        out, _scripts, _indent = self._run(monkeypatch, tmp_path, capsys, exe=exe, bundled=bundled)
+
+        assert out == "  kirocrew CLI: ⏹ not on PATH\n"
+
+    def test_posix_keeps_the_setup_hint(self, monkeypatch, tmp_path, capsys) -> None:
+        out, _scripts, _indent = self._run(monkeypatch, tmp_path, capsys, windows=False)
+
+        assert out == "  kirocrew CLI: ⏹ not on PATH (run `kirocrew setup` to link it)\n"
+
+
 class TestToolboxPathLauncher:
     """A Toolbox install's `kirocrew` on PATH resolves to Toolbox's shared
     `toolbox-exec` dispatcher, never to this install's binary, so the row asks the
@@ -930,10 +984,11 @@ class TestCliInstallerResidue:
         assert "kiro-cli installer residue" in out
         assert "2 in" in out
         assert "2.0 MiB" in out
-        # The remedy must name the setting AND its cost, so a user is not talked
-        # into silently disabling their own security updates.
-        assert "app.disableAutoupdates true" in out
-        assert "per-user" in out
+        # Kiro Crew does not run kiro-cli, so the remedy is the delete alone: no
+        # kiro-cli command or setting is suggested.
+        assert "Fix: delete kiro-installer* from" in out
+        assert "kiro-cli update" not in out
+        assert "disableAutoupdates" not in out
         assert issues == ["kiro-cli installer residue in temp"]
 
     def test_unusable_temp_volume_does_not_crash_doctor(self, monkeypatch, capsys) -> None:
@@ -1001,7 +1056,7 @@ class TestCliInstallerResidue:
         out = capsys.readouterr().out
         assert f"⚠️  2 in the runtime folders under {root}\n" in out
         assert "reclaimable: 2.0 MiB\n" in out
-        assert f"Fix: delete kiro-installer* from the runtime folders under {root}," in out
+        assert f"Fix: delete kiro-installer* from the runtime folders under {root}." in out
         assert str(temp) not in out
         assert issues == ["kiro-cli installer residue in temp"]
 
@@ -1018,7 +1073,7 @@ class TestCliInstallerResidue:
         out = capsys.readouterr().out
         assert f"⚠️  2 in {temp} and the runtime folders under {root}\n" in out
         assert (
-            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}," in out
+            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}." in out
         )
 
     def test_runtime_folders_share_one_cap_and_print_floors(

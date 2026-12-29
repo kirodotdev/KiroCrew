@@ -17,7 +17,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, RefreshCw, ShoppingBag, X } from 'lucide-react'
 import { Btn, EmptyState, IconButton, PageHeader, SearchInput } from '../../components/ui'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -35,14 +35,19 @@ import { categoryCounts, categoryFor, categoryLabel, type Category } from '../..
 import { editorialCopy } from '../../components/appstore/editorialCopy'
 import { sourceKey, sourceRowKey, type RegistryApp } from '../../components/appstore/types'
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import { exploreSeed, rankByUsage } from '../../components/appstore/usageRank'
 import { api } from '../../api/client'
-import { useConnected } from '../../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
+import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
+import PageIntro from '../../components/PageIntro'
+import { usePageIntro } from '../../hooks/usePageIntro'
+import { appPathname } from '../../lib/basePath'
 import useAppsData from './useAppsData'
 import { useAppActions } from './useAppActions'
 import { useAppUpdates } from './useAppUpdates'
@@ -51,6 +56,7 @@ import { cardDataKey } from './cardDataKey'
 import {
   registryListingFailureMessage, registryRefreshFailureMessage,
 } from '../../components/appstore/registryRefreshMessage'
+import { getRegistryFetchNoticeFooter } from '../../components/appstore/registryFetchNoticeFooter'
 
 /**
  * Which app in a featured card has an action in flight, or null.
@@ -131,6 +137,8 @@ export default function DiscoverPage() {
 const UPDATES_PATH = '/apps/-/updates'
 
 type DiscoverTab = 'featured' | 'updates'
+/** All apps order: usage with explore picks (default), or an explicit sort. */
+type SortKey = 'recommended' | 'name' | 'category' | 'updated'
 
 /** URL → sub-tab. Anything that is not the Updates path is Featured — `/apps`
  *  is the default mount and stays the canonical Featured URL. */
@@ -145,8 +153,21 @@ function DiscoverPageBody() {
   const [category, setCategory] = useState<Category | 'all'>('all')
   const [source, setSource] = useState<string | null>(null)
   const [installedOnly, setInstalledOnly] = useState(false)
-  const [sort, setSort] = useState<'name' | 'category'>('name')
+  const [sort, setSort] = useState<SortKey>('recommended')
+  // One seed per page visit; it changes by UTC day, so the explore picks hold
+  // still across refreshes.
+  const [seed] = useState(() => exploreSeed())
   const [sourcesOpen, setSourcesOpen] = useState(false)
+  // One visit for both tabs. Sources as it is now, for a new chat that is ready
+  // after the guide's button was pressed: open, the user stays on this page.
+  // Once this visit is over it stays true, so that chat never takes a later visit away.
+  // The browser already on another page's address, while this one is still drawn, stays too.
+  const intro = usePageIntro('discover')
+  const sourcesOpenNow = useRef(sourcesOpen)
+  useEffect(() => {
+    sourcesOpenNow.current = sourcesOpen
+    return () => { sourcesOpenNow.current = true }
+  }, [sourcesOpen])
   const [successMsg, setSuccessMsg] = useState('')
   /* Whether the success notice carries the Library link. Only the
      install-from-path flow sets it — that notice hands off to another page
@@ -162,6 +183,7 @@ function DiscoverPageBody() {
   // The store refresh, Enable and the Updates tab write to the gateway, so each
   // is refused while it is offline (offlineProps names why), as on the Library.
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
   /* Sub-tab state (V1 mockup: Featured | Updates). Component-internal state
@@ -183,6 +205,7 @@ function DiscoverPageBody() {
     apps, appsError, registryError, loading,
     browseApps, featuredSections, categories, sources, updatables,
     announceAppsChanged, registriesUnknown, catalogUnavailable, catalogFetchSkipped, registryFetchFailures,
+    usageScores,
   } = useAppsData()
 
   // Each added Kiro Space store is one more source in the rail.
@@ -214,9 +237,9 @@ function DiscoverPageBody() {
     apps, browseApps, appsError, registryError, announceAppsChanged, sources, registriesUnknown,
   })
   // The Updates tab's waiting list: the enabled apps the Library tile and the
-  // sidebar row mark, by the same test as their detail page's banner.
+  // sidebar row mark.
   const waitingApps = useMemo(
-    () => apps.filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)),
+    () => apps.filter(a => a.enabled && hasPermissionsWaiting(a)),
     [apps],
   )
 
@@ -316,6 +339,10 @@ function DiscoverPageBody() {
     registryListingFailureMessage(registryFetchFailures ?? []),
   ].filter(Boolean).join('\n')
   const showFetchNotice = fetchNotice !== '' && fetchNotice !== dismissedFetchNotice
+  // An edition's own line under the notice (registryFetchNoticeFooter), inside it
+  // so it closes and returns with it. None in the stock build.
+  const fetchNoticeFooter = getRegistryFetchNoticeFooter()
+  const FetchNoticeFooter = fetchNoticeFooter?.component
   const handleRefresh = async () => {
     if (refreshing || !connected) return
     setRefreshing(true)
@@ -401,10 +428,15 @@ function DiscoverPageBody() {
 
   const filteredBrowse = useMemo(() => {
     const list = [...(installedOnly ? installedBrowse : categoryBrowse)]
+    // Recommended orders the browsing view only: a search lists its matches by
+    // name, as it did before, so what is typed decides what shows first.
+    if (sort === 'recommended' && !query.trim()) return rankByUsage(list, { seed, scores: usageScores, compare: compareText })
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
-      : compareText(a.displayName, b.displayName))
-  }, [categoryBrowse, installedBrowse, installedOnly, sort])
+      : sort === 'updated'
+        ? compareRecentlyUpdated(a, b)
+        : compareText(a.displayName, b.displayName))
+  }, [categoryBrowse, installedBrowse, installedOnly, sort, query, seed, usageScores])
 
   /* Editorial placements survive category picks, but not a search or source
      filter: unrelated featured apps would contradict the selected source. */
@@ -469,7 +501,7 @@ function DiscoverPageBody() {
             // drops a keyboard user's focus to the page for the whole refresh.
             aria-label={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
             title={refreshing ? i18nT('pages.appsPage.refreshing_store') : i18nT('pages.appsPage.refresh_store')}
-            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'))}
+            {...offlineProps(connected, offlineVerb, i18nT('pages.appsPage.refresh_store'), connecting)}
             onClick={handleRefresh}
             aria-disabled={refreshing || !connected || undefined}
             className="aria-disabled:opacity-30 aria-disabled:cursor-default"
@@ -494,7 +526,8 @@ function DiscoverPageBody() {
         </>}
       />
 
-      <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
+      <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0 ${intro.focusable ? 'outline-none' : ''}`}>
+        {intro.shown && <PageIntro page="discover" className="pl-rail-offset-0 pr-rail-offset-0" stay={() => sourcesOpenNow.current || !['/apps', UPDATES_PATH].some(path => matchPath(path, appPathname()))} onClose={intro.close} onTurnOff={intro.turnOff} />}
         {/* Width cap on the content column only (the scrollbar stays at the
             viewport edge). Discover is the one storefront surface: uncapped,
             an ultrawide monitor stretches the lead card's 16:9 art and the
@@ -515,23 +548,26 @@ function DiscoverPageBody() {
             TabsCount hides the count at zero, so no badge noise when
             everything is current. */}
         <div className={TABS_RAIL_ROW_CLASS}>
-          <TabsList aria-label={i18nT('pages.discoverPage.title')}>
-            <TabsTrigger value="featured">
-              <span>{i18nT('pages.discoverPage.tab_featured')}</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="updates"
-              title={updatables.length > 0
-                ? i18nT('pages.discoverPage.updates_badge_label', { count: updatables.length })
-                : undefined}
-            >
-              <span>{i18nT('pages.discoverPage.tab_updates')}</span>
-              <TabsCount value={updatables.length} />
-            </TabsTrigger>
-          </TabsList>
+          {/* Replace the parent gutter for the tabs without moving the rule. */}
+          <div className="-mx-4 pl-rail-offset-4 pr-rail-offset-4 md:-mx-6 md:pl-rail-offset-6 md:pr-rail-offset-6">
+            <TabsList aria-label={i18nT('pages.discoverPage.title')}>
+              <TabsTrigger value="featured">
+                <span>{i18nT('pages.discoverPage.tab_featured')}</span>
+              </TabsTrigger>
+              <TabsTrigger
+                value="updates"
+                title={updatables.length > 0
+                  ? i18nT('pages.discoverPage.updates_badge_label', { count: updatables.length })
+                  : undefined}
+              >
+                <span>{i18nT('pages.discoverPage.tab_updates')}</span>
+                <TabsCount value={updatables.length} />
+              </TabsTrigger>
+            </TabsList>
+          </div>
         </div>
         {/* Notifications. No hand-off on the error notice: the SourcesPopover's
-            install-path input shares this page — navigating away would discard
+            form for a source shares this page — navigating away would discard
             what the user typed. An Update All notice that sends apps to their
             details (repository trust, chat-control consent) carries a button
             per app to the detail page; a trust app's button reruns the update
@@ -545,7 +581,7 @@ function DiscoverPageBody() {
             footer={handoffButtons(displayError)}
           />
         )}
-        {/* No hand-off: the SourcesPopover's install-path input shares this
+        {/* No hand-off: the SourcesPopover's form for a source shares this
             page, and navigating away would discard what the user typed. */}
         {showFetchNotice && (
           <ErrorNotice
@@ -554,6 +590,11 @@ function DiscoverPageBody() {
             onDismiss={() => setDismissedFetchNotice(fetchNotice)}
             className="mb-4 animate-rise"
             testId="registry-fetch-notice"
+            footer={fetchNoticeFooter && FetchNoticeFooter ? (
+              <ErrorBoundary scope={`registry-fetch-notice-footer:${fetchNoticeFooter.id}`} fallback={null}>
+                <FetchNoticeFooter failures={registryFetchFailures ?? []} />
+              </ErrorBoundary>
+            ) : undefined}
           />
         )}
         <StatusNotice
@@ -639,7 +680,7 @@ function DiscoverPageBody() {
                     <button
                       type="button"
                       className="text-accent text-sm font-medium hover:underline bg-transparent border-none cursor-pointer aria-disabled:opacity-30 aria-disabled:cursor-default"
-                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'))}
+                      {...offlineProps(connected, offlineVerb, i18nT('pages.discoverPage.updates_retry'), connecting)}
                       onClick={handleRefresh}
                       aria-disabled={refreshing || !connected || undefined}
                     >
@@ -669,6 +710,7 @@ function DiscoverPageBody() {
               updatingAll={updatingAll}
               updatePending={updatePending}
               connected={connected}
+              connecting={connecting}
               onUpdate={runUpdate}
               onUpdateAll={updateAll}
             />
@@ -760,6 +802,7 @@ function DiscoverPageBody() {
                       featuredBusyName(actionLoading, section.apps)
                     }
                     connected={connected}
+                    connecting={connecting}
                     onGet={name => getApp(name)}
                     onEnable={name => enableApp(name)}
                     onOpenApp={(name, e) => openDetail(name, e)}
@@ -806,10 +849,13 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['recommended', 'name', 'category', 'updated']}
+                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category'), i18nT('pages.appsPage.recently_updated')]}
                       value={sort}
-                      onChange={v => setSort(v as 'name' | 'category')}
+                      onChange={v => setSort(v as SortKey)}
+                      // The trigger hugs the picked label, so the list must not
+                      // take its width: "Name" would clip "Recommended".
+                      contentClassName="min-w-max"
                       aria-label={i18nT('pages.appsPage.sort_apps')}
                       style={{ flexShrink: 0 }}
                     />
@@ -850,6 +896,7 @@ function DiscoverPageBody() {
                            `|| !!updatingAll` freeze no longer applies here. */
                         busy={actionLoading === `${app.name}:enable`}
                         connected={connected}
+                        connecting={connecting}
                         onOpen={e => openDetail(app.name, e)}
                         onGet={() => getApp(app.name)}
                         onUpdate={() => updateApp(app.name)}

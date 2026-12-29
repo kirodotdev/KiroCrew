@@ -268,7 +268,8 @@ function renderSidebar(opts: RenderOpts = {}) {
   const store = createTestStore({
     dashboard: {
       ...defaults.dashboard,
-      status: {}, connected: opts.connected ?? true, slots, approvalMode: 'normal',
+      // Offline here is an outage: the first socket has closed (#52479).
+      status: {}, connected: opts.connected ?? true, firstSocketPending: false, slots, approvalMode: 'normal',
       channelTrusted: false, refreshTrigger: 0, unreadSlots: [], updateProgress: null,
       slotsLoaded: true,
       subagentRunning: {}, subagentDetails: {}, subagentText: {},

@@ -31,7 +31,7 @@ import { applyAutoStamps } from '../../scripts/lib/ui-auto-stamp.mjs'
 import { UI_CONDITIONS, UI_REVEAL_STATES } from './conditions'
 
 type AutoLoc = {
-  id: string; guide_policy?: string
+  id: string; guide_policy?: string; placements?: { requires: unknown[] }[]
   guide_plan?: { placements: { id: string; route: string | null; steps: { id: string; location: string }[] }[] }
 }
 type Artifact = { base_build_digest: string; build_digest: string; coverage: Record<string, unknown>; locations: AutoLoc[] }
@@ -202,11 +202,11 @@ describe('auto locations from buildUiIndex', () => {
     { path: '/settings', catchAll: false, redirect: null },
     { path: '/settings/:tab', catchAll: false, redirect: null },
   ]
-  const build = (autoCandidates: unknown[], guideDeny?: string[], guideCaution?: string[]) => buildUiIndex({
+  const build = (autoCandidates: unknown[], guideDeny?: string[], guideCaution?: string[], schedule: Record<string, unknown> = {}) => buildUiIndex({
     surfaces: [
       { navId: 'chat', route: '/chat', label: 'Sessions', labelKey: 'nav.chat', group: 'Main' },
       { navId: 'settings', route: '/settings', label: 'Settings', labelKey: 'nav.settings', group: 'Bottom' },
-      { navId: 'schedule', route: '/schedule', label: 'Schedule', labelKey: 'nav.schedule', group: 'Main' },
+      { navId: 'schedule', route: '/schedule', label: 'Schedule', labelKey: 'nav.schedule', group: 'Main', ...schedule },
     ],
     extraPages: [], extraTitleKeys: {}, capabilityTabs: [], settingsSubs: {}, settingsTabPreview: {},
     settingsTabs: [{ id: 'chat', key: 'tab.chat' }],
@@ -295,6 +295,16 @@ describe('auto locations from buildUiIndex', () => {
     const retry = byId(r).get('auto:page.chat:k.retry')!
     expect(retry.guide_policy).toBe('caution')
     expect(retry.guide_plan!.placements[0].steps[0]).toMatchObject({ caution: true })
+  })
+
+  it("keeps a page's on/off switch on its rail row, so a control on the page is still guided", () => {
+    const r = build([c('k.retry', 'auto:page.schedule:S:k.retry', { page: 'page.schedule' })], undefined, undefined, { configSwitch: 'dashboard.schedule_enabled' })
+    expect(r.errors).toEqual([])
+    const m = byId(r)
+    expect(m.get('page.schedule')!.placements![0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
+    const retry = m.get('auto:page.schedule:k.retry')!
+    expect(retry.placements!.map((p) => p.requires)).toEqual([[]])
+    expect(retry.guide_policy).toBe('point')
   })
 
   it('the artifact counts the policies and carries its own digest over the base', () => {

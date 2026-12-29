@@ -21,7 +21,6 @@ from acp_runtime_helpers import _spawn_client_mod
 from spawn_test_helpers import strip_spawn_shim
 
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError, _ColdStartAdmission
-from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import await_until
 
@@ -29,22 +28,26 @@ from kiro_crew.testing.wait import await_until
 def test_runtime_uses_clients_augmented_kiro_bin_resolver():
     """Every spawn path must resolve kiro-cli via the SAME augmented-PATH resolver
     as AcpClient, so a non-login gateway finds a ~/.local/bin install; a bare
-    shutil.which(PATH) misses it. Read as source: harnesses resolve at call time."""
+    shutil.which(PATH) misses it. Read as source: harnesses resolve at call time.
+    The KAS harness resolves no kiro-cli at all: every KAS spawn runs Kiro Crew's
+    own engine (``acp/kas_route.py``)."""
     import inspect
 
     import kiro_crew.acp.client as client_mod
     from kiro_crew.acp.harness import KasHarness, KiroHarness
 
     assert hasattr(client_mod, "_resolve_kiro_bin_for_spawn")
-    for harness in (KiroHarness, KasHarness):
-        source = inspect.getsource(harness.resolve_spawn)
-        assert "_resolve_kiro_bin_for_spawn" in source, harness.__name__
-        assert "shutil.which" not in source, harness.__name__
+    source = inspect.getsource(KiroHarness.resolve_spawn)
+    assert "_resolve_kiro_bin_for_spawn" in source
+    assert "shutil.which" not in source
+    for method in (KasHarness.resolve_spawn, KasHarness._bundle_spawn_plan):
+        source = inspect.getsource(method)
+        assert "_resolve_kiro_bin" not in source, method.__name__
+        assert "shutil.which" not in source, method.__name__
 
 
-@pytest.mark.parametrize("backend", [None, ACP_BACKEND_KAS])
 @pytest.mark.asyncio
-async def test_runtime_missing_kiro_bin_reports_the_directories_it_searched(backend):
+async def test_runtime_missing_kiro_bin_reports_the_directories_it_searched():
     """The runtime spawn path must DIAGNOSE a missing Kiro CLI, not just name it.
 
     Like ``AcpClient._spawn`` (``env.describe_search_path``), it names every directory
@@ -56,8 +59,6 @@ async def test_runtime_missing_kiro_bin_reports_the_directories_it_searched(back
     searched = [os.path.join(os.sep, "managed-bin"), os.path.join(os.sep, "path-bin")]
     unsearched = os.path.join(os.sep, "never-checked")
     rt = AcpRuntime(work_dir="/tmp")
-    if backend is not None:
-        rt._acp_backend = backend
 
     async def _no_bin(*, environ=None, home=None):
         return None

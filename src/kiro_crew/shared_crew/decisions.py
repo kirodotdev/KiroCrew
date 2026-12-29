@@ -128,12 +128,19 @@ def running_turn_initiator(slot: Any) -> Principal:
     A message queued behind the turn writes its row when it is sent, so the
     newest user row can belong to someone still waiting for an answer. A turn
     opened by a person's own row (``_turn_row``, frozen when it started) is
-    named by that row. Any other turn (a recovery replay, a nudge, a sub-agent
-    completion, no row at all) reads the newest user row.
+    named by that row, and so is one whose row names an author (a late approval passed
+    on, for the person who started the turn that asked; a retry, for its turn's). Any
+    other turn (a nudge, a sub-agent completion, no row at all) reads the newest user row.
     """
     row = getattr(slot, "_turn_row", None)
-    if isinstance(row, dict) and row.get("role") == "user":
-        return turn_initiator([row])
+    if isinstance(row, dict):
+        from kiro_crew.shared_crew.contracts import principal_or_unknown
+
+        if row.get("role") == "user":
+            return turn_initiator([row])
+        meta = row.get("meta")
+        if isinstance(meta, dict) and _AUTHOR_META_KEY in meta:
+            return principal_or_unknown(meta[_AUTHOR_META_KEY])
     return turn_initiator(getattr(slot, "messages", None))
 
 
@@ -449,6 +456,13 @@ def open_slot_approval(state: Any, slot: Any, request_id: str) -> str:
     return decision_id
 
 
+def approval_initiator(state: Any, slot: Any, decision_id: str) -> Principal:
+    """Who the decision of *slot*'s open card names as its initiator. A row written since it
+    opened can be another person's, so the turn is asked only when no decision is kept."""
+    decision = decisions_for(state).get(decision_id)
+    return running_turn_initiator(slot) if decision is None else decision.initiator
+
+
 def settle_slot_approval(state: Any, decision_id: str, fut: Any, *, withdrawn: bool) -> None:
     """Close a slot approval's decision once its wait ended. Never raises.
 
@@ -488,7 +502,7 @@ def conflict_body(resolution: Resolution) -> dict[str, Any]:
 
 # -- Approval handler seams ------------------------------------------------
 #
-# ``dashboard.chat_api.slot_approval`` calls these after every existing gate has
+# ``dashboard.chat_api.slot_approve`` calls these after every existing gate has
 # admitted the caller. Replies are ``(status, body)`` so the handler keeps its
 # own ``web.json_response`` calls.
 
@@ -593,12 +607,21 @@ def resolve_state_approval(
         session_key,
         system_initiator(str(record.get("source") or "")),
     )
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
+    from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
+
+    # A deny-rule override card's allow (the route checked the owner's own click):
+    # never a plain approve, which ``resolve_state`` refuses on such a card.
     resolution = registry.resolve(
         decision_id,
         response_id=response_id,
         responder=request_principal(request),
         outcome=resolved,
-        apply=lambda: bool(state.resolve_state_approval(request_id, approved)),
+        apply=(
+            (lambda: ApprovalCoordinator.resolve_state_override(state, request_id, resolved))
+            if approved and resolved in DENY_OVERRIDE_ACTIONS
+            else (lambda: bool(state.resolve_state_approval(request_id, approved)))
+        ),
     )
     if resolution.applied and resolution.decision is not None:
         broadcast_decision(state, resolution.decision)

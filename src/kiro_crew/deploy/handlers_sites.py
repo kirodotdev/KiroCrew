@@ -152,9 +152,88 @@ async def _resolve_profile(params: dict[str, Any]) -> tuple[str, str]:
 
 
 def _safe_site_id(raw: str) -> str:
-    """Normalize a site id to a tag/label-safe slug."""
+    """Normalize a site id to a tag/label-safe slug of at most ``_SITE_ID_MAX`` characters.
+
+    An id that fits is returned as is. A longer one (artifact slugs run to 80
+    characters) keeps its first 51 characters and gets ``_`` plus the first 12 hex
+    digits of the SHA-256 of the whole normalized id, so two long slugs that share
+    a prefix get two sites. Artifact slugs never contain ``_``, so no artifact
+    slug equals a hashed id. The result fits, so normalizing it again returns it
+    unchanged. ``deploySiteIdFor`` in ``website/src/lib/publishHelpers.ts``
+    computes the same id for the dashboard.
+    """
     s = "".join(c if (c.isalnum() or c in "-_") else "-" for c in (raw or "").strip().lower())
-    return s.strip("-_")[:_SITE_ID_MAX]
+    s = s.strip("-_")
+    if len(s) <= _SITE_ID_MAX:
+        return s
+    import hashlib  # local: a module-level name in a facade owner changes what the facade serves
+
+    digest = hashlib.sha256(s.encode("utf-8")).hexdigest()[:12]
+    return f"{s[:_SITE_ID_MAX - 13].rstrip('-_')}_{digest}"
+
+
+def _site_id_candidates(raw: str) -> list[str]:
+    """The ids an EXISTING site for *raw* may be tagged with, the current one first.
+
+    After ``_safe_site_id(raw)`` come the normalized id cut to 64 characters, which
+    is how a long id is tagged on a site deployed with plain truncation, and *raw*
+    itself when it is already a tag-safe id of up to 64 characters, such as a
+    listed cut id that ends in ``-``. Only lookups of a site that exists use the
+    extra ids; a deploy always creates under ``_safe_site_id``.
+    """
+    s = "".join(c if (c.isalnum() or c in "-_") else "-" for c in (raw or "").strip().lower())
+    exact = (raw or "").strip().lower()
+    out = [_safe_site_id(raw), s.strip("-_")[:_SITE_ID_MAX]]
+    if 0 < len(exact) <= _SITE_ID_MAX and exact == s:
+        out.append(exact)
+    return [c for c in dict.fromkeys(out) if c]
+
+
+async def _resolve_site_id(raw: str, profile: str, region: str) -> str:
+    """The first of :func:`_site_id_candidates` that tags a live site, else the current id.
+
+    An input with one candidate costs no lookup here.
+    """
+    candidates = _site_id_candidates(raw)
+    if len(candidates) <= 1:
+        return candidates[0] if candidates else ""
+    for candidate in candidates:
+        if await asyncio.to_thread(engine.find_site_by_tag, candidate, profile, region):
+            return candidate
+    return candidates[0]
+
+
+async def _deploy_site_id(raw: str, artifact_slug: str, profile: str, region: str) -> str:
+    """The site id a deploy of *artifact_slug* writes to.
+
+    That is ``_safe_site_id(raw)``, unless no site carries it and the site tagged
+    with the id cut to 64 characters is this artifact's own: its distribution id
+    equals the one the artifact recorded at its last deploy. Then the deploy
+    updates that site in place. A cut id alone cannot tell two long artifacts
+    apart, so a site the artifact never recorded is never reused.
+    """
+    candidates = _site_id_candidates(raw)
+    site_id = candidates[0] if candidates else ""
+    if len(candidates) < 2 or not artifact_slug:
+        return site_id
+    if await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region):
+        return site_id
+    cut = candidates[1]
+    site = await asyncio.to_thread(engine.find_site_by_tag, cut, profile, region)
+    if not site:
+        return site_id
+
+    def _recorded_distribution() -> str:
+        try:
+            art = get_default_store().get(artifact_slug)
+        except ArtifactNotFoundError:  # the deploy's own lookup answers 404 below
+            return ""
+        meta = getattr(art, "webapp_metadata", None)
+        target = getattr(meta, "deploy_target", None)
+        return str(getattr(target, "distribution_id", "") or "")
+
+    recorded = await asyncio.to_thread(_recorded_distribution)
+    return cut if recorded and site.get("distribution_id", "") == recorded else site_id
 
 
 # --- testable core (no aiohttp Request) ------------------------------------
@@ -225,6 +304,9 @@ async def _do_deploy(
                 return 400, {"error": "provide exactly one of artifact_slug or local_dir"}
             if not _HAS_ARTIFACTS:
                 return 500, {"error": "artifact store unavailable"}
+            site_id = await _deploy_site_id(
+                str(params.get("site_id", "")), artifact_slug, profile, region
+            )
 
             def _resolve_webapp(slug: str) -> tuple[Path | None, str]:
                 """Blocking helper: generation + webapp root in one thread hop."""
@@ -480,7 +562,6 @@ async def _do_deploy(
                 findings, byte_size = await asyncio.to_thread(_scan_tree, staged_src)
                 src_dir = str(staged_src)
             except Exception:
-                # Cleanup staging on error
                 await asyncio.to_thread(shutil.rmtree, str(staged_path), True)
                 raise
 
@@ -587,6 +668,7 @@ async def _do_deploy(
         # Resolve the SHARED base-stack bucket (same as deploy.sh / reaper)
         # BEFORE deploying — if ttl_hours > 0 the reaper MUST exist.
         manifest_bucket = ""
+        base_domain = ""
         try:
             base_rc, base_out, _ = await asyncio.to_thread(
                 engine.run_aws,
@@ -608,6 +690,7 @@ async def _do_deploy(
             if base_rc == 0 and base_out:
                 base_outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(base_out)}
                 manifest_bucket = base_outputs.get("BucketName", "")
+                base_domain = base_outputs.get("DistributionDomainName", "")
         except Exception:  # noqa: BLE001
             pass
 
@@ -682,6 +765,18 @@ async def _do_deploy(
 
         result = await asyncio.to_thread(engine.deploy, site_id, src_dir, profile, region)
         _audit("deploy", site_id, "ok")
+        # The host AWS returned for this deploy, artifact or local_dir alike: the
+        # only proof a webapp card may frame it (deployed_hosts). Best-effort.
+        # Imported here: a module-level name in a facade owner changes what
+        # kiro_crew.deploy.handlers serves (code-style.md).
+        from kiro_crew.deploy import deployed_hosts
+
+        # The shared base-stack distribution is this owner's too (deploy.sh and
+        # deploy-app.sh publish through it).
+        await asyncio.to_thread(
+            deployed_hosts.record_deployed_urls,
+            [str(result.get("url", "")), f"https://{base_domain}/" if base_domain else ""],
+        )
 
         # Write the .kirocrew-deploy.json manifest (same shape that deploy.sh
         # writes) so the reaper knows the TTL. Dashboard deploys persist
@@ -854,6 +949,7 @@ async def _do_recall(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     if not site_id:
         return 400, {"error": "site_id is required"}
     try:
+        site_id = await _resolve_site_id(str(params.get("site_id", "")), profile, region)
         if params.get("confirm") is not True:
             site = await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region)
             if not site:
@@ -904,6 +1000,7 @@ async def _do_destroy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     if not site_id:
         return 400, {"error": "site_id is required"}
     try:
+        site_id = await _resolve_site_id(str(params.get("site_id", "")), profile, region)
         if params.get("confirm") is not True:
             site = await asyncio.to_thread(engine.find_site_by_tag, site_id, profile, region)
             if not site:
@@ -946,6 +1043,43 @@ async def _do_destroy(params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return 502, {"error": _safe_err(e), "missing_statement": e.missing_statement}
 
 
+async def _record_base_stack_host(profile: str, region: str) -> None:
+    """Record the shared base-stack distribution of ``profile`` as deployed.
+
+    ``deploy.sh`` / ``deploy-app.sh`` publish through it, and ``engine.list_sites``
+    skips it (it carries no site tag), so the listing backfill would miss it.
+    Best-effort: a failed lookup records nothing and never fails the listing.
+    """
+    from kiro_crew.deploy import deployed_hosts
+
+    try:
+        rc, out, _ = await asyncio.to_thread(
+            engine.run_aws,
+            [
+                "cloudformation",
+                "describe-stacks",
+                "--stack-name",
+                "kirocrew-deploy-base",
+                "--query",
+                "Stacks[0].Outputs",
+                "--output",
+                "json",
+                "--region",
+                region,
+            ],
+            profile,
+            15,
+        )
+        if rc != 0 or not out:
+            return
+        outputs = {o["OutputKey"]: o["OutputValue"] for o in json.loads(out)}
+    except Exception:  # noqa: BLE001 -- best-effort backfill
+        return
+    domain = str(outputs.get("DistributionDomainName", ""))
+    if domain:
+        await asyncio.to_thread(deployed_hosts.record_deployed_urls, [f"https://{domain}/"])
+
+
 async def _do_list() -> tuple[int, dict[str, Any]]:
     """List sites across ALL registered profiles, tagging each with its profile.
 
@@ -974,6 +1108,9 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
 
     async def _fetch_one(entry: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
         async with _SEM:
+            # First and on its own: a profile that cannot list tags may still read
+            # its base stack (best-effort; it never raises).
+            await _record_base_stack_host(entry["name"], entry["region"] or DEFAULT_REGION)
             try:
                 sites = await asyncio.to_thread(
                     engine.list_sites, entry["name"], entry["region"] or DEFAULT_REGION
@@ -1001,6 +1138,16 @@ async def _do_list() -> tuple[int, dict[str, Any]]:
                 continue
             seen.add(key)
             merged.append(s)
+    # Sites read live under the owner's own profiles are this install's to frame:
+    # this backfills hosts deployed before the record existed (deployed_hosts).
+    from kiro_crew.deploy import deployed_hosts
+
+    await asyncio.to_thread(
+        # Every successful profile's rows, not only the deduped ones shown: a
+        # profile that could not read a distribution lists it with no URL.
+        deployed_hosts.record_deployed_urls,
+        [str(s.get("url", "")) for sites, err in results if not err for s in sites],
+    )
     payload: dict[str, Any] = {"sites": merged, "configured": True}
     if errors:
         # The listing names at most ten failing profiles; past that it says

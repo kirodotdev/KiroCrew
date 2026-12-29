@@ -8,6 +8,7 @@ import pytest
 from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F401 - fixture
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 from acp_client_helpers import _POSIX_ONLY
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
 from kiro_crew.testing.ids import UNALLOCATABLE_PID, unallocatable_pids
@@ -604,8 +605,8 @@ class TestKillProcess:
         client._child_pids = {}
 
         with (
-            patch("os.killpg") as mock_killpg,
-            patch("os.getpgid", return_value=12345),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.getpgid", return_value=12345),
             patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
             patch("kiro_crew.acp.client._kill_escaped_children") as mock_esc,
         ):

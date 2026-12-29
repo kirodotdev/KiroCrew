@@ -238,6 +238,46 @@ async def test_prepare_for_session_is_none_without_a_choice(tmp_path, monkeypatc
     assert await session_launch.prepare_for_session(None) is None
 
 
+#: A choice row an older build wrote for a chat on Kiro Cloud Sessions (removed).
+_CLOUD_ROW = {"provider": "kiro_cloud", "configuration": "cloud", "cloud_session": "kas-sid-1"}
+
+
+@sync
+async def test_a_chat_bound_to_the_removed_kiro_cloud_is_refused_before_compute(
+    tmp_path, monkeypatch
+):
+    """Its conversation lives in Kiro's cloud, so it is neither run here nor moved
+    to another provider, even when a Coder profile now has its id."""
+    _home(monkeypatch, tmp_path)
+    profile = SimpleNamespace(id="cloud", name="C", template="micro", workdir="/w")
+    monkeypatch.setattr(
+        live, "snapshot", lambda: SimpleNamespace(session_environments=_config(profiles=[profile]))
+    )
+    _choices(tmp_path)._write({"dashboard:c": dict(_CLOUD_ROW)})
+    checked: list[int] = []
+    with pytest.raises(SessionEnvironmentUnavailable) as refused:
+        await session_launch.prepare_for_session(
+            "dashboard:c", before_compute=lambda: checked.append(1)
+        )
+    assert str(refused.value) == session_launch.KIRO_CLOUD_REMOVED
+    assert "Settings" not in str(refused.value)
+    assert checked == []
+
+
+def test_a_kiro_cloud_row_is_never_written_and_its_subagent_carries_no_cloud_session(tmp_path):
+    choices = _choices(tmp_path)
+    with pytest.raises(ValueError):
+        choices.set("dashboard:new", "cloud", "kiro_cloud")
+    choices._write({"dashboard:c": dict(_CLOUD_ROW), "subagent:s": dict(_CLOUD_ROW)})
+    # A subagent of such a chat follows it (and is refused the same way), but no
+    # Kiro cloud session id is carried onto its row any more.
+    assert choices.inherit("subagent:s", "dashboard:c") == "cloud"
+    row = json.loads((tmp_path / "coder" / "session-choices.json").read_text())["sessions"][
+        "subagent:s"
+    ]
+    assert row == {"provider": "kiro_cloud", "configuration": "cloud", "parent": "dashboard:c"}
+
+
 @sync
 async def test_a_subagent_start_reports_provisioning_on_itself_not_its_root(tmp_path, monkeypatch):
     root, child = "dashboard:root-p", "subagent:child-p"

@@ -35,7 +35,7 @@ BOUND = {"option": _ASK_MAX_OPTIONS, "question": _ASK_MAX_QUESTIONS}
 
 # Shrink-only: (repo-relative file, stated count) pairs that are wrong on main
 # today. Correcting the skill text means deleting its row.
-STALE_BASELINE = frozenset({("builtin_skills/find-sources/SKILL.md", "four option")})
+STALE_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 
 def _sentences(text: str) -> list[str]:

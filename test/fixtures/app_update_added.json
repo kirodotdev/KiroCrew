@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "agentTurns": true,
+    "chatLaunch": {"keyPrefix": "demo-", "agents": ["demo"], "memoryModes": ["persistent"], "ownKey": true},
+    "chatSlots": true,
+    "cron": true,
+    "exposeToApps": ["other-app"],
+    "hiddenSessions": true,
+    "jobs": true,
+    "mcpInventory": true,
+    "mcpTools": ["ask_user"],
+    "memory": "shared",
+    "network": true,
+    "proposeCrewmate": true,
+    "sandboxedChildren": true,
+    "spawn": true,
+    "storage": true,
+    "webhookSource": true
+  },
+  "desktop": {
+    "windows": [{"id": "pet", "entry": "pet.mjs", "kind": "overlay", "displays": "all"}],
+    "shortcuts": [{"id": "grab", "accelerator": "CommandOrControl+Shift+M", "window": "pet"}]
+  }
+}

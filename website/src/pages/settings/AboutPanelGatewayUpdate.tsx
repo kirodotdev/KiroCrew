@@ -21,6 +21,7 @@ import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useAppSelector, useAppStore } from '../../store'
 import { selectUpdateInstalling } from '../../components/UpdatePill'
+import { containerImageUpdateDue } from '../../utils/releaseVersion'
 import { InAppUpdateFlow, RestartGatewayButton, copyCommand, useInstalledAndWaiting } from './AboutPanelUpdateFlow'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
@@ -54,9 +55,10 @@ const GATEWAY_CHECK_ERROR_KEYS: Record<string, string> = {
   // Not failures: this gateway is not the update surface for the install it is
   // running inside. A desktop bundle embeds this same backend, so it reaches this
   // code and must defer to the Electron updater; a container is replaced by
-  // pulling a new image.
+  // pulling a new image; Windows refuses a security policy's update commands.
   managed_by_app: 'pages.settings.aboutPanel.update_check_managed_by_app',
   managed_by_image: 'pages.settings.aboutPanel.update_check_managed_by_image',
+  commands_unsupported: 'pages.settings.aboutPanel.update_check_commands_unsupported',
 }
 
 function gwCheckErrorText(code: string): string {
@@ -285,6 +287,8 @@ export function useAboutPanelGatewayUpdate(queryClient: QueryClient, background:
       // `gwFound=false` / `gwChecked=false` and blanked the target — silently
       // discarding the very verdict the switch was made to get.
       if (typeof d?.channel === 'string') setGwChannel(d.channel)
+      // The previous lane's notes would otherwise survive and make Update skip its fresh check.
+      setGwChanges(d?.changes || '')
       setGwFound(d?.update_available === true)
       setGwChecked(d?.check_status === 'succeeded')
       recordLocal(typeof d?.error_code === 'string', d)
@@ -420,6 +424,9 @@ export function AboutPanelGatewayUpdates({
     : (gwStatusLatestDisplay || gwStatusLatest) !== runningVersion ? (gwStatusLatestDisplay || gwStatusLatest) : ''
   // The update a person armed (applies at the next start) and the error the last
   // boot-time apply left, from the status frame.
+  const imageVersion = useAppSelector(s => containerImageUpdateDue(s.dashboard.status) ? s.dashboard.status?.update_image_version || '' : '')
+  const imageCommand = useAppSelector(s => s.dashboard.status?.update_image_command) || ''
+  const imageUpdate = imageVersion ? { version: imageVersion, command: imageCommand } : null
   const armedVersion = useAppSelector(s => s.dashboard.status?.update_armed_version) || ''
   const pendingApplyError = useAppSelector(s => s.dashboard.status?.pending_apply_error) || ''
   // A restart brings in a new build: one is staged, or the served bundle is gone.
@@ -430,6 +437,11 @@ export function AboutPanelGatewayUpdates({
   const installedWaiting = offerWaiting === 'installed'
   const restartReadyVersion = installedWaiting ? gwTarget : ''
   const installing = useAppSelector(selectUpdateInstalling)
+  // A headless Windows desktop install checks the desktop app's own feed, whose
+  // answer carries no changelog lines, as a policy provider's does: an empty
+  // answer there says nothing about the update.
+  const desktopFeedCheck = useAppSelector(s => s.dashboard.status?.update_managed_by) === 'electron'
+  const checkCarriesNoChanges = gwManagedByCommand || desktopFeedCheck
   // The version the In-app Update button names, and whether the step's one
   // button names a version at all: when it does, the button is the step's
   // whole statement and no "is available" line repeats it.
@@ -484,7 +496,7 @@ export function AboutPanelGatewayUpdates({
                   version before running a check of their own. */}
               <ArrowUp size={13} className="lucide-inline text-accent" /> {shownTarget
                 ? i18nT('pages.settings.aboutPanel.named_update_available', { name: botName || 'Kiro Crew', version: shownTarget })
-                : <>{i18nT('pages.settings.aboutPanel.a_new_version')} {i18nT('pages.settings.aboutPanel.is_available')}</>}
+                : i18nT('pages.settings.aboutPanel.a_new_version_is_available')}
             </p>
           )}
           {showManualUpdate ? (
@@ -624,12 +636,13 @@ export function AboutPanelGatewayUpdates({
             <AboutPanelUpdateChanges
               notes={newestIsLocal ? gwChanges : ''}
               sinceBuild
-              checked={!showManualUpdate && !gwManagedByCommand && newestIsLocal && gwCheck.isSuccess}
+              checked={!showManualUpdate && !checkCarriesNoChanges && newestIsLocal && gwCheck.isSuccess}
               version={gwTargetDisplay || gwStatusLatestDisplay || namedTarget || gwStatusLatest}
               // A checkout that applies its own update: its check carries the
               // changelog lines, and this tab has not run the newest one yet.
-              // A command-managed install's provider check carries none.
-              onLoad={!showManualUpdate && !gwManagedByCommand && (!newestIsLocal || !gwCheck.isSuccess) ? () => gwCheck.mutate() : undefined}
+              // A command-managed install's provider check carries none, nor
+              // does a headless desktop install's feed check.
+              onLoad={!showManualUpdate && !checkCarriesNoChanges && (!newestIsLocal || !gwCheck.isSuccess) ? () => gwCheck.mutate() : undefined}
               loading={gwCheck.isPending}
             />
           )}
@@ -662,7 +675,7 @@ export function AboutPanelGatewayUpdates({
               <span className="text-ok text-[13px] flex items-center gap-1.5" data-testid="up-to-date"><CheckCircle2 size={13} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.you_re_on_the_latest_version')}</span>
             )
           )}
-          {gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && gwImageVersion && (
+          {!imageUpdate && gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && gwImageVersion && (
             <span className="text-sm text-muted flex items-center gap-1.5 flex-wrap" data-testid="container-image-available">
               <ArrowUp size={13} className="lucide-inline text-accent" aria-hidden />
               {i18nT('pages.settings.aboutPanel.update_check_image_available', { version: gwImageVersion })}
@@ -672,6 +685,17 @@ export function AboutPanelGatewayUpdates({
                 </a>
               )}
             </span>
+          )}
+          {/* A container below its minimum version, with an image that can be
+              pulled: the only place its pull command shows, since nothing pops up. */}
+          {imageUpdate && (
+            <div className="flex flex-col gap-1.5" data-testid="container-image-required">
+              <span className="text-sm text-muted flex items-center gap-1.5 flex-wrap">
+                <ArrowUp size={13} className="lucide-inline text-accent" aria-hidden />
+                {i18nT('pages.settings.aboutPanel.update_check_image_available', { version: imageUpdate.version })}
+              </span>
+              <CopyCommand><code>{imageUpdate.command}</code></CopyCommand>
+            </div>
           )}
           {gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && (
             <span className="text-muted text-[13px] flex items-center gap-1.5" data-testid="check-not-applicable"><Package size={13} className="lucide-inline" /> {gwCheckErrorText(gwUnavailableReason)}</span>

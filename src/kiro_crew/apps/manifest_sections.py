@@ -88,6 +88,9 @@ class CronEntry:
     # A job that keeps failing past the default still backs off (5 minutes,
     # doubling to an hour) until a run succeeds.
     auto_pause_after_failures: int | None = None
+    # Consecutive failed runs before the failure alert is sent (1..10000).
+    # None = the scheduler default of 1. 0 is refused: "never alert" is silent.
+    alert_after_failures: int | None = None
     # Schedule-page folder NAME to file the job in (names, not ids: a manifest
     # is portable across installs, and folder ids are minted per-machine by the
     # dashboard). Resolved against existing folders at registration; a name
@@ -151,6 +154,8 @@ class CronEntry:
             d["strict_schedule"] = True
         if self.auto_pause_after_failures is not None:
             d["auto_pause_after_failures"] = self.auto_pause_after_failures
+        if self.alert_after_failures is not None:
+            d["alert_after_failures"] = self.alert_after_failures
         if not self.persistent_session:
             d["persistent_session"] = False
         if self.silent:
@@ -268,6 +273,9 @@ class CronEntry:
             auto_pause_after_failures=_int_or_none(
                 "auto_pause_after_failures", data.get("auto_pause_after_failures")
             ),
+            alert_after_failures=_int_or_none(
+                "alert_after_failures", data.get("alert_after_failures")
+            ),
             # STRICT boolean: "enabled" gates whether a cron fires at all, so a
             # type slip (the string "false" is truthy) must not silently
             # re-enable a disabled-by-design cron. Non-boolean values are
@@ -363,7 +371,7 @@ class UIPage:
 # Overlay ids and the host slots they replace are kebab-case slugs: they key the
 # frontend overlay registry, so the grammar is deliberately narrower than a page
 # route (no dots, no path separators, no leading dash).
-_OVERLAY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_OVERLAY_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
 
 
 @dataclass
@@ -854,6 +862,8 @@ class Permissions:
     #: family: an install approves them, an update that adds one waits for the owner.
     #: Shown at the trust prompt.
     githubCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: The Crew API scopes of the App's installed grant (``apps/crew_api_grant.py``); staged.
+    crewApi: list[str] = field(default_factory=list)  # noqa: N815
     #: The AWS CLI operations ``ctx.aws_cli`` may run (``apps/aws_cli_sdk.py``), each
     #: ``"<service> <operation>"`` from the frozen table in ``apps/aws_cli_operations.py``:
     #: the gateway's chokepoint, a window on a staging directory the gateway cut, and paid
@@ -883,6 +893,25 @@ class Permissions:
     #: A staged grant family (``apps/slack_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
     slack: bool = False
+    #: May read a running pod's API, and mint the pod's sign-in token for the owner's own
+    #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
+    #: (``apps/pods_sdk.py``); on a Linux host without systemd also list pods, read their
+    #: status and logs, and start, restart and delete them through ``ctx.pods.cli``
+    #: (level 107). A staged grant family (``apps/pods_grant.py``): shown at the trust
+    #: prompt, held on an update that adds it, read on every call.
+    pods: bool = False
+    #: May read a pull request and its checks through ``ctx.source`` (``apps/source_sdk.py``).
+    #: A staged grant family like ``pods`` (``apps/pull_requests_grant.py``).
+    pullRequests: bool = False  # noqa: N815
+    #: May list, launch and remove remote hosts through core's cloud launcher, only hosts
+    #: it launched and inside the owner's ``app_hosts`` limits, through ``ctx.hosts``
+    #: (``apps/hosts_sdk.py``). A staged grant family like ``pods`` (``apps/hosts_grant.py``).
+    hosts: bool = False
+    #: May make webhook connections to its own Bots and chats, and list, rotate and remove
+    #: only those, through ``ctx.webhook_connections`` (``apps/webhook_connections_sdk.py``).
+    #: Not ``webhookSource``, which is a route of its own. A staged grant family like
+    #: ``pods`` (``apps/webhook_connections_grant.py``).
+    webhookConnections: bool = False  # noqa: N815
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -900,6 +929,8 @@ class Permissions:
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
     exposeToApps: list[str] = field(default_factory=list)  # noqa: N815
+    #: The declared keys no field above reads, which grant nothing. Not serialized.
+    unknown_keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {}
@@ -959,6 +990,8 @@ class Permissions:
             d["mcpInventory"] = True
         if self.githubCli:
             d["githubCli"] = list(self.githubCli)
+        if self.crewApi:
+            d["crewApi"] = list(self.crewApi)
         if self.awsCli:
             d["awsCli"] = list(self.awsCli)
         if self.workflows:
@@ -969,6 +1002,14 @@ class Permissions:
             d["unattended"] = True
         if self.slack:
             d["slack"] = True
+        if self.pods:
+            d["pods"] = True
+        if self.pullRequests:
+            d["pullRequests"] = True
+        if self.hosts:
+            d["hosts"] = True
+        if self.webhookConnections:
+            d["webhookConnections"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
@@ -986,7 +1027,10 @@ class Permissions:
         return list_grant_errors(self)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Permissions:
+    def from_dict(cls, data: dict[str, Any], app_name: str = "") -> Permissions:
+        # *app_name* is the manifest's own name, which ``chatLaunch.ownKey`` is judged
+        # against; without it such a declaration reads as nothing.
+        #
         # `is True`, not `bool(...)`, for every CAPABILITY GRANT below. `bool()` on a
         # JSON value that is not a boolean grants on anything truthy — and the
         # string `"false"` is truthy, so a manifest that writes `"spawn": "false"`
@@ -1006,6 +1050,7 @@ class Permissions:
         from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
+        from kiro_crew.apps.crew_api_grant import declared_scopes as crew_api_scopes
         from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
         raw_sites = data.get("browserSites", [])
@@ -1037,7 +1082,7 @@ class Permissions:
             chatSlots=data.get("chatSlots") is True,  # noqa: N815
             sandboxedChildren=data.get("sandboxedChildren") is True,  # noqa: N815
             hiddenSessions=data.get("hiddenSessions") is True,  # noqa: N815
-            chatLaunch=parse_chat_launch(data.get("chatLaunch")),  # noqa: N815
+            chatLaunch=parse_chat_launch(data.get("chatLaunch"), app_name),  # noqa: N815
             workerAutoApprove=data.get("workerAutoApprove") is True,  # noqa: N815
             reachableByUserSessions=declared_verbs(data.get("reachableByUserSessions")),
             desktopCapabilities=declared_capabilities(data.get("desktopCapabilities")),
@@ -1052,17 +1097,28 @@ class Permissions:
             bots=_bot_scopes(data.get("bots")),
             mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
+            crewApi=crew_api_scopes(data.get("crewApi")),  # noqa: N815
             awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
             bad_aws_cli=not aws_ok,
             workflows=declared_workflows(data.get("workflows")),
             members=data.get("members") is True,
             unattended=data.get("unattended") is True,
             slack=data.get("slack") is True,
+            pods=data.get("pods") is True,
+            pullRequests=data.get("pullRequests") is True,  # noqa: N815
+            hosts=data.get("hosts") is True,
+            webhookConnections=data.get("webhookConnections") is True,  # noqa: N815
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
+            # The ``bad_*`` fields and this one are parse state, not manifest keys.
+            unknown_keys=sorted(
+                k
+                for k in data
+                if k not in cls.__dataclass_fields__ or k.startswith("bad_") or k == "unknown_keys"
+            ),
         )
 
 
@@ -1112,7 +1168,7 @@ class SetupConfig:
     onUninstall: str = ""  # shell command run before removing app files  # noqa: N815
     onEnable: str = ""  # run on enable, and after an enabled app's update  # noqa: N815
     onDisable: str = ""  # shell command run when app is disabled  # noqa: N815
-    # onEnable / onDisable / onUninstall run through `/bin/bash` and are NOT run
+    # onEnable / onDisable / onUninstall run through the system bash and are NOT run
     # on native Windows (no `/bin/bash`): the runner refuses them with an
     # unsupported-platform reason before any spawn. (`onInstall` runs in the
     # separate install transaction and is not covered by that refusal.) See

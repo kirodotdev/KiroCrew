@@ -22,9 +22,13 @@ import { allModelsRefused, isRefusedHostedDefault, savedEntryNotAnswering } from
 
 const openSignIn = vi.hoisted(() => vi.fn())
 vi.mock('../developer/useOpenKiroSignIn', () => ({ useOpenKiroSignIn: () => openSignIn }))
-// Whether this build offers Kiro sign-in: true, false, or undefined while unknown.
-const signIn = vi.hoisted(() => ({ offered: true as boolean | undefined }))
-vi.mock('../developer/useKiroSignInOffered', () => ({ useKiroSignInOffered: () => signIn.offered }))
+// Whether this build offers Kiro sign-in: true, false, or undefined while unknown;
+// `error` is the schema read's failure while the answer is unknown.
+const signIn = vi.hoisted(() => ({ offered: true as boolean | undefined, error: null as Error | null }))
+vi.mock('../developer/useKiroSignInOffered', () => ({
+  useKiroSignInOffered: () => signIn.offered,
+  useKiroSignInOfferedQuery: () => ({ offered: signIn.offered, error: signIn.error }),
+}))
 
 const LAYA: DecisionsLocalModel = {
   id: 'laya',
@@ -102,6 +106,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   openSignIn.mockReset()
   signIn.offered = true
+  signIn.error = null
 })
 
 describe('the picker with no edition entry', () => {
@@ -291,6 +296,19 @@ describe('an entry that is not available', () => {
     expect(screen.getByTestId('decisions-provider-edition-entry-acme').querySelectorAll('button')).toHaveLength(0)
     expect(screen.getByTestId('decisions-entry-reason').textContent).toBe('Sign in to Acme to use this model.')
     expect(screen.getByRole('radio', { name: 'Acme decision model' })).toBeDisabled()
+  })
+
+  it('says so when the read of whether the build offers a sign-in failed, in place of the button', async () => {
+    signIn.offered = undefined
+    signIn.error = new Error('schema read failed')
+    await renderPicker(providerOf('jev', { entries: [SIGNED_OUT], provider_permitted: permitted('acme') }))
+    const notice = screen.getByTestId('decisions-entry-action-error')
+    expect(notice.textContent).toContain('Could not read the dashboard settings')
+    expect(notice.textContent).toContain('Reload the page to try again')
+    expect(screen.queryByRole('button', { name: 'Sign in to Acme' })).toBeNull()
+    // No hand-off: asking the agent would unmount the card, and an unsaved hosted key with it.
+    expect(notice.querySelectorAll('button')).toHaveLength(0)
+    expect(screen.getByTestId('decisions-entry-reason').textContent).toBe('Sign in to Acme to use this model.')
   })
 
   it('lists an entry the policy refuses as not allowed, with nothing a check said', async () => {

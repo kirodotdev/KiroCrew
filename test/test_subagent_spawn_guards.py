@@ -123,12 +123,12 @@ class TestEffectiveTurnLimit:
             default_turn_limit=default_turn_limit,
         )
 
-    def test_unconfigured_manager_has_finite_long_task_budget(self) -> None:
+    def test_unconfigured_manager_has_no_turn_limit_or_deadline(self) -> None:
         from kiro_crew.subagent import SubagentInfo
 
         manager = SubagentManager(sessions=_mock_sessions(), ctx_builder=None)
-        assert manager._effective_turn_limit(SubagentInfo(id="long", task="test")) == 1000
-        assert manager._default_timeout == 10800
+        assert manager._effective_turn_limit(SubagentInfo(id="long", task="test")) == 0
+        assert manager._default_timeout == 0
 
     @pytest.mark.parametrize(
         ("max_turns", "expected"),

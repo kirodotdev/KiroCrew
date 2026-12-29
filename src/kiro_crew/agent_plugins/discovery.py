@@ -13,6 +13,12 @@ import os
 import stat
 from pathlib import Path
 
+from kiro_crew.agent_plugins.hooks_config import (
+    HOOKS_INVALID_REASON,
+    HOOKS_NOT_RUN_REASON,
+    HooksVerdict,
+    load_hooks_config,
+)
 from kiro_crew.agent_plugins.manifest import (
     MANIFEST_FILE,
     MCP_SCHEMA_FOR,
@@ -30,6 +36,7 @@ from kiro_crew.agent_plugins.paths import (
     powers_home,
 )
 from kiro_crew.agent_plugins.skills import discover_skills
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -69,7 +76,12 @@ def _read_index(home: Path) -> tuple[list[str], str | None]:
         if info.st_size > MAX_INDEX_BYTES:
             logger.warning("agent plugins: %s is too large to read", index)
             return [], None
-        data = loads_user_json(index.read_text(encoding="utf-8"))
+        with index.open("rb") as handle:
+            raw = bounded_read(handle, MAX_INDEX_BYTES + 1)
+        if len(raw) > MAX_INDEX_BYTES:
+            logger.warning("agent plugins: %s is too large to read", index)
+            return [], None
+        data = loads_user_json(raw.decode("utf-8"))
     except FileNotFoundError:
         return [], None
     except OSError as exc:
@@ -165,6 +177,10 @@ def inspect_plugin(home: Path, name: str) -> PluginRecord:
             failed=failed,
         )
 
+    hooks = load_hooks_config(root_real, manifest.schema)
+    if hooks.problems or hooks.handlers:
+        return _hooks_rejection(name, root_str, hooks)
+
     skills, skill_issues = discover_skills(root_real)
     data_dir = str(plugin_data_dir(home, name))
     servers, mcp_issues = load_mcp_config(root_real, data_dir, MCP_SCHEMA_FOR[manifest.schema])
@@ -190,6 +206,42 @@ def _exists(path: str) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+def _hooks_rejection(name: str, root: str, hooks: HooksVerdict) -> PluginRecord:
+    """The ``invalid`` record of a plugin whose ``hooks.json`` rejects it.
+
+    A plugin that declares hooks is rejected whole, its skills and servers with
+    it, because Kiro Crew runs no plugin hook and a hook may be the plugin's own
+    control over them. A ``hooks.json`` that could not be read is a failed read,
+    named in ``reason`` like an unreadable ``plugin.json``; any other problem
+    gives the fixed reason, with each problem listed as a ``hooks`` issue.
+    """
+    if hooks.failed:
+        (_, message), *_ = hooks.problems
+        return PluginRecord(
+            name,
+            root,
+            "invalid",
+            reason=message,
+            issues=(Issue("plugin", message, failed=True),),
+            failed=True,
+        )
+    if hooks.problems:
+        return PluginRecord(
+            name,
+            root,
+            "invalid",
+            reason=HOOKS_INVALID_REASON,
+            issues=tuple(Issue("hooks", message, entry=event) for event, message in hooks.problems),
+        )
+    return PluginRecord(
+        name,
+        root,
+        "invalid",
+        reason=HOOKS_NOT_RUN_REASON,
+        issues=(Issue("plugin", HOOKS_NOT_RUN_REASON),),
+    )
 
 
 def _unreadable_folder(name: str, root: str, exc: OSError) -> PluginRecord:

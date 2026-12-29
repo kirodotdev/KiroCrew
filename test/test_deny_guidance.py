@@ -376,6 +376,7 @@ class TestRuleIdentityRoutesTheRegexTier:
             ("data-exfil-curl-file-body", dg.DENY_CLASS_EXFIL_SHAPE),
             ("self-protection-kill", dg.DENY_CLASS_SELF_PROTECTION),
             ("self-protection-cron-adopt", dg.DENY_CLASS_SELF_PROTECTION),
+            ("self-protection-grants-approve-argv", dg.DENY_CLASS_SELF_PROTECTION),
             # One-line installers, resolved by their category.
             ("pipe-to-shell-curl-sh", dg.DENY_CLASS_REMOTE_SCRIPT),
             ("pipe-to-shell-wget-bash", dg.DENY_CLASS_REMOTE_SCRIPT),

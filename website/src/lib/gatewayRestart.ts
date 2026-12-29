@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** How long a restart request counts as pending, and how long the update's
  *  restart latch (`hooks/websocket/bundleReload`) stays honored: a restart
  *  resolves in seconds, so one older than this died before exec. */
@@ -21,6 +23,7 @@ export function clearGatewayRestart(): void {
   requestedAt = null
   keepsTab = false
 }
+registerModuleStateReset(clearGatewayRestart)
 
 /** True once when the pending request asked to keep this tab loaded. */
 export function takeRestartKeepsTab(): boolean {

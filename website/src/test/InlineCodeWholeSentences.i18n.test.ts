@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { i18next } from '../i18n/all'
 
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'tr', 'ko', 'zh-CN', 'hi', 'bn']
 
 /** Sentences once built from catalog pieces around bold text, now one message each. */
 const BOLD_SENTENCES: Array<[string, string, string[]]> = [
@@ -30,7 +30,6 @@ const BOLD_SENTENCES: Array<[string, string, string[]]> = [
 
 /** Each new message, its source file, and the elements it must carry. */
 const MESSAGES: Array<[string, string, string[]]> = [
-  ['components.mcpCustomServerModal.paste_config_hint', 'components/McpCustomServerModal.tsx', ['<servers/>', '<map/>', '<command/>', '<args/>', '<env/>', '<url/>', '<headers/>']],
   ['components.reportProblemModal.saved_to_path', 'components/ReportProblemModal.tsx', ['<path/>']],
   ['pages.artifactDeployPage.configure_profile_on_gateway_host', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<aws/>']],
   ['pages.artifactDeployPage.sso_needs_cli_v2', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<error/>', '<path/>']],

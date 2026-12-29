@@ -744,12 +744,12 @@ class TestRenderer:
         assert "steer-7e6a4a0d" not in visible
         assert "94314d2db" not in visible
 
-    def test_tool_only_message_not_orphaned_at_steer_boundary(self) -> None:
-        # Codex finding: a tool call BEFORE any assistant text creates a live
-        # "🔧 tool…" message. If a steer marker then arrives with no pre-marker
-        # text, nothing is sealed — the renderer must KEEP that message id so
-        # the steered continuation replaces the transient footer in place,
-        # instead of orphaning a permanent tool-footer bubble.
+    def test_tool_only_message_retired_at_steer_boundary(self) -> None:
+        # A tool call BEFORE any assistant text creates a live "🔧 tool…"
+        # message, posted before the person's follow-up. At the steer nothing is
+        # sealed. Editing that message into the answer would put the answer
+        # above the follow-up, so the renderer deletes it and sends the answer
+        # as a new message below the follow-up. No tool-line message is left.
         cli = self._drive(
             [
                 OutputEvent(kind=TOOL_CALL, tool_call_id="t1", title="grep"),
@@ -760,8 +760,12 @@ class TestRenderer:
                 OutputEvent(kind=DONE, stop_reason=""),
             ]
         )
-        # Exactly ONE message ever sent (the tool-footer one, reused).
-        assert len(cli.sent) == 1
+        assert len(cli.sent) == 2
+        tool_mid = 101  # FakeClient numbers sends from 101
+        assert "🔧" in cli.sent[0][0]
+        assert cli.deleted == [tool_mid]
+        assert "steered answer" in cli.sent[1][0]
+        assert all(mid != tool_mid for mid, text, _ in cli.edits if "steered" in text)
         assert cli.final_text() is not None
         assert "steered answer" in cli.final_text()
         assert "🔧" not in cli.final_text()

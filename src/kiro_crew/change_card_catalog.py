@@ -65,6 +65,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_MCP_ADD_CUSTOM,
     KIND_MCP_INSTALL,
     KIND_MCP_TOGGLE,
+    KIND_OWNER_ACTION,
     KIND_SCHEDULE_CREATE,
     KIND_SECRET_SAVE,
     KIND_SETTING_CHANGE,
@@ -179,7 +180,12 @@ def extract_evidence(
             {"added": [a for a in added if isinstance(a, str)]} if isinstance(added, list) else {}
         )
     if kind == KIND_CONNECTION_CONNECT:
-        return pick("state")
+        # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
+        # ``not_saved`` marks a sign-in nothing kept (``mint_kas``), so the card did not connect.
+        picked = pick("state", "reason")
+        if data.get("not_saved") is True:
+            picked["not_saved"] = True
+        return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -192,7 +198,8 @@ def poll_outcome(kind: str, evidence: dict[str, Any]) -> str | None:
     if kind == KIND_CONNECTION_CONNECT:
         state = evidence.get("state")
         if state == "granted":
-            return "done"
+            # A sign-in that was not saved leaves the account not connected.
+            return "failed" if evidence.get("not_saved") is True else "done"
         if state in ("failed", "expired", "idle"):
             return "failed"
     return None
@@ -320,23 +327,7 @@ def _build_undo(
                 ),
                 "",
             )
-        plan = []
-        offer = _goal_heartbeat_offer(p, before)
-        if offer is not None and offer["checked"] and applied_steps > 1:
-            # The card turned the Heartbeat on too: off again first, while the
-            # goal it needs is still there, and only if it still reads on.
-            plan.append(
-                step(
-                    "PUT",
-                    _check_ins_path(str(slug)),
-                    {
-                        "member": p["member"],
-                        _goals.CADENCE_HEARTBEAT: False,
-                        "expected": {_goals.CADENCE_HEARTBEAT: True},
-                    },
-                )
-            )
-        plan.append(
+        plan = [
             step(
                 "PUT",
                 _goal_path(str(slug)),
@@ -348,7 +339,23 @@ def _build_undo(
                     "expected": p["long_term"],
                 },
             )
-        )
+        ]
+        offer = _goal_heartbeat_offer(p, before)
+        if offer is not None and offer["checked"] and applied_steps > 1:
+            # The card turned the Heartbeat on too: off again after the goal, the one
+            # step an edit can refuse, so a refused Undo leaves both as they were. A
+            # Heartbeat already off (the last goal's removal turns it off) is done.
+            plan.append(
+                step(
+                    "PUT",
+                    _check_ins_path(str(slug)),
+                    {
+                        "member": p["member"],
+                        _goals.CADENCE_HEARTBEAT: False,
+                        "expected": {_goals.CADENCE_HEARTBEAT: True},
+                    },
+                )
+            )
         return plan, None
     if kind == KIND_CREWMATE_KEY_RESULTS:
         slug = before.get("slug")
@@ -462,6 +469,15 @@ def undo_label(kind: str) -> str:
     return "undo"
 
 
+def card_ttl_seconds(kind: str, default: float) -> float:
+    """How long a pending card of *kind* stays answerable: *default*, or its kind's own."""
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import TTL_SECONDS
+
+        return float(TTL_SECONDS)
+    return default
+
+
 def result_summary(
     kind: str,
     params: dict[str, Any],
@@ -469,16 +485,23 @@ def result_summary(
     title: str,
     *,
     failed_step: int | None = None,
+    result: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
-    *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *failed_step* is the apply step a ``partial`` card stopped at, when known; *result* the
+    data a step added under the card's ``result`` (an ``owner.action`` card's presser).
     """
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
             return f"Yes: “{name}” is building its Dashboard page"
         return f"Not now: “{name}” keeps its current Dashboard page"
+    if kind == KIND_OWNER_ACTION:
+        from kiro_crew.change_card_owner_action import ANSWERED_BY, OUTCOME, summary
+
+        kept = result or {}
+        return summary(params, status, kept.get(ANSWERED_BY), title, kept.get(OUTCOME))
     if status == "applied":
         return f"Done: {title}"
     if status == "partial":
@@ -675,6 +698,10 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/members/{slug}/goals/long-term"),
         ("PUT", "/api/members/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        # The Goals tab's Crew API Owner twins (`dashboard/crew_api_owner_goals.py`);
+        # the hook reads each as its /api template (`OWNER_TWIN_ROUTE_ALIASES`).
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"),
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/rules"),
         ("POST", "/api/members/{slug}/import-files"),
         ("DELETE", "/api/members/{slug}/import-files"),
@@ -710,10 +737,22 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
+        # An owner action card's one step (``change_card_owner_action``).
+        ("POST", "/api/owner-actions/perform"),
+        # A standing grant's card, made or ended (``change_card_owner_action_grant``).
+        ("POST", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         ("POST", _memory_send_kind.START_ROUTE),
         ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
+#: The Crew API Owner twin of each hooked /api route, as registered. The change-card
+#: hook reads a twin's request as its /api template (``change_cards.route_key``), so
+#: an owner's save through either route writes the same memory line.
+OWNER_TWIN_ROUTE_ALIASES: dict[str, str] = {
+    "/v1/crew/owner/bots/{slug}/goals/long-term": "/api/members/{slug}/goals/long-term",
+    "/v1/crew/owner/bots/{slug}/goals/key-results": "/api/members/{slug}/goals/key-results",
+}
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
@@ -726,11 +765,18 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: page's bulk edit routes are hooked so a ``crewmate.memory`` card can be applied
 #: through them; an ordinary edit from the Memory page writes no memory line.
 MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
+    # An Owner twin is read as its /api route (``OWNER_TWIN_ROUTE_ALIASES``), which is
+    # the memory route; the twin's own template never reaches the memory line.
+    *(("PUT", twin) for twin in OWNER_TWIN_ROUTE_ALIASES),
     # A launch line is code, never described in Global memory; the card itself
     # is the record.
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
     ("POST", "/api/mcp/project-servers/approve"),
+    # An owner action and a grant are their own audit rows; the card is the record.
+    ("POST", "/api/owner-actions/perform"),
+    ("POST", "/api/owner-actions/grants"),
+    ("POST", "/api/owner-actions/grants/revoke"),
     # Hooked only so an ``mcp.server`` card records these steps; they write no
     # memory line, so a save from the MCP page behaves as before.
     ("PUT", "/api/mcp/custom/{name}"),
@@ -822,6 +868,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
         KIND_MEMORY_SEND,
+        KIND_OWNER_ACTION_GRANT,
+        KIND_OWNER_ACTION_REVOKE,
         KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
@@ -848,6 +896,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _clean_bool,
         _clean_cron,
         _clean_str,
+        _connectable_slugs,
         _fail,
         _goal_text,
         _import_parts,
@@ -868,6 +917,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.change_card_catalog_plans import (  # noqa: F401
         _BOOL_VALUES,
+        _LISTENER_PORT_SETTINGS,
         _TOOLS_SHOWN,
         _WEEKDAY_NAMES,
         CHECK_IN_LABELS,
@@ -875,6 +925,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DASHBOARD_LIST_SETTINGS,
         DASHBOARD_SETTINGS,
         GOAL_HEARTBEAT_FIELD,
+        HEARTBEAT_UNTOUCHED_KEY,
         IMPORT_STEP_CREATE,
         LIST_SETTING_WORDING,
         PATH_FILL_VALUE,
@@ -900,6 +951,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kr_line,
         _launched_servers,
         _list_diff,
+        _listener_port_risk,
         _order_risk,
         _plain,
         _server_spec_rows,
@@ -914,6 +966,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_fills,
         _workflow_save_body,
         build_preview,
+        heartbeat_untouched,
         import_files_path,
         is_path_fill,
         legacy_create_apply,
@@ -924,6 +977,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
+    from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
@@ -934,6 +988,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         MAX_PER_CREATOR_MAX,
         MAX_PER_CREATOR_MIN,
         MEMBER_APPROVAL_MODES,
+        TASK_KINDS,
         effective_pin_scope,
         normalize_agent_model,
     )

@@ -209,6 +209,40 @@ def test_gateway_rewrite_and_target_filter_share_a_maintenance_worker(tmp_path):
     assert calls[0][1] != event_loop_thread
 
 
+def test_gateway_start_derives_its_rewrite_inputs_off_the_loop(tmp_path):
+    """The per-chat check behind the inputs reads every declaration: not on the loop."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_gateway.launch_resolve import rewrite_kwargs
+    from kiro_crew.slack import gateway as gw
+
+    cfg = KiroCrewConfig()
+    cfg.mcp_gateway.stub_servers = ["srv"]
+    with patch.object(cfg, "load_credentials", return_value={"KIROCREW_OWNER_ID": "U"}):
+        orch = gw.GatewayOrchestrator(cfg, no_dashboard=True, no_crons=True, no_open=True)
+    manager = MagicMock()
+    manager.start = AsyncMock(return_value=False)
+    event_loop_thread = threading.get_ident()
+    threads: list[int] = []
+
+    def _inputs(*args):
+        threads.append(threading.get_ident())
+        return rewrite_kwargs(*args)
+
+    with (
+        patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
+        patch("kiro_crew.slack.gateway.rewrite_kwargs", side_effect=_inputs),
+        patch("kiro_crew.slack.gateway.rewrite_agents", return_value=(None, {})),
+        patch("kiro_crew.slack.gateway.GatewayManager", return_value=manager),
+    ):
+        asyncio.run(orch._init_mcp_gateway())
+
+    assert len(threads) == 1
+    assert threads[0] != event_loop_thread
+
+
 def test_the_toggle_resolves_with_the_inputs_the_gateway_start_rewrites_with(tmp_path):
     """One derivation of the rewrite inputs, or the click approves a different launch."""
     import asyncio

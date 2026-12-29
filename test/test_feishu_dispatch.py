@@ -1088,12 +1088,43 @@ class TestStopCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("outcome", "reply"),
-        [("error", "⚠ 停止失败，请重试。"), ("no_turn", "ℹ 当前没有正在生成的回复。")],
+        [("error", "⚠ 停止失败，请重试。")],
     )
     async def test_stop_reports_the_returned_cancel_outcome(self, outcome, reply) -> None:
         provider = CancellableProvider(outcome)
         sessions = FakeSessions(provider)
         sessions._busy = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+
+        await d.handle_message(_inbound("/stop"))
+
+        assert client.replies == [("msg1", reply)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("still_held", "reply"),
+        [
+            # A turn still building its prompt holds the session with no provider
+            # turn; the recorded Stop ends it before the prompt goes out.
+            (True, "⏹ 正在停止当前回复…"),
+            # The turn finished during the cancel and gave the session back.
+            (False, "ℹ 当前没有正在生成的回复。"),
+        ],
+    )
+    async def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+        self, still_held, reply
+    ) -> None:
+        provider = CancellableProvider("no_turn")
+        sessions = FakeSessions(provider)
+        sessions._busy = True
+
+        async def cancel(wait_ack_timeout: float = 0.0) -> str:
+            provider.cancels.append(wait_ack_timeout)
+            sessions._busy = still_held
+            return "no_turn"
+
+        provider.cancel = cancel
         client = FakeClient()
         d = _dispatcher(sessions, FakeCtx(), client)
 
@@ -1560,7 +1591,14 @@ class TestRestartSeeding:
 class TestSharedSessionContext:
     """A group session is shared, so private context must not be assembled
     into a reply the whole group reads. `_route` isolates the turn HISTORY;
-    `minimal_context` is what withholds memory / lessons / skills."""
+    `minimal_context` is what withholds memory / lessons / skills. The dashboard
+    tab reads the same answer from the session key."""
+
+    @staticmethod
+    def _tab_is_shared(d, inbound) -> bool:
+        from kiro_crew.messaging.dispatch import is_shared_session_key
+
+        return is_shared_session_key(d._session_key(d._route(inbound)))
 
     @pytest.mark.asyncio
     async def test_group_turn_withholds_private_context(self) -> None:
@@ -1574,11 +1612,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="group", chat_id="oc_grp", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [True], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is True
 
     @pytest.mark.asyncio
     async def test_dm_turn_keeps_full_context(self) -> None:
@@ -1594,11 +1632,11 @@ class TestSharedSessionContext:
         ctx = FakeCtx()
         d = _dispatcher(sessions, ctx, FakeClient())
 
-        await d.handle_message(
-            _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
-        )
+        inbound = _inbound("hello", chat_type="p2p", open_id="ou_abc123", message_id="m1")
+        await d.handle_message(inbound)
 
         assert ctx.minimal == [False], ctx.minimal
+        assert self._tab_is_shared(d, inbound) is False
 
 
 # Tests: the /compact capability gate

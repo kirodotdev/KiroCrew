@@ -9,7 +9,6 @@ and builds each row inside a character budget under a deadline.
 
 from __future__ import annotations
 
-import os
 import time
 import zipfile
 from collections.abc import Callable
@@ -17,10 +16,9 @@ from dataclasses import dataclass, field
 from typing import IO
 
 from kiro_crew.zip_vet import (
-    TAIL_WINDOW,
     WORKBOOK_MAX_EXPANDED_BYTES,
     WORKBOOK_MAX_MEMBERS,
-    vet_zip_inventory_bytes,
+    vet_zip_fileobj,
 )
 
 __all__ = ["WorkbookRows", "read_workbook_rows"]
@@ -111,9 +109,7 @@ def read_workbook_rows(
     and every *stride* cells of a row, because the character budget cannot see an
     empty row and one small sheet can declare millions of them.
     """
-    size = fileobj.seek(0, os.SEEK_END)
-    fileobj.seek(max(0, size - TAIL_WINDOW))
-    vet_zip_inventory_bytes(fileobj.read(TAIL_WINDOW), max_members=max_members)
+    vet_zip_fileobj(fileobj, max_members=max_members)
     fileobj.seek(0)
     with zipfile.ZipFile(fileobj) as archive:
         if sum(info.file_size for info in archive.infolist()) > max_expanded_bytes:

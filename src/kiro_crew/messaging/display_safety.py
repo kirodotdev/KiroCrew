@@ -28,6 +28,7 @@ from collections import Counter
 from typing import Callable, Iterator, Sequence
 
 from kiro_crew.constants import md_link_destination
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.preview_text import drop_format_chars
 
 _ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
@@ -55,10 +56,20 @@ _EMPHASIS_RUN = re.compile(r"(?:[*_~`]|\|\|)+")
 # between a credential field name and its assignment punctuation, so it shares
 # this sequence too. The bullet pass replaces its marker with a visible bullet
 # and remains the renderer's own. The fence pattern's separate newline and
-# same-line alternatives keep an unclosed opener linear; its content group is
-# ``None`` for a same-line fence, which a ``\1`` template reads as empty and a
-# callable must read as ``match.group(1) or ""``.
-TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|[^\n]*)```", re.DOTALL)
+# same-line alternatives keep an unclosed opener linear. Group 1 is the content
+# of a fence with a body on its own lines; group 2 is the body of a same-line
+# span. Every reader takes the text through :func:`telegram_fallback_fence_text`,
+# which trims a same-line body the way the HTML ``<code>`` span shows it, so the
+# redaction readings see what the reader will see.
+TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|([^\n]*))```", re.DOTALL)
+
+
+def telegram_fallback_fence_text(match: re.Match[str]) -> str:
+    """Return the fence body exactly as Telegram displays it."""
+    block = match.group(1)
+    return block if block is not None else match.group(2).strip()
+
+
 TELEGRAM_FALLBACK_INLINE_CODE = re.compile(r"`([^`\n]+)`")
 TELEGRAM_FALLBACK_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$", re.MULTILINE)
 
@@ -86,7 +97,7 @@ TELEGRAM_FALLBACK_LINK_TEXT = r"\1 (\2)"
 TELEGRAM_FALLBACK_PASSES: tuple[
     tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...
 ] = (
-    (TELEGRAM_FALLBACK_FENCE, r"\1"),
+    (TELEGRAM_FALLBACK_FENCE, telegram_fallback_fence_text),
     (TELEGRAM_FALLBACK_INLINE_CODE, r"\1"),
     (TELEGRAM_FALLBACK_HEADING, telegram_fallback_heading_text),
     (TELEGRAM_FALLBACK_BOLD_STAR, r"\1"),
@@ -1127,10 +1138,19 @@ def safe_split_offset(
     if limit >= len(text):
         # Nothing is severed, so there is no boundary to check.
         return len(text)
-    offset, step = limit, 0
+    offset, step, last = limit, 0, -1
     while offset > 0:
-        if not severs_a_credential([text[:offset], text[offset:]], redactor, present):
-            return offset
+        # A cut inside a flag, a ZWJ sequence or before a combining mark is as unsafe
+        # as a severed key: the two halves show broken glyphs. Each sample is moved
+        # back to the cluster edge first, so a run of equal-length clusters cannot
+        # hide every edge between the samples.
+        cut = offset
+        while 0 < cut and joins_previous(text, cut):
+            cut -= 1
+        if cut > 0 and cut != last:
+            last = cut
+            if not severs_a_credential([text[:cut], text[cut:]], redactor, present):
+                return cut
         step = 1 if step == 0 else step * 2
         offset = limit - step
     return 0

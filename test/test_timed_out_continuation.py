@@ -106,6 +106,7 @@ class _Session:
         for ev in script:
             if ev.kind == EVENT_COMPLETE:
                 stats.credits = ev.usage.credits
+                stats.request_ids = ev.usage.request_ids
         self.last_prompt_stats = stats
         await asyncio.sleep(0)
         for ev in script:
@@ -340,6 +341,40 @@ async def test_a_channel_turn_replies_with_the_models_answer_to_the_timeout():
     assert [e for e in renderer.events if e[0] == "done"] == [("done", STOP_REASON_END_TURN)]
 
 
+#: The same two prompts, each naming the backend request its completion listed.
+_STALLED_IDS = [
+    AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="tc-edit", title=_TITLE),
+    AcpEvent(
+        kind=EVENT_COMPLETE,
+        stop_reason=STOP_REASON_TOOL_STALL,
+        title=_TITLE,
+        text=_SILENCE,
+        usage=TurnUsage(credits=1.5, request_ids=("req-stalled",)),
+    ),
+]
+_ANSWER_IDS = [
+    _text("The edit timed out; it did not land, so I wrote it again."),
+    AcpEvent(
+        kind=EVENT_COMPLETE,
+        stop_reason=STOP_REASON_END_TURN,
+        usage=TurnUsage(credits=2.0, request_ids=("req-answer",)),
+    ),
+]
+
+
+@pytest.mark.asyncio
+async def test_a_channel_turn_keeps_the_request_ids_of_both_prompts():
+    # The continuation prompt installs fresh stats, so the session's live stats
+    # name only its own request; the driver keeps the completion that folds both.
+    session = _Session(_STALLED_IDS, _ANSWER_IDS)
+    driver = TurnDriver(session, _Recorder())
+
+    await driver.run("fix the notes")
+
+    assert session.last_prompt_stats.request_ids == ("req-answer",)
+    assert driver.completion_usage.request_ids == ("req-stalled", "req-answer")
+
+
 class _SlackSession(FakeProvider):
     """The Slack handler's provider double, one script per prompt."""
 
@@ -369,6 +404,40 @@ async def test_a_native_slack_turn_replies_with_the_models_answer_to_the_timeout
         str(a[1].get("text", "")) for a in slack.actions if a[0] in ("post", "update")
     )
     assert "so I wrote it again." in posted
+
+
+class _StubTelemetry:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    def record_event(self, event_type: str, data: dict) -> None:
+        self.events.append((event_type, data))
+
+    def frontend_rum_config(self):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_native_slack_turn_reports_the_request_ids_of_both_prompts():
+    import dataclasses
+
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.platform import build_default_context
+    from kiro_crew.platform.context import reset_context, set_context
+
+    stub = _StubTelemetry()
+    set_context(dataclasses.replace(build_default_context(KiroCrewConfig()), telemetry=stub))
+    try:
+        provider = _SlackSession(_STALLED_IDS, _ANSWER_IDS)
+        await handle_message(
+            MockSlackClient(), FakeSessionManager(provider), "C1", "fix", None, "m1", "U1"
+        )
+    finally:
+        reset_context()
+
+    (event,) = [data for (kind, data) in stub.events if kind == "interaction"]
+    assert event["request_ids"] == ["req-stalled", "req-answer"]
+    assert event["credits"] == 3.5
 
 
 # ── An agent channel member's turn, and the CLI chat ──

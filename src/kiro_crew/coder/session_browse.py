@@ -58,20 +58,6 @@ class NotRemote(LookupError):
     """The session runs on this machine: there is no remote workspace."""
 
 
-class CloudSandboxOnly(SessionEnvironmentUnavailable):
-    """The session runs in a Kiro cloud sandbox, which only its own agent reaches.
-
-    Kiro Crew holds no transport into that sandbox, so files, git and a terminal
-    are refused here rather than served from the wrong machine.
-    """
-
-
-_CLOUD_SANDBOX_ONLY = (
-    "this session runs in a Kiro Cloud Sessions sandbox; its files and shell are reached "
-    "only by its own agent, not from Kiro Crew"
-)
-
-
 class ConnectedComputerOnly(SessionEnvironmentUnavailable):
     """The session runs on a connected computer, which only its own agent reaches.
 
@@ -86,6 +72,14 @@ _CONNECTED_COMPUTER_ONLY = (
     "this session runs on a connected computer; its files and shell are reached "
     "only by its own agent, not from this panel"
 )
+
+
+class KiroCloudRemoved(SessionEnvironmentUnavailable):
+    """The session ran on Kiro Cloud Sessions, which was removed.
+
+    Nothing will ever reach its sandbox from here, so a terminal tab parks
+    instead of redialing as it does for an outage.
+    """
 
 
 class WorkspaceNotRunning(SessionEnvironmentUnavailable):
@@ -129,14 +123,15 @@ async def _resolve(session_key: str, *, wake: bool = True) -> _Target:
     profile_id, owner, recorded_provider = resolved
     from kiro_crew.coder.session_launch import (
         CONNECTED_COMPUTER_PROVIDER_ID,
-        KIRO_CLOUD_PROVIDER_ID,
+        KIRO_CLOUD_REMOVED,
         PROVIDER_ID,
+        REMOVED_KIRO_CLOUD_PROVIDER_ID,
     )
 
-    if recorded_provider == KIRO_CLOUD_PROVIDER_ID:
-        # The row decides, before any profile lookup: a cloud chat whose profile
-        # was deleted, or whose id another provider now uses, is still a cloud chat.
-        raise CloudSandboxOnly(_CLOUD_SANDBOX_ONLY)
+    if recorded_provider == REMOVED_KIRO_CLOUD_PROVIDER_ID:
+        # The row decides, before any profile lookup: a chat that ran on the
+        # removed Kiro Cloud Sessions has no workspace Kiro Crew can reach.
+        raise KiroCloudRemoved(KIRO_CLOUD_REMOVED)
     if recorded_provider == CONNECTED_COMPUTER_PROVIDER_ID:
         # The same, for a chat on a connected computer: its profile id is a device
         # id no session_environments profile carries, so it must not reach Coder.
@@ -148,9 +143,6 @@ async def _resolve(session_key: str, *, wake: bool = True) -> _Target:
     from kiro_crew.session_environments.routing import chosen_provider
 
     kind = chosen_provider(section, profile_id, recorded_provider) or PROVIDER_ID
-    if kind == KIRO_CLOUD_PROVIDER_ID:
-        # The sandbox belongs to Kiro's cloud and only its own agent reaches it.
-        raise CloudSandboxOnly(_CLOUD_SANDBOX_ONLY)
     if kind != PROVIDER_ID:
         return await vm_browse._resolve_persistent(
             kind, section, home, owner, profile_id, wake=wake

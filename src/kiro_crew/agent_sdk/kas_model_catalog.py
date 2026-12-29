@@ -1,11 +1,12 @@
 """The KAS engine's model catalog, read off the ``model`` select it advertises.
 
-Measured on the bundled engine (KAS 0.66.117, and again on 0.66.157, run from
+Measured on the bundled engine (KAS 0.66.117, again on 0.66.157 and on 0.66.173, run from
 Kiro Crew's own install with no kiro-cli on the host; the frame is
 ``test/fixtures/acp_frames/kas/bundle-session-live.jsonl``): neither the
 ``session/new`` response nor the ``config_option_update`` that follows it carries
 a ``models`` object. On 0.66.117 and 0.66.127 the ``model`` select came only in
-that update; 0.66.157 sends it in the response as well. The model list is the ``configOptions``
+that update; 0.66.157 sent it in the response as well, and 0.66.173 sends it only
+in the update again. The model list is the ``configOptions``
 ``model`` select alone, one option per served model --
 ``{value, name, description, _meta.kiro.{rateMultiplier, rateUnit, hasEffort,
 ...}}`` -- and no option carries a structured context-window field.
@@ -173,7 +174,8 @@ def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
     through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
     gives the vault identity fingerprint; on a workload-identity host it is the
     workload's own key, and the vault is not read. A pod with no sign-in of its own
-    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
+    uses the host account its last lend named, ``""`` before one
+    (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The
@@ -256,6 +258,7 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                     and _recorded_identity == identity
                     and rows_name_a_model(_recorded)
                 )
+                changed = rows != _recorded or identity != _recorded_identity
                 if not kept:
                     _recorded = rows
                     _recorded_identity = identity
@@ -265,9 +268,14 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                     "the models recorded for this account"
                 )
                 return False
-            logger.debug(
-                "KAS model catalog recorded from the session's model select (%d rows)", len(rows)
-            )
+            # A KAS start records the same select more than once (after
+            # ``session/new`` and again after ``set_mode``), so only a recording
+            # that changes the rows or the account is logged.
+            if changed:
+                logger.debug(
+                    "KAS model catalog recorded from the session's model select (%d rows)",
+                    len(rows),
+                )
             return True
     return False
 

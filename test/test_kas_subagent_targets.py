@@ -612,6 +612,28 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
 
 
 @pytest.mark.asyncio
+async def test_a_target_gets_its_own_shadow_of_an_env_spelling_file_server(
+    agents_dir, mcp_json, monkeypatch
+):
+    """KAS leaves ``${env:NAME}`` in the file literal: the opted-in target's block
+    carries Kiro Crew's launch of that server, under the target's own name."""
+    from kiro_crew.kas_env_shim import SHIM_MODULE
+
+    monkeypatch.setenv("TARGET_SHADOW_VALUE", "target-shadow-value")
+    server = {"command": "e", "env": {"A": "${env:TARGET_SHADOW_VALUE}"}}
+    mcp_json.write_text(json.dumps({"mcpServers": {"extra": server}}), encoding="utf-8")
+    _write(agents_dir, _delegator("reader"))
+    _write(agents_dir, {**_SLACK, "name": "reader", "tools": ["*"], "includeMcpJson": True})
+
+    wire = _wire(await _extras())
+
+    shadow = wire["reader"]["mcpServers"]["extra"]
+    assert SHIM_MODULE in shadow["args"]
+    assert shadow["args"][shadow["args"].index("--agent") + 1] == "reader"
+    assert "target-shadow-value" not in json.dumps(wire)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("named", "sent"), [(None, "legacy"), ("auto", "auto")])
 async def test_a_target_starts_its_own_stdio_server_once_when_it_runs(agents_dir, named, sent):
     from kiro_crew.acp._dispatch import attach_kas_custom_agents

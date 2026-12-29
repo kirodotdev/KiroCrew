@@ -13,7 +13,6 @@ any caller that imports it by this path.
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import (
@@ -24,6 +23,7 @@ from kiro_crew.config.fields import (
     field_default,
 )
 from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
+from kiro_crew.config.sections_mcp_events import McpEventSubscriptionsConfig
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -39,8 +39,6 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.constants import WARM_SET_CAP_AUTO as _WARM_SET_CAP_AUTO
 from kiro_crew.remote_control.defaults import REMOTE_CONTROL_ON_BY_DEFAULT
-
-logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def _resolve_stub_roster(mcp_gateway_data: dict) -> list[str]:
@@ -485,6 +483,19 @@ class McpResourceSubscriptionsConfig:
             restart=True,
         ),
     )
+    event_service: bool = field(
+        default=False,
+        metadata=_meta(
+            "Durable Resource Wakes",
+            "Send resource wakes through the Event service into the chat's own "
+            "durable inbox instead of straight into the chat, so a wake that is "
+            "owed or waiting survives a gateway restart. Needs Resource "
+            "Subscriptions on and the chat wake inbox (channel_servers.wakes) set. "
+            "A wake keeps today's rights. Takes effect after a restart. "
+            "Default False -- opt-in.",
+            restart=True,
+        ),
+    )
     max_pinned_backends: int = field(
         default=16,
         metadata=_meta(
@@ -495,6 +506,46 @@ class McpResourceSubscriptionsConfig:
             "hold no subscription. Counts backends, not sessions: sessions with "
             "one server configuration share one backend. A subscribe that would "
             "pin one more is refused with a reason. Default 16.",
+        ),
+    )
+    wake_window_secs: float = field(
+        default=60.0,
+        metadata=_meta(
+            "Wake Coalescing Window",
+            "Seconds a subscription's updates are folded into one wake. 0 removes "
+            "the coalescing delay; text past the per-wake size limit is still "
+            "folded, with a dropped-text notice. At most 86400 (one day); a larger "
+            "value is ignored. Read when the gateway starts, so a change takes "
+            "effect after a restart. Default 60.",
+            restart=True,
+        ),
+    )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
+        ),
+    )
+    remote_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Server Subscriptions",
+            "Also let a session subscribe on a remote (url) MCP server, not only on "
+            "servers the gateway runs. Kiro Crew then holds one connection per "
+            "server and sign-in, and presents, in this order, a bearer from this "
+            "build's sign-in provider for that url, or one the server entry's own "
+            "headersHelper prints (run in the sandbox stdio MCP servers run in; "
+            "on POSIX hosts only, never on Windows), renewed when it expires; it "
+            "never uses the chats' own sign-in. A server with neither is refused "
+            "(not_signed_in). Needs Resource Subscriptions on; no stdio MCP server "
+            "has to be routed through the gateway. "
+            "Takes effect after a restart; a subscribe made after turning it off "
+            "is refused at once. Default False -- opt-in.",
+            restart=True,
         ),
     )
 
@@ -604,7 +655,9 @@ class McpGatewayConfig:
             "Max concurrent pooled MCP backends before the pool refuses a new one. "
             "The broker raises it to the number of stub_servers when that is higher, "
             "so every stubbed server can hold one backend; a lower value does not cap "
-            "the pool below that. Must be >= the number of distinct (agent x server) backends that can be "
+            "the pool below that. When nothing is idle, only each server's newest "
+            "build counts: older builds still serving chats do not take its slot. "
+            "Must be >= the number of distinct (agent x server) backends that can be "
             "live at once: each agent keeps its own backend per server, so N concurrent "
             "agents with ~S servers each need N*S slots. Bounded by design: idle "
             "backends drain after idle_timeout_secs, so steady-state RAM tracks real "
@@ -866,7 +919,10 @@ class McpGatewayConfig:
             "that keeps its sign-in only in memory, this makes it sign in once per "
             "run instead of again after each idle drain. Applies only to a server "
             "that is stubbed (stub_servers) and shared (enabled); a server not "
-            "named here keeps the idle drain. The max_backends cap and a "
+            "named here keeps the idle drain, except an enabled app's server, which "
+            "every chat mounts and is kept without being named. After the server is "
+            "upgraded, only the build a chat reached last is kept; its older builds "
+            "drain after idle_timeout_secs. The max_backends cap and a "
             "credential-file change can still restart it. Empty by default.",
             restart=True,
         ),
@@ -898,6 +954,13 @@ class McpGatewayConfig:
         metadata=_meta(
             "Resource Subscriptions",
             "MCP resource subscriptions a session keeps after its kiro-cli exits.",
+        ),
+    )
+    event_subscriptions: McpEventSubscriptionsConfig = field(
+        default_factory=McpEventSubscriptionsConfig,
+        metadata=_meta(
+            "Event Subscriptions",
+            "MCP event subscriptions a session keeps after its harness exits.",
         ),
     )
 
@@ -1017,6 +1080,18 @@ class InstancesConfig:
             "is a separate opt-in on top of Enabled. Read per call; no restart.",
         ),
     )
+    pane_relay: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Pane Relay",
+            "Open remote crew panes from a dashboard reached over an HTTPS tunnel "
+            "or Tailscale Serve. On such a dashboard the pane cannot load from the "
+            "crew's loopback forward port, so with this on the hub serves the pane "
+            "through its own origin instead, forwarding only the routes a pane needs "
+            "and never a credential-minting one. A dashboard opened on this machine "
+            "(localhost) is unchanged either way. Default off.",
+        ),
+    )
     warm_set_cap: int = field(
         default=_DEFAULT_WARM_SET_CAP,
         metadata=_meta(
@@ -1047,6 +1122,8 @@ class InstancesConfig:
             "First local loopback port used for an SSH -L forward. The allocator "
             "increments from here, skipping ports already in use.",
             restart=True,
+            min=1,
+            max=65535,
         ),
     )
     ssh_compression: bool = field(
@@ -1075,6 +1152,7 @@ class InstancesConfig:
             "An explicit value applies to both transports. A value below 1 is "
             "discarded (the transport default is used, with a warning); a value "
             "above 120 is clamped to 120.",
+            min=1.0,
         ),
     )
     mint_timeout_secs: float | None = field(
@@ -1090,6 +1168,7 @@ class InstancesConfig:
             "you use. A value below 10, or one that is not a number, is "
             "discarded with a warning and the transport default is used; a "
             "value above 120 is clamped to 120.",
+            min=_MINT_TIMEOUT_FLOOR,
         ),
     )
     max_recovery_attempts: int = field(
@@ -1104,6 +1183,7 @@ class InstancesConfig:
             "attempt (probe_failure_threshold x probe_interval), so handoff to "
             "diagnosis takes roughly attempts x (30s + backoff) ~= 6 min at the "
             "default 8. Size this against the longer window.",
+            min=1,
         ),
     )
     recover_backoff_max_secs: float = field(
@@ -1113,6 +1193,7 @@ class InstancesConfig:
             "Cap on the per-attempt backoff between self-heal attempts. The wait grows "
             "1, 2, 4, 8, 16 then holds at this cap; raising it spaces retries further "
             "across a slow reconnect.",
+            exclusive_min=0,
         ),
     )
     probe_failure_threshold: int = field(
@@ -1121,6 +1202,7 @@ class InstancesConfig:
             "Probe Failure Threshold",
             "Consecutive health-probe failures before a connected-but-not-forwarding "
             "(zombie) tunnel is torn down to trigger self-heal.",
+            min=1,
         ),
     )
     # The managed-environment lane (``kiro_crew.managed_env``), read only while the
@@ -1226,26 +1308,30 @@ class InstancesConfig:
     )
 
     def __post_init__(self) -> None:
+        # Once per disk read of the config files, since ``load()`` builds this on every
+        # call. Imported here, so this owner's module-scope imports stay downward.
+        from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
         if self.warm_set_cap < 0:
             # 0 is meaningful here (automatic), so
             # only a negative value is a misconfiguration, and it falls back to
             # automatic rather than to 1: a caller who wrote a nonsense number
             # wanted "enough", not the tightest possible cap.
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.warm_set_cap %d < 0, using 0 (automatic)",
                 self.warm_set_cap,
             )
             object.__setattr__(self, "warm_set_cap", _WARM_SET_CAP_AUTO)
         if not (1 <= self.tunnel_base_port <= 65535):
             port = field_default(InstancesConfig, "tunnel_base_port")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.tunnel_base_port %d out of range [1, 65535], using %d",
                 self.tunnel_base_port,
                 port,
             )
             object.__setattr__(self, "tunnel_base_port", port)
         if self.connect_timeout_secs is not None and self.connect_timeout_secs < 1.0:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s < 1, using the transport default",
                 self.connect_timeout_secs,
             )
@@ -1256,7 +1342,7 @@ class InstancesConfig:
             self.connect_timeout_secs is not None
             and self.connect_timeout_secs > _CONNECT_TIMEOUT_CEILING
         ):
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.connect_timeout_secs %s > %s, clamping to %s",
                 self.connect_timeout_secs,
                 _CONNECT_TIMEOUT_CEILING,
@@ -1264,7 +1350,7 @@ class InstancesConfig:
             )
             object.__setattr__(self, "connect_timeout_secs", _CONNECT_TIMEOUT_CEILING)
         if self.mint_timeout_secs is not None and self.mint_timeout_secs < _MINT_TIMEOUT_FLOOR:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s < %s, using the transport default",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_FLOOR,
@@ -1273,7 +1359,7 @@ class InstancesConfig:
                 self, "mint_timeout_secs", field_default(InstancesConfig, "mint_timeout_secs")
             )
         elif self.mint_timeout_secs is not None and self.mint_timeout_secs > _MINT_TIMEOUT_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.mint_timeout_secs %s > %s, clamping to %s",
                 self.mint_timeout_secs,
                 _MINT_TIMEOUT_CEILING,
@@ -1282,14 +1368,14 @@ class InstancesConfig:
             object.__setattr__(self, "mint_timeout_secs", _MINT_TIMEOUT_CEILING)
         if self.max_recovery_attempts < 1:
             attempts = field_default(InstancesConfig, "max_recovery_attempts")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d < 1, using %d",
                 self.max_recovery_attempts,
                 attempts,
             )
             object.__setattr__(self, "max_recovery_attempts", attempts)
         elif self.max_recovery_attempts > _MAX_RECOVERY_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.max_recovery_attempts %d > %d, clamping to %d "
                 "(guards against a near-infinite self-heal loop on a dead connection)",
                 self.max_recovery_attempts,
@@ -1299,14 +1385,14 @@ class InstancesConfig:
             object.__setattr__(self, "max_recovery_attempts", _MAX_RECOVERY_CEILING)
         if self.recover_backoff_max_secs <= 0:
             backoff = field_default(InstancesConfig, "recover_backoff_max_secs")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s <= 0, using %s",
                 self.recover_backoff_max_secs,
                 backoff,
             )
             object.__setattr__(self, "recover_backoff_max_secs", backoff)
         elif self.recover_backoff_max_secs > _RECOVER_BACKOFF_CEILING:
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.recover_backoff_max_secs %s > %s, clamping to %s "
                 "(guards against a multi-day self-heal window on a dead connection)",
                 self.recover_backoff_max_secs,
@@ -1316,7 +1402,7 @@ class InstancesConfig:
             object.__setattr__(self, "recover_backoff_max_secs", _RECOVER_BACKOFF_CEILING)
         if self.probe_failure_threshold < 1:
             threshold = field_default(InstancesConfig, "probe_failure_threshold")
-            logger.warning(
+            _warn_agent_field_once(
                 "instances.probe_failure_threshold %d < 1, using %d",
                 self.probe_failure_threshold,
                 threshold,

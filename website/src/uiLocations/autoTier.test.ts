@@ -29,6 +29,7 @@ import {
   trustRootFileSet,
 } from '../../scripts/lib/ui-index.mjs'
 import { UI_CONDITIONS, UI_REVEAL_STATES } from './conditions'
+import { SUPPORTED_LANGUAGES } from '../i18n/languages'
 
 type Edge = { to: string; binds: string[] }
 type Mapped = { page: string; tab: string | null }
@@ -468,7 +469,9 @@ describe('the committed index', () => {
   const real = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../src/kiro_crew/docs/ui-index.generated.json'), 'utf-8'))
 
   it('carries no auto tier: it is generated at build time, so a new button never stales the committed file', () => {
-    expect(real.locales).toHaveLength(12)
+    const authored = SUPPORTED_LANGUAGES.filter((l) => !l.devOnly).map((l) => l.code)
+    expect(authored.length).toBeGreaterThan(0)
+    expect(real.locales).toEqual(authored)
     expect((real.locations as Loc[]).filter((l) => l.tier === 'auto')).toEqual([])
     expect(real.coverage).not.toHaveProperty('auto_controls')
   })

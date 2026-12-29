@@ -68,6 +68,7 @@ Moved by **every** entry in the log.
 | Field | Type | Optional |
 |---|---|---|
 | `agent` | `string` | no |
+| `close_by_self` | `boolean` | no |
 | `close_reason` | `string` | yes |
 | `closed_at` | `number` | yes |
 | `cwd` | `string` | no |

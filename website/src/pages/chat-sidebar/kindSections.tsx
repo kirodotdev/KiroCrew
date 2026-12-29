@@ -5,6 +5,7 @@ import type { Slot } from './types'
 import { i18nT } from '../../i18n/t'
 import { isCrewmateChat } from '../../lib/agentMemorySource'
 import { crewModeRoot, crewRootOf } from '../../lib/crewMode'
+import { creatorParent } from '../../lib/creatorParent'
 
 /** A session's kind, in section order. */
 export type SessionKind = 'crew' | 'normal' | 'mate'
@@ -43,13 +44,13 @@ export function makeKindOf(liveSlots: readonly Slot[], agents: Roster = []): (s:
     else if (!s.peer_id) {
       // Bounded by the live population; `seen` stops a cycle.
       const seen = new Set<string>([s.key])
-      let cited = s.parent?.key ?? null
+      let cited = creatorParent(s.parent)?.key ?? null
       while (cited && !seen.has(cited)) {
         seen.add(cited)
         const creator = byKey.get(cited)
         if (!creator) break
         if (isCrewmateRow(creator, agents)) { kind = 'mate'; break }
-        cited = creator.parent?.key ?? null
+        cited = creatorParent(creator.parent)?.key ?? null
       }
     }
     cache.set(s, kind)

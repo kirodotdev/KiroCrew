@@ -8,10 +8,9 @@ export type UpdateState = globalThis.UpdateState
 
 /**
  * The stop command an install refused with `gateway-still-running` names, or
- * null for any other state. Both refusal surfaces (UpdateModal and the About
- * card) render it verbatim after the catalog sentence that points at it, and
- * fall back to their generic install-failure copy when no command came with
- * the refusal.
+ * null for any other state. The About card renders it verbatim after the
+ * catalog sentence that points at it, and falls back to its generic
+ * install-failure copy when no command came with the refusal.
  */
 export function gatewayStopCommand(st: UpdateState | null | undefined): string | null {
   if (st?.state !== 'error' || st.code !== 'gateway-still-running') return null
@@ -19,23 +18,11 @@ export function gatewayStopCommand(st: UpdateState | null | undefined): string |
 }
 
 /**
- * Whether the edition's own update widget owns the update prompts for the lane
- * that sent this payload: the install's EXTERNALLY-MANAGED marker carries
- * `updatePrompts: "edition"`, and the main process stamps it on every push.
- * UpdateFoundModal and UpdateModal then stay closed for it, so the edition's
- * widget is the one surface that offers and arms the update. False on every
- * install whose marker does not say so, the public build included.
- */
-export function editionOwnsUpdatePrompts(st: UpdateState | null | undefined): boolean {
-  return st?.updatePrompts === 'edition'
-}
-
-/**
  * The update lifecycle payload pushed by the Electron main process.
  *
- * The single shared declaration: AboutPanel and UpdateModal import it rather
- * than re-declaring, so a field added for one consumer cannot be silently
- * absent at another — a missing optional field here reads as "never sent" at
+ * The single shared declaration: every consumer imports it rather than
+ * re-declaring, so a field added for one consumer cannot be silently absent at
+ * another — a missing optional field here reads as "never sent" at
  * the consumer that nobody remembered to edit.
  */
 /**
@@ -43,9 +30,10 @@ export function editionOwnsUpdatePrompts(st: UpdateState | null | undefined): bo
  * each one into the shared ['update-state'] React Query cache.
  *
  * Must be mounted exactly once at the app root (shell/appShell.tsx) so update events are
- * captured regardless of which page is visible. Both UpdateModal and the
- * Settings > About panel read from this cache — if the subscription lived only
- * inside About, the modal would never fire unless the user opened About first.
+ * captured regardless of which page is visible. Settings > About reads this
+ * cache, and the nav dot reads the availability mirrored below — if the
+ * subscription lived only inside About, the dot would never light unless the
+ * user opened About first.
  *
  * On mount it also REPLAYS the last state the main process emitted, pulled from
  * the same info payload the panel already requests. Pushed state dies with the
@@ -110,7 +98,7 @@ export function useUpdateSubscription() {
     // Best-effort replay: a failure here (old preload, IPC teardown) just
     // leaves the pre-replay behaviour, so it must never throw out of the hook.
     // Through the shared query, so this one IPC also serves every later
-    // ['update-info'] reader (About, the What's-new modal, settings search).
+    // ['update-info'] reader (About, settings search).
     queryClient.fetchQuery({ ...updateInfoQuery, retry: false }).then(info => {
       if (disposed) return
       const last = info?.lastState

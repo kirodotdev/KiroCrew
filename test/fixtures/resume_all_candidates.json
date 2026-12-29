@@ -24,6 +24,10 @@
     "cron_run_read_only (a cron run's transcript reopened read-only: its row",
     "carries `cron_run_read_only: true`), mode, agent and created_by (the Crew",
     "Mode lineage: a worker carries `crew_root`).",
+    "linked_session_key and run_subagent_parent (a cron tab whose run, under",
+    "cron:<job>:<run>, has a sub-agent running: its row shows",
+    "`subagents_running_routed: true` while `subagents_running`, which the count",
+    "and the server read, stays false, so the tab still counts, as on main).",
     "A case's `crew_mode` is the pressing tab's Crew Mode preview: with it on,",
     "the sidebar's crewModeView leaves out a worker whose root is listed, and",
     "the press sends {crew_mode: true} so the server leaves it out too.",
@@ -81,6 +85,11 @@
           "row": {"mode": "", "surface": "", "running": false, "interrupted": true, "interrupted_stale": false, "subagents_running": true, "executor": "local"}
         },
         {
+          "key": "cron-job7",
+          "facts": {"transcript": "interrupted", "linked_session_key": "cron:job7", "run_subagent_parent": "cron:job7:0000beef"},
+          "row": {"mode": "", "surface": "", "running": false, "interrupted": true, "interrupted_stale": false, "subagents_running": false, "executor": "local", "subagents_running_routed": true}
+        },
+        {
           "key": "building",
           "facts": {"transcript": "interrupted", "under_construction": true},
           "row": null
@@ -106,7 +115,7 @@
           "row": {"mode": "orchestrator", "surface": "orchestrator", "running": false, "interrupted": true, "interrupted_stale": false, "subagents_running": false, "executor": "local"}
         }
       ],
-      "expected": ["cut-short", "start-failed", "autopilot"]
+      "expected": ["cut-short", "start-failed", "cron-job7", "autopilot"]
     },
     {
       "name": "a listed Crew Mode root keeps its workers out of the count",

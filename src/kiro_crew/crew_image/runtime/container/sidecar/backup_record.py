@@ -253,10 +253,6 @@ class CycleResult:
         if len(self.unchanged) < _RESULT_SAMPLE_CAP:
             self.unchanged.append(_bounded_identifier(key))
 
-    @staticmethod
-    def _bounded_reason(reason: str) -> str:
-        return _bounded_reason(reason)
-
     def record_refused(self, name: str, reason: str) -> None:
         """Count a refusal, keeping a length-bounded sample while under the cap.
 
@@ -267,13 +263,13 @@ class CycleResult:
         """
         self.refused_count += 1
         if len(self.refused) < _RESULT_SAMPLE_CAP:
-            self.refused.append((_bounded_identifier(name), self._bounded_reason(reason)))
+            self.refused.append((_bounded_identifier(name), _bounded_reason(reason)))
 
     def record_unreachable(self, name: str, reason: str) -> None:
         """Count an unreachable entry, keeping a length-bounded sample while under the cap."""
         self.unreachable_count += 1
         if len(self.unreachable) < _RESULT_SAMPLE_CAP:
-            self.unreachable.append((_bounded_identifier(name), self._bounded_reason(reason)))
+            self.unreachable.append((_bounded_identifier(name), _bounded_reason(reason)))
 
     def record_gone(self, name: str) -> None:
         """Count a gone object, keeping its name only while under the sample cap."""
@@ -321,12 +317,12 @@ class CycleResult:
         for name, reason in sink.refused:
             if len(self.refused) >= _RESULT_SAMPLE_CAP:
                 break
-            self.refused.append((_bounded_identifier(name), self._bounded_reason(reason)))
+            self.refused.append((_bounded_identifier(name), _bounded_reason(reason)))
         self.unreachable_count += sink.unreachable_count
         for name, reason in sink.unreachable:
             if len(self.unreachable) >= _RESULT_SAMPLE_CAP:
                 break
-            self.unreachable.append((_bounded_identifier(name), self._bounded_reason(reason)))
+            self.unreachable.append((_bounded_identifier(name), _bounded_reason(reason)))
 
     @property
     def complete(self) -> bool:

@@ -76,7 +76,7 @@ export type GraphCluster = { id: number; x: number; y: number; r: number; count:
 /** `layout` names the full build a reply was read from; a rebuild changes it and moves positions. */
 /** A memory a graph search or recall lit: its place, its cluster and how well it matched. */
 export type GraphMatch = { id: string; x: number; y: number; cluster: number; score: number }
-export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
+export type GraphOverview = { status: 'ready' | 'building' | 'failed'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
   /** Moves whenever a node page could differ; an older gateway sends none. */
   revision?: string
   /** The token a later overview names its removals from (`gone_since`). */
@@ -85,8 +85,8 @@ export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphClus
    *  that token, or null when the server cannot tell (reload the whole picture). */
   gone?: string[] | null
   /** While `building`: how far the layout build is, from 0 to below 1
-   *  (memory_graph_progress.share). Absent before its first status write, on
-   *  Windows, and from an older gateway. */
+   *  (memory_graph_progress.share). Absent before its first status write and
+   *  from an older gateway. */
   progress?: number
   /** Beside `progress`, what the build's status file says: its phase, the
    *  store's row count, and `done`/`total` in a counted phase. */
@@ -104,6 +104,9 @@ export type GraphBuildPhase = 'load' | 'read' | 'group' | 'name' | 'link' | 'sav
 /** One dot of a dots page (`fields=dots`): what drawing it needs, no memory text. */
 export type GraphDotRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number }
 /** One node of a box page: `ref` and `record` open it in the Memories list. */
+/** Characters a graph node's `label` is cut to by the server (`memory_graph_files.LABEL_CHARS`):
+ *  a label this long was cut there. */
+export const GRAPH_LABEL_CHARS = 80
 export type GraphNodeRow = { id: string; kind: GraphKind; x: number; y: number; cluster: number; weight: number; label: string; ref: string; record: { kind: 'episode' | 'fact' | 'directive'; id: string }
   /** Related memories by embedding cosine, `[other id, cosine]`, both ways. */
   links?: [string, number][] }
@@ -233,11 +236,15 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     // Every save below parses with `.then(j)`: a refused write (403, 400, a 409
     // changed baseline) rejects instead of resolving to a Response its Save
     // button would read as success.
-    saveMemoryPreferences: (content: string, store?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    //
+    // `base` is the text the editor loaded. The gateway writes only while the
+    // document still holds it (else 409 `memory_document_changed`); with none it
+    // compares against its own read, which the document always matches.
+    saveMemoryPreferences: (content: string, store?: string, base?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryProjects: (store?: string) => fetch('/api/memory/projects' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryProjects: (content: string, store?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryProjects: (content: string, store?: string, base?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryHistory: (content: string, store?: string, base?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
     saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.
@@ -300,7 +307,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryRecords: (store: string, query: MemoryRecordQuery, offset = 0, limit = 50, view: MemoryRecordView = {}) => {
       const params = memoryRecordParams(store, query, offset, limit, view)
       const box = query.filters?.box
-      return (box ? post('/api/memory/records', recordBody(params, box)) : fetch('/api/memory/records?' + params)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>
+      return (box ? post('/api/memory/records', recordBody(params, box)) : fetch('/api/memory/records?' + params)).then(j) as Promise<{ entries: MemoryRecord[]; total: number; has_more: boolean; removed?: number; facets?: MemoryRecordFacets; hidden?: number; decay?: MemoryStoreDecay }>
     },
     memoryEditPreview: (store: string, selection: MemoryRecordSelection, operation: MemoryEditOperation) =>
       post('/api/memory/bulk/preview', { store: store || 'default', selection: sentSelection(selection), operation }).then(j) as Promise<MemoryEditPreview>,
@@ -336,9 +343,22 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
         source_store: sourceStore, store, action_id: actionId, epoch,
         ...('items' in what ? { items: what.items } : { selection: sentSelection(what.selection) }),
       }).then(j) as Promise<MemoryCopyJobReply>,
-    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too. */
-    memoryCopyJobsOutgoing: (store: string) =>
-      fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store })).then(j) as Promise<{ store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[] }>,
+    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too.
+     *  The server answers a page of stores at a time; this reads each page in turn by its
+     *  `cursor`, so the caller gets every target in one list. */
+    memoryCopyJobsOutgoing: async (store: string) => {
+      type Page = { store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[]; cursor?: string | null }
+      const read = (cursor?: string) => fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store, ...(cursor ? { cursor } : {}) })).then(j) as Promise<Page>
+      const first = await read()
+      if (!first.cursor) return first
+      const targets = [...first.targets]
+      for (let cursor: string | null | undefined = first.cursor; cursor;) {
+        const page = await read(cursor)
+        targets.push(...page.targets)
+        cursor = page.cursor && page.cursor > cursor ? page.cursor : null
+      }
+      return { store: first.store, targets }
+    },
     /** Undo the job's unchanged copies, stopping it first while it copies; named by the run the
      *  page showed, so `stale` means an Undo already began. */
     memoryCopyJobUndo: (job: MemoryCopyJob) =>
@@ -418,7 +438,13 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
 
   const knowledge = {
     // Knowledge
-    knowledgeSearch: (q: string) => get(`/api/knowledge/search-for-context?q=${encodeURIComponent(q)}`).then(j),
+    /**
+     * `slot`: the chat the result goes into (`null` for a chat not opened yet);
+     * the search then reads only what its agent may. Omitted only for a search
+     * that goes into no chat.
+     */
+    knowledgeSearch: (q: string, slot?: string | null) =>
+      get(`/api/knowledge/search-for-context?q=${encodeURIComponent(q)}${slot === undefined ? '' : `&slot=${encodeURIComponent(slot ?? '')}`}`).then(j),
     /** Fill the missing knowledge vectors (the route's default, non-rebuild path). */
     knowledgeEmbeddingGenerate: () =>
       post('/api/knowledge/embedding/generate', {}).then(j) as Promise<{ embedded: number; total: number; remaining: number }>,

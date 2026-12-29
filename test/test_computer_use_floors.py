@@ -193,37 +193,47 @@ class TestCaptureFloor:
 class TestPointerConfinement:
     def test_inside_point_reaches_the_backend(self) -> None:
         stub = _Stub(_snap())
-        _service(stub).click(APP, None, ClickRequest(method="app_post", point=(10.0, 10.0)))
+        _service(stub).click(
+            APP, None, ClickRequest(method="app_post", point=(10.0, 10.0)), session_key=None
+        )
         assert stub.calls == ["click"]
 
     def test_outside_point_is_refused_before_the_backend(self) -> None:
         stub = _Stub(_snap())
         with pytest.raises(ComputerUseError, match="outside"):
-            _service(stub).click(APP, None, ClickRequest(method="app_post", point=(500.0, 10.0)))
+            _service(stub).click(
+                APP, None, ClickRequest(method="app_post", point=(500.0, 10.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_drag_end_outside_is_refused(self) -> None:
         stub = _Stub(_snap())
         with pytest.raises(ComputerUseError, match="outside"):
-            _service(stub).drag(APP, DragRequest(start=(1.0, 1.0), end=(150.0, 1.0)))
+            _service(stub).drag(
+                APP, DragRequest(start=(1.0, 1.0), end=(150.0, 1.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_unknown_bounds_fail_closed(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         with pytest.raises(ComputerUseError, match="unknown"):
-            _service(stub).click(APP, None, ClickRequest(method="app_post", point=(1.0, 1.0)))
+            _service(stub).click(
+                APP, None, ClickRequest(method="app_post", point=(1.0, 1.0)), session_key=None
+            )
         assert stub.calls == []
 
     def test_element_click_needs_no_bounds(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         rec = ElementRec(index=0, role="button")
-        _service(stub).click(APP, rec, ClickRequest(method="accessibility"))
+        _service(stub).click(APP, rec, ClickRequest(method="accessibility"), session_key=None)
         assert stub.calls == ["click"]
 
     def test_native_confinement_is_left_to_the_native_driver(self) -> None:
         stub = _Stub(_snap(), bounds=None)
         stub.confines_points_natively = True
-        _service(stub).click(APP, None, ClickRequest(method="app_post", point=(999.0, 999.0)))
+        _service(stub).click(
+            APP, None, ClickRequest(method="app_post", point=(999.0, 999.0)), session_key=None
+        )
         assert stub.calls == ["click"]
 
     @pytest.mark.parametrize(
@@ -276,19 +286,16 @@ class TestSelfWindowAndLaunch:
     )
     def test_launch_query_must_be_a_name(self, query: str) -> None:
         assert floors.check_launch_query(query)
-        assert floors.check_launch_query(query, shell_syntax=True)
 
     @pytest.mark.parametrize(
         "query", ["Calculator", "gnome-calculator", "Snipping Tool", "Visual Studio Code"]
     )
     def test_plain_names_pass(self, query: str) -> None:
         assert floors.check_launch_query(query) is None
-        assert floors.check_launch_query(query, shell_syntax=True) is None
 
     @pytest.mark.parametrize(
         "query", ["sh -c 'id'; x", "a|b", "Brother iPrint&Scan", "$HOME", "%APPDATA%", "x`y`"]
     )
-    def test_shell_syntax_is_refused_only_when_asked(self, query: str) -> None:
-        """A native catalog name can hold ``&``; the downloaded driver asks for this."""
+    def test_shell_characters_are_left_to_the_catalog(self, query: str) -> None:
+        """A catalog name can hold ``&``: no driver runs the query as a command line."""
         assert floors.check_launch_query(query) is None
-        assert floors.check_launch_query(query, shell_syntax=True)

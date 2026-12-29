@@ -461,3 +461,16 @@ def test_the_saved_without_guide_close_keeps_its_compare_and_set(rig):
                 reason="saved_without_guide",
             )
         assert exc.value.code == code
+
+
+@pytest.mark.parametrize("revision", ["\u00b2", "\u00b9\u00b2", "1" * 13])
+def test_begin_commit_returns_none_for_a_non_ascii_digit_revision(rig, revision):
+    store, guide, _ = rig
+    guide = at_commit(store, guide)
+    token = store.begin_commit(
+        guide_id=guide["guide_id"],
+        tab_id=guide["owner_tab"],
+        revision=revision,
+        kind="crewmate.create",
+    )
+    assert token is None

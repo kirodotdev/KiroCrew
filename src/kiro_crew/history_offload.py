@@ -261,6 +261,7 @@ def append_if_absent_off_loop(
     agent: str | None = None,
     cls: str = "",
     mid: str | None = None,
+    extra_meta: dict[str, Any] | None = None,
 ) -> Any:
     """Idempotent, loop-safe variant of :func:`append_off_loop`.
 
@@ -275,7 +276,9 @@ def append_if_absent_off_loop(
     """
 
     def _do() -> None:
-        conversation_log.append_if_absent(key, role, content, agent=agent, cls=cls, mid=mid)
+        conversation_log.append_if_absent(
+            key, role, content, agent=agent, cls=cls, mid=mid, extra_meta=extra_meta
+        )
 
     try:
         loop = asyncio.get_running_loop()

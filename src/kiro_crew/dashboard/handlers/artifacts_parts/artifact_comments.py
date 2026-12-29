@@ -13,14 +13,20 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.artifact_store.comments import thread_root
+from kiro_crew.artifact_store.model import CommentParentNotFoundError, CommentsFullError
 from kiro_crew.artifacts import (
     ArtifactComment,
     ArtifactNotFoundError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     filter_comments_for_forward,
     get_default_store,
 )
-from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.artifacts_parts.record_serialization import _redact_text
 from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _REMOTE_PROVIDER_TIMEOUT_S,
@@ -55,18 +61,39 @@ def _redact_anchor_context(value: Any) -> str | None:
     return _redact_text(value) if value else value
 
 
-def _comment_identity(request: web.Request, body: dict[str, Any], route: str) -> tuple[str, bool]:
-    """Return ``(author, is_agent)`` for a new comment or reply, read from the request.
+def _comment_identity(
+    request: web.Request, body: dict[str, Any], route: str
+) -> tuple[str, bool, str]:
+    """Return ``(author, is_agent, created_by_grant)`` for a new comment or reply.
 
-    Same rule as delete, resolve and mark-review (``_is_agent_call``): an
-    agent call is the internal-secret or agent-socket transport the auth
-    middleware verified, and a dashboard call is neither. An agent is shown as ``agent``; a person by the dashboard owner's
-    login, which is the only caller ``_non_owner_refusal`` lets through.
+    All three are read from the request, never from the body. Same rule as delete,
+    resolve and mark-review (``_is_agent_call``): an agent call is the internal-secret
+    or agent-socket transport the auth middleware verified, and a dashboard call is
+    neither. An agent is shown as ``agent``; a person by the dashboard owner's login.
+
+    ``_non_owner_refusal`` also admits an installed app's own app token. Its comment
+    is the app's, not the person's: the fixed author ``app`` and the grant
+    ``app:<name>``, from the app claim token auth verified, as the
+    Crew API's comment route stamps its caller's grant. A Crew API grant's id holds no
+    ``:``, so the two never meet. A comment with a grant is left out of the default
+    list, labelled as from an app in the full one, never sent to a chat as the person's
+    feedback, and never pushes out a comment it did not write. Post and reply keep it
+    private and never push it to a publish provider, as that route does, so no copy
+    comes back from one without its grant. The app token decides before the secret
+    header: the header beside it is not the transport the middleware marked.
+
     Older callers still send ``author`` / ``is_agent`` in the body; they are
     accepted and ignored, never refused.
     """
-    is_agent = _is_agent_call(request)
-    if is_agent:
+    # Any app claim the gate admitted on, whatever name the app was installed under;
+    # the internal transport's derived claim is the agent's.
+    claim = request.get("app")
+    app = claim if isinstance(claim, str) and request.get("internal_auth") is not True else ""
+    is_agent = not app and _is_agent_call(request)
+    if app:
+        # The Crew API comment route's ``APP_AUTHOR``.
+        author = "app"
+    elif is_agent:
         author = "agent"
     else:
         try:
@@ -83,11 +110,26 @@ def _comment_identity(request: web.Request, body: dict[str, Any], route: str) ->
     claimed = body.get("author")
     if claimed not in (None, "") and str(claimed) != author:
         logger.debug("%s: ignoring body author; it differs from the request's author", route)
-    return author, is_agent
+    return author, is_agent, f"app:{app}" if app else ""
+
+
+def _comments_full(request: web.Request, tool: str, slug: str) -> web.Response:
+    """403 for an app's comment that would push out one that is not its own.
+
+    The store wrote nothing. The Crew API's comment route answers the same code.
+    """
+    _audit(
+        tool=tool, request=request, outcome="denied", error="comments full", extra={"slug": slug}
+    )
+    error = "the artifact holds the most comments it can, and none of this app's own can make room"
+    return _json_response({"error": error, "code": "comment_limit_reached"}, status=403)
 
 
 async def api_artifact_comments(request: web.Request) -> web.Response:
     """GET /api/artifacts/{slug}/comments — list durable local comments."""
+    denied = await require_owner_for_dashboard_caller(request, "artifacts.artifact_comments")
+    if denied is not None:
+        return denied
     state = request.app.get("state")
     if state is None or _is_restricted_session(state, request):
         return _err("restricted session", status=403)
@@ -316,7 +358,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     comment_id = str(uuid.uuid4())
 
-    author, is_agent = _comment_identity(request, body, "artifact_post_comment")
+    author, is_agent, grant = _comment_identity(request, body, "artifact_post_comment")
 
     comment = ArtifactComment(
         id=comment_id,
@@ -338,9 +380,14 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         target_provider=art.publication.provider if art.publication else None,
         target_external_id=art.publication.artifact_id if art.publication else None,
         sync_state="local_only",
+        created_by_grant=grant,
         created_at=now,
         updated_at=now,
     )
+    if grant:
+        # An app's comment stays local, whatever scope it asks for: nothing below pushes it.
+        comment.scope = scope = "private"
+        comment.target_provider = comment.target_external_id = None
 
     # If scope=shared and we have a target, post to provider — but only after
     # the same capabilities.publish governance gate that guards artifact publish.
@@ -388,7 +435,11 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
             logger.warning("post_comment to provider failed: %s", exc)
             comment.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, comment))
+    try:
+        await _run_off_loop(lambda: store.add_comment(slug, comment))
+    except CommentsFullError:
+        # Only an app's comment is refused here, and none was pushed above.
+        return _comments_full(request, "artifact_post_comment", slug)
     _audit(
         tool="artifact_post_comment",
         request=request,
@@ -452,7 +503,7 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
 
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     reply_id = str(uuid.uuid4())
-    author, is_agent = _comment_identity(request, body, "artifact_reply_comment")
+    author, is_agent, grant = _comment_identity(request, body, "artifact_reply_comment")
 
     reply = ArtifactComment(
         id=reply_id,
@@ -470,9 +521,14 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
         target_external_id=parent.target_external_id
         or (art.publication.artifact_id if art.publication else None),
         sync_state="local_only",
+        created_by_grant=grant,
         created_at=now,
         updated_at=now,
     )
+    if grant:
+        # An app's reply stays local too: with no target, nothing below pushes it.
+        reply.scope, reply.provider = "private", None
+        reply.target_provider = reply.target_external_id = None
 
     # If parent is provider-origin, reply back to provider — gated by the same
     # capabilities.publish chokepoint as artifact publish (the reply body is
@@ -513,7 +569,22 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
             logger.warning("reply_comment to provider failed: %s", exc)
             reply.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, reply))
+    try:
+        # Under the store lock the reply hangs on its parent's thread root (a reply
+        # to a reply takes the root as parent), and a parent or artifact gone since
+        # the read above is refused, as the Crew API's reply does.
+        # shortcut: a provider reply pushed above stays remote-only when this write
+        # is refused; write locally before the push once the store can patch a
+        # comment's origin and sync_state.
+        await _run_off_loop(
+            lambda: store.add_comment(slug, reply, expect_created_at=art.created_at)
+        )
+    except CommentParentNotFoundError:
+        return _err("parent comment not found", status=404)
+    except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
+        return _err(str(exc), status=404)
+    except CommentsFullError:
+        return _comments_full(request, "artifact_reply_comment", slug)
     _audit(
         tool="artifact_reply_comment",
         request=request,
@@ -554,11 +625,14 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     target = next((c for c in comments if c.id == comment_id), None)
     if not target:
         return _err("comment not found", status=404)
+    # A thread's status lives on its root (a reply keeps the status it was
+    # written with), so a reply's id acts on its thread root.
+    root = thread_root(target, {c.id: c for c in comments})
 
     # Resolve is human-only, so an agent must not undo it by moving a resolved
     # thread back to REVIEW. Same actor inference as resolve; a person can
     # still reopen or mark review from the dashboard.
-    if target.status == "resolved" and _is_agent_call(request):
+    if root.status == "resolved" and _is_agent_call(request):
         _audit(
             tool="artifact_mark_review",
             request=request,
@@ -575,13 +649,13 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     # capabilities.publish chokepoint (a provider-side review mutation is an
     # outbound state change). A denied policy keeps the review LOCAL.
     if (
-        target.origin
-        and target.origin != "local"
-        and target.target_external_id
+        root.origin
+        and root.origin != "local"
+        and root.target_external_id
         and (
             await _run_off_loop(
                 lambda: _publish_governance_denied(
-                    request, target.target_provider or DEFAULT_PROVIDER
+                    request, root.target_provider or DEFAULT_PROVIDER
                 )
             )
         )
@@ -589,19 +663,17 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     ):
         try:
 
-            provider = get_provider(target.target_provider or DEFAULT_PROVIDER)
+            provider = get_provider(root.target_provider or DEFAULT_PROVIDER)
             if Capability.COMMENTS_WRITE in provider.capabilities():
-                remote_id = target.origin.split(":", 1)[-1]
+                remote_id = root.origin.split(":", 1)[-1]
                 await asyncio.wait_for(
-                    provider.mark_review(
-                        external_id=target.target_external_id, remote_id=remote_id
-                    ),
+                    provider.mark_review(external_id=root.target_external_id, remote_id=remote_id),
                     timeout=_REMOTE_PROVIDER_TIMEOUT_S,
                 )
         except Exception as exc:
             logger.warning("mark_review on provider failed: %s", exc)
 
-    await _run_off_loop(lambda: store.update_comment(slug, comment_id, status="review"))
+    await _run_off_loop(lambda: store.update_comment(slug, root.id, status="review"))
     _audit(
         tool="artifact_mark_review",
         request=request,

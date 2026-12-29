@@ -18,11 +18,18 @@ from kiro_crew import __version__ as _local_version
 from kiro_crew import shutdown_event
 from kiro_crew.constants import crew_log_enabled
 from kiro_crew.dashboard import guide_tab as _guide_tab
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard import quiet_queue as _quiet_queue
 from kiro_crew.dashboard import redaction_audience as _redaction_audience
 from kiro_crew.dashboard import websocket_hub as _ws_hub
 from kiro_crew.dashboard import ws_chunk_scope as _ws_chunk_scope
 from kiro_crew.dashboard import ws_slot_diff as _ws_slot_diff
+from kiro_crew.dashboard.app_credential_cutoff import (
+    closed_for_lapsed_credential,
+    remember_socket_credential,
+)
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
+from kiro_crew.dashboard.computer_use_live_runs import driving_fields
 from kiro_crew.dashboard.origin import check_ws_origin as _check_ws_origin
 from kiro_crew.dashboard.skill_read_ahead import read_ahead as read_skills_ahead
 from kiro_crew.dashboard.slot_list_pass import shared_slot_pass
@@ -40,7 +47,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
     UNIT_INDEX,
     SubagentReplayQueue,
     live_subagent_ids,
-    replay_executor,
+    replay_pool,
     requested_slots,
     startup_restore_wait,
 )
@@ -94,7 +101,7 @@ from kiro_crew.dashboard.ws_subagent_send import (  # noqa: F401 (re-exported)
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.shared_crew import presence as shared_presence
-from kiro_crew.shared_crew.collab import FRAME_ACTIVITY
+from kiro_crew.shared_crew.collab import FRAME_ACTIVITY, FRAME_KEPT_DRAFT
 from kiro_crew.shared_crew.decisions import request_principal
 from kiro_crew.subagent_persistence import read_panel_records
 
@@ -391,6 +398,8 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
         "last_tool_call_id": _r(getattr(a, "last_tool_call_id", "") or ""),
         "tool_count": a.tool_count,
         "stalled": a.stalled,
+        # The run drives a window: a page that joins late still shows its live view.
+        **driving_fields(a),
     }
     # The wave this agent belongs to, when it is part of one. Mirrors the live
     # ``_subagent_event`` stamp so a reconnect replay keeps the panel's batch
@@ -517,21 +526,35 @@ def _handle_slot_focused(
     speculative ``session/load`` (resume prefetch), overlapping the
     multi-second transcript replay with the user reading that history in the
     UI. ``prev_task`` is the prefetch THIS socket's previous focus armed;
-    it is cancelled on every focus change so rapid tab flipping settles into
-    at most one pending prefetch per connection (a repeat frame for the slot
-    whose prefetch is still pending keeps it) — only the task this path
+    it is cancelled on every focus change unless its runtime start has begun,
+    so rapid tab flipping leaves at most one prefetch per connection that is
+    still debouncing or waiting for a start permit (a repeat frame for the
+    slot whose prefetch is still pending keeps it) — only the task this path
     created is touched, never one armed by the slot-create/project-set
     intent signals, and a reload's respawn (a resume start that reports its
-    end) is kept as it is. ``slot_key`` of ``None``/empty means blur (tab
-    hidden, no focused slot): cancel and do nothing else.
+    end) is kept as it is. A prefetch whose runtime start has begun is never
+    cancelled here: it finishes and the unclaimed-prefetch TTL and
+    population cap own the session, a focus prefetch or FOREGROUND start that
+    needs its room takes it back once it ends and no window has its slot
+    focused, and a later focus of its slot keeps it.
+    Starts that were kept can hold every start permit; the focused slot's
+    prefetch then waits for one instead of being skipped.
+    ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
+    cancel and do nothing else.
 
     Returns the task now pending for this socket, if any.
     """
     # circular import: ws -> chat_runner -> handlers/__init__ -> handlers/side -> ws
-    from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_runner import (
+        eager_spawn_is_starting,
+        hold_eager_spawn,
+        release_eager_spawn,
+        schedule_eager_spawn,
+    )
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+    from kiro_crew.messaging.dispatch import is_guest_session_key
 
     if not owner:
         return prev_task
@@ -549,7 +572,10 @@ def _handle_slot_focused(
         # keep that load rather than restart it from the debounce.
         return prev_task
     if prev_task is not None and not prev_task.done():
-        prev_task.cancel()
+        if eager_spawn_is_starting(prev_task):
+            release_eager_spawn(prev_task)
+        else:
+            prev_task.cancel()
     if not isinstance(slot_key, str) or not slot_key:
         return None  # blur
     if slot is None or slot.running:
@@ -558,6 +584,11 @@ def _handle_slot_focused(
     if sessions is None:
         return None
     session_key = effective_session_key(slot)
+    if is_guest_session_key(session_key):
+        # A look at the tab does not start a channel guest's session: on a tab that names
+        # another agent the start would bind the key to that agent, and the channel then
+        # refuses the guest.
+        return None
     if sessions.has_session(session_key):
         return None  # already live (in-memory check) — nothing to prefetch
     # Loop-safe resumability HINT (in-memory membership, no disk, no pruning —
@@ -574,15 +605,22 @@ def _handle_slot_focused(
     # same load, and re-arming would cancel it and start over at the debounce,
     # dropping its priority and the row its reload posts. It is not this
     # socket's to cancel. Another window's focus prefetch is re-armed instead,
-    # so the window now focused tracks it and the other's blur cannot cancel it.
+    # unless its runtime start has begun, so the window now focused tracks it
+    # and the other's blur cannot cancel it.
     pending = getattr(slot, "_eager_spawn_task", None)
     reported = getattr(slot, "_eager_spawn_reported_resume", False)
     if pending is not None and not pending.done() and reported:
         return None
+    if pending is not None and not pending.done() and eager_spawn_is_starting(pending):
+        hold_eager_spawn(pending)
+        return pending
     # The owner came back to this chat (``owner`` was checked above): the load
     # stays BACKGROUND in the start queues and is done as one a person is about
     # to wait on (rule: ``acp.mcp_start_wait.person_waits``).
-    return schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    if task is not None:
+        hold_eager_spawn(task)
+    return task
 
 
 async def _serve_ws(
@@ -608,8 +646,8 @@ async def _serve_ws(
         CHECK_STATUS_TTL_SECS,
         ensure_gitlab_hosts_loaded,
         gitlab_hosts_generation,
-        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
+        owner_view_for_request,
         schedule_visibility_refresh,
     )
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
@@ -621,11 +659,15 @@ async def _serve_ws(
     owner_request = is_owner_dashboard_request(request)
     # A Shared Crew teammate's socket gets every owner frame, but reads redacted while
     # the owner's switch is off: the owner's OFF covers what the owner alone sees.
-    owner_reader = is_host_owner_dashboard_request(request)
+    # The redaction reader: the machine owner, and not a socket the pane relay
+    # opened for a capability holder (relayed_by_pane).
+    owner_reader = owner_view_for_request(request)
     ws = LagTolerantWebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
 
+    # Every later frame reads it too (redaction_audience.socket_reads_as_owner), so a
+    # relayed socket is flagged like a teammate's: it gets the owner's frames, redacted.
     ws[TEAMMATE_WS_FLAG] = owner_request and not owner_reader
 
     # Warm the self-managed GitLab allowlist BEFORE the first serialization.
@@ -701,8 +743,12 @@ async def _serve_ws(
     # ``api_ws`` without passing through that middleware, the flag defaults to
     # False and ``_send_ws_all`` keeps its deny-by-default behaviour.
     ws["_app"] = ws_app
+    # Never re-authenticated: judged against the app's token cutoff from here on.
+    remember_socket_credential(ws, request, ws_app)
     log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
+    if ws["_is_dashboard_user"] is True:
+        _quiet_queue.note_client(state)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
     # auth middleware published it. Frames never name a principal.
     from kiro_crew.shared_crew.identity import actor_of
@@ -735,6 +781,10 @@ async def _serve_ws(
     ws[_ws_hub.SLOT_DIFF_WS_FLAG] = bool(ws[SLOT_PATCH_WS_FLAG]) and (
         _ws_hub.SLOT_DIFF_CAPABILITY in declared_caps
     )
+    # ``slot_diff.2`` beside that: rows added at the end and envelope fields gone, too.
+    ws[_ws_hub.SLOT_DIFF_ADDED_WS_FLAG] = bool(ws[_ws_hub.SLOT_DIFF_WS_FLAG]) and (
+        _ws_hub.SLOT_DIFF_ADDED_CAPABILITY in declared_caps
+    )
     # ``fold_delta.1``: send this tab only the boards it watches (dashboard users only).
     state.set_fold_delta_capable(ws, _ws_hub.FOLD_DELTA_CAPABILITY in declared_caps)
     # ``fold_delta.2`` beside it: this tab applies ``slot_fold`` deltas for ``work``.
@@ -763,6 +813,7 @@ async def _serve_ws(
     # name outside them is not kept. A dashboard user's replay follows the slots
     # it names instead, and on the owner's socket the slots it focuses.
     _app_replay_slots: list[str] = []
+    members_baseline: "asyncio.Task[None] | None" = None
     try:
         is_dashboard_user = ws.get("_is_dashboard_user", False)
         # Shared with the connects and slot-list GETs of a reconnect storm (see
@@ -845,6 +896,8 @@ async def _serve_ws(
                 snapshot_frame["slotsHeldKeys"] = list(slot_pass.held_keys)
             if slot_pass.hold_channels:
                 snapshot_frame["slotsHoldChannels"] = True
+            if slot_pass.restoring is not None:
+                snapshot_frame["slotsRestoring"] = slot_pass.restoring
         # Same offender diagnostic as the slots broadcast.
         # ``send_json`` is ``send_str(dumps(data))``, so dumping here is
         # byte-identical on the healthy path. This whole connect block sits
@@ -880,10 +933,12 @@ async def _serve_ws(
         if ws.get(_ws_hub.FOLD_DELTA_WS_FLAG, False):
             hello = {"type": _ws_hub.FOLD_HELLO_FRAME, "data": _ws_hub.fold_hello_payload(ws)}
             await ws.send_str(json.dumps(hello))
-        # One-shot per-member event-log baseline, to THIS socket only, right
-        # after the connect snapshot and before any later broadcast can reach
-        # it -- so the client's held member_projection frames can be pruned
-        # against a lastSeqs baseline it received first. Owner surface only:
+        # One-shot per-member event-log baseline, to THIS socket only, after the
+        # connect snapshot -- so the client's held member_projection frames can be
+        # pruned against a lastSeqs baseline it received first. It reads the end of
+        # every Bot's log, which can take seconds, so it runs beside the frames below
+        # and beside what the tab sends; the socket is marked first, so the hub holds
+        # its member_projection frames until the baseline is out. Owner surface only:
         # app tokens and non-owner dashboard sessions never receive
         # member_projection / members_subscribed (the hub's per-socket gate refuses
         # them), so the baseline goes to the owner's socket alone.
@@ -891,12 +946,10 @@ async def _serve_ws(
             # A direct send, so the grant is recorded here: the hub's per-socket
             # gate, which audits broadcast frames, never sees it.
             _audit_grant_quietly(_grant_auditee(ws, ws_app), "members_subscribed")
-            # Isolated: a failure to send this baseline must not take the
-            # provider refresh scheduling below down with it.
-            try:
-                await state.send_members_subscribed(ws)
-            except Exception:
-                logger.debug("members_subscribed baseline not sent", exc_info=True)
+            ws[_ws_hub.MEMBERS_BASELINE_PENDING_WS_KEY] = set()
+            members_baseline = asyncio.create_task(state.send_members_subscribed(ws))
+            # Isolated: a failure here must not take the provider refresh
+            # scheduling below down with it.
             try:
                 await _send_browser_live_snapshot(ws, owner_reader=owner_reader)
             except Exception:
@@ -981,6 +1034,9 @@ async def _serve_ws(
                     # tokens and keeps the full snapshot; the SSE stream strips
                     # the same fields for its app readers with this helper.
                     strip_owner_only_status(data)
+                # Judged after the frame's await: a lapsed credential gets no Tier 0 either.
+                if await closed_for_lapsed_credential(ws):
+                    break
                 # Tier 0 admits every socket unconditionally, but the decision
                 # is still a grant per ``AUTOSDE.yaml`` -- this frame is sent
                 # directly rather than through the broadcast chokepoint, so
@@ -1168,11 +1224,44 @@ async def _serve_ws(
     # Tracked per connection so a focus change (or blur/disconnect) cancels
     # only this socket's speculation, never another window's.
     _focus_task: "asyncio.Task | None" = None
+    # The saved tab whose focus waits for the startup restore to build it.
+    _owed_focus = ""
+
+    def _replay_viewed(slot_key: object) -> None:
+        """Replay a viewed slot's finished runs, the first time this subscription sees it."""
+        if (
+            owner_request
+            and _replay_queue is not None
+            and isinstance(slot_key, str)
+            and crew_log_enabled()
+        ):
+            _replay_queue.request(requested_slots([slot_key]) or [])
+
+    def _arm_owed_focus(slot_key: object) -> None:
+        """Handle this focus once more when the restore has built the tab it names."""
+        nonlocal _owed_focus
+        if slot_key == _owed_focus or not isinstance(slot_key, str):
+            return
+
+        def _tab_is_back() -> None:
+            nonlocal _focus_task
+            # Still the tab this socket shows, and the socket is still open.
+            if state._foreground_slots.get(id(ws)) == slot_key:
+                _focus_task = _handle_slot_focused(state, slot_key, _focus_task, owner=True)
+                _replay_viewed(slot_key)
+                read_skills_ahead(state, slot_key)
+
+        if owed_tabs.when_built(state, slot_key, _tab_is_back):
+            _owed_focus = slot_key
+
     # This socket's durable subagent replays, one at a time (created on the first
     # ``subscribe_subagents``).
     _replay_queue: SubagentReplayQueue | None = None
     try:
         async for msg in ws:
+            # Every reply below goes to this socket without the broadcast chokepoint.
+            if await closed_for_lapsed_credential(ws):
+                break
             if msg.type == WSMsgType.TEXT:
                 try:
                     data = json.loads(msg.data)
@@ -1221,6 +1310,9 @@ async def _serve_ws(
                         state.subscribe_logs(ws)
                         # Replay log ring buffer
                         for entry in list(_log_ring):
+                            # Judged per entry, as each send yields; the close ends the loop.
+                            if await closed_for_lapsed_credential(ws):
+                                break
                             try:
                                 parsed = json.loads(entry)
                                 await ws.send_json({"type": "log", "data": parsed})
@@ -1497,7 +1589,7 @@ async def _serve_ws(
                                         )
 
                                     _folded, _overflow = await _loop.run_in_executor(
-                                        replay_executor(), copy_context().run, _fold_durable
+                                        await replay_pool(), copy_context().run, _fold_durable
                                     )
                                     # The fold reads every row of every unit it was
                                     # given, so its overflow is the exact count past
@@ -1511,7 +1603,7 @@ async def _serve_ws(
                                     # through the same gates. Reading them here is what
                                     # keeps the opt-out costing the panel nothing.
                                     _records = await _loop.run_in_executor(
-                                        replay_executor(),
+                                        await replay_pool(),
                                         copy_context().run,
                                         functools.partial(
                                             read_panel_records,
@@ -1694,6 +1786,33 @@ async def _serve_ws(
                             data,
                             dashboard_user=bool(ws.get("_is_dashboard_user", False)),
                         )
+                    elif msg_type == FRAME_KEPT_DRAFT:
+                        _kept_admitted = bool(ws.get("_is_dashboard_user", False))
+                        if not _kept_admitted:
+                            # SEL: only a dashboard user's socket may hold app sends.
+                            try:
+                                _audit_deny(
+                                    ws_app or "<unknown>", "kept_draft", "not_dashboard_user"
+                                )
+                            except Exception:
+                                logger.debug(
+                                    "ws: SEL audit for kept_draft deny failed", exc_info=True
+                                )
+                        _kept_refused = shared_presence.kept_draft_refused_frame(
+                            data,
+                            shared_presence.handle_kept_draft_frame(
+                                state,
+                                presence_conn_id,
+                                presence_principal,
+                                data,
+                                dashboard_user=_kept_admitted,
+                            ),
+                        )
+                        if _kept_refused is not None:
+                            state._spawn_ws_send(
+                                ws,
+                                json.dumps({"type": _kept_refused["type"], "data": _kept_refused}),
+                            )
                     elif msg_type == "fold_watch":  # replaces the set; no-op unless capable
                         state.set_fold_watch(ws, data.get("slots"))
                     elif msg_type == "slots_resync":  # a diff missed its base
@@ -1725,16 +1844,7 @@ async def _serve_ws(
                         _focus_task = _handle_slot_focused(
                             state, data.get("slot"), _focus_task, owner=owner_request
                         )
-                        # The focused slot is a viewed slot: replay its finished
-                        # runs the first time this subscription sees it.
-                        _focused = data.get("slot")
-                        if (
-                            owner_request
-                            and _replay_queue is not None
-                            and isinstance(_focused, str)
-                            and crew_log_enabled()
-                        ):
-                            _replay_queue.request(requested_slots([_focused]) or [])
+                        _replay_viewed(data.get("slot"))
                         if owner_request:
                             # The warm brief reads the registry's PREVIOUS row, so
                             # it must run before retention applies this frame.
@@ -1745,6 +1855,7 @@ async def _serve_ws(
                                 announce=data.get("announce") is True,
                             )
                             note_foreground(state, id(ws), data.get("slot"))
+                            _arm_owed_focus(data.get("slot"))
                             # A due re-walk of the slot's skill scope starts now,
                             # not beside its first prompt build.
                             read_skills_ahead(state, data.get("slot"))
@@ -1786,14 +1897,15 @@ async def _serve_ws(
     except (asyncio.CancelledError, Exception) as exc:
         note_exception(ws, exc)
     finally:
+        if members_baseline is not None:
+            members_baseline.cancel()
         status_task.cancel()
         if check_task is not None:
             check_task.cancel()
         if health_task is not None:
             health_task.cancel()
         # A prefetch still debouncing for a closed dashboard serves nobody.
-        if _focus_task is not None and not _focus_task.done():
-            _focus_task.cancel()
+        _focus_task = _handle_slot_focused(state, None, _focus_task, owner=True)
         if _replay_queue is not None:
             _replay_queue.cancel()
         note_view_closed(state, id(ws))

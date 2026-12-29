@@ -3,8 +3,8 @@
 The autouse ``_seeded_session_tree`` (a seeded, empty session tree and a crew log that is
 on), the ``lifecycle`` card service over one root slot (declared
 ``@pytest.fixture(name="lifecycle")`` and imported as ``lifecycle_fixture``), ``_parked``
-(a generation or turn held open until the code under test cancels it) and
-``_worker_done``. ``test_dynamic_dashboard_cards.py`` and
+(a generation or turn held open until the code under test cancels it), ``_worker_done``
+and ``_settle``. ``test_dynamic_dashboard_cards.py`` and
 ``test_dynamic_dashboard_cards_activation.py`` import them by name.
 """
 
@@ -32,6 +32,20 @@ async def _parked() -> None:
 async def _worker_done(service) -> None:
     """Wait for the lifecycle service's current worker to finish, under the lost-run bound."""
     await await_until(service.worker, what="the card worker finishing")
+
+
+async def _settle(state) -> None:
+    """Await every background task the card service started, each wave under the lost-run
+    bound, until none is left; work still left after the last wave fails by name."""
+    for _ in range(20):
+        tasks = [task for task in list(state._background_tasks) if not task.done()]
+        if not tasks:
+            return
+        await await_until(
+            asyncio.gather(*tasks, return_exceptions=True), what="the card tasks settling"
+        )
+    pending = [task.get_name() for task in state._background_tasks if not task.done()]
+    raise AssertionError(f"card tasks still running after 20 waves: {pending}")
 
 
 @pytest.fixture(autouse=True)

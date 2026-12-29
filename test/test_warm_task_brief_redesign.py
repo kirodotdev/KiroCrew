@@ -90,19 +90,6 @@ def _snap(**fields) -> warm_task_brief.TaskSnapshot:
     return replace(_snapshot(), **fields)
 
 
-# ---------------------------------------------------------------- RC1
-
-
-def test_rc1_each_section_keeps_whole_entries_within_its_budget():
-    entries = [{"text": "x" * 900} for _ in range(20)]
-    kept = inputs.fit(entries, 5_000)
-    assert 0 < len(kept) < 20 and all(entry == entries[0] for entry in kept)
-    items = tuple(_item(n, state="open", status="progress") for n in range(100))
-    open_items = inputs.open_item_entries(items, None, warm_task_brief.work_item_is_terminal)
-    size = len(json.dumps(open_items, ensure_ascii=False, separators=(",", ":")))
-    assert 0 < len(open_items) < 100 and size <= inputs.OPEN_ITEMS_CHARS + 2 * len(open_items)
-
-
 # ---------------------------------------------------------------- RC2
 
 

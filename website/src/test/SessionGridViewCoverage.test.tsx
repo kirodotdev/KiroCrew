@@ -21,7 +21,7 @@ import SessionGridView from '../components/SessionGridView'
 import PaneDim from '../components/PaneDim'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
 import { renderWithProviders, createConnectedTestStore } from './helpers'
-import { sseSlots, sseSlotsPartial, addSlotOptimistic } from '../store/dashboardSlice'
+import { fetchSlots, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, addSlotOptimistic } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
 import { api, ApiError } from '../api/client'
 import { emitSlotFocused } from '../hooks/useWebSocket'
@@ -494,6 +494,39 @@ describe('SessionGridView — healing a restored layout', () => {
     expect(screen.getByTestId('pane-b')).toBeTruthy()
     expect(onCollapse).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['closes before its first list', true],
+    ['never opens', false],
+  ])('does not prune against an HTTP list when the socket %s', async (_name, opened) => {
+    seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
+    seedApi([])
+    const { store, onCollapse } = renderGrid('a')
+    await act(async () => {
+      if (opened) store.dispatch(sseConnected())
+      store.dispatch(fetchSlots.fulfilled([{ key: 'a' }] as unknown as ChatSlot[], 'r1'))
+      store.dispatch(sseDisconnected(null))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    expect(onCollapse).not.toHaveBeenCalled()
+  })
+
+  it('does not prune against a list read over HTTP before the socket sent its own', async () => {
+    seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
+    seedApi([])
+    const { store, onCollapse } = renderGrid('a')
+    await act(async () => {
+      store.dispatch(sseConnected())
+      store.dispatch(fetchSlots.fulfilled([{ key: 'a' }] as unknown as ChatSlot[], 'r1'))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    await act(async () => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlots([{ key: 'a' }, { key: 'b' }] as unknown as ChatSlot[]))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    expect(onCollapse).not.toHaveBeenCalled()
+  })
 })
 
 describe('SessionGridView — slot-focus intent signal', () => {
@@ -791,6 +824,24 @@ describe('SessionGridView — picker list', () => {
 
     fireEvent.change(input, { target: { value: 'reviewer' } })
     expect(rowsOf(onlyPicker())[0].textContent).toContain('Bravo')
+  })
+
+  it('finds a title written in another form of the same characters', async () => {
+    seedApi([
+      { key: 'd1', title: 'Cafe\u0301 plans' },
+      { key: 'b2', title: 'Budget' },
+    ])
+    renderGrid(null)
+    await waitFor(() => expect(rowsOf(onlyPicker())).toHaveLength(2))
+    const input = screen.getByPlaceholderText('Search sessions…')
+
+    fireEvent.change(input, { target: { value: 'caf\u00e9' } })
+    expect(rowsOf(onlyPicker())).toHaveLength(1)
+    expect(rowsOf(onlyPicker())[0].textContent).toContain('plans')
+
+    // A box holding only spaces is not a search.
+    fireEvent.change(input, { target: { value: '  ' } })
+    expect(rowsOf(onlyPicker())).toHaveLength(2)
   })
 
   it('shows the empty state when nothing matches the search', async () => {

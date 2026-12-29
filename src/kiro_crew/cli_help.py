@@ -47,9 +47,11 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("mcp", "Reload one MCP server's running processes without a restart"),
             ("logs", "Show gateway logs"),
             ("token", "Print a dashboard access URL with auth token"),
+            ("grants", "Answer an app's grant request and manage its grants, from a terminal"),
             ("open", "Open the desktop app on a session (kirocrew:// deep link)"),
             ("logout", "Revoke all active dashboard sessions"),
             ("ledger-sweep", "List finished session/work ledgers; --purge deletes them"),
+            ("slack-posts", "List the Slack posts this install's app made (channel, ts, sender)"),
             ("tmp", "Remove your idle, unused leftovers from /tmp and /var/tmp"),
             ("update", "Update Kiro Crew to the latest version"),
         ),
@@ -74,7 +76,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("spawn", "Manage background subagents"),
             ("models", "List the model names --model accepts"),
             ("computer", "Computer-use (desktop automation) diagnostics"),
-            ("trace", "Show one traced turn as a waterfall from the local span files"),
+            ("trace", "List traced turns, or show one as a waterfall, from the local span files"),
         ),
     ),
     (
@@ -104,6 +106,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("security", "Security audit, deny list and evidence report"),
             ("policy", "Inspect the governance security policy + profiles"),
             ("telemetry", "Inspect or turn off usage data (local metrics and the beacon)"),
+            ("project-settings", "Let a folder's own Claude Code settings load, or hold them"),
         ),
     ),
     (

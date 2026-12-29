@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import subprocess
@@ -12,6 +11,7 @@ import pytest
 from aiohttp import web
 
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.testing.wait import async_wait_until
 
 
 def _as_owner(req: MagicMock) -> None:
@@ -200,8 +200,8 @@ class TestUpdateEndpoints:
         data = json.loads(resp.body)
         assert data["status"] == "simulating"
 
-        # Let the background task run
-        await asyncio.sleep(0.2)
+        # "done" is the simulation's last push, so every step before it has run.
+        await async_wait_until(lambda: "done" in steps_seen, describe=lambda: f"{steps_seen=}")
 
         # Public update flow: git pull + pip install + npm build + restart.
         # (No Brazil "syncing" / toolbox "installing" steps in OSS.)
@@ -236,7 +236,8 @@ class TestUpdateEndpoints:
         _as_owner(request)
 
         await api_update_simulate(request)
-        await asyncio.sleep(0.15)
+        # The simulation returns right after pushing "failed", so nothing follows it.
+        await async_wait_until(lambda: "failed" in steps_seen, describe=lambda: f"{steps_seen=}")
 
         # Public flow order: pulling -> building -> restarting -> done.
         # Failing at "building" stops after "pulling" runs.

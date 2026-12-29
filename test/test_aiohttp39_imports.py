@@ -21,6 +21,10 @@ import kiro_crew
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+#: One worker for the file, so the module-scoped child below starts once per run rather
+#: than once per xdist worker, each importing the dashboard server at the same moment.
+pytestmark = pytest.mark.xdist_group(name="aiohttp39_imports_child")
+
 _IMPORTERS = (
     "kiro_crew.dashboard.chat_api.chat_send",
     "kiro_crew.dashboard.chat_handlers",

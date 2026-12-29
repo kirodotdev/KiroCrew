@@ -36,6 +36,7 @@ from push_guard_helpers import (
 )
 from skill_script_helpers import skill_text
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
@@ -577,7 +578,7 @@ class TestPushGuardRecord:
         assert rc == 40 and "it only reads them" in stderr, stderr
         assert "--max-ahead 3 --squash <message-file> -- <path>" in stderr, stderr
 
-    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="needs an unprivileged symlink")
+    @requires_symlinks
     def test_a_listed_path_under_a_parent_now_a_symlink_is_named_back(self, repo_pair):
         """A ``:(top,literal)`` name is read as written, never through the worktree's symlinks."""
         clone_dir, _ = repo_pair
@@ -618,6 +619,22 @@ class TestPushGuardContracts:
         assert not os.path.lexists(env["GIT_GRAFT_FILE"])
         # A non-interactive credential source is wired through GIT_ASKPASS.
         assert "GIT_ASKPASS" not in _PG.NO_PROMPT_ENV and "SSH_ASKPASS" not in _PG.NO_PROMPT_ENV
+
+    @pytest.mark.parametrize(
+        ("wslenv", "expected"),
+        [
+            ("", "GCM_INTERACTIVE"),
+            ("PATH/l:USERPROFILE/p", "PATH/l:USERPROFILE/p:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE/u:PROBE", "PROBE:GCM_INTERACTIVE"),
+            ("GCM_INTERACTIVE", "GCM_INTERACTIVE"),
+        ],
+    )
+    def test_a_probe_child_hands_gcm_interactive_to_a_windows_helper(
+        self, monkeypatch, wslenv, expected
+    ):
+        # WSL interop gives a Windows program only the Linux variables WSLENV names.
+        monkeypatch.setenv("WSLENV", wslenv)
+        assert _PG.child_env()["WSLENV"] == expected
 
     @pytest.mark.parametrize(
         ("root", "expected"),

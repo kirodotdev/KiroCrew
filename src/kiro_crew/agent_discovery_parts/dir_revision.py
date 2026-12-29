@@ -63,6 +63,14 @@ _DIGEST_CHUNK_BYTES = 64 * 1024
 _REVISION_SCOPE: ContextVar[dict[str, tuple[int, "AgentsDirRevision | None"]] | None] = ContextVar(
     "agents_dir_revision_scope", default=None
 )
+# How long the agent snapshot refresh's memo hit may reuse the latest walk's revision
+# (:func:`recent_agents_dir_revision`) while the listing's names, mtimes and sizes still
+# match it. Only where every walk reads every spec's bytes; 0 turns it off.
+_RECENT_REVISION_WINDOW_S = 0.5 if _PIN_EVERY_ENTRY_ON_BYTES else 0.0
+_recent_revision_clock = time.monotonic
+_RECENT_REVISIONS_LOCK = threading.Lock()
+# dir -> (spec generation, clock and wall time at the walk's start, revision), the latest walk.
+_RECENT_REVISIONS: dict[str, tuple[int, float, int, "AgentsDirRevision"]] = {}
 
 
 def _young_entry_digest(path: str, st: os.stat_result, limit: int) -> tuple[bytes, int] | None:
@@ -287,11 +295,70 @@ def fresh_agents_dir_revision(agents_dir: Path) -> AgentsDirRevision | None:
     """
     # Read before the walk, so a clear landing during it keys the next lookup past this entry.
     generation = spec_cache_generation()
+    started, started_ns = _recent_revision_clock(), time.time_ns()
     revision = agents_dir_revision(agents_dir)
     scope = _REVISION_SCOPE.get()
     if scope is not None:
         scope[str(agents_dir)] = (generation, revision)
+    if revision is not None and _RECENT_REVISION_WINDOW_S > 0:
+        key = str(agents_dir)
+        with _RECENT_REVISIONS_LOCK:
+            prior = _RECENT_REVISIONS.get(key)
+            if prior is None or prior[1] <= started:
+                if prior is None and len(_RECENT_REVISIONS) >= _AGENTS_DIR_MEMO_MAX_KEYS:
+                    _RECENT_REVISIONS.clear()
+                _RECENT_REVISIONS[key] = (generation, started, started_ns, revision)
     return revision
+
+
+def _listed_metadata(agents_dir: Path) -> tuple[tuple[str, int, int], ...] | None:
+    """Name, mtime and size of every spec entry, from the listing alone, in name order.
+
+    ``None`` when the listing cannot answer it (a symlinked spec, a failed ``stat`` or
+    listing), so the caller walks. Opens no spec.
+    """
+    entries: list[tuple[str, int, int]] = []
+    try:
+        for entry in _iter_spec_entries(agents_dir):
+            if entry.is_symlink():
+                return None
+            st = entry.stat(follow_symlinks=False)
+            entries.append((entry.name, st.st_mtime_ns, st.st_size))
+    except FileNotFoundError:
+        return ()
+    except OSError:
+        return None
+    return tuple(sorted(entries))
+
+
+def recent_agents_dir_revision(agents_dir: Path) -> AgentsDirRevision | None:
+    """The revision of *agents_dir* for the agent snapshot refresh's memo hit.
+
+    Where every walk reads every spec's bytes (:data:`_PIN_EVERY_ENTRY_ON_BYTES`,
+    Windows), a hit would otherwise cost one read of every spec. So the latest
+    walk's revision (:func:`fresh_agents_dir_revision`) is reused while it is
+    younger than :data:`_RECENT_REVISION_WINDOW_S`, the spec generation is the one
+    it was walked under, every entry's mtime was older than the racy window at that
+    walk's start, and the listing's names, mtimes and sizes are still the walk's.
+    An add, a removal, an in-process write and any write that stamps an mtime are
+    seen at once; a same-size rewrite with its mtime set back is seen once the
+    window ends. Otherwise, and with the window off, :func:`shared_agents_dir_revision`.
+    """
+    window = _RECENT_REVISION_WINDOW_S
+    if window > 0 and AGENTS_DIR_MEMO_ENABLED:
+        with _RECENT_REVISIONS_LOCK:
+            recent = _RECENT_REVISIONS.get(str(agents_dir))
+        if (
+            recent is not None
+            and recent[0] == spec_cache_generation()
+            and _recent_revision_clock() - recent[1] < window
+        ):
+            _generation, _started, started_ns, revision = recent
+            cutoff = started_ns - _AGENTS_DIR_RACY_WINDOW_NS
+            walked = tuple((e[0], e[1], e[3]) for e in revision[0])
+            if all(e[1] <= cutoff for e in walked) and _listed_metadata(agents_dir) == walked:
+                return revision
+    return shared_agents_dir_revision(agents_dir)
 
 
 def shared_agents_dir_revision(agents_dir: Path) -> AgentsDirRevision | None:

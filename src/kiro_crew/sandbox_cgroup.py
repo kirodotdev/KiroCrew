@@ -71,7 +71,7 @@ _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT = 90
 
 # The memory.max default is HOST-PROPORTIONAL, not a flat cap: the agent
 # subprocess tree may occupy up to this fraction of physical RAM before the
-# kernel OOM-kills the scope. This is a PER-SCOPE ceiling (each spawn gets its
+# kernel OOM-kills a process in the scope. This is a PER-SCOPE ceiling (each spawn gets its
 # own transient scope), so 65% bounds a single runaway tree to a share that
 # leaves headroom for the OS + gateway — it is NOT an aggregate host guarantee
 # across many concurrent scopes. It gives the agent real headroom on the 16–32
@@ -235,6 +235,10 @@ def _cgroup_unavailable_effect() -> str:
     app backends -- get no Job of their own, so the warning must not say "each agent
     tree is capped". ``RLIMIT_NOFILE`` is named only where
     the ``resource`` module exists to install it -- not on Windows.
+
+    On Linux the line also says where the tree stays: with no scope wrapper nothing
+    moves it, so it keeps the cgroup of the process that spawned it, and logind and
+    polkit read a process's login session from its cgroup.
     """
     try:
         import resource  # noqa: F401 -- presence is the question: POSIX only
@@ -253,6 +257,12 @@ def _cgroup_unavailable_effect() -> str:
         effect = "agent subprocess fork-bomb / memory-DoS ceilings are NOT enforced on this host."
     if rlimit_live:
         effect += " RLIMIT_NOFILE still applies."
+    if platform_compat.IS_LINUX:
+        effect += (
+            " Agent subprocesses also stay in the cgroup of the process that spawned them, "
+            "normally the gateway's: when that is a login session's scope, logind and "
+            "polkit count them as part of that session."
+        )
     return effect
 
 
@@ -453,6 +463,20 @@ def _cgroup_scope_epoch() -> int:
     return _CGROUP_SCOPE_EPOCH
 
 
+def expire_cgroup_scope_probe() -> None:
+    """Make the next :func:`_probe_cgroup_scope` read the host again.
+
+    For a caller that knows the user manager just exited
+    (``acp.user_manager_exit.settle``): its socket files can outlive it for a moment,
+    and no stat tells them from live ones, so the cached answer would last until the
+    TTL. The answer is kept, so the next probe still compares against it and logs
+    the flip.
+    """
+    global _CGROUP_SCOPE_PROBE_AT
+    with _CGROUP_SCOPE_PROBE_LOCK:
+        _CGROUP_SCOPE_PROBE_AT = float("-inf")
+
+
 def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
     """Report a mid-run flip of scope availability, once per flip.
 
@@ -474,7 +498,9 @@ def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
         "SECURITY: cgroup v2 scope enforcement became unavailable while the gateway "
         "was running (%s). New agent subprocesses start WITHOUT the fork-bomb / "
         "memory-DoS ceilings (RLIMIT_NOFILE still applies) instead of failing with "
-        "'Failed to connect to bus'. See "
+        "'Failed to connect to bus'. Agent subprocesses also stay in the cgroup of the "
+        "process that spawned them, normally the gateway's: when that is a login "
+        "session's scope, logind and polkit count them as part of that session. See "
         "https://github.com/kirodotdev/KiroCrew/blob/main/"
         "docs/architecture/resource-protection.md",
         reason,
@@ -497,17 +523,20 @@ def _compute_cgroup_scope_probe() -> tuple[bool, str]:
     # stays set after logind removed the directory it names.
     if not os.environ.get("XDG_RUNTIME_DIR"):
         return (False, "no XDG_RUNTIME_DIR (no systemd user session)")
-    bus_ok, bus_reason = _user_bus_reachable()
-    if not bus_ok:
-        return (False, bus_reason)
     # Pure cgroup v2 unified hierarchy.
     try:
-        with open("/proc/self/cgroup", encoding="utf-8") as fh:
+        # Bytes: the kernel prints a group's path raw, and a line ends only at LF.
+        with open("/proc/self/cgroup", "rb") as fh:
             # v2 is a single line beginning "0::".
-            if not any(line.startswith("0::") for line in fh):
+            if not any(line.startswith(b"0::") for line in fh):
                 return (False, "not a cgroup v2 unified hierarchy")
     except OSError as exc:
         return (False, f"cannot read /proc/self/cgroup: {exc}")
+    # After the v2 check: this reason carries the linger remedy, which cannot
+    # help a cgroup v1 host.
+    bus_ok, bus_reason = _user_bus_reachable()
+    if not bus_ok:
+        return (False, bus_reason)
     # The pids + memory controllers must be delegated to our user slice, else
     # systemd-run --scope can set the knobs but the kernel won't enforce them.
     try:

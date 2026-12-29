@@ -59,12 +59,4 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page.getByText('Workflows', { exact: true })).toBeVisible({ timeout: 10000 })
     await expect(page.getByText(/Author, run, and watch dynamic workflows/)).toBeVisible({ timeout: 10000 })
   })
-
-  // ── /dev-fleet — DevFleetPage ─────────────────────────────────────────────
-
-  test('/dev-fleet renders Dev Fleet page', async ({ page }) => {
-    await page.goto('/dev-fleet', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/dev-fleet/)
-    await expect(page.getByText('Dev Fleet')).toBeVisible({ timeout: 10000 })
-  })
 })

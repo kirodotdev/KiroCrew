@@ -194,6 +194,22 @@ def test_a_stopped_first_turn_hands_the_new_session_back() -> None:
     assert rearmed[0][3] > 0, "handed back while the turn still held the session"
 
 
+def test_a_fresh_start_handed_back_is_not_also_owed_as_a_re_injection() -> None:
+    """The next claim reads the session as new again, so the flag stays down."""
+    provider = ScriptedProvider(answer("must not run"))
+    sessions = FakeSessions(provider, is_new=True, resumed=False)
+    rearmed: list[bool] = []
+    sessions.rearm_first_turn = lambda _key, _prov, *, resumed: rearmed.append(  # type: ignore[attr-defined]
+        resumed
+    )
+
+    outcome = _answer(_turns(sessions, ctx=_StoppedDuringBuild(sessions)))
+
+    assert outcome.verdict is Verdict.ABANDONED and provider.prompts == []
+    assert rearmed == [False]
+    assert sessions.count("mark_reinjection") == 0
+
+
 def test_a_stopped_turn_keeps_the_earlier_stopped_turn_owed() -> None:
     """The restore took the turn an earlier Stop cut off; nothing reached the model."""
     provider = ScriptedProvider(answer("must not run"))

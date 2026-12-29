@@ -649,7 +649,7 @@ describe('CrewChatWindow', () => {
         .mockResolvedValue({ version_match: true, version: '0.9.0', local_version: '0.9.0' })
       renderWindow()
       // The tunnel-down answer reads as an unknown version; its notice is the first frame that answer renders.
-      await screen.findByText(/Could not read which version this crew runs \(capability_peer_not_connected\)/, {}, PEER_ROW_WAIT)
+      await screen.findByText(/This crew has not reported its .* version\. This machine runs 0\.9\.0\. Code: capability_peer_not_connected\./, {}, PEER_ROW_WAIT)
       await waitFor(() => expect(mocks.instancesCapabilities).toHaveBeenCalledTimes(1))
       expect(mocks.crewPeerGet).not.toHaveBeenCalled()
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
@@ -1053,6 +1053,22 @@ describe('CrewChatWindow', () => {
     await editAndResend('hi again')
     await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/rewind', { ts: 't1', content: 'hi again' }]))
     expect(mocks.rewind).not.toHaveBeenCalled()
+  })
+
+  it('sends the row id with a rewind, and again when a refused one is retried', async () => {
+    detail = { running: false, messages: [
+      { role: 'user', content: 'first', ts: 't1', meta: { mid: 'm1' } }, { role: 'assistant', content: 'a1', ts: 't2' },
+    ] }
+    renderWindow()
+    const box = await screen.findByRole('textbox', { name: 'Message the agent on devbox…' })
+    mocks.crewPeerPost.mockRejectedValueOnce(new Error('peer refused'))
+    await editAndResend('first edit')
+    await waitFor(() => expect(box).toHaveValue('first edit'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(posted().filter(c => c[0] === 'api/chat/slots/k1/rewind')).toHaveLength(2))
+    for (const call of posted().filter(c => c[0] === 'api/chat/slots/k1/rewind')) {
+      expect(call[1]).toEqual({ ts: 't1', content: 'first edit', at_message_id: 'm1' })
+    }
   })
 
   it('sends to the PEER slot and stops the PEER turn', async () => {

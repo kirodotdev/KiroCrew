@@ -178,6 +178,7 @@ def _baseline_fields(item: Any, header: Any) -> dict[str, Any]:
         "pending_wake_at": getattr(item, "pending_wake_at", None) or None,
         "ask": getattr(item, "ask", None) or None,
         "discussion": getattr(item, "discussion", None) or None,
+        "deliverables": getattr(item, "deliverables", None) or None,
     }
 
 

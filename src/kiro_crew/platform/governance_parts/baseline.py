@@ -72,6 +72,9 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # when a remote policy turns this on.
     "capabilities.publish": _CAPABILITY_OFF,
     "capabilities.theme_install": _CAPABILITY_OFF,
+    # A Bot applying its own goal and milestones without the owner's card: off in
+    # an LTS build until the organisation's policy opens it.
+    "capabilities.bot_self_apply": _CAPABILITY_OFF,
     "capabilities.telemetry": _CAPABILITY_OFF,
     "capabilities.tailnet_origin": _CAPABILITY_OFF,
     # ``dashboard.urls._BIND_LOCAL``; never queried, since loopback is the floor.
@@ -79,8 +82,10 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # This machine's loopback origins are the floor and are never queried.
     "dashboard_origins": _OFF,
     "capabilities.computer_use": _CAPABILITY_OFF,
+    "capabilities.keep_screen_awake": _CAPABILITY_OFF,
     "capabilities.mobile_connect": _CAPABILITY_OFF,
     "capabilities.social_share": _CAPABILITY_OFF,
+    "capabilities.bot_share": _CAPABILITY_OFF,
     "capabilities.feature_videos_download": _CAPABILITY_OFF,
     # On, with the non-Jev decision models only (RFC D13). Hosted
     # Jev and hand-written endpoints are refused in code whatever a tier says
@@ -90,7 +95,7 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     "capabilities.extension_install": _CAPABILITY_OFF,
     # Kept off by the owner (D3), with ``app_versions``.
     "capabilities.app_dev_mode": _CAPABILITY_OFF,
-    # The session's agent and tools run in Kiro's cloud, outside this ceiling.
+    # Kiro Cloud Sessions was removed; the row stays so existing policies parse.
     "capabilities.kiro_cloud_sessions": _CAPABILITY_OFF,
     # Credential redaction stays on, on every path the owner's setting reaches.
     "capabilities.credential_redaction_off": _CAPABILITY_OFF,
@@ -113,6 +118,7 @@ BASELINE_UNGATED: Dict[str, str] = {
     "crew_sandbox_min_level can only raise it (RFC D7)",
     "command_chains": "ordinal; unnamed keeps the whole-command reading",
     "mcp": _OPEN + "MCP servers are meant to be governed by KAS and KGL",
+    "mcp_servers": _OPEN + "every MCP server runs unless a policy names the key",
     "unattended_web_tools": _OPEN
     + "with no `ask` rule on `web_fetch` or `web_search`, trust approves them as before",
     "tools": _OPEN + "a remote policy that names tools still decides; each call meets its own rows",

@@ -13,7 +13,9 @@ Verifies:
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -336,3 +338,100 @@ class TestTheSweepIsRootedAtTheHomeItIsHanded:
         deps.cleanup_stale_sandbox_profiles()
 
         assert seen == [pinned]
+
+
+# An mtime from 2001: older than any age threshold, and no clock read in the test.
+_LONG_AGO = 1_000_000_000
+
+
+class TestCleanupSweepDirectoryArms:
+    """Both ways the sweep opens an artifact directory: the Windows listing and the POSIX pinned fd."""
+
+    @pytest.fixture()
+    def windows_arm(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Take the Windows listing arm, and leave the mount-source sweeps out of the count."""
+        from kiro_crew import platform_compat, sandbox_mount_sweep
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            sandbox_mount_sweep, "_cleanup_stale_sandbox_mount_sources", lambda **_kw: 0
+        )
+        monkeypatch.setattr(
+            sandbox_mount_sweep, "_cleanup_legacy_mount_source_residue", lambda _home: 0
+        )
+        monkeypatch.setattr(
+            sandbox_mount_sweep, "_cleanup_retired_acp_snapshot_dir", lambda _home: 0
+        )
+
+    def test_windows_arm_removes_stale_and_dead_pid_files(
+        self, fake_home: Path, windows_arm: None
+    ) -> None:
+        run_dir = fake_home / ".kirocrew" / "run"
+        run_dir.mkdir(parents=True)
+        stale = run_dir / f"kirocrew_sandbox_{os.getpid()}_old.py"
+        stale.write_text("# old launcher")
+        os.utime(stale, (_LONG_AGO, _LONG_AGO))
+        dead = run_dir / "kirocrew_sandbox_99999999_dead.py"
+        dead.write_text("# dead launcher")
+        fresh = run_dir / f"kirocrew_sandbox_{os.getpid()}_fresh.py"
+        fresh.write_text("# fresh launcher")
+
+        removed = cleanup_stale_sandbox_profiles(data_home=sandbox_mod.config_dir())
+
+        assert not stale.exists()
+        assert not dead.exists()
+        assert fresh.exists()
+        assert removed == 2
+
+    def test_windows_arm_refuses_a_linked_run_dir(
+        self,
+        fake_home: Path,
+        windows_arm: None,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from kiro_crew import platform_compat
+
+        run_dir = fake_home / ".kirocrew" / "run"
+        run_dir.mkdir(parents=True)
+        dead = run_dir / "kirocrew_sandbox_99999999_dead.py"
+        dead.write_text("# dead launcher")
+        monkeypatch.setattr(
+            platform_compat, "is_link_or_junction", lambda path: str(path) == str(run_dir)
+        )
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+            removed = cleanup_stale_sandbox_profiles(data_home=sandbox_mod.config_dir())
+
+        assert dead.exists()
+        assert removed == 0
+        assert "Refusing to sweep linked or non-directory artifact directory" in caplog.text
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the pinned-fd arm is POSIX only")
+    def test_posix_arm_refuses_a_symlinked_run_dir(
+        self, fake_home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        target = fake_home / "elsewhere"
+        target.mkdir()
+        dead = target / "kirocrew_sandbox_99999999_dead.py"
+        dead.write_text("# dead launcher")
+        (fake_home / ".kirocrew" / "run").symlink_to(target, target_is_directory=True)
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+            removed = cleanup_stale_sandbox_profiles(data_home=sandbox_mod.config_dir())
+
+        assert dead.exists()
+        assert removed == 0
+        assert "Refusing to sweep linked or non-directory artifact directory" in caplog.text
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the pinned-fd arm is POSIX only")
+    def test_posix_arm_refuses_a_run_path_that_is_a_file(
+        self, fake_home: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (fake_home / ".kirocrew" / "run").write_text("not a directory")
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+            removed = cleanup_stale_sandbox_profiles(data_home=sandbox_mod.config_dir())
+
+        assert removed == 0
+        assert "Refusing to sweep linked or non-directory artifact directory" in caplog.text

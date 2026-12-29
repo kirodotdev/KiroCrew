@@ -7,6 +7,7 @@ import { haptic } from '../../lib/haptic'
 import { useOverLimitSendConfirm } from '../useOverLimitSendConfirm'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { offlineProps } from '../../utils/offline'
+import { useGatewayConnecting } from '../../hooks/useConnected'
 import type { SendMode } from '../../pages/chat/ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { StopControls } from './StopControls'
@@ -215,6 +216,7 @@ export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer
   stopKey?: string | null
   terminalActive?: boolean
 }) {
+  const gatewayConnecting = useGatewayConnecting()
   const heldBusyAction = effectiveBusyMode === 'queue'
     ? i18nT('components.chatInput.queue_message')
     : effectiveBusyMode === 'auto'
@@ -263,7 +265,7 @@ export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer
             title={holdSend ? `${i18nT('components.chatInput.send')} — ${holdSendReason}` : undefined}
             aria-label={i18nT('components.chatInput.send')}
             data-testid="steer-only-send"
-            {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'))}
+            {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
           >
             <ArrowUp size={18} />
           </button>

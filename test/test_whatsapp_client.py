@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import sqlite3
 import sys
 import wave
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Any
 import pytest
 
 import kiro_crew.whatsapp.client as wac
+from kiro_crew.testing.wait import async_wait_until
 from kiro_crew.whatsapp.client import (
     MISSING_EXTRA_HINT,
     STATE_BANNED,
@@ -102,12 +104,44 @@ def test_session_exists_true_and_false(tmp_path):
     assert c.session_exists() is True
 
 
+def _store(path: Path, *, device: bool) -> None:
+    """A whatsmeow store as the SDK client leaves it: the schema always, and a
+    device row only once a pairing succeeded."""
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE whatsmeow_device (jid TEXT PRIMARY KEY, lid TEXT)")
+        if device:
+            conn.execute(
+                "INSERT INTO whatsmeow_device VALUES ('447700900000.0:1@s.whatsapp.net', '')"
+            )
+    conn.close()
+
+
+def test_a_store_with_no_paired_device_is_not_a_session(tmp_path):
+    db = tmp_path / "session.db"
+    _store(db, device=False)
+    c = WhatsAppClient(str(db))
+    assert db.stat().st_size > 0
+    assert c.session_exists() is False, "an unpaired store is not a session"
+    db.unlink()
+    _store(db, device=True)
+    assert c.session_exists() is True
+
+
+def test_a_store_sqlite_cannot_read_keeps_the_size_answer(tmp_path):
+    db = tmp_path / "session.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE other (x)")
+    conn.close()
+    assert WhatsAppClient(str(db)).session_exists() is True
+
+
 # ── connect(): missing extra ────────────────────────────────────────────────
 def test_connect_raises_without_extra(monkeypatch):
     monkeypatch.setattr(wac, "neonize_available", lambda: False)
     c = WhatsAppClient("/tmp/none.db")
     # Matches the DISTRIBUTION name: the message names neonize rather than the
-    # `kirocrew[whatsapp]` extra, which pip cannot resolve from any index.
+    # `kirocrew[whatsapp]` extra: Kiro Crew is not on PyPI, so pip can fetch a
+    # different project for it.
     with pytest.raises(RuntimeError, match="neonize"):
         asyncio.run(c.connect())
     assert "neonize" in MISSING_EXTRA_HINT
@@ -179,6 +213,14 @@ class MessageEv:
     pass
 
 
+class ClientOutdatedEv:
+    pass
+
+
+class ConnectFailureEv:
+    pass
+
+
 def _install_fake_neonize(monkeypatch):
     """Register fake neonize.aioze.{client,events} in sys.modules."""
     client_mod = ModuleType("neonize.aioze.client")
@@ -191,6 +233,8 @@ def _install_fake_neonize(monkeypatch):
         "LoggedOutEv": LoggedOutEv,
         "TemporaryBanEv": TemporaryBanEv,
         "MessageEv": MessageEv,
+        "ClientOutdatedEv": ClientOutdatedEv,
+        "ConnectFailureEv": ConnectFailureEv,
     }.items():
         setattr(events_mod, name, obj)
     base = ModuleType("neonize")
@@ -223,6 +267,8 @@ def test_connect_registers_handlers_and_starts_idle(monkeypatch, tmp_path):
         LoggedOutEv,
         TemporaryBanEv,
         MessageEv,
+        ClientOutdatedEv,
+        ConnectFailureEv,
     }
     # QR is registered on the dedicated callback slot, never as a numbered event:
     # `client.event(QR)` is never dispatched by neonize, so a handler placed there
@@ -321,6 +367,112 @@ def test_logged_out_and_ban_handlers(monkeypatch, tmp_path):
     asyncio.run(c._client.handlers[TemporaryBanEv](None, SimpleNamespace()))
     assert c.state == STATE_BANNED
     asyncio.run(c.disconnect())
+
+
+def test_whatsapp_refusing_the_client_version_reports_an_error(monkeypatch, tmp_path):
+    # A paired device: neonize delivers numbered events only once a device ID exists.
+    c = _connect(monkeypatch, tmp_path, session=True)
+    assert ClientOutdatedEv in c._client.handlers
+    asyncio.run(c._client.handlers[ClientOutdatedEv](None, SimpleNamespace()))
+    assert c.state == STATE_ERROR
+    assert "outdated (405)" in c.state_detail
+    asyncio.run(c.disconnect())
+
+
+def test_a_connect_failure_event_reports_its_message(monkeypatch, tmp_path):
+    c = _connect(monkeypatch, tmp_path, session=True)
+    assert ConnectFailureEv in c._client.handlers
+    handler = c._client.handlers[ConnectFailureEv]
+    asyncio.run(handler(None, SimpleNamespace(Reason=1, Message="bad request")))
+    assert (c.state, c.state_detail) == (STATE_ERROR, "connect failure: bad request")
+    asyncio.run(handler(None, SimpleNamespace(Reason=1, Message="")))
+    assert (c.state, c.state_detail) == (STATE_ERROR, "connect failure")
+    asyncio.run(c.disconnect())
+
+
+class _FailingDialClient(_FakeNewAClient):
+    """neonize's shape for a first dial that fails: ``connect()`` returns at once
+    with a task that then ends in that error, and ``idle()`` awaits the task."""
+
+    async def connect(self):
+        async def _dial() -> None:
+            raise RuntimeError("failed to dial whatsapp servers")
+
+        self.connect_task = asyncio.get_running_loop().create_task(_dial())
+        return self.connect_task
+
+    async def idle(self):
+        await self.connect_task
+
+
+@pytest.mark.parametrize(
+    ("paired", "state", "failed"),
+    [(False, STATE_UNPAIRED, True), (True, STATE_ERROR, False)],
+)
+def test_a_first_dial_that_fails_reports_its_error(monkeypatch, tmp_path, paired, state, failed):
+    monkeypatch.setattr(wac, "neonize_available", lambda: True)
+    _install_fake_neonize(monkeypatch)
+    monkeypatch.setattr(sys.modules["neonize.aioze.client"], "NewAClient", _FailingDialClient)
+    db = tmp_path / "session.db"
+    if paired:
+        _store(db, device=True)
+    c = WhatsAppClient(str(db))
+
+    async def run() -> None:
+        await c.connect()
+        assert c._idle_task is not None
+        await asyncio.wait({c._idle_task})
+
+    asyncio.run(run())
+    # `error` is the badge's "Paired, but not connected": never for a device
+    # that never paired, which keeps reading "Not paired" with the failure.
+    assert (c.state, c.state_detail) == (state, "failed to dial whatsapp servers")
+    assert getattr(c, "connect_failed", False) is failed
+
+
+def test_no_pairing_code_within_the_wait_says_so(monkeypatch, tmp_path):
+    monkeypatch.setattr(wac, "_FIRST_CODE_WAIT_S", 0.0, raising=False)
+    monkeypatch.setattr(wac, "neonize_available", lambda: True)
+    _install_fake_neonize(monkeypatch)
+    c = WhatsAppClient(str(tmp_path / "session.db"))
+
+    async def run() -> None:
+        await c.connect()
+        assert getattr(c, "_first_code_timer", None) is not None, "no deadline was armed"
+        await async_wait_until(lambda: c.state != STATE_PAIRING)
+
+    asyncio.run(run())
+    assert c.state == STATE_UNPAIRED
+    assert c.state_detail.startswith("WhatsApp sent no pairing code within 0 s;")
+    assert c.connect_failed is True
+    # A code that still comes moves the state on and clears the failure.
+    asyncio.run(c._client.qr_callback(None, b"2@late-code"))
+    assert (c.state, c.connect_failed) == (STATE_PAIRING, False)
+
+
+def test_the_first_code_deadline_leaves_a_code_a_paired_device_and_a_stop_alone(
+    monkeypatch, tmp_path
+):
+    c = _connect(monkeypatch, tmp_path)
+    timer = getattr(c, "_first_code_timer", None)
+    assert timer is not None, "a never-paired connect arms the deadline"
+    asyncio.run(c.disconnect())
+    assert timer.cancelled(), "a stop disarms it"
+
+    c = _connect(monkeypatch, tmp_path)
+    client = c._client
+    asyncio.run(client.qr_callback(None, b"2@first-code"))
+    c._no_first_code(client)
+    assert (c.state, c.connect_failed) == (STATE_PAIRING, False), "a code already came"
+    c._set_state(STATE_PAIRING, "waiting for first QR")
+    c._no_first_code(object())
+    assert c.state == STATE_PAIRING, "armed for another SDK client"
+    asyncio.run(c.disconnect())
+
+    (tmp_path / "paired").mkdir()
+    paired = _connect(monkeypatch, tmp_path / "paired", session=True)
+    assert paired._first_code_timer is None
+    asyncio.run(paired.disconnect())
 
 
 def test_message_handler_forwards_and_swallows_errors(monkeypatch, tmp_path):

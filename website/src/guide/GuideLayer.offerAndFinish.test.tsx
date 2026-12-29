@@ -11,9 +11,9 @@
  * import cannot be reassigned, src/i18n/dynamicKeys.test.ts allows L's
  * assembled key only in a .test. file.
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -27,14 +27,16 @@ import { setActiveSlot } from '../store/chatSlice'
 import { TAB_ID } from '../api/tabId'
 import { NavigationLeaveGuardProvider } from '../components/NavigationLeaveGuard'
 import { applyGuideUpdate, GUIDE_PENDING_QUERY_KEY, type Guide } from '../api/guide'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { _resetViewedThreadForTests, clearViewedThreadSlot, setViewedThreadSlot } from '../lib/viewedThread'
 import { i18nT } from '../i18n/t'
 import { endedBySlot, GuideProvider, reconcilePending } from './GuideContext'
 import { useGuideOpenedSurface } from './useGuideOpenedSurface'
 import GuideLayer, { GUIDE_FINISHED_DISMISS_MS, guideReturnFor, memberSlugOfSlot } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
+import { loadGuideEngine } from './guideEngineLoader'
 import { GUIDE_ANCHORS, resolveGuideAction } from './guideActions'
-import McpCustomServerModal from '../components/McpCustomServerModal'
+import McpOwnServerDialog from '../pages/overview/McpOwnServerDialog'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import {
   tickTracker,
@@ -55,9 +57,8 @@ let pending: Guide[]
 let onWrite: (path: string, body: Record<string, unknown>) => Guide | null
 
 /**
- * The native MCP surfaces, reduced to what the guide touches: the Connections
- * tab (starting on Services), McpTab's Add Custom button, and the REAL add
- * dialog. The anchors are the same literals the pages carry (pinned below).
+ * The native MCP surfaces, reduced to what the guide touches: another
+ * view (starting on it), the page's Add button, and the REAL add dialog. The anchors are the same literals the pages carry (pinned below).
  */
 function NativeMcpHost({ startOn = 'services' }: { startOn?: 'services' | 'mcp-servers' }) {
   const [tab, setTab] = useState(startOn)
@@ -66,7 +67,7 @@ function NativeMcpHost({ startOn = 'services' }: { startOn?: 'services' | 'mcp-s
     <>
       <Target anchor="mcp.servers-tab" testId="native-mcp-tab" onClick={() => setTab('mcp-servers')} />
       {tab === 'mcp-servers' && <Target anchor="mcp.add-custom" testId="native-add-custom" onClick={() => setOpen(true)} />}
-      <McpCustomServerModal open={open} onClose={() => setOpen(false)} />
+      <McpOwnServerDialog open={open} onClose={() => setOpen(false)} onSaved={() => {}} />
     </>
   )
 }
@@ -95,6 +96,11 @@ function renderGuide(path: string, extra?: ReactNode, chatSlot: string | null = 
     </Provider>,
   )
 }
+
+// No guide is drawn until the lazily imported guide engine lands, and only
+// the first test to render one pays that import. Load it once up front, so an
+// offer's findBy waits on the pending read alone however slow the import is.
+beforeAll(async () => { await loadGuideEngine() })
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -170,7 +176,7 @@ describe('MCP: navigate to the native add form, never install', () => {
     expect(resolveGuideAction({ id: 'mcp.add_review', params: { name: 'files', spec: { command: 'x' } } })).toEqual({ ok: false, reason: 'unknown_action' })
   })
 
-  it('walks Services -> MCP Servers tab -> Add Custom -> empty native form, with zero MCP writes', async () => {
+  it('walks another view -> Installed -> Add -> empty native form, with zero MCP writes', async () => {
     pending = [mcpGuide()]
     let current = claimed(mcpGuide())
     onWrite = (name, b) => {
@@ -195,15 +201,15 @@ describe('MCP: navigate to the native add form, never install', () => {
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1))
     expect(writes('/api/guide/progress')[0].body).toMatchObject({ step_index: 0, outcome: 'observed' })
 
-    // Step 2: the arrow is on the existing Add Custom button; the human opens it.
+    // Step 2: the arrow is on the page's Add button; the human opens the form.
     expect(await screen.findByText(L('step_mcp_add_custom'))).toBeTruthy()
     expect(document.querySelector('[data-guide-anchor="mcp.custom-form"]')).toBeNull()
     fireEvent.click(screen.getByTestId('native-add-custom'))
     await waitFor(() => expect(layOutCustomForm()).not.toBeNull())
     // The native form is exactly as an unguided open leaves it: nothing pre-filled.
-    const editor = screen.getByRole('textbox', { name: i18nT('components.mcpCustomServerModal.servers_json') }) as HTMLTextAreaElement
+    const editor = screen.getByRole('textbox', { name: i18nT('pages.mcpServers.own_paste') }) as HTMLTextAreaElement
     expect(editor.value).toBe('')
-    editor.getBoundingClientRect = () => ({ top: 160, left: 110, width: 380, height: 200, right: 490, bottom: 360, x: 110, y: 160, toJSON: () => ({}) }) as DOMRect
+    editor.closest<HTMLElement>('[data-guide-anchor="mcp.custom-json"]')!.getBoundingClientRect = () => ({ top: 160, left: 110, width: 380, height: 200, right: 490, bottom: 360, x: 110, y: 160, toJSON: () => ({}) }) as DOMRect
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(2))
     expect(writes('/api/guide/progress')[1].body).toMatchObject({ step_index: 1, outcome: 'observed' })
 
@@ -214,7 +220,7 @@ describe('MCP: navigate to the native add form, never install', () => {
     fireEvent.click(screen.getByTestId('guide-next'))
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(3))
     expect(writes('/api/guide/progress')[2].body).toMatchObject({ step_index: 2, outcome: 'observed' })
-    expect(screen.queryByLabelText(i18nT('components.mcpCustomServerModal.server_name_2'))).toBeNull()
+    expect(screen.queryByLabelText(i18nT('pages.mcpServers.own_name'))).toBeNull()
     // Completion says the guide ended, never that a server was added.
     expect((await screen.findByTestId('guide-result')).textContent).toContain(L('finished_completed'))
     expect(screen.queryByTestId('guide-saved-server')).toBeNull()
@@ -243,15 +249,34 @@ describe('MCP: navigate to the native add form, never install', () => {
 
   it('the native pages carry the registered anchors and no guide prefill', () => {
     const src = (rel: string) => readFileSync(path.join(__dirname, rel), 'utf-8')
-    const mcpPage = src('../pages/settings/McpManagement.tsx')
-    const mcpTab = src('../pages/overview/McpTab.tsx')
-    const modal = src('../components/McpCustomServerModal.tsx')
+    const mcpPage = src('../pages/McpPage.tsx')
+    const dialog = src('../pages/overview/McpOwnServerDialog.tsx')
     expect(mcpPage).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpServersTab}')`)
-    expect(mcpTab).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpAddCustom}')`)
-    expect(modal).toContain(`'${GUIDE_ANCHORS.mcpCustomForm}'`)
-    for (const text of [mcpPage, mcpTab, modal]) {
+    expect(mcpPage).toContain(`guideAnchor('${GUIDE_ANCHORS.mcpAddCustom}')`)
+    expect(dialog).toContain(`'${GUIDE_ANCHORS.mcpCustomForm}'`)
+    expect(dialog).toContain(`'${GUIDE_ANCHORS.mcpCustomJson}'`)
+    for (const text of [mcpPage, dialog]) {
       expect(text).not.toMatch(/guide\/GuideContext|useGuide|X-Guide|draft=/)
     }
+  })
+
+  it('no control writes a guide anchor attribute without registering it', () => {
+    // The guide finds an anchor through the registry only (`findGuideAnchor`):
+    // a bare `data-guide-anchor` prop is never found, so the step waits forever.
+    const root = path.join(__dirname, '..')
+    const raw: string[] = []
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) { if (e.name !== 'test') walk(p); continue }
+        if (!/\.tsx$/.test(e.name) || /\.test\.tsx$/.test(e.name)) continue
+        readFileSync(p, 'utf-8').split('\n').forEach((line, i) => {
+          if (/data-guide-anchor=/.test(line) && !/guideAnchor\(/.test(line)) raw.push(`${path.relative(root, p)}:${i + 1}`)
+        })
+      }
+    }
+    walk(root)
+    expect(raw).toEqual([])
   })
 })
 
@@ -693,6 +718,28 @@ describe('the way back once a guide ends', () => {
     expect(back.textContent).toBe(i18nT('components.meetCrewmatesFlow.back_to_chat'))
     fireEvent.click(back)
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe(to))
+  })
+
+  // A failed roster with nothing cached re-reads every 30 s, and the re-read
+  // clears `error` while it runs: the way back and its target hold through it.
+  it('keeps the way back, and where it leads, while the failed roster re-reads', async () => {
+    let hang = false
+    let reads = 0
+    server.use(http.get('/v1/crew/owner/bots', async () => {
+      reads += 1
+      if (hang) await new Promise<never>(() => {})
+      return HttpResponse.json({ error: 'boom' }, { status: 500 })
+    }))
+    await endOwnedGuide('member-radar', 'complete')
+    const back = await screen.findByTestId('guide-back')
+    hang = true
+    const before = reads
+    void qc.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(reads).toBe(before + 1))
+    expect(qc.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.queryByTestId('guide-back')).toBe(back)
+    fireEvent.click(back)
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/members?member=radar'))
   })
 
   it('announces the end in a status region that was there before it', async () => {

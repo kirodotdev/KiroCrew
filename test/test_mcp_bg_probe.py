@@ -73,8 +73,14 @@ class _State:
         self.pushed.append(kinds)
 
 
-def _request(state: _State) -> SimpleNamespace:
-    return SimpleNamespace(app={"state": state})
+class _OwnerRequest(dict):
+    """The owner's dashboard call: an empty app claim and the local owner subject."""
+
+
+def _request(state: _State) -> _OwnerRequest:
+    request = _OwnerRequest(app="", user="local-app")
+    request.app = {"state": state}
+    return request
 
 
 def _status(resp, name: str) -> str:

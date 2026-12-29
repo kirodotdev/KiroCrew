@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.backends import (
@@ -21,6 +22,7 @@ from kiro_crew.dashboard.chat_utils import (
     _live_child_instance,
     _redact_meta_for_role,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import TOOLS_WITHHELD_NOTICE_KIND
 from kiro_crew.dashboard.mcp_banner_dedupe import (
     forget_mcp_banner,
     rejected_banner_is_repeat,
@@ -121,7 +123,7 @@ def _connections_managed_mcp_names() -> frozenset[str]:
 
 
 def _card_signs_in_on_kas(slug: str) -> bool:
-    """Whether *slug*'s Connect signs in on the KAS engine, False when unknown. Blocking."""
+    """Whether *slug*'s Connect saves its sign-in for KAS chats, False when unknown. Blocking."""
     # Local so importing the chat runner does not load the Connections mint engine.
     from kiro_crew.connections.mint_kas import kas_sign_in_entry
 
@@ -133,7 +135,7 @@ def _card_signs_in_on_kas(slug: str) -> bool:
 
 
 async def _card_owns_sign_in(client: Any, server_name: str, managed: frozenset[str]) -> bool:
-    """Whether *server_name*'s card owns its consent: membership, and on KAS a Connect on KAS."""
+    """Whether *server_name*'s card owns its consent: membership, and on KAS a saved KAS sign-in."""
     if not server_name or server_name not in managed:
         return False
     if capabilities_of(client).backend == ACP_BACKEND_KAS:  # harness-ok: KAS Connect sign-in
@@ -206,8 +208,11 @@ def _starts_sign_in_when_named(provider: Any) -> bool:
         return False
 
 
-def _redacted_auth_blocked(payload: dict[str, Any] | None) -> tuple[dict[str, str], str]:
-    """The report's ``blocked`` map and identity provider name, redacted for a chat row.
+def _redacted_auth_blocked(
+    payload: dict[str, Any] | None,
+) -> tuple[dict[str, str], str, frozenset[str]]:
+    """The report's ``blocked`` map, identity provider name and client-credentials
+    servers (``client_credentials``), redacted for a chat row.
 
     Both are host-controlled text that reaches chat content and the WS broadcast,
     so each is passed through :func:`_redact_acp_string` here, beside the sign-in
@@ -224,7 +229,17 @@ def _redacted_auth_blocked(payload: dict[str, Any] | None) -> tuple[dict[str, st
         else {}
     )
     idp = (payload or {}).get("identity_provider")
-    return names, _redact_acp_string(idp) if isinstance(idp, str) and idp else ""
+    plain = (payload or {}).get("client_credentials")
+    client_credentials = frozenset(
+        _redact_acp_string(name)
+        for name in (plain if isinstance(plain, list) else ())
+        if isinstance(name, str) and name
+    )
+    return (
+        names,
+        (_redact_acp_string(idp) if isinstance(idp, str) and idp else ""),
+        client_credentials,
+    )
 
 
 def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
@@ -343,7 +358,12 @@ async def _notice_unresolved_control_plane(
         if isinstance(cause, str) and cause:
             return
     append_and_surface(
-        state, slot, "notice", _unresolved_control_plane_notice(missing), "msg msg-warn"
+        state,
+        slot,
+        "notice",
+        _unresolved_control_plane_notice(missing),
+        "msg msg-warn",
+        meta={"kind": TOOLS_WITHHELD_NOTICE_KIND},
     )
 
 
@@ -354,8 +374,10 @@ _LEFT_OUT_NOTICE_NAMES = 8
 MCP_SERVERS_LEFT_OUT_KIND = "mcp_servers_left_out"
 
 
-def _crew_left_out_notice(provider: Any) -> str:
-    """The session-start notice naming the servers Crew left out as unstartable, or ``""``.
+def _crew_left_out_notice(provider: Any, told: Collection[str] = ()) -> str:
+    """The notice naming the servers Crew left out as unstartable, or ``""``.
+
+    A name in *told* is left out.
 
     Read off the session's MCP report (``crew_left_out``, filled by
     ``record_pruned`` from the array prune and the spec writer's command-not-found
@@ -375,7 +397,7 @@ def _crew_left_out_notice(provider: Any) -> str:
         return ""
     failed = set(payload.get("failed") or ())
     failures = payload.get("failures") or {}
-    names = [n for n in left_out if isinstance(n, str) and n in failed]
+    names = [n for n in left_out if isinstance(n, str) and n in failed and n not in told]
     if not names:
         return ""
     shown = [
@@ -398,14 +420,18 @@ def _crew_left_out_notice(provider: Any) -> str:
     )
 
 
-def _notice_crew_left_out_mcp(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
+def _notice_crew_left_out_mcp(
+    state: "DashboardState", slot: "_ChatSlot", provider: Any, told: Collection[str] = ()
+) -> None:
     """One notice row on a new session that Crew started without some of its MCP servers.
 
     A server whose command was not found never reaches the harness: the spec
-    writer drops it, or the array prune leaves it out. Apart from this row only
-    the session report and the Connections page say so. Best-effort.
+    writer drops it, or the array prune leaves it out. One that did not come up may be
+    replaced by an empty one (``acp.mcp_relay_note``), which a chat may learn only as
+    its first turn answers, so *told* names the servers an earlier row has. Apart from
+    this row only the session report and the Connections page say so. Best-effort.
     """
-    notice = _crew_left_out_notice(provider)
+    notice = _crew_left_out_notice(provider, told)
     if notice:
         append_and_surface(
             state, slot, "notice", notice, "msg msg-warn", meta={"kind": MCP_SERVERS_LEFT_OUT_KIND}
@@ -697,6 +723,10 @@ def _record_session_mcp_event(
     _publish_session_mcp_report(state, slot, provider)
 
 
+def _left_out_names(provider: Any) -> set[str]:
+    return set(getattr(_session_mcp_report(provider), "crew_left_out", ()))
+
+
 def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
     """Republish this slot's MCP report each time the session's servers move it.
 
@@ -704,7 +734,9 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     those moves (a server that simply connects) yield no turn event. Called at
     turn admission, after the report was published once: the hook belongs to the
     session's current report, so each turn sets it on the report it will read.
+    A server Crew learns it left out after that gets its row here.
     """
+    told = _left_out_names(provider)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -712,6 +744,10 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
         session_id = str(getattr(provider, "session_id", "") or "")
         if session_id and slot._mcp_report_session_id == session_id:
             _publish_session_mcp_report(state, slot, provider)
+            left_out = _left_out_names(provider)
+            if left_out - told:
+                _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
+                told.update(left_out)
 
     provider.set_mcp_report_changed_hook(republish)
 

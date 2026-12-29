@@ -109,7 +109,7 @@ def validate_against_schema(value: Any, schema: dict, *, path: str = "$") -> lis
                 errors.append(f"{path}: missing required property '{key}'")
         props = schema.get("properties", {})
         for key, subschema in props.items():
-            if key in value:
+            if key in value and isinstance(subschema, dict):
                 errors.extend(validate_against_schema(value[key], subschema, path=f"{path}.{key}"))
 
     if isinstance(value, list):
@@ -158,7 +158,7 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
         stripped = stripped.strip()
     try:
         return json.loads(stripped)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         pass
     if fence_body is not None:
         # The split above cuts at the FIRST later fence, so a value whose own

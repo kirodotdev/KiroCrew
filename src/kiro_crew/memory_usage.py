@@ -42,6 +42,8 @@ TABLE: Final = "memory_usage"
 Uses = dict[int, tuple[Any, Counter[str]]]
 
 _SINK: ContextVar[Uses | None] = ContextVar("memory_usage_sink", default=None)
+#: Set inside :func:`untracked`: the reads there record no use on any store.
+_UNTRACKED: ContextVar[bool] = ContextVar("memory_usage_untracked", default=False)
 
 # A rowid table on purpose: ``snapshot_redact`` cannot prove a WITHOUT ROWID table
 # clean and would drop the whole database from an outbound copy.
@@ -121,6 +123,24 @@ def collect() -> Iterator[Uses]:
         yield sink
     finally:
         _SINK.reset(token)
+
+
+@contextmanager
+def untracked() -> Iterator[None]:
+    """Record no use for the reads in this block: neither a V1 episode's
+    ``last_accessed_at`` nor a V2 note. For a read that is not the agent using a
+    memory (an app's Crew API recall). Work handed to a pool from inside the block
+    carries it only when the pool copies the caller's context at submit."""
+    token = _UNTRACKED.set(True)
+    try:
+        yield
+    finally:
+        _UNTRACKED.reset(token)
+
+
+def is_untracked() -> bool:
+    """Whether the current context is inside :func:`untracked`."""
+    return _UNTRACKED.get()
 
 
 def note(store: Any, ids: Iterable[str]) -> None:

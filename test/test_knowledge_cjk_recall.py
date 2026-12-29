@@ -92,17 +92,23 @@ class TestCjkKeywordRecall:
         store.add_item(self.LEAK, "plain ascii body", "note")
         assert self._titles(store.search_items_fts(self.LEAK)) == [self.LEAK]
 
-    def test_cjk_tags_are_stored_ascii_escaped(self, store):
-        """Known limitation: the tags COLUMN is ASCII-escaped.
-
-        ``add_item`` writes tags with ``json.dumps`` (``ensure_ascii=True``), so the
-        index gets ``u6a21``/``u578b`` and no query-side change can reach a CJK tag.
-        A change to the column encoding must update this test.
-        """
+    def test_cjk_tag_added_as_a_list_is_found_by_search(self, store):
+        """``add_item`` stores tags as UTF-8 JSON, not ``\\uXXXX`` escapes,
+        so the index holds the tag's own characters."""
         store.add_item("tagged", "plain ascii body", "note", tags=[self.MODEL])
         stored = store.db.execute("SELECT tags FROM items").fetchone()[0]
-        assert "\\u6a21" in stored
-        assert store.search_items_fts(self.MODEL) == []
+        assert "\\u" not in stored
+        assert self._titles(store.search_items_fts(self.MODEL)) == ["tagged"]
+
+    @pytest.mark.parametrize("tag", ["\u8bbe\u8ba1", "caf\u00e9"])
+    def test_non_ascii_tag_saved_as_a_list_is_found_by_search(self, store, tag):
+        """The detail view saves tags as a list through ``update_item``; a
+        non-ASCII tag must be found by keyword search afterwards."""
+        item_id = store.add_item("tagged", "plain ascii body", "note")
+        store.update_item(item_id, tags=[tag, "plain"])
+        stored = store.db.execute("SELECT tags FROM items").fetchone()[0]
+        assert "\\u" not in stored
+        assert self._titles(store.search_items_fts(tag)) == ["tagged"]
 
     def test_retriever_keyword_leg_finds_spaceless_cjk_query(self, store):
         """The hybrid path with no embedder, so only the keyword leg can answer."""
@@ -445,10 +451,10 @@ class TestCjkKeywordRecall:
         finally:
             store.close()
 
-    def test_migration_declares_segmented_before_reinserting(self, tmp_path):
+    def test_migration_reinserts_segmented_terms(self, tmp_path):
         """The rebuild writes through _fts_index while user_version is still old.
 
-        If the declaration were flipped only after the commit, the rebuild would
+        Without segmented=True on those writes, the rebuild would
         re-insert RAW terms and the migration would be a no-op that still bumped
         the marker -- leaving CJK permanently unsearchable on every upgraded
         database, with nothing to retry it.
@@ -637,6 +643,57 @@ class TestCjkFts5Primitives:
         from kiro_crew._sqlite_compat import fts5_cjk_match_groups
 
         assert fts5_cjk_match_groups('a" OR body:*') == ['"a"""', '"OR"', '"body:*"']
+
+    @pytest.mark.parametrize("name", ["fts5_quote_tokens", "fts5_cjk_match_groups"])
+    def test_a_nul_or_lone_surrogate_does_not_fail_the_query(self, name):
+        from kiro_crew import _sqlite_compat
+
+        words = getattr(_sqlite_compat, name)
+        db = _sqlite_compat.sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")
+            db.execute("INSERT INTO docs (body) VALUES ('alpha beta gamma')")
+
+            def hits(query: str) -> int:
+                match = " OR ".join(words(query))
+                return len(
+                    db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (match,)).fetchall()
+                )
+
+            for query in ["alpha", "alpha\0", "\0alpha", "al\0pha", "\0 alpha", "alpha \ud800"]:
+                assert hits(query) == 1, ascii(query)
+            assert hits("al\ud800pha") == 0  # a gap between two words, not a join
+        finally:
+            db.close()
+        assert words("\0") == words(" \0 \0") == []
+
+    def test_the_memory_and_member_readers_search_past_a_nul(self, tmp_path):
+        from kiro_crew.memory import MemoryStore
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        memory = MemoryStore(workspace=tmp_path / "ws", index_db=tmp_path / "idx.db")
+        memory.init()
+        memory.write_preferences("# Preferences\n\nalpha beta gamma\n")
+        member = VectorMemoryStore(tmp_path / "member" / "memory.db")
+        try:
+            member._memory_version = 2
+            member.init()
+            member.db.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(path UNINDEXED, content)"
+            )
+            member.db.execute("INSERT INTO memory_fts VALUES ('p1', 'alpha beta gamma')")
+            member.db.commit()
+            for query, found in [("alpha\0", 1), ("\0", 0), ("alpha \ud800", 1)]:
+                assert len(memory.search(query, strict=True)) == found, ascii(query)
+                assert len(member.search_memory(query)) == found, ascii(query)
+        finally:
+            member.close()
+
+    def test_knowledge_search_searches_past_a_nul(self, store):
+        store.add_item("title", "alpha beta gamma", "document")
+        retriever = HybridRetriever(store, None)
+        assert len(retriever.search("alpha\0")) == 1
+        assert retriever.search("\0") == []
 
     def test_hangul_is_not_segmented(self):
         """Modern Korean is space-separated, so it needs no character gate."""

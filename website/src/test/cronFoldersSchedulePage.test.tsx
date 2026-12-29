@@ -383,11 +383,11 @@ describe('SchedulePage cron folders', () => {
     expect(input.className).toContain('focus-ring')
   })
 
-  it('keeps the row action cell to three controls so the column fits', async () => {
+  it('keeps the row action cell to two controls so the column fits', async () => {
     // The width contract. Six controls per row (Strict, Run, View, Pause, Move,
-    // Delete) did not fit a 10-column table: the cell was clipped, and once
-    // cells stopped wrapping the whole column left the viewport. Only Run,
-    // Delete and the ⋯ menu may live in the row.
+    // Delete) did not fit the table: the cell was clipped, and once cells
+    // stopped wrapping the whole column left the viewport. Only Run (or Cancel)
+    // and the ⋯ menu may live in the row; Delete is the menu's last item.
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob('j1', 'Ordered Job')] })
     vi.mocked(api).cronFolders.mockResolvedValue([{ id: 'f1', name: 'Folder', order: 1 }])
@@ -399,7 +399,9 @@ describe('SchedulePage cron folders', () => {
     const actionCell = overflow.closest('td')!
     const labels = Array.from(actionCell.querySelectorAll('button'))
       .map(b => b.textContent?.trim() || b.getAttribute('aria-label'))
-    expect(labels).toEqual(['Run', 'Delete', 'Actions'])
+    expect(labels).toEqual(['Run', 'Actions'])
+    fireEvent.keyDown(overflow, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
   })
 
   it('folder headers visible with zero jobs when cronFolders exist', async () => {

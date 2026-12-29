@@ -1211,10 +1211,16 @@ class TestEveryHardExitDrainsTheMemberEventLog:
         emitter is drained at these same points for the same reason, so the check is
         that this log is not the one left out.
         """
+        import inspect
         from pathlib import Path
 
         import kiro_crew.slack.gateway as gateway_module
+        from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        # An exit may drain through the helper the in-place restart shares.
+        assert "eventlog_hooks.drain_for_shutdown" in inspect.getsource(
+            drain_queued_writes
+        ), "the shared drain skips the member event log"
         slack_dir = Path(gateway_module.__file__).resolve().parent
         exits = [
             (path.read_text(encoding="utf-8").splitlines(), i)
@@ -1229,7 +1235,7 @@ class TestEveryHardExitDrainsTheMemberEventLog:
         for lines, index in exits:
             window = "\n".join(lines[max(0, index - 40) : index])
             assert (
-                "eventlog_hooks.drain_for_shutdown" in window
+                "eventlog_hooks.drain_for_shutdown" in window or "drain_queued_writes(" in window
             ), f"the hard exit at line {index + 1} does not drain the member event log"
 
 

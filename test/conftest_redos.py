@@ -33,10 +33,18 @@ REDOS_SCALING_RATIO = 25
 #: Windows (15.6 ms), where the cheaper reading can round to zero. The shipped
 #: grammars measured 0.06 s or less at 20 000.
 REDOS_SCALING_FLOOR_SECONDS = 0.25
+#: A reading of a long pump the next one is compared against spans at least this
+#: much thread CPU: four 15.625 ms Windows clock ticks, so one tick of rounding
+#: moves the baseline by at most a quarter. A call under it is repeated and the
+#: reading is the mean per call.
+REDOS_BASELINE_SPAN_SECONDS = 0.0625
+#: The most calls one baseline reading repeats. Sixteen calls under the span are
+#: each under 4 ms, and 25x that is under the floor, so the floor is the bound.
+REDOS_BASELINE_MAX_CALLS = 16
 
 
 def assert_rejected_without_backtracking(
-    reject, build_pump, *, budget_seconds: float = REDOS_LARGE_BUDGET_SECONDS
+    reject, build_pump, *, budget_seconds: float | None = REDOS_LARGE_BUDGET_SECONDS
 ) -> None:
     """Assert a marker grammar handles an adversarial pump in linear CPU time.
 
@@ -75,14 +83,33 @@ def assert_rejected_without_backtracking(
       regression's cost more than twice per size. A long pump the next one is
       compared against otherwise takes three readings, since its cheapest is
       that comparison's baseline.
+    * **A baseline reading spans the clock's tick.** Windows counts thread CPU
+      in 15.625 ms ticks, and a call shorter than that can read zero, which
+      leaves the floor as the next pump's whole bound. A baseline reading whose
+      call ends under ``REDOS_BASELINE_SPAN_SECONDS`` repeats the call (at most
+      ``REDOS_BASELINE_MAX_CALLS`` times) and reads the mean per call. A call
+      that is already over the span is read once, so a regression is never
+      repeated.
 
     The budgets are generous on purpose (a decade or more over the shipped cost):
     a real complexity regression is orders of magnitude, and a tight bound only
     turns runner variance into red. ``budget_seconds`` is the long pumps' absolute
     budget; a converted guard passes the constant it already carried, since a
     ratchet may only tighten.
+
+    ``budget_seconds=None`` holds the long pumps to the ratio bound alone. It is for
+    a subject whose CPU is its own Python walk, not the regex engine: coverage's
+    tracer multiplies every traced line, so on an instrumented shard the absolute
+    seconds of that walk read the runner. Such a caller asserts the walk's absolute
+    work on interpreter instructions, which no runner moves, and keeps the one-unit
+    ramp and the ratio here for the engine work that instructions cannot see. The
+    ratio reads the total, so it refuses a quadratic engine cost once that cost
+    passes about twice the walk's own at the largest pump; the first long pump has no bound of its
+    own, so the caller's first long pump is one the one-unit ramp already held.
     """
     import time
+
+    long_budget = float("inf") if budget_seconds is None else budget_seconds
 
     def cheapest(text: str, budget: float) -> float:
         start = time.thread_time()
@@ -103,30 +130,45 @@ def assert_rejected_without_backtracking(
         )
 
     def refused(cost: float, bound: float) -> bool:
-        return cost >= budget_seconds or cost > bound
+        return cost >= long_budget or cost > bound
 
-    def floor_of_readings(text: str, settle_below: float, bound: float) -> float:
+    def reading(text: str, baseline: bool) -> float:
+        # A baseline reading repeats a call that ends under the span, so a call
+        # shorter than the clock's tick reads its share of the ticks the calls spend.
+        calls = 0
+        start = time.thread_time()
+        while True:
+            reject(text)
+            calls += 1
+            spent = time.thread_time() - start
+            if (
+                not baseline
+                or spent >= REDOS_BASELINE_SPAN_SECONDS
+                or calls == REDOS_BASELINE_MAX_CALLS
+            ):
+                return spent / calls
+
+    def floor_of_readings(text: str, settle_below: float, bound: float, baseline: bool) -> float:
         # Up to three readings; stop at the first one under ``settle_below``, and
         # stop after two once both are over the line this size is held to (a verdict).
         best = float("inf")
         for attempt in range(3):
-            start = time.thread_time()
-            reject(text)
-            best = min(best, time.thread_time() - start)
+            best = min(best, reading(text, baseline))
             if best < settle_below or (attempt and refused(best, bound)):
                 break
         return best
 
     previous: tuple[int, float] | None = None
     for n in REDOS_LARGE_PUMPS:
-        bound = budget_seconds
+        bound = long_budget
         if previous is not None:
             bound = max(REDOS_SCALING_RATIO * previous[1], REDOS_SCALING_FLOOR_SECONDS)
         # A size the next one is compared against keeps all three readings: its
         # cheapest is the baseline, and an inflated baseline would hide a regression.
-        settle_below = bound if n == REDOS_LARGE_PUMPS[-1] else 0.0
-        cost = floor_of_readings(build_pump(n), settle_below, bound)
-        assert cost < budget_seconds, (
+        baseline = n != REDOS_LARGE_PUMPS[-1]
+        settle_below = 0.0 if baseline else bound
+        cost = floor_of_readings(build_pump(n), settle_below, bound, baseline)
+        assert cost < long_budget, (
             f"handling a {n}-unit pump cost {cost:.2f}s of CPU -- superlinear in the " "pump length"
         )
         if previous is not None:

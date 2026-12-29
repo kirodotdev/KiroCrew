@@ -12,7 +12,7 @@ Hard rules, each pinned by a test:
   JPEG itself before it touches disk. Unknown or failed mask, an undecodable
   JPEG, no imaging library: the frame is dropped. Fail closed.
 * **Never a typed secret.** Event args go through an allowlist; a ``type`` whose
-  args mark it ``secret`` (or that hit a password field) keeps its length only,
+  args or result mark it ``secret`` (or that hit a password field) keeps its length only,
   and the person's keystrokes during a takeover are never kept as text at all.
 * **Only on change, at most 5 fps.** A frame identical to the last kept one is
   skipped, and frames closer than :data:`MIN_FRAME_INTERVAL_MS` collapse onto the
@@ -163,6 +163,23 @@ def clean_url(url: object) -> str:
     except ValueError:
         return ""
     return kept[:MAX_URL_CHARS]
+
+
+def clean_url_cut(url: object) -> str:
+    """:func:`clean_url`, cut after its first percent-encoded ``?`` or ``#`` at any depth.
+
+    Of an http(s) address it keeps no more than the html walker's ``scrubUrl`` keeps.
+    """
+    kept = clean_url(url)
+    at = kept.find("%")
+    while at != -1:
+        end = at + 1
+        while kept[end : end + 2] == "25":
+            end += 2
+        if kept[end : end + 2].lower() in ("3f", "23"):
+            return kept[: end + 2]
+        at = kept.find("%", at + 1)
+    return kept
 
 
 def shown_title(title: str, url: object) -> str:
@@ -1366,8 +1383,9 @@ def agent_event(
     result = result if isinstance(result, Mapping) else {}
     ok = bool(result.get("ok"))
     # Text that did not land is kept as a length: a refusal or an interruption may
-    # have stopped it short of the password check that would have refused it.
-    secret = result.get("code") == "password_field" or not ok
+    # have stopped it short of the password check that would have refused it. Text
+    # that landed in a field the walker names secret (an OTP, a token) is too.
+    secret = result.get("code") == "password_field" or not ok or result.get("secret") is True
     kind = OP_KINDS.get(op, "other")
     scale = scale if scale > 0 else 1.0
     point: dict[str, int] | None = None

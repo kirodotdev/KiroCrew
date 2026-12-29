@@ -124,8 +124,13 @@ def _picker_row(
     ``hidden_by_account: true`` marks a model the account hid from its Kiro model
     picker (``acp.kas_shared_model_picker``). The row stays in the list: the chat
     picker leaves such a model out, the Bot and role pickers keep it, and a slot
-    already on it keeps naming it.
+    already on it keeps naming it. ``judge_pinnable: false`` marks an id the wake
+    judge's pin refuses (``core_config_schema.judge_pin_takes``), as every model list
+    does.
     """
+    # circular import: handlers.agents loads this module (see agents._model_pin_rejected).
+    from kiro_crew.dashboard.handlers.core import judge_pin_takes
+
     model_id = row["model_name"]
     out: dict[str, Any] = {
         "model_name": model_id,
@@ -139,6 +144,8 @@ def _picker_row(
         out["context_window"] = window
     if model_id in hidden_by_account:
         out["hidden_by_account"] = True
+    if not judge_pin_takes(model_id):
+        out["judge_pinnable"] = False
     return out
 
 
@@ -183,10 +190,16 @@ async def api_models_kas_workload(request: web.Request) -> web.Response:
 
 
 def _crew_sign_in_starts_spawn() -> bool:
-    """Blocking (vault, config and kiro-cli reads); call off the loop. Never raises."""
-    from kiro_crew.agent_sdk import kas_bundle
+    """Blocking (vault, config and kiro-cli reads); call off the loop. Never raises.
 
-    return kas_bundle.crew_sign_in_starts_spawn()
+    Its sign-in questions share one read of kiro-cli's sign-in store
+    (``lts_sign_in.one_kiro_cli_store_read``), each read of which writes an SEL row.
+    """
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.lts_sign_in import one_kiro_cli_store_read
+
+    with one_kiro_cli_store_read():
+        return kas_bundle.crew_sign_in_starts_spawn()
 
 
 async def api_models_kas_crew_relay(

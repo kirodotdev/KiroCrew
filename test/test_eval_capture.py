@@ -216,6 +216,53 @@ def test_a_steer_the_turn_never_took_keeps_the_turn_it_was_sent_into(state, text
     assert omitted.automated == 0
 
 
+@pytest.mark.parametrize("state", ["written", "consumed"])
+def test_a_wake_steered_into_the_turn_keeps_the_turn_s_calls(state, log, capsys) -> None:
+    # A monitor's wake that lands while the turn runs is steered into it and opens no
+    # turn; an idle-fired wake (no ``meta.steer``) still does, as the [nudge] case above pins.
+    log.append(_KEY, "user", "deploy the release and watch the rollout")
+    log.append(_KEY, "tool", "🔧 Deploy", extra_meta={"tool_name": "deploy", "tool_call_id": "a"})
+    steer = {"steer": True, "steerState": state, "nudge": {"cycle": 3, "loop_id": "l1"}}
+    log.append(_KEY, "nudge", "monitor cycle 3: rollout at 40%", extra_meta=steer)
+    for call, tool in (("b", "rollout_status"), ("c", "notify_team")):
+        log.append(_KEY, "tool", "🔧", extra_meta={"tool_name": tool, "tool_call_id": call})
+    log.append(_KEY, "user", "thanks")
+
+    scenario, omitted = build_scenario(log.read_messages(_KEY), "n")
+
+    first, second = scenario["sessions"][0]["turns"]
+    tools = ["deploy", "rollout_status", "notify_team"]
+    assert {"type": "tool_order", "tools": tools} in first["assertions"]
+    assert [a["type"] for a in second["assertions"]] == ["judge"]
+    assert omitted.automated == 0
+    assert run_capture(_args(_KEY), log) == 0
+    assert "automated turns" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["written", "consumed"])
+def test_a_person_s_taken_steer_is_a_turn_of_its_own(state) -> None:
+    rows = [
+        {"role": "user", "content": "update the docs"},
+        {"role": "tool", "content": "🔧", "meta": {"tool_name": "read_file", "tool_call_id": "a"}},
+        {
+            "role": "user",
+            "content": "also the README",
+            "meta": {"steer": True, "steerState": state},
+        },
+        {"role": "tool", "content": "🔧", "meta": {"tool_name": "edit_file", "tool_call_id": "b"}},
+    ]
+
+    scenario, omitted = build_scenario(rows, "n")
+
+    first, second = scenario["sessions"][0]["turns"]
+    assert [first["user"], second["user"]] == ["update the docs", "also the README"]
+    assert [first["assertions"][0]["value"], second["assertions"][0]["value"]] == [
+        "read_file",
+        "edit_file",
+    ]
+    assert omitted.automated == 0
+
+
 def test_all_scenarios_keeps_main_s_run(log, capsys) -> None:
     ran: list[str] = []
 
@@ -691,7 +738,6 @@ async def test_a_captured_scenario_runs_with_eval_file(log, tmp_path, capsys) ->
             "kiro_crew.cli_commands.build_provider_factory",
             return_value=lambda session_key, **kwargs: _Scripted(),
         ),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
     ):
         await cc._run_eval(
             argparse.Namespace(

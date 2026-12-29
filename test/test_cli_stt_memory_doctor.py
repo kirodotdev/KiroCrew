@@ -16,6 +16,7 @@ import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _doctor_reads_current_tz_data,
     _doctor_reads_no_installed_service,
+    _doctor_reads_roomy_temp_roots,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
@@ -606,9 +607,9 @@ class TestDoctorStt:
         out, code = self._report(tmp_path, capsys, modules={"amazon_transcribe.client": None})
 
         assert "transcribe:  ⏹ optional cloud STT not installed" in out
-        # The cloud dependencies by name: `pip install kirocrew[voice]` resolves
-        # nowhere (this project is on no index), and it would also drag in the
-        # local recogniser this provider does not use.
+        # The cloud dependencies by name: installing `kirocrew[voice]` can fetch a
+        # different project (Kiro Crew is not on PyPI), and the extra would also
+        # drag in the local recogniser this provider does not use.
         assert "amazon-transcribe" in out
         assert "kirocrew[" not in out
         assert code == 0
@@ -629,9 +630,9 @@ class TestDoctorStt:
         )
 
         assert "boto3:       ⏹ optional AWS SDK not installed" in out
-        # The cloud dependencies by name: `pip install kirocrew[voice]` resolves
-        # nowhere (this project is on no index), and it would also drag in the
-        # local recogniser this provider does not use.
+        # The cloud dependencies by name: installing `kirocrew[voice]` can fetch a
+        # different project (Kiro Crew is not on PyPI), and the extra would also
+        # drag in the local recogniser this provider does not use.
         assert "amazon-transcribe" in out
         assert "kirocrew[" not in out
         assert code == 0

@@ -1001,3 +1001,34 @@ class TestParallelStepCancellation:
         runner._try_replan.assert_awaited_once()
         assert runner._try_replan.await_args.args[1].index == 2
         assert run.status == "failed"
+
+
+# ── stall cancel in a parallel group ──
+# A stall cancel resets every in-progress step, not only ``run.current_task`` (the step
+# that started last): a parallel group's other steps are stalled too.
+
+
+@pytest.mark.asyncio
+async def test_stall_cancel_resets_every_in_progress_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    sessions = _make_mock_sessions()
+    sessions.reset = AsyncMock()
+    runner = TaskRunner(sessions=sessions, auto_test=False)
+    runner._notify = AsyncMock()  # type: ignore[method-assign]
+    run = TaskRun(task_id="r1", spec_path="/t.md", spec_content="s", status="running")
+    run.tasks = [
+        Step(index=1, title="a", description="d", status=StepStatus.IN_PROGRESS),
+        Step(index=2, title="b", description="d", status=StepStatus.IN_PROGRESS),
+        Step(index=3, title="c", description="d", status=StepStatus.PASSED),
+    ]
+    run.current_task = 2
+    run.started_at = time.time()
+    run.last_task_time = time.time() - _STALL_CANCEL_TIMEOUT - 60
+
+    await _run_watchdog(monkeypatch, runner, run, ticks=1)
+
+    reset_keys = {call.args[0] for call in sessions.reset.await_args_list}
+    assert reset_keys == {"taskrunner:r1:task1", "taskrunner:r1:task2"}

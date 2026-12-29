@@ -1,7 +1,9 @@
 // The look-preview frame's fences (utils/lookPreviewBoot.ts). Must stay the
 // very first import: ES modules evaluate in import order, and this has to run
 // before any module -- the base-path shim and the extension root included --
-// touches storage, fetch or a socket.
+// touches storage, fetch or a socket. (A relayed remote pane's opaque-origin
+// stand-ins, lib/opaqueOriginShim.ts, run before even this: the relay injects
+// them as the shell's first classic script, vendor/opaque-origin-shim.js.)
 import './utils/lookPreviewBoot'
 // Base-path transport shims (sub-path builds only) run before any module that
 // could capture `fetch`. A no-op in the stock build. See ./lib/basePath.ts.
@@ -11,6 +13,7 @@ import './lib/installBasePath'
 // Empty in the stock build. See website/src/extensions.ts.
 import './extensions'
 import { startMemoryWatch } from './lib/memoryWatch'
+import { markSideInsetRail } from './lib/sideInsetRail'
 // Side effect only: when the slow frame log is on (Settings > Developer > Debug
 // tools), it starts here so it sees the page load. Off, it creates no observer.
 import './dev/slowFrameLog'
@@ -21,6 +24,7 @@ import { Provider } from 'react-redux'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { store } from './store'
+import { pageDrawn } from './lib/pageDrawn'
 import { BrandingProvider } from './hooks/useBranding'
 import { ProviderProvider } from './providers'
 import { ThemeProvider } from './hooks/useTheme'
@@ -30,9 +34,13 @@ import { NavigationLeaveGuardProvider, NavigationBackGuard } from './components/
 import { RouteHistoryTracker } from './components/NavHistoryArrows'
 import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
+import { openChatAtRoot } from './lib/chatLanding'
+import { beginFirstScreen } from './lib/firstScreen'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
-import { BASE_PATH, appPathname } from './lib/basePath'
+import { installPaneLeaseAnswer } from './lib/paneLeaseAnswer'
+import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
+import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
 import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/desktopWindowTarget'
 // i18n must initialize before the first render — a component rendering ahead of
@@ -43,6 +51,9 @@ import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/la
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
 import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
 import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
+import { isSpeculativeNotificationSheetChunkError } from './components/notifications/notificationSheetLoad'
+import { isUnpromptedChunkError } from './components/unpromptedChunkLoads'
+import { isGuideEngineChunkError } from './guide/guideEngineLoader'
 import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
@@ -140,6 +151,12 @@ window.addEventListener('vite:preloadError', (event) => {
   if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is the artifact page's idle warm-up of its publish panel (publishPanelLoad.ts).
   if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the notification sheet's idle warm-up of its feed (notificationSheetLoad.ts).
+  if (isSpeculativeNotificationSheetChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is a part an agent or a startup app mounts unasked (unpromptedChunkLoads.ts).
+  if (isUnpromptedChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the guide engine, loaded when a guide arrives (guideEngineLoader.ts).
+  if (isGuideEngineChunkError(preloadError)) return
   // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
   if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
   // Bail (let the error surface via ErrorBoundary) if we reloaded very recently,
@@ -187,8 +204,12 @@ if (import.meta.env.DEV) {
 const idle: (cb: () => void) => void =
   typeof requestIdleCallback === 'function' ? cb => requestIdleCallback(cb) : cb => setTimeout(cb, 2000)
 if (!isEmbeddedPane()) {
-  idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) })
+  // After the sessions are on screen: the pool's workers would take the cores from the
+  // first render, and from the gateway a desktop launch starts beside this page.
+  void pageDrawn.then(() => idle(() => { import('./pierre/PierreImpl').catch(() => { /* warmed on first use instead */ }) }))
 }
+
+markSideInsetRail()
 
 // Sample this renderer's memory trajectory so a V8 cage OOM has a before, not
 // just an after. Reports V8 external memory (backing stores + external strings),
@@ -207,6 +228,9 @@ installCommitProfilerConsoleApi()
 // showed instead (#29497). Before the router mounts, so it reads the new URL.
 // A browser tab is left alone. See lib/standaloneLastRoute.ts.
 restoreStandaloneLastRoute()
+openChatAtRoot()
+// Until the session list and the open chat are on screen nothing else is asked for.
+beginFirstScreen()
 
 const appTree = (
   <StrictMode>
@@ -324,6 +348,7 @@ function announceBoot(stage: string): void {
   }
 }
 announceBoot('entry')
+if (isEmbeddedPane()) installPaneLeaseAnswer()
 // Tells the shell's boot-module reload in index.html that this entry and its
 // whole static import graph ran, so a module-script error it saw belongs to
 // something the app does not need, and reloading would only repeat the load.
@@ -353,7 +378,19 @@ function boot(startSync: boolean): void {
   })
 }
 
-if (needsHydrate()) {
+if (isRelayedPane()) {
+  // A relayed pane's storage is an in-memory stand-in that starts empty on every
+  // load, so the reload the paths below take after a restore would hydrate and
+  // reload again forever. It restores the remote's preferences once into that
+  // storage and boots without a reload or a sync (the relay denies the write).
+  // shortcut: a preference a module read at import time keeps its default here
+  // until the pane is opened directly; restore before those imports to upgrade.
+  // Its unsent drafts come back from the host first (paneDraftMirror), so the
+  // composer reads them on mount, and every later change is mirrored back.
+  void seedPaneDrafts()
+    .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
+    .then(() => boot(false), () => boot(false))
+} else if (needsHydrate()) {
   void hydrateUiPrefs().then(
     (restored) => {
       if (restored > 0) reloadKeepingSafe()

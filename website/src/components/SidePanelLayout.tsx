@@ -2,12 +2,14 @@ import React from 'react'
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { MoreBelowCue } from './MoreBelowCue'
+import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { NavBackBar } from './NavBackBar'
 import { useRegisterNavigationLeaveGuard, usePublishNavigationStake } from './NavigationLeaveGuard'
 import { hasSubSelection, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
+import { useContainerWidth } from '../hooks/useContainerWidth'
 import { useVisualViewport } from '../hooks/useVisualViewport'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalEnabled } from '../utils/terminalRegistry'
@@ -16,16 +18,31 @@ import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
+import ResizeHandle from './ResizeHandle'
+import { useColumnResize } from '../hooks/useColumnResize'
+import { NAV_WIDTH_KEY, MAX_NAV_WIDTH, MIN_NAV_WIDTH, NAV_PANE_MIN_WIDTH, loadNavWidth } from './sidePanelNavWidth'
+import { guideAnchor } from '../uiLocations/targetRegistry'
+/** A Settings icon-tile hue. Each names a `--tile-<hue>` fill and the
+ *  `--tile-<hue>-fg` ink of the glyph on it (`styles/liquid-glass.css`). */
+export type SidePanelTileHue = 'gray' | 'blue' | 'teal' | 'green' | 'indigo' | 'orange' | 'pink' | 'purple' | 'red'
+
+/** The span this styles carries `data-icon-tile`: a custom theme maps the
+ *  hues onto its palette on that element only, so a `--tile-*` hue read
+ *  anywhere else keeps its fixed value. */
+const tileStyle = (hue: SidePanelTileHue): React.CSSProperties => ({
+  background: `var(--tile-${hue})`,
+  color: `var(--tile-${hue}-fg)`,
+})
+
 export interface SidePanelTab {
   key: string
   label: string
   icon: React.ReactNode
-  /** Background of a coloured rounded tile drawn behind `icon` (a `--tile-*`
-   *  token), the way System Settings marks each section. Omitted: the bare icon
-   *  in `--muted`, as every other host of this layout renders it. The tile
-   *  sizes a Lucide `svg` and a masked brand glyph (`BrandGlyph`'s `span`, whose
-   *  inline size it overrides) alike. */
-  tile?: string
+  /** Hue of a coloured rounded tile drawn behind `icon`, the way System Settings
+   *  marks each section. Omitted: the bare icon in `--muted`, as every other host
+   *  of this layout renders it. The tile sizes a Lucide `svg` and a masked brand
+   *  glyph (`BrandGlyph`'s `span`, whose inline size it overrides) alike. */
+  tile?: SidePanelTileHue
   description?: string
   /** The pane draws its own visible header (Settings > Kiro account's centered
    *  account header), so the layout's title row with `label`, `description`
@@ -129,9 +146,10 @@ export const SidePanelDockContext = React.createContext<'header' | 'bottom-float
 /** A mounted pane's answer to "may I leave you?". `true` allows the switch,
  *  `false` keeps the pane exactly where it is. A guard that refuses so it can
  *  ask in an in-app dialog calls `proceed` once the person confirms, which
- *  finishes the leave they started. `proceed` is absent for a leave this layout
- *  cannot replay (an app-shell route change, browser Back); the person repeats
- *  that one. */
+ *  finishes the leave they started. `proceed` is present for a leave this layout
+ *  owns and for an app-shell leave whose asker passed a continuation (a sidebar
+ *  row, the command palette); it is absent when the asker passed none (browser
+ *  Back among them), and the person repeats that leave. */
 export type SidePanelLeaveGuard = (proceed?: () => void) => boolean
 
 /** Ask `guards` from index `from` on; `true` when none refuses. A refusing
@@ -249,12 +267,52 @@ function TabCountBadge({ badge, className = '' }: { badge?: SidePanelTab['badge'
   )
 }
 
+/** The desktop tab rail: a drag-resizable column, the same `useColumnResize` +
+ *  `ResizeHandle` pair the Task Runner and Webhooks rails use. One stored width
+ *  for every host of this layout, so Settings and Capabilities keep the same
+ *  rail. Its own component so the resize hook unmounts with the rail when the
+ *  layout switches to the phone list, which ends a drag in flight and clears
+ *  the body's resize cursor and selection lock. */
+function ResizableNavRail({ label, layoutWidth, children }: {
+  label: string
+  /** The layout's measured width; null before the first measurement. */
+  layoutWidth: number | null
+  children: React.ReactNode
+}) {
+  // Leave the pane at least NAV_PANE_MIN_WIDTH. The cap never goes below the
+  // rail's minimum, the old fixed 200px, so a squeezed layout leaves the pane
+  // the room it always had.
+  const max = layoutWidth == null
+    ? MAX_NAV_WIDTH
+    : Math.max(MIN_NAV_WIDTH, Math.min(MAX_NAV_WIDTH, layoutWidth - NAV_PANE_MIN_WIDTH))
+  const rail = useColumnResize(NAV_WIDTH_KEY, loadNavWidth, MIN_NAV_WIDTH, max)
+  return (
+    <nav aria-label={label} style={{ width: rail.width }} className="relative shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+      {children}
+      {/* The grip straddles the rail's right border. With no room to widen
+        * the rail there is nothing to drag, so no grip; a drag in flight keeps
+        * it until release, so the drag's end still clears the body styles. */}
+      {(max > MIN_NAV_WIDTH || rail.dragging) && <ResizeHandle
+        handleProps={rail.handleProps}
+        label={i18nT('components.sidePanelLayout.resize_section_list')}
+        onNudge={rail.nudge}
+        value={rail.width}
+        min={MIN_NAV_WIDTH}
+        max={max}
+        className="absolute top-0 -right-[3px] h-full z-10"
+      />}
+    </nav>
+  )
+}
+
 export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, footer, headerRight, headerRightDock = 'header', navTop, paneOwnsHeader = false, fixedContent, basePath, children }: SidePanelLayoutProps) {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
   const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
   const isMobile = useIsMobile()
+  // Measured so the resizable rail never takes the room the pane needs.
+  const [attachLayoutRoot, layoutWidth] = useContainerWidth<HTMLDivElement>()
   // "More below" cue under the desktop tab list. Settings has twenty rows, so
   // on a laptop-height window the last few (Developer, About) sit
   // below the fold, and the overlay scrollbar stays hidden until hovered: the
@@ -346,7 +404,33 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
     rememberKey && !rawTab && remembered && tabs.some(t => t.key === remembered) ? remembered : null,
   )
 
-  const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // The remembered tab is checked against the current list too: a tab can leave
+  // while the page stays open (its Feature Preview turned off in another tab).
+  const tab = rawTab && tabs.some(t => t.key === rawTab)
+    ? rawTab
+    : (fallbackTab && tabs.some(t => t.key === fallbackTab) ? fallbackTab : first)
+  // Keep the open tab's row inside the list. A page opened on a tab below the
+  // fold (a deep link such as /settings/security/docs) otherwise leaves the
+  // highlighted row clipped at the bottom of the scroller. The rail mounts only
+  // on desktop, so a switch from the phone layout starts the reveal too. Only this list's
+  // scrollTop moves, never the page. The helper also follows the list's own
+  // resize, which covers the "More below" strip mounting after the first
+  // measurement, and stops at the person's first wheel, touch, key or press.
+  React.useLayoutEffect(() => {
+    const list = tabListRef.current
+    if (!list) return
+    const stop = keepRowInMenuView(list, () => list.querySelector<HTMLElement>('[aria-current="page"]'))
+    // The "More below" cue sits beside the list, outside it, and scrolls it with
+    // scrollBy, so the helper's own listeners never see that click or its key.
+    // Listen on the enclosing nav too, so the person's own scroll is never undone.
+    const nav = list.parentElement
+    const takeovers = ['pointerdown', 'keydown'] as const
+    for (const type of takeovers) nav?.addEventListener(type, stop, { passive: true })
+    return () => {
+      stop()
+      for (const type of takeovers) nav?.removeEventListener(type, stop)
+    }
+  }, [tab, tabs.length, isMobile])
   // Mobile is a two-level iOS-style navigation: NO explicit ?tab= means the
   // ROOT LIST (all tabs, grouped, tap to drill), an explicit one means the
   // drilled-in detail. The remembered tab deliberately does NOT auto-drill on
@@ -375,9 +459,11 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   // belongs to the app shell. Forwarding the SAME guard keeps a pane registering
   // its dirtiness in ONE place: it publishes one answer, and every asker wired to
   // the channel — the rail here, the global sidebar, the command palette — reads
-  // it. An in-app navigation surface that has NOT been wired still bypasses it;
-  // see PromptsTab for what that leaves open.
-  useRegisterNavigationLeaveGuard(() => mayLeavePane())
+  // it. The continuation an asker passes goes on to the panes as their `proceed`,
+  // so a confirmed Discard finishes that asker's leave; an asker that passes none
+  // leaves the panes without one. An in-app navigation surface that has NOT been
+  // wired still bypasses it; see PromptsTab for what that leaves open.
+  useRegisterNavigationLeaveGuard(resume => mayLeavePane(resume))
   /** The pane, with the leave-guard channel open to it. A function, not a
    *  precomputed element: the mobile root list renders no pane, and building
    *  one there would start invoking the host's render prop on a branch that
@@ -563,7 +649,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
         // clearance for the fixed search capsule must protect the LAST in-flow
         // element, and the version footer renders after the list.
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-24 relative">
-          <div className="flex items-center justify-between gap-3 pt-3 pb-1">
+          <div className="flex items-center justify-between gap-3 pl-rail-offset-0 pr-rail-offset-0 pt-3 pb-1">
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
@@ -584,7 +670,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                     onClick={() => setTab(t.key)}
                   >
                     {t.tile
-                      ? <span className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] text-[color:var(--tile-fg)] [&_svg]:w-4 [&_svg]:h-4 [&>span]:!w-4 [&>span]:!h-4" style={{ background: t.tile }}>{t.icon}</span>
+                      ? <span data-icon-tile="" className="w-[30px] h-[30px] shrink-0 flex items-center justify-center rounded-[8px] [&_svg]:w-4 [&_svg]:h-4 [&>span]:!w-4 [&>span]:!h-4" style={tileStyle(t.tile)}>{t.icon}</span>
                       : <span className="w-5 h-5 shrink-0 flex items-center justify-center text-muted">{t.icon}</span>}
                     <span className="flex-1 min-w-0 truncate">{t.label}</span>
                     {t.dot && <span className="w-2 h-2 bg-accent rounded-full shrink-0" role="status" aria-label={t.dotLabel ?? i18nT('components.sidePanelLayout.update_available')} />}
@@ -642,8 +728,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   const subDrilled = paneOwnsHeader || (isMobile && !!meta?.hostsSubNav && (basePath ? !!pathSegments[1] : hasSubSelection(params)))
 
   return (
-    <div className="flex-1 min-h-0 flex overflow-hidden">
-      {!isMobile && <nav aria-label={title} className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+    <div ref={attachLayoutRoot} className="flex-1 min-h-0 flex overflow-hidden">
+      {!isMobile && <ResizableNavRail label={title} layoutWidth={layoutWidth}>
           <div data-testid="side-panel-nav-title" className="text-sm font-semibold text-muted px-2.5 py-2 mb-1 shrink-0">{title}</div>
           {/* Pinned sidebar-top slot: stays put while the tab list scrolls. The
             * dropdown it may open renders full-rail-width and downward (dock
@@ -680,7 +766,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                 onClick={() => setTab(t.key)}
               >
                 {t.tile
-                  ? <span className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] text-[color:var(--tile-fg)] [&_svg]:w-3 [&_svg]:h-3 [&>span]:!w-3 [&>span]:!h-3" style={{ background: t.tile }}>{t.icon}</span>
+                  ? <span data-icon-tile="" className="w-5 h-5 shrink-0 flex items-center justify-center rounded-[5px] [&_svg]:w-3 [&_svg]:h-3 [&>span]:!w-3 [&>span]:!h-3" style={tileStyle(t.tile)}>{t.icon}</span>
                   : <span className={`w-4 h-4 shrink-0 flex items-center justify-center ${tab === t.key ? 'text-accent' : 'text-muted'}`}>
                       {t.icon}
                     </span>}
@@ -700,12 +786,12 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             <MoreBelowCue visible={tabListEdges.bottom} testId="side-panel-tab-list-more" scrollerRef={tabListRef} />
           )}
           {footer && <div className="shrink-0 pt-3 px-2.5">{footer}</div>}
-        </nav>}
+        </ResizableNavRail>}
 
       <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${fixed ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         {isMobile && !subDrilled && <NavBackBar label={title} onBack={backToRoot} />}
         {!subDrilled && meta?.ownHeader && <h2 className="sr-only" data-testid="side-panel-header-hidden">{meta.label}</h2>}
-        {!subDrilled && !meta?.ownHeader && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'px-4 pb-2' : 'px-6 pt-2 pb-3'}`}>
+        {!subDrilled && !meta?.ownHeader && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'pl-rail-offset-4 pr-rail-offset-4 pb-2' : 'pl-rail-offset-6 pr-rail-offset-6 pt-2 pb-3'}`}>
           <div>
             {/* A heading, so the tab's title is the page's first heading for a
                 screen reader rather than plain text above its cards. */}
@@ -717,7 +803,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             * page using either does NOT also stamp headerRight in this row. */}
           {headerRightDock === 'header' && headerRight}
         </div>}
-        <div data-testid="side-panel-pane" className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
+        {/* The tab the page shows open, which a guide's page-tab find waits for: a URL can name a tab this page does not draw. */}
+        <div data-testid="side-panel-pane" {...guideAnchor(`open-tab:${tab}`)} className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
           {renderPane()}
         </div>
       </div>

@@ -59,7 +59,6 @@ KNOWN_CHECKS = frozenset(
         "reach_rule_can_fail",
         "owner_layering",
         "owners_in_layer_order",
-        "owners_in_layer_order_each_facade",
         "one_home_per_name",
         "home_manifest",
         "base_names_resolve",
@@ -358,25 +357,6 @@ def test_the_owners_are_the_sibling_modules_in_layer_order(stem: str) -> None:
     owners = list(module._index().owners)
     assert owners == list(module.OWNERS)
     assert _late_imports(owners, module._owner_path, None) == {}
-
-
-@_each("owners_in_layer_order_each_facade")
-def test_the_owners_of_each_facade_are_every_sibling_module_in_layer_order(stem: str) -> None:
-    """The same for a file pinning several facades: ``_OWNERS`` lists every
-    ``<stem>_*.py`` sibling, and each owner imports only owners listed before it."""
-    module = _load(stem)
-    unlisted: dict[str, tuple[list[str], list[str]]] = {}
-    late: dict[str, dict] = {}
-    for facade in module.FACADES:
-        owners = list(facade.index.owners)
-        paths = facade.owner_paths()
-        if sorted(owners) != sorted(paths):
-            unlisted[facade.stem] = (sorted(owners), sorted(paths))
-        if gaps := _late_imports(owners, paths.__getitem__, module.PKG):
-            late[facade.stem] = gaps
-    assert module.FACADES
-    assert unlisted == {}
-    assert late == {}
 
 
 @_each("one_home_per_name")

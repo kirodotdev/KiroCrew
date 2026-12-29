@@ -79,6 +79,7 @@ from kiro_crew.deploy.handlers_sites import (
     _ProfileResolveError,
     _resolve_profile,
     _save_config,
+    _site_id_candidates,
 )
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sandbox import SandboxUnavailableError
@@ -207,6 +208,8 @@ async def _handle_get_config(_request: web.Request) -> web.Response:
     enabled = await asyncio.to_thread(admits_cloud_deployment, "aws")
     if isinstance(cfg, dict):
         cfg = {**cfg, "cloudDeploymentEnabled": enabled}
+        if not enabled:
+            cfg["cloudDeploymentDisabledReason"] = _cloud_denied_reason()
         # The setup guide's optional auto-cleanup step needs a command the user
         # can actually paste, and the browser cannot resolve where the skill is
         # installed — the path differs between a ~/.kirocrew and a ~/.kiro/crew
@@ -444,8 +447,8 @@ async def _handle_profiles_get(_request: web.Request) -> web.Response:
         # this endpoint feeds a profile picker, and both readers hide their
         # section on an empty list, so a field for the difference would ship with
         # no consumer. Narrowing `None` here is still required -- iterating it
-        # raised TypeError. The distinction an operator acts on lives on the
-        # aws-control profile routes, which answer 503 or 501 instead.
+        # raised TypeError. The distinction an operator acts on is
+        # what ``ctx.aws_profiles.discover`` tells an app.
         "available": [_redact_text(str(n))
                       for n in (discovered or []) if n not in registered],
     })
@@ -719,20 +722,31 @@ async def _expire_manifest_best_effort(art: Any) -> str:
     # (preserving unknown fields too), and fall back to a fresh write only if
     # no existing manifest can be read.
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The deploy writes the manifest under the SITE id, which the dashboard
+    # derives from this slug with _safe_site_id. A slug past 64 characters gets a
+    # hashed id there, so the key is the site id, never the raw slug. The slug cut
+    # to 64 characters is read second, for a site whose manifest sits under that
+    # key; the distribution-id check below guards both keys alike.
     manifest_doc: dict[str, Any] = {}
-    try:
-        rc_m, out_m, _ = await asyncio.to_thread(
-            engine.run_aws,
-            ["s3", "cp", f"s3://{bucket}/{slug}/.kirocrew-deploy.json", "-",
-             "--region", region],
-            profile, 15,
-        )
-        if rc_m == 0 and out_m:
-            parsed = json.loads(out_m)
-            if isinstance(parsed, dict):
-                manifest_doc = parsed
-    except Exception as exc:  # noqa: BLE001 — read failure handled fail-closed below
-        logger.debug("teardown manifest read failed: %s", exc)
+    candidates = _site_id_candidates(slug)
+    site_id = candidates[0]
+    for key_id in candidates:
+        try:
+            rc_m, out_m, _ = await asyncio.to_thread(
+                engine.run_aws,
+                ["s3", "cp", f"s3://{bucket}/{key_id}/.kirocrew-deploy.json", "-",
+                 "--region", region],
+                profile, 15,
+            )
+            if rc_m == 0 and out_m:
+                parsed = json.loads(out_m)
+                if isinstance(parsed, dict):
+                    manifest_doc = parsed
+        except Exception as exc:  # noqa: BLE001 — read failure handled fail-closed below
+            logger.debug("teardown manifest read failed: %s", exc)
+        if manifest_doc:
+            site_id = key_id
+            break
 
     # Fail-closed: a forged webapp artifact whose
     # slug matches another deployment must NOT be able to expire it.
@@ -779,7 +793,7 @@ async def _expire_manifest_best_effort(art: Any) -> str:
         rc, _, err = await asyncio.to_thread(
             engine.run_aws,
             ["s3", "cp", tmp_path,
-             f"s3://{bucket}/{slug}/.kirocrew-deploy.json",
+             f"s3://{bucket}/{site_id}/.kirocrew-deploy.json",
              "--content-type", "application/json",
              "--region", region],
             profile, 15,
@@ -944,7 +958,7 @@ async def _handle_teardown(request: web.Request) -> web.Response:
     # Serialize through the redaction path so handle/resource ids can't bypass.
     from kiro_crew.dashboard.handlers.artifacts import _serialize
 
-    serialized = _serialize(art, include_content=True)
+    serialized = await asyncio.to_thread(_serialize, art, include_content=True)
     redacted_meta = serialized.get("webapp_metadata") or {}
     redacted_teardown = redacted_meta.get("teardown") or {}
     redacted_resources = (redacted_meta.get("architecture") or {}).get("resources", [])
@@ -1251,6 +1265,32 @@ async def _handle_pending_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+_POSIX_REQUIRED = (
+    "Artifact Deploy requires a POSIX shell (bash) for deploy scripts. "
+    "Use WSL (Windows Subsystem for Linux) to run the Kiro Crew gateway on Windows."
+)
+
+
+def _cloud_denied_reason() -> str:
+    """Why cloud deployment is withheld: ``native_windows`` or ``policy``.
+
+    The default policy withholds native Windows because the deploy scripts need
+    bash; naming that lets the page and the agent say "use WSL" instead of
+    "contact your administrator". Only when the default's own check is the one
+    that answered: an edition policy that denies on Windows would still deny
+    under WSL. Read off the type so a policy that sets the method on the instance
+    counts as an edition policy.
+    """
+    from kiro_crew.platform.context import current_context
+    from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+    decided_by_default = (
+        getattr(type(current_context().external_access), "admits_cloud_deployment", None)
+        is DefaultExternalAccessPolicy.admits_cloud_deployment
+    )
+    return "native_windows" if os.name == "nt" and decided_by_default else "policy"
+
+
 def _cloud_gated(handler):
     """Refuse a deploy PROVISIONING mutation when the platform withholds it.
 
@@ -1286,12 +1326,15 @@ def _cloud_gated(handler):
         from kiro_crew.dashboard.handlers._shared import admits_cloud_deployment
 
         if not await asyncio.to_thread(admits_cloud_deployment, "aws"):
+            # The agent relays ``error`` verbatim, so on native Windows it must
+            # carry the WSL fix the handler's own 400 gave before this gate.
+            error = (
+                _POSIX_REQUIRED
+                if _cloud_denied_reason() == "native_windows"
+                else "cloud deployment is disabled for this installation"
+            )
             return web.json_response(
-                {
-                    "error": "cloud deployment is disabled for this installation",
-                    "code": "cloud_deployment_denied",
-                },
-                status=403,
+                {"error": error, "code": "cloud_deployment_denied"}, status=403
             )
         return await handler(request)
 
@@ -1458,6 +1501,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.deploy.handlers_sites import (  # noqa: F401
         _SITE_ID_MAX,
+        _deploy_site_id,
+        _record_base_stack_host,
+        _resolve_site_id,
         _safe_site_id,
     )
 

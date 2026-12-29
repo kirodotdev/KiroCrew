@@ -9,16 +9,21 @@ import json
 import logging
 import os
 import select
+import signal
+import subprocess
 import sys
 import threading
+import types
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew import sandbox as kc_sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.cloud import aws
 from kiro_crew.slack.gateway_runtime import service_boot
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
@@ -190,6 +195,9 @@ class TestRunAws:
         rc, out, err = aws.run_aws(["sts", "get-caller-identity"])
         assert rc == 127
         assert "aws CLI not found" in err
+        # The install guide only: cloud-install.sh is Linux/macOS-only and install.ps1
+        # exists only in a source clone.
+        assert aws.AWS_CLI_INSTALL_URL in err and "install.ps1" not in err
         assert out == ""
 
     @pytest.mark.parametrize("posix", [True, False])
@@ -324,6 +332,35 @@ class TestChecked:
         assert str(ei.value).startswith(
             f"ec2:DescribeVpcs failed: {remedy} (see `kirocrew cloud iam-policy`) and retry — "
         )
+
+    def test_an_explicit_deny_names_the_deny_and_offers_no_grant(self, monkeypatch):
+        err = (
+            "An error occurred (AccessDeniedException) when calling the CreateInstances "
+            "operation: User: arn:aws:sts::000000000000:assumed-role/r/s is not authorized to "
+            "perform: lightsail:TagResource on resource: arn:aws:lightsail:us-east-1:"
+            "000000000000:Instance/5f0c with an explicit deny in an identity-based policy"
+        )
+        monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (254, "", err))
+        with pytest.raises(aws.AWSError) as ei:
+            aws.checked(
+                ["lightsail", "create-instances"], "dev", action="lightsail:CreateInstances"
+            )
+        assert ei.value.summary == (
+            "lightsail:CreateInstances failed: a Deny statement refused `lightsail:TagResource` "
+            '(the service: "with an explicit deny in an identity-based policy"); a grant does '
+            "not lift it, so find that statement in the policies of this AWS profile's "
+            "principal and retry"
+        )
+        assert "grant `" not in str(ei.value)
+
+    @pytest.mark.parametrize("see_policy", [True, False])
+    def test_every_remedy_site_reads_a_deny_the_same_way(self, see_policy):
+        deny = "AccessDenied: not authorized to perform: x:Y with an explicit deny in a policy"
+        allow = "AccessDenied: not authorized to perform: x:Y because no policy allows it"
+        assert aws.grant_remedy("x:Y", deny, see_policy=see_policy).startswith(
+            "a Deny statement refused `x:Y`"
+        )
+        assert aws.grant_remedy("x:Y", allow, see_policy=see_policy).startswith("grant `x:Y`")
 
     def test_failure_non_auth_has_no_missing_action(self, monkeypatch):
         monkeypatch.setattr(aws, "run_aws", lambda *a, **k: (2, "", "Parameter validation failed"))
@@ -565,8 +602,14 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
         monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
         if pass_fds:
-            spawn = aws.popen_limited
-            monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, pass_fds=pass_fds))
+            spawn, held = aws.popen_limited, pass_fds
+
+            def _spawn(*a, pass_fds=(), **k):
+                # run_aws passes its own descriptors (the launch-refused pipe on Linux,
+                # none elsewhere); the stand-in's go with them.
+                return spawn(*a, pass_fds=(*pass_fds, *held), **k)
+
+            monkeypatch.setattr(aws, "popen_limited", _spawn)
         captured: dict = {}
         procs: list = []
 
@@ -660,6 +703,135 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         assert ran_in == os.path.realpath(tmp_path), f"the CLI ran in {out}, not in {tmp_path}"
 
 
+def _can_signal_through_a_pidfd():
+    """Whether this host opens a pidfd and signals through it: a sandbox may refuse either.
+
+    Through the product's own calls, which need no pidfd support in the interpreter.
+    """
+    if not _process_group_supervisor.can_reap():
+        return False
+    fd = _process_group_supervisor._pidfd_open(os.getpid())
+    try:
+        _process_group_supervisor._pidfd_send_signal(fd, 0)
+    except (AttributeError, OSError):
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+# Each case ends its own shell, so they cannot share one; the group starts one at a time.
+@pytest.mark.xdist_group("cloud_aws_timed_out_launcher")
+@pytest.mark.skipif(not _can_signal_through_a_pidfd(), reason="ending the CLI needs Linux pidfds")
+@pytest.mark.parametrize(
+    ("launcher", "behind", "found"),
+    [
+        ("launcher", 0, [1]),
+        ("launcher", 1, [0, 1]),
+        ("launcher", 2, [0, 0]),
+        (None, 1, []),  # the call is the CLI itself: killed at once, with no look
+    ],
+)
+def test_no_cli_outlives_a_timed_out_call(monkeypatch, tmp_path, launcher, behind, found):
+    # A shell in the launcher's place forks the CLI and only waits for it. It may fork once
+    # `behind` looks are over; behind the second one it has to stand still.
+    script = "read x <go; (echo >up; read x <hold) >/dev/null 2>&1 & wait"
+    look, members = aws.pinned_descendants, platform_compat.linux_session_members
+    fds, looks, procs, told = {}, [], [], []
+
+    def _may_fork(pid):
+        if len(looks) == behind:
+            if behind == 2:  # a stop still on its way would let it fork
+                wait_until(lambda: platform_compat.read_proc_stat(pid).state == "T")
+            os.write(fds["go"], b"\n")
+            if behind < 2:
+                assert select.select([fds["up"]], [], [], FALLBACK_TIMEOUT_SECS)[0], "no CLI"
+            told.append(pid)  # checked below: the call swallows what a look raises
+
+    def _spawn(argv, **k):  # in a session of its own, so its members are what still runs
+        with unblocked_signals():
+            procs.append(subprocess.Popen(argv, cwd=tmp_path, start_new_session=True, **k))
+        _may_fork(procs[0].pid)
+        return procs[0]
+
+    def _look(pid):
+        looks.append(look(pid))
+        _may_fork(pid)
+        return looks[-1]
+
+    monkeypatch.setattr(aws, "assert_chokepoint_allowed", lambda a: None)
+    monkeypatch.setattr(aws, "_build_argv", lambda a, p, r: ["/bin/sh", "-c", *a])
+    monkeypatch.setattr(aws, "wrap_argv", lambda a, mode: (a, launcher and str(tmp_path / "l")))
+    monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
+    monkeypatch.setattr(aws, "popen_limited", _spawn)
+    monkeypatch.setattr(aws, "pinned_descendants", _look)
+    try:
+        for name in ("go", "up", "hold"):
+            os.mkfifo(tmp_path / name)
+            fds[name] = os.open(tmp_path / name, os.O_RDWR)
+        rc, _out, _err = aws.run_aws([script], timeout=0)
+        # A SIGKILL is sent before its target is gone; a CLI left behind never ends by itself.
+        wait_until(lambda: members(procs[0].pid) == {})
+        assert (rc, [len(tree) for tree in looks]) == (124, found)
+        assert len(told) == (1 if launcher else 0), "the fork was not set up as this case needs"
+    finally:
+        for proc in procs:
+            if members(proc.pid):  # while it has one, the group's id is not reused
+                with contextlib.suppress(OSError):
+                    platform_compat.kill_process_group(proc.pid, signal.SIGKILL)
+            if proc.returncode is None:
+                proc.communicate(timeout=FALLBACK_TIMEOUT_SECS)
+            wait_until(lambda: not members(procs[0].pid))
+        for fd in fds.values():
+            os.close(fd)
+
+
+@pytest.mark.parametrize(
+    ("polls", "looks", "stats", "did"),
+    [
+        ([], [], "", "look kill"),  # the look fails
+        ([0], [[]], "", "look kill"),  # collected before the stop
+        ([None, 0], [[], ["cli"]], "T", "look STOP read look CONT kill"),  # a stranger's child
+        (
+            [None, None],
+            [[], ["cli", "helper"]],
+            "SRT",
+            "look STOP read read read look CONT end helper cli kill",
+        ),
+        ([None], [[], []], "Z", "look STOP read look kill"),
+        ([None], [[], []], "-", "look STOP read look kill"),  # unreadable
+        ([None], [[], []], "S" * 20, f"look STOP {'read ' * 20}look kill"),  # never stands
+    ],
+)
+def test_the_order_of_the_stop_the_looks_and_the_kill(monkeypatch, polls, looks, stats, did):
+    done = []
+
+    def _in_turn(name, answers):
+        return lambda pid, left=iter(answers): done.append(name) or next(left)
+
+    def _signal(pid, start_id, sig):
+        assert (pid, start_id) == (UNALLOCATABLE_PID, "start")
+        return done.append(sig) is None
+
+    stats = [None if s == "-" else platform_compat.ProcStat(state=s) for s in stats]
+    # Every process call is replaced, so this runs on Windows too, which has neither signal.
+    monkeypatch.setattr(aws, "IS_LINUX", True)
+    monkeypatch.setattr(aws, "signal", types.SimpleNamespace(SIGSTOP="STOP", SIGCONT="CONT"))
+    monkeypatch.setattr(aws, "get_process_start_id", lambda pid: "start")
+    monkeypatch.setattr(aws, "pinned_descendants", _in_turn("look", looks))
+    monkeypatch.setattr(aws, "read_proc_stat", _in_turn("read", stats))
+    monkeypatch.setattr(aws, "signal_pid_pinned", _signal)
+    monkeypatch.setattr(aws, "terminate_pids_pinned", lambda t: done.extend(["end", *t]))
+    proc = types.SimpleNamespace(pid=UNALLOCATABLE_PID, kill=lambda: done.append("kill"))
+    proc.poll = functools.partial(next, iter(polls))
+    aws.end_timed_out_aws(proc)
+    assert " ".join(done) == did
+    monkeypatch.setattr(aws, "IS_LINUX", False)  # elsewhere the launcher alone ends
+    aws.end_timed_out_aws(proc)
+    assert " ".join(done) == f"{did} kill"
+
+
 #: A stand-in ``credential_process`` helper: it writes its pid, then runs until the stop
 #: file appears, at most twice the test's wait for its end, so it outlives that wait.
 _HELPER_SRC = (
@@ -733,3 +905,15 @@ class TestATimedOutCallEndsTheHelperTheCliStarted:
             timeout=FALLBACK_TIMEOUT_SECS,
             describe=lambda: "the helper the timed-out CLI started is still running",
         )
+
+
+def test_a_lightsail_denial_points_to_the_lightsail_lanes_policy() -> None:
+    from kiro_crew.cloud import aws as aws_mod
+
+    lane = "kirocrew cloud iam-policy --lane aws_lightsail"
+    assert "--lane" not in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+    with aws_mod.lane_policy(lane):
+        # Any denied action of a Lightsail launch, its SSM activation included.
+        assert lane in aws_mod.grant_remedy("ssm:CreateActivation", "denied")
+        assert aws_mod.policy_command() == lane
+    assert aws_mod.policy_command() == "kirocrew cloud iam-policy"

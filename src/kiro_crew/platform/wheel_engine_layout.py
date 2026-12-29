@@ -388,6 +388,14 @@ def _realpath(path: Path) -> Path | None:
         return None
 
 
+def _serving_tree(layout: ManagedVenvLayout) -> Path | None:
+    """This process's tree, else the legacy venv: the first of this layout with an interpreter."""
+    for tree in (_realpath(Path(sys.prefix)), layout.legacy):
+        if tree is not None and layout.is_managed_tree(tree) and _interpreter_in(tree) is not None:
+            return tree
+    return None
+
+
 def _is_stable_target(layout: ManagedVenvLayout, tree: Path) -> bool:
     """Is *tree* what the stable link resolves to? The one form of this check."""
     target, real = _realpath(layout.stable_link), _realpath(tree)

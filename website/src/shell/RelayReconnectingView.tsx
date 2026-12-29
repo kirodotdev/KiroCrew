@@ -16,7 +16,8 @@ import { useAppSelector } from '../store'
  *   mounts with.
  *   When the Crew's owner turned Remote Control off it says so: the page
  *   still waits, and reconnects once the owner turns it back on.
- * - `host`: the owner's own dashboard on this machine with the gateway gone.
+ * - `host`: a loopback dashboard that cannot reach its gateway, stopped here
+ *   or behind a dropped port forward.
  *   No live region: the top bar's connection status already speaks the drop.
  */
 export function RelayReconnectingView({ cover }: { cover: OfflineCover }) {

@@ -4,7 +4,9 @@
 including a nested ``/prompts get`` turn sharing its task, reads its crew attributes
 when the slot is the conductor of a conductor mode chat or of a Bot, or one of their workers
 (``tracing.crew``), and joins its board's round, or its item's anchor for a worker
-(``tracing.work.binding``), unless a run it delivers joins it first.
+(``tracing.work.binding``), unless a run it delivers joins it first. Either way a turn
+on a board adds its spend to its round's or item's roll-up, if that is still open when
+the turn ends.
 
 Only a top-level turn takes the sub-agent completions handed over by the queue drain
 (``tracing.subagents.delivered``), and only while tracing is on: one joins that run's
@@ -100,9 +102,13 @@ async def bind_turn(state: Any, slot: Any, turn_id: str, *, top: bool) -> contex
             attrs, board_join, board_rollup = await _crew_attrs(
                 state, str(getattr(slot, "key", "") or ""), trace.hash_key
             )
-            if join is None and board_join is not None:
-                # A turn a run caused joins that run; any other turn on a board, its round.
-                join, rollup_key = board_join, board_rollup
+            if board_join is not None:
+                # A turn a run caused joins that run; any other turn on a board joins its
+                # round's anchor, or a worker's its item's. Either way its spend goes to the
+                # round's or item's roll-up: nothing else sums a completion turn's spend.
+                rollup_key = board_rollup
+                if join is None:
+                    join = board_join
         except asyncio.CancelledError:
             raise
         except Exception:

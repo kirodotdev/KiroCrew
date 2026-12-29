@@ -79,8 +79,6 @@ def test_a_session_start_refusal_is_one_stderr_line_and_exit_1(
     monkeypatch.setattr(
         sys, "argv", ["kirocrew", "eval", "--no-jail", *(["--judge"] if judge else [])]
     )
-    # No kiro-cli probe: the stored backend pick is not what this test is about.
-    monkeypatch.setattr("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict", lambda: None)
     monkeypatch.setattr(
         "kiro_crew.cli_commands.build_provider_factory",
         lambda _config: lambda _key, **_kw: _RefusingProvider(refusal),

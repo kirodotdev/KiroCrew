@@ -6,12 +6,14 @@ gate, write through the store off the event loop, audit and broadcast the change
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from aiohttp import web
 
 from kiro_crew import publish_sync
 from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.artifacts import (
     USER_SELECTABLE_KINDS,
     ArtifactAlreadyExistsError,
@@ -111,6 +113,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
         body = await _read_json_body(request)
     except ArtifactValidationError as exc:
         return _err(str(exc))
+    # The store's create refuses this too, but the dedup below updates an existing
+    # record without reaching it.
+    if body.get("kind") == "image":
+        _audit(tool="artifact_save", request=request, outcome="denied", error=IMAGE_NEEDS_PICTURE)
+        return _err(IMAGE_NEEDS_PICTURE)
     # ── Auto-dedup by source_path ─────────────────────
     # When the caller passes a source_path that matches an existing artifact,
     # silently bump the existing one to a new version rather than creating a
@@ -152,6 +159,17 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 extra={"source_path": link_source_path},
             )
             return _err(perr)
+    if body.get("refuse_redacted") is True:
+        # An imported file is edited from what a read shows. Text a read would show as
+        # placeholders is refused here, before anything is stored: the promoted file's
+        # bytes when there are some, since those are what both writes below store.
+        imported = promoted_content if promoted_content is not None else body.get("content")
+        if isinstance(imported, str) and await asyncio.to_thread(_redact_text, imported) != (
+            imported
+        ):
+            reason = "the file holds credential-like text, so nothing was saved"
+            _audit(tool="artifact_save", request=request, outcome="denied", error=reason)
+            return web.json_response({"error": reason, "code": "content_redacted"}, status=400)
     if source_path:
         store = get_default_store()
         try:
@@ -294,6 +312,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             # would be replaced. `update` decides what to do with it under its lock.
             if dedup_token:
                 update_kwargs["snapshot_token"] = dedup_token
+            # The CALLER's own compare-and-set, as on the update route: the file
+            # panel re-promotes a copy against the read it versioned, so a save
+            # landing after that read is refused (409) rather than overwritten.
+            if body.get("expected_token") is not None:
+                update_kwargs["expected_token"] = body["expected_token"]
             if body.get("name"):
                 update_kwargs["name"] = body["name"]
             if body.get("tags") is not None:
@@ -358,7 +381,9 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             )
             # 200 OK signals "bumped existing"; the create path below returns 201.
             _notify_artifact_update(state, art.slug, art.version)
-            return _json_response(_serialize(art, include_content=True), status=200)
+            return _json_response(
+                await asyncio.to_thread(_serialize, art, include_content=True), status=200
+            )
     merr = _validate_inbound_webapp_metadata(body)
     if merr:
         _audit(tool="artifact_save", request=request, outcome="denied", error=merr)
@@ -507,7 +532,7 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
     # Report a de-duplicated slug to the CLI and the MCP tool, both of which are
     # HTTP clients and so cannot see the store's log line. Create-only: the value
     # describes this call, and a GET or LIST would carry it empty forever.
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     payload["slug_collided_with"] = _collision_report(art)
     # Theme-contrast verdict for the clients, same relay pattern as
     # ``slug_collided_with``: computed once here at the convergence point so
@@ -970,7 +995,7 @@ async def api_artifact_update(request: web.Request) -> web.Response:
                 await publish_sync.push_version_by_slug(art.slug)
             except Exception as exc:  # noqa: BLE001 - best-effort egress
                 logger.info("auto-sync push after snapshot failed for %s: %s", art.slug, exc)
-    payload = _serialize(art, include_content=True)
+    payload = await asyncio.to_thread(_serialize, art, include_content=True)
     # Same relay as the save path's ``theme_contrast_warning``: a
     # content-carrying update gets the verdict computed here at the
     # convergence point, so the CLI's PATCH hears it too. Unlike save, PATCH never

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import { renderHook } from '@testing-library/react'
 import { store } from '../../store'
-import { sseSlots, markSlotRead, markSlotUnread, type SlotPatchFrame } from '../../store/dashboardSlice'
+import { sseSlots, markSlotRead, markSlotUnread, markSlotUnreadFrom, type SlotPatchFrame } from '../../store/dashboardSlice'
 import { setActiveSlot } from '../../store/chatSlice'
 import { MANUAL_UNREAD, __resetSharedUnreadQueueForTests, flushSharedUnread } from '../../store/dashboard/unread'
 import type { ChatSlot } from '../../types'
@@ -209,6 +209,14 @@ describe('applyServerReads', () => {
     expect(store.getState().dashboard.unreadSince?.manual).toBe(MANUAL_UNREAD)
     apply([row('manual', { last_read_ts: AFTER, unread_ts: BEFORE })])
     expect(unread()).toContain('manual')
+  })
+
+  it('never clears a reply marked unread, though the server read is newer than the reply', () => {
+    apply([row('marked', { unread_ts: BEFORE })])
+    store.dispatch(markSlotUnreadFrom({ slot: 'marked', ts: BEFORE, mid: 'm-2' }))
+    apply([row('marked', { last_read_ts: AFTER, unread_ts: BEFORE })])
+    expect(unread()).toContain('marked')
+    expect(store.getState().dashboard.unreadFrom.marked).toEqual({ ts: BEFORE, mid: 'm-2' })
   })
 
   it('counts a row this window showed on screen as read', () => {

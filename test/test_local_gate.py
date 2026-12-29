@@ -99,10 +99,12 @@ def test_classify_evidence_does_not_flip_frontend_only(gate) -> None:
 
 
 class _GitProc:
-    def __init__(self, stdout: str = "", returncode: int = 0) -> None:
+    """A finished git call; *raw* answers in bytes, as a ``-z`` read is captured."""
+
+    def __init__(self, stdout: str = "", returncode: int = 0, *, raw: bool = False) -> None:
         self.returncode = returncode
-        self.stdout = stdout
-        self.stderr = ""
+        self.stdout: str | bytes = stdout.encode("utf-8") if raw else stdout
+        self.stderr: str | bytes = b"" if raw else ""
 
 
 _BASE_LOOKUPS = (["git", "merge-base"], ["git", "rev-parse"])
@@ -118,8 +120,8 @@ def test_changed_files_keeps_both_rename_endpoints(gate, monkeypatch) -> None:
             return _GitProc("abc123\n")
         assert "--no-renames" in argv, "neither git read may fold renames"
         if argv[:2] == ["git", "diff"]:
-            return _GitProc("src/kiro_crew/gateway.py\0")
-        return _GitProc("D  src/kiro_crew/moved.py\0A  temp-screenshots/f/moved.png\0")
+            return _GitProc("src/kiro_crew/gateway.py\0", raw=True)
+        return _GitProc("D  src/kiro_crew/moved.py\0A  temp-screenshots/f/moved.png\0", raw=True)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     paths = gate.changed_files("main")
@@ -150,8 +152,8 @@ def test_changed_files_reads_non_ascii_frontend_paths_verbatim(gate, monkeypatch
         if argv[:2] in _BASE_LOOKUPS:
             return _GitProc("abc123\n")
         if argv[:2] == ["git", "diff"]:
-            return _GitProc(f"{committed}\0" if nul else f"{c_quoted(committed)}\n")
-        return _GitProc(f"?? {untracked}\0" if nul else f"?? {c_quoted(untracked)}\n")
+            return _GitProc(f"{committed}\0" if nul else f"{c_quoted(committed)}\n", raw=nul)
+        return _GitProc(f"?? {untracked}\0" if nul else f"?? {c_quoted(untracked)}\n", raw=nul)
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     paths = gate.changed_files("main")
@@ -1109,6 +1111,39 @@ def test_a_python_change_reaches_a_vitest_spec_only_through_its_path(tmp_path, m
         "frontend", ["src/kiro_crew/doctor_checks/render.py"], root=root
     )
     assert targets == ["src/test/doctorSource.test.ts"]
+
+
+def test_a_changed_spec_outside_vitests_roots_is_not_handed_to_vitest(
+    tmp_path, monkeypatch
+) -> None:
+    """A Playwright or Electron spec the diff touches is not a vitest test: handed to
+    vitest as a filter it collects nothing, and vitest fails the run."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "cross_surface_targets", lambda surface: ())
+    website = tmp_path / "repo" / "website"
+    diff = []
+    for rel in (
+        "src/test/Widget.test.tsx",
+        "playwright/widget.spec.ts",
+        "electron/test/app.test.js",
+    ):
+        (website / rel).parent.mkdir(parents=True, exist_ok=True)
+        (website / rel).write_text("it('runs', () => {})\n", encoding="utf-8")
+        diff.append(f"website/{rel}")
+    targets, _verdict = selector.related_targets("frontend", diff, root=tmp_path / "repo")
+    assert targets == ["src/test/Widget.test.tsx"]
+
+
+def test_frontend_spec_roots_are_vitests_include_roots() -> None:
+    """The selector's frontend roots are the roots of ``vite.config.ts``'s
+    ``test.include``; a root added there and not here would go unselected."""
+    selector = importlib.import_module("run_scoped_tests")
+    config = (_REPO_ROOT / "website" / "vite.config.ts").read_text(encoding="utf-8")
+    match = re.search(r"^\s*include: \[([^\]]*\.test\.[^\]]*)\]", config, re.MULTILINE)
+    assert match, "vite.config.ts's test.include line was not found"
+    globs = re.findall(r"'([^']+)'", match.group(1))
+    roots = {f"website/{glob.split('/')[0]}" for glob in globs}
+    assert roots == set(selector._FRONTEND_SPEC_ROOTS)
 
 
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"

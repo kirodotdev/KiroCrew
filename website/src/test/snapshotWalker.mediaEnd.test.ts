@@ -22,7 +22,7 @@ function walkerSource(): string {
   return lines.join('\n').trim()
 }
 
-type Media = { ok: boolean; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
+type Media = { ok: boolean; center: number[] | null; ended: boolean; endId: string | null; paused: boolean; duration: number | null }
 /** One evaluation of the walker per read, as the gateway makes it. */
 const read = () => {
   const spy = vi.spyOn(window, 'addEventListener')
@@ -239,5 +239,22 @@ describe('the walker counts a media ending once', () => {
     read()
     later(3000)
     expect(read().endId).toMatch(/:1$/)
+  })
+})
+
+describe('the point where the player is clicked', () => {
+  it('counts from the corner of what a pinch leaves in view', () => {
+    const box = { left: 450, top: 450, width: 300, height: 100, right: 750, bottom: 550 } as DOMRect
+    video.getBoundingClientRect = () => box
+    const real = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    try {
+      for (const [offsetLeft, offsetTop] of [[0, 0], [400, 300]]) {
+        Object.defineProperty(window, 'visualViewport', { configurable: true, value: { offsetLeft, offsetTop } })
+        expect(read().center).toEqual([600 - offsetLeft, 500 - offsetTop])
+      }
+    } finally {
+      if (real) Object.defineProperty(window, 'visualViewport', real)
+      else delete (window as { visualViewport?: unknown }).visualViewport
+    }
   })
 })

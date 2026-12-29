@@ -61,7 +61,7 @@ from typing import Any, Callable
 from kiro_crew.apps.auto_update import effective_mode, eligible_names
 from kiro_crew.apps.registry_pipeline.catalog import _version_newer
 from kiro_crew.apps.update_status import publishable_version
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import config_dir
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 
@@ -95,17 +95,23 @@ def _read_ledger() -> dict[str, str] | None:
     difference: nothing recorded yet adopts the current backlog silently, while
     an empty ledger is a real record that nothing is outstanding.
 
-    An unreadable or malformed file reads as ``{}`` rather than ``None``. Both
-    answers are wrong in some way, and this is the direction that fails toward
-    one duplicate note instead of toward silence: treating a corrupt ledger as
+    A malformed file reads as ``{}`` rather than ``None``. Both answers are
+    wrong in some way, and this is the direction that fails toward one
+    duplicate note instead of toward silence: treating a corrupt ledger as
     "first run" would adopt whatever is pending and never mention it.
+
+    The read is retried through a Windows sharing violation. Any other read
+    error raises ``OSError``: a file another program holds is not an empty
+    ledger, and reading it as one would announce every pending update again and
+    drop the entries of apps absent from the listing.
     """
-    path = _ledger_path()
     try:
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = read_bytes_with_retry(_ledger_path())
+    except FileNotFoundError:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
         logger.warning("could not read the announced-app-updates ledger", exc_info=True)
         return {}
     if not isinstance(data, dict):
@@ -256,7 +262,16 @@ def prepare_app_update_notes(rows: list[Any], config: Any = None) -> list[dict[s
         lock_path = _ledger_lock_path()
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with open_lock_file(lock_path) as fd, file_lock(fd, exclusive=True, required=True):
-            known = _read_ledger()
+            try:
+                known = _read_ledger()
+            except OSError:
+                logger.warning(
+                    "could not read %s, so announced no app update and left it as it is. "
+                    "If this repeats, repair or remove that file.",
+                    LEDGER_FILENAME,
+                    exc_info=True,
+                )
+                return []
             if known is None:
                 _write_ledger({name: published for name, (published, _) in pending.items()})
                 return []

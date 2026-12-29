@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 
 import { api } from '../../api/client'
+import * as basePath from '../../lib/basePath'
 import { createTestStore } from '../../test/helpers'
 
 import { SidePanelDockContext } from '../../components/SidePanelLayout'
@@ -64,6 +65,13 @@ const input = () => screen.getByRole('combobox')
 describe('SettingsSearch', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it.each([false, true])('offers Favorite sessions only outside a relay (relayed=%s)', relayed => {
+    vi.spyOn(basePath, 'isRelayedPane').mockReturnValue(relayed)
+    setup()
+    fireEvent.change(input(), { target: { value: 'Favorite sessions' } })
+    expect(screen.queryAllByRole('option', { name: /Favorite sessions/ })).toHaveLength(relayed ? 0 : 1)
   })
 
   it('offers Start New Chats in conductor mode in an open search once the edition lock is known', () => {
@@ -254,7 +262,7 @@ describe('SettingsSearch', () => {
     fireEvent.change(input(), { target: { value: 'auto-update' } })
     await waitFor(() => {
       const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-      expect(options.some(o => /Update the gateway automatically/.test(o))).toBe(true)
+      expect(options.some(o => /Update overnight/.test(o))).toBe(true)
       expect(options.some(o => /Install app updates automatically/.test(o))).toBe(false)
     })
   })

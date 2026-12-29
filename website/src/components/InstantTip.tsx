@@ -429,7 +429,12 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
     const onPointerDown = (e: PointerEvent) => {
       // Safari need not focus a tapped button, so blur alone cannot close a
       // release-opened hint. Outcomes keep their hold; only hints dismiss.
-      if (!holdRef.current && !(e.target instanceof Node && anchorRef.current?.contains(e.target))) dismiss()
+      // A press on the bubble itself, where its content takes the pointer, is
+      // not a press outside the hint: closing there would let the release
+      // land on whatever the bubble covered.
+      const inside = e.target instanceof Node
+        && (anchorRef.current?.contains(e.target) || document.getElementById(tipId)?.contains(e.target))
+      if (!holdRef.current && !inside) dismiss()
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', onScroll, { capture: true, passive: true })
@@ -498,7 +503,7 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
     onBlur: () => { keyboardFocusRef.current = false; dismiss() },
   }
 
-  return { tip, tipHandlers, tipId, arm }
+  return { tip, tipHandlers, tipId, arm, hide }
 }
 
 /** The bubble. Shared chrome here; the caller passes only content and a
@@ -614,6 +619,11 @@ type LabelTipHandlers = {
   onBlur?: React.FocusEventHandler<HTMLElement>
 }
 
+type LabelTipOptions = LabelTipHandlers & {
+  openOnTap?: boolean
+  openOnTouchRelease?: boolean
+}
+
 /** Whether `el`'s focus is one the browser would ring (`:focus-visible`): a
  *  tab stop, not the focus a menu hands back to its trigger after a mouse
  *  pick. A hint painted on that returned focus would float over a button the
@@ -635,10 +645,17 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * after the browser's native `title` delay.
  *
  * `label` undefined turns it off: no handlers are added and nothing renders
- * (the hook still runs, so a caller may switch it on and off). `own` is the
+ * (the hook still runs, so a caller may switch it on and off). Turning it off
+ * also closes an open bubble and drops a pending open: with the handlers gone
+ * no leave or blur would close it, and the old bubble would paint again, at
+ * its old place, the moment the label came back. `own` is the
  * caller's handlers for the same events; each one runs before the hint's.
  * No `aria-describedby`: the description would repeat the accessible name
  * the screen reader just read.
+ *
+ * `openOnTap` and `openOnTouchRelease` are explicit touch exceptions for an
+ * inert control whose bubble carries the reason it cannot act. The release
+ * option also lets a still-focused control reopen its explanation after scroll.
  *
  * The bubble is keyed by its label: a press can change a control's name while
  * its hint is open, and the bubble fits itself to the viewport only when it
@@ -646,9 +663,12 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * was fitted to. Its width is capped at the window less the 8px the fit keeps
  * on each side, so a long name wraps instead of crossing the right edge.
  */
-export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
-  const { tip, tipHandlers, tipId } = useInstantTip()
-  if (!label) return { handlers: own, bubble: null }
+export function useLabelTip(label: string | undefined, { openOnTap = false, openOnTouchRelease = false, ...own }: LabelTipOptions = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
+  const { tip, tipHandlers, tipId, hide } = useInstantTip({ openOnTap, openOnTouchRelease })
+  const off = !label
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (off) hide() }, [off])
+  if (off) return { handlers: own, bubble: null }
   return {
     handlers: {
       onPointerEnter: both(own.onPointerEnter, tipHandlers.onPointerEnter),
@@ -656,7 +676,7 @@ export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {
       onPointerUp: both(own.onPointerUp, tipHandlers.onPointerUp),
       onMouseEnter: both(own.onMouseEnter, tipHandlers.onMouseEnter),
       onMouseLeave: both(own.onMouseLeave, tipHandlers.onMouseLeave),
-      onFocus: both(own.onFocus, e => { if (keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
+      onFocus: both(own.onFocus, e => { if (openOnTap || keyboardFocused(e.currentTarget)) tipHandlers.onFocus(e) }),
       onBlur: both(own.onBlur, tipHandlers.onBlur),
     },
     bubble: <InstantTip key={label} tip={tip} tipId={tipId} className="w-max max-w-[min(20rem,calc(100vw-1rem))] break-words">{label}</InstantTip>,

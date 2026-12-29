@@ -154,7 +154,10 @@ class TestCliConfigSetKeepsMeta:
     def test_set_from_file_refuses_a_payload_that_is_not_utf8(
         self, tmp_path: Path, capsys
     ) -> None:
-        """Bytes that do not decode are refused like bad JSON, not a traceback."""
+        """A payload that is not UTF-8 is refused, not answered with a traceback.
+
+        These bytes start with a UTF-16 byte order mark, so the refusal names UTF-16.
+        """
         config_dir = tmp_path / "crew"
         config_dir.mkdir()
         existing = {"meta": _OLD_STAMP, **_REAL_SETTINGS}
@@ -169,7 +172,8 @@ class TestCliConfigSetKeepsMeta:
             _run_config_cmd(args, config_dir)
 
         assert exc.value.code == 1
-        assert "Invalid JSON" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert f"{source.resolve()}: it is saved as UTF-16; re-save it as UTF-8" in err
         assert json.loads((config_dir / "config.json").read_text(encoding="utf-8")) == existing
 
 

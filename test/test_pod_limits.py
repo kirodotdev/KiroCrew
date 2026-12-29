@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    REAL_HOST_CPU_CAP_PERCENT,
+    REAL_HOST_MEMORY_CAP_BYTES,
     _cp,
     _fake_node_toolchain,
     _isolate_pod_host_state,
@@ -20,6 +23,7 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import runtime as rt
@@ -83,10 +87,34 @@ class TestParsing:
             pod_limits.normalize_memory("1M")
 
     def test_the_real_host_cap_is_positive(self) -> None:
-        cap = pod_limits.host_memory_cap_bytes()
+        cap = REAL_HOST_MEMORY_CAP_BYTES()
         assert cap is None or cap > 0
-        cpu = pod_limits.host_cpu_cap_percent()
+        cpu = REAL_HOST_CPU_CAP_PERCENT()
         assert cpu is None or cpu >= 100
+
+
+class TestFixedHostSize:
+    """Pod tests see a fixed host, and the real cap still refuses on a small one."""
+
+    @pytest.fixture
+    def small_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The size of a small macOS runner: 7 GiB and 2 CPUs.
+        monkeypatch.setattr(platform_compat, "host_total_mib", lambda: 7168)
+        monkeypatch.setattr(os, "cpu_count", lambda: 2)
+
+    def test_a_small_runner_does_not_refuse_what_pod_tests_write(self, small_host: None) -> None:
+        assert pod_limits.normalize_memory("8G") == "8G"
+        assert pod_limits.normalize_cpu("800%") == "800%"
+
+    def test_the_real_cap_refuses_above_a_small_host(
+        self, small_host: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pod_limits, "host_memory_cap_bytes", REAL_HOST_MEMORY_CAP_BYTES)
+        monkeypatch.setattr(pod_limits, "host_cpu_cap_percent", REAL_HOST_CPU_CAP_PERCENT)
+        with pytest.raises(pod_limits.LimitError, match="5734M"):
+            pod_limits.normalize_memory("8G")
+        with pytest.raises(pod_limits.LimitError, match="200%"):
+            pod_limits.normalize_cpu("800%")
 
 
 class TestFromEnv:
@@ -196,7 +224,7 @@ class TestLifecycle:
         from kiro_crew.pod import runtime_lifecycle as lc
 
         c = self._cfg(tmp_path, monkeypatch)
-        rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wt")})
+        rt.write_env_file(c, "demo", {"CHECKOUT": str(_ready_worktree(tmp_path, "wt"))})
         home = c.home_dir("demo")
         home.mkdir(parents=True)
         (home / "kept.txt").write_text("state")
@@ -277,16 +305,25 @@ class TestCli:
                 "cpu": "200%",
                 "unit": rt.pod_unit(c, "demo"),
                 "home": str(c.home_dir("demo")),
+                # The pin names no directory, so there is no checkout to look in.
+                "provisioned": None,
+                # Never booted: no boot recorded a sign-in mode.
+                "sign_in": None,
+                "sign_in_problem": None,
             }
         ]
 
     def test_restart_records_new_ceilings_and_keeps_the_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, host_16g_8cpu: None
     ) -> None:
+        from kiro_crew.pod import runtime_lifecycle as lc
+
         c = self._prep(tmp_path, monkeypatch, active=True)
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
         restarted: list[str] = []
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: restarted.append(n) or _cp())
+        monkeypatch.setattr(lc.detached, "selected", lambda: False)
+        monkeypatch.setattr(lc, "halt_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(lc, "start_pod", lambda cfg, n: restarted.append(n) or _cp())
         monkeypatch.setattr(
             rt, "stop_pod", lambda cfg, n: pytest.fail("restart must not reclaim the home")
         )
@@ -301,13 +338,35 @@ class TestCli:
         assert handle["home_kept"] is True and handle["cpu"] == "800%"
         assert handle["checkout"] == str(tmp_path / "wts" / "demo")
 
+    def test_restart_refuses_a_pod_pinned_to_another_checkout_before_anything(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_16g_8cpu: None
+    ) -> None:
+        """``--expect-checkout`` is compared under the pod's lock, before the limit write."""
+        c = self._prep(tmp_path, monkeypatch, active=True)
+        (tmp_path / "other").mkdir()
+        rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: pytest.fail("must not restart"))
+        with pytest.raises(SystemExit):
+            pod_cli._restart(
+                c,
+                argparse.Namespace(
+                    name="demo",
+                    json=True,
+                    wait_secs=None,
+                    memory="12G",
+                    cpu=None,
+                    expect_checkout=str(tmp_path / "other"),
+                ),
+            )
+        assert "MEMORY" not in rt.read_env_file(c, "demo")
+
     def test_restart_handle_carries_the_expanded_checkout(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, host_16g_8cpu: None
     ) -> None:
         c = self._prep(tmp_path, monkeypatch, active=True)
         monkeypatch.setenv("HOME", str(tmp_path))
         rt.write_env_file(c, "demo", {"CHECKOUT": "~/wts/demo"})
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: _cp())
         pod_cli._restart(
             c,
             argparse.Namespace(name="demo", json=True, wait_secs=None, memory=None, cpu=None),
@@ -321,7 +380,7 @@ class TestCli:
         readiness wait must cover the same ownership proof `up`'s does."""
         c = self._prep(tmp_path, monkeypatch, active=True)
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: _cp())
         proofs: list[object] = []
         monkeypatch.setattr(
             pod_cli,
@@ -338,7 +397,7 @@ class TestCli:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         c = self._prep(tmp_path, monkeypatch, active=False)
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: pytest.fail("nothing to restart"))
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: pytest.fail("nothing to restart"))
         with pytest.raises(SystemExit):
             pod_cli._restart(
                 c,
@@ -391,7 +450,7 @@ class TestRestartHealthFailure:
         c = PodConfig.load()
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wt")})
         steps: list[str] = []
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: steps.append("restart") or _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: steps.append("restart") or _cp())
         monkeypatch.setattr(rt, "halt_pod", lambda cfg, n: steps.append("halt") or _cp())
         monkeypatch.setattr(rt, "stop_pod", lambda cfg, n: pytest.fail("must not reclaim"))
         with pytest.raises(SystemExit):

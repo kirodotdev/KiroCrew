@@ -17,7 +17,9 @@ test('paste chip mirror wraps at the textarea width when the textarea scrolls', 
   await page.goto('/chat')
   const input = page.locator('textarea[data-composer-input]').first()
   await expect(input).toBeVisible({ timeout: 15000 })
-  await input.click()
+  // Typing needs only the caret in the textarea. focus() puts it there without
+  // click()'s stability check, which waits for the page's animation frames.
+  await input.focus()
   for (let i = 0; i < 12; i += 1) {
     await page.keyboard.insertText(`typed line ${i + 1}`)
     await page.keyboard.press('Shift+Enter')
@@ -55,7 +57,7 @@ test('autosize measuring twin reserves the same scrollbar gutter as the textarea
   await page.goto('/chat')
   const input = page.locator('textarea[data-composer-input]').first()
   await expect(input).toBeVisible({ timeout: 15000 })
-  await input.click()
+  await input.focus()
   // A few short lines: the draft stays below the 140px cap, so the twin's
   // measurement is what sets the textarea's height here.
   for (let i = 0; i < 3; i += 1) {

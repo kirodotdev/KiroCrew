@@ -1,18 +1,22 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook } from 'lucide-react'
+import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook, Wrench } from 'lucide-react'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
-import { Toggle } from '../components/ui'
+import { Badge, Toggle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { desktopCapabilityLine, knownDesktopCapabilities, type DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { browserVerbLine, knownBrowserVerbs, type BrowserVerb } from '../components/appstore/browserVerbs'
 import { hostDataLine, isExportEntry, knownHostData, type HostDataEntry } from '../components/appstore/hostData'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../utils/previewFlags'
+import { appHostCost } from '../utils/appHostCost'
 import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../components/appstore/chatLaunch'
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+import { ownBotsAskAgainHow } from './AppDetailOwnBotNames'
+// The App page's Crew API rows use the trust prompt's plain scope lines.
+export { crewApiScopeLine, runsToolsUnasked } from '../components/appstore/crewApiScopes'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'
@@ -83,6 +87,21 @@ export function WebhookSourceBox({ source }: { source: string }) {
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.webhook_source_id')}: <code data-testid="webhook-source-id">{source}</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.webhookConnections`: the app makes webhook tokens for its own Bots and chats. */
+export function WebhookConnectionsBox() {
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="webhook-connections">
+      <div className="flex items-start gap-2 text-text">
+        <Webhook size={13} className="mt-[2px] shrink-0 text-muted" />
+        <span>{i18nT('pages.appDetailPage.webhook_connections_desc')}</span>
+      </div>
+      <div className="mt-1.5 text-[11px] text-muted">
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>webhookConnections</code>
       </div>
     </div>
   )
@@ -174,6 +193,30 @@ export function SlackStaged() {
   return <div className="text-[13px]" data-testid="slack-staged">{i18nT('pages.appDetailPage.grants_reconsent_slack')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.pods`. */
+export function PodsStaged() {
+  return (
+    <div className="text-[13px]" data-testid="pods-staged">
+      {i18nT('pages.appDetailPage.grants_reconsent_pods')} {i18nT('pages.appDetailPage.grants_reconsent_pods_lifecycle')} {i18nT('components.appstore.trustAppModal.pods_lifecycle_files')}
+    </div>
+  )
+}
+
+/** The reconsent line for a held-back `permissions.hosts`. */
+export function HostsStaged() {
+  return <div className="text-[13px]" data-testid="hosts-staged">{i18nT('pages.appDetailPage.grants_reconsent_hosts', appHostCost())}</div>
+}
+
+/** The reconsent line for a held-back `permissions.webhookConnections`. */
+export function WebhookConnectionsStaged() {
+  return <div className="text-[13px]" data-testid="webhook-connections-staged">{i18nT('pages.appDetailPage.grants_reconsent_webhook_connections')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.pullRequests`. */
+export function PullRequestsStaged() {
+  return <div className="text-[13px]" data-testid="pull-requests-staged">{i18nT('pages.appDetailPage.grants_reconsent_pull_requests')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.
@@ -223,13 +266,24 @@ function HostDataGroup({ label, entries, testId }: { label: string; entries: Hos
   )
 }
 
-/** `permissions.hostData` entries an update holds back, each in the trust prompt's words. */
+/**
+ * `permissions.hostData` entries an update holds back, each in the trust prompt's words.
+ * The chat pictures' image bytes go as they are, so with that entry held the copies'
+ * label says only text is cleaned, as the trust prompt's lead does.
+ */
 export function HostDataStaged({ staged }: { staged: string[] }) {
   const entries = knownHostData(staged)
+  const copies = entries.filter(isExportEntry)
   return (
     <>
       <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_data')} entries={entries.filter(e => !isExportEntry(e))} testId="staged-host-data" />
-      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_exports')} entries={entries.filter(isExportEntry)} testId="staged-host-exports" />
+      <HostDataGroup
+        label={copies.includes('export.sessions.attachments')
+          ? i18nT('pages.appDetailPage.grants_reconsent_host_exports_with_pictures')
+          : i18nT('pages.appDetailPage.grants_reconsent_host_exports')}
+        entries={copies}
+        testId="staged-host-exports"
+      />
     </>
   )
 }
@@ -320,6 +374,31 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.harnessRequirements`: every known declared guarantee, the held-back ones marked. */
+export function HarnessRequirementsBox({ grant }: { grant?: { approved: string[]; staged: string[] } }) {
+  const names = [...(grant?.approved || []), ...(grant?.staged || [])]
+  if (names.length === 0) return null
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="harness-requirements">
+      <div className="flex items-start gap-2 text-text">
+        <Wrench size={13} className="mt-[2px] shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span>{i18nT('pages.appDetailPage.harness_requirements_card_heading')}</span>
+          <div className="flex flex-wrap gap-1">
+            {names.map(req => (
+              <span key={req} data-testid={`harness-requirement-${req}`} className="inline-flex max-w-full flex-wrap items-center gap-1">
+                {/* One unbroken chip: a known name is short, and a cut inside it misreads. */}
+                <code className="whitespace-nowrap bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{req}</code>
+                {grant?.staged.includes(req) && <Badge variant="warn">{i18nT('pages.appDetailPage.grant_not_approved')}</Badge>}
+              </span>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   )
@@ -439,13 +518,14 @@ export function BrowserRecipesBox({ grant, appName, enabled, onChanged }: {
   )
 }
 
-/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. */
-export function GrantsReconsentUndo({ agentTools, name }: { agentTools: boolean; name: string }) {
+/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. *ownBots*: part of it is for the app's own Bots, so it says how they ask again. */
+export function GrantsReconsentUndo({ agentTools, ownBots, name, offInLibrary }: { agentTools: boolean; ownBots: boolean; name: string; offInLibrary?: boolean }) {
   return (
     <span className="text-[13px] text-muted" data-testid="grants-reconsent-undo">
       {agentTools
         ? i18nT('pages.appDetailPage.grants_reconsent_undo_agent_tools')
         : i18nT('pages.appDetailPage.grants_reconsent_undo', { name })}
+      {ownBots && <span className="block">{ownBotsAskAgainHow(offInLibrary)}</span>}
     </span>
   )
 }

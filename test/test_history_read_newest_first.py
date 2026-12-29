@@ -76,6 +76,37 @@ def test_replay_and_recall_match_the_full_read(
     assert before[0], "the replay holds the rows after the clear"
 
 
+@pytest.mark.parametrize("exclude", [0, 2, 5000])
+def test_provenance_reads_only_the_newest_page_and_matches_the_full_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exclude: int
+) -> None:
+    log = ConversationLog(base_dir=tmp_path)
+    for i in range(1500):
+        role = ("user", "assistant", "tool", "notice")[i % 4]
+        log.append(KEY, role, f"row {i}", source_thread="t1" if i % 3 else "")
+    log._msg_cache.clear()
+    before = log.recent_with_provenance(KEY, exclude_last_n=exclude)
+    monkeypatch.setattr(history_cache, "_TRANSCRIPT_CACHE_MAX_BYTES", 1)
+    pages: list[int] = []
+    real = TranscriptReadProjection._read_message_range
+
+    def counted(self, key, start, end, index):
+        pages.append(end - start)
+        return real(self, key, start, end, index)
+
+    monkeypatch.setattr(TranscriptReadProjection, "_read_message_range", counted)
+    monkeypatch.setattr(
+        TranscriptReadProjection,
+        "_read_messages_locked",
+        lambda *a, **k: pytest.fail("provenance parsed the whole transcript"),
+    )
+    log._msg_cache.clear()
+    assert log.recent_with_provenance(KEY, exclude_last_n=exclude) == before
+    if exclude < 1500:
+        assert len(before) == 3
+        assert len(pages) == 1, "only the newest page was decoded"
+
+
 def test_a_file_the_index_cannot_frame_goes_to_the_full_read(
     tmp_path: Path, paged: list[int]
 ) -> None:

@@ -238,6 +238,8 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 assert name in wire_names
                 element = next(e for e in request["params"]["mcpServers"] if e["name"] == name)
                 assert element["type"] == "stdio"
+                # What the engine passes on of one tool answer (``mcp_reply_limit``).
+                answer_limit = {"name": "KIROCREW_TOOL_REPLY_LIMIT", "value": "29999"}
                 # The resume path owns its array, so its session token rides on
                 # the hoisted element; create_session is handed an explicit array
                 # here, which mints none.
@@ -249,7 +251,7 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                 ]
                 if not tokens:
                     assert element["command"] == projected["mcpServers"][name]["command"]
-                    assert element["env"] == declared_env
+                    assert element["env"] == [*declared_env, answer_limit]
                     continue
                 # A tokened element launches the managed invocation, never the
                 # spec's (KAS spawns it; gatewayd's own-binary check never runs).
@@ -262,7 +264,9 @@ def kas_readiness_wire(monkeypatch, tmp_path):
                     p
                     for p in declared_env
                     if p["name"] in ("KIROCREW_PORT", "KIROCREW_SESSION_KEY")
-                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()]
+                ] + [{"name": k, "value": v} for k, v in _managed_mcp_env().items()] + [
+                    answer_limit
+                ]
         if pre_ready:
             status("connected")
             tags("kirocrew-core", "kirocrew-dashboard")
@@ -470,12 +474,15 @@ async def test_derived_worker_identity_keeps_freshness_and_readiness(
             session_key=key,
             agent_name="kirocrew-worker",
         )
+        # ``session/load`` looks the stubs up itself and hands their names on;
+        # this ``session/new`` is handed its servers, so it makes no lookup.
         wire.runtime._kas_custom_agents.assert_awaited_once_with(
             "kirocrew-worker",
             member_dispatch=False,
             crew_panel=False,
             session_key=key,
             session_cwd=ANY,
+            **({"worker_stub_names": frozenset()} if resume else {}),
         )
         if revoked:
             wire.status("connected", extra_servers=("kirocrew-work",))
@@ -622,7 +629,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
     extras = wire.runtime._kas_custom_agents.return_value
     notice = "notice naming gitlab-mcp"
     wire.runtime._kas_custom_agents.return_value = dataclasses.replace(
-        extras, withheld_credentials_notice=notice
+        extras, withheld_credentials_notice=notice, shell_refused_notice="shell line"
     )
     captured: list[AcpSessionHandle] = []
     constructed = AcpSessionHandle.__init__
@@ -642,6 +649,7 @@ async def test_create_session_records_the_withheld_credentials_notice(
             await asyncio.sleep(0)
         assert captured, "the real create path never constructed a handle"
         assert captured[-1].kas_withheld_credentials_notice == notice
+        assert captured[-1].shell_refused_notice == "shell line"
     finally:
         if start is not None:
             if not start.done():
@@ -668,12 +676,15 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
         start = await wire.handshake(
             resume, pre_ready=pre_ready, session_key="subagent:readiness-worker"
         )
+        # ``session/load`` looks the stubs up itself and hands their names on;
+        # this ``session/new`` is handed its servers, so it makes no lookup.
         wire.runtime._kas_custom_agents.assert_awaited_once_with(
             "worker",
             member_dispatch=False,
             crew_panel=False,
             session_key="subagent:readiness-worker",
             session_cwd=ANY,
+            **({"worker_stub_names": frozenset({"kirocrew-dashboard"})} if resume else {}),
         )
         # Two pre-mode snapshots must be consumed without satisfying this activation.
         for _ in range(3 if pre_ready else 1):
@@ -797,11 +808,11 @@ async def test_kas_readiness_refuses_failure_or_missing_report(
             if state in ("timeout", "unreported", "foreign-only", "missing-catalog")
             else AcpRuntimeError
         )
-        if not resume:
-            deletion = await wire.take(wire.sent)
-            assert deletion["method"] == "_kiro/session/delete"
-            assert deletion["params"] == {"sessionId": "ready-session"}
-            _feed(wire.reader, {"id": deletion["id"], "result": {}})
+        # A loaded session is closed, which keeps its record; a new one is deleted.
+        teardown = await wire.take(wire.sent)
+        assert teardown["method"] == ("session/close" if resume else "_kiro/session/delete")
+        assert teardown["params"] == {"sessionId": "ready-session"}
+        _feed(wire.reader, {"id": teardown["id"], "result": {}})
         with pytest.raises(expected, match="kirocrew-core") as raised:
             await await_until(start, what="the session start")
         if state == "legacy-provenance":

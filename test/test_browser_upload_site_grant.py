@@ -19,6 +19,7 @@ from test_browser_ops_route import _install, _no_stream, _Supervisor
 
 from kiro_crew import browser_host_trust as bht
 from kiro_crew.browser_harness import live_hub as hub_mod
+from kiro_crew.browser_harness import windows
 from kiro_crew.dashboard.handlers import browser_card_ask as card
 from kiro_crew.dashboard.handlers import browser_ops as mod
 
@@ -142,15 +143,16 @@ async def test_a_busy_browser_leaves_nothing_behind_for_the_next_upload(
     _no_stream(monkeypatch)
     state = _granted("app.example", "act")
     _on_page("https://app.example/form")
-    # The test holds the lock, so every wait times out at once.
-    monkeypatch.setattr(mod, "LOCK_WAIT_S", 0)
-    await mod._OP_LOCK.acquire()
+    # The test holds the chat's window lock, so every wait times out at once.
+    monkeypatch.setattr(mod.browser_windows, "LOCK_WAIT_S", 0)
+    lock = windows.window_lock(mod.live_session_key(_SESSION))
+    await lock.acquire()
     try:
         for _ in range(bht._PER_SESSION_CAP + 1):
             answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
             assert answer["code"] == "browser_busy"
     finally:
-        mod._OP_LOCK.release()
+        lock.release()
     assert bht._pending == {}
     answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
     assert state.opened == [] and answer.get("code") != "needs_approval"
@@ -519,7 +521,8 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     ran, _ = await mod.run_browser_op(
         _SESSION, "upload", _UPLOAD, state=state, approval=first["ask_id"]
     )
-    assert ran["code"] == "not_allowed"
+    # Not a choice this card offered: refused as typed words, so nothing runs.
+    assert ran["ok"] is False and ran["code"] == "typed_answer"
     assert state._slots["chat-1"]._trusted_patterns == set()
 
 
@@ -529,8 +532,8 @@ async def test_a_trust_answer_for_another_host_grants_nothing(
     [
         ("cdp", {"method": "Page.reload"}),
         ("http_get", {"url": "https://app.yodeck.com/"}),
+        # A js naming a tab or frame may reach another site: no grant lifts it.
         ("js", {"expression": "1", "target_id": "T2"}),
-        ("js", {"expression": "1"}),
     ],
 )
 async def test_no_site_grant_is_offered_where_one_would_not_apply(

@@ -16,8 +16,9 @@ import os
 import shutil
 import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs
 from kiro_crew.atomic_write import replace_with_retry
@@ -49,6 +50,7 @@ from kiro_crew.skills_discovery import (
     _project_skills_dir,
     skills_dir,
 )
+from kiro_crew.skills_uninstalled import read_uninstalled
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -434,7 +436,16 @@ def _linked_component(base: Path, name: str) -> Path | None:
     return None
 
 
-def _dest_opted_out_of_injection(dest_dir: Path) -> bool:
+@contextmanager
+def inject_switch_lock(skills_dir: Path) -> Iterator[None]:
+    """Hold every skill's switch in *skills_dir*; OSError if it is not had in five seconds."""
+    from kiro_crew.platform_compat import file_lock, open_lock_file
+
+    with open_lock_file(skills_dir / ".inject-switch.lock") as fd, file_lock(fd, timeout=5.0):
+        yield
+
+
+def _dest_opted_out_of_injection(dest_dir: Path) -> bool | None:
     """Did the user flip the Context-budget switch OFF on this installed builtin?
 
     The switch writes ``inject_on_trigger: false`` into the installed
@@ -443,21 +454,22 @@ def _dest_opted_out_of_injection(dest_dir: Path) -> bool:
     destination BEFORE the update claims the directory, so the opt-out can be
     carried onto the freshly installed packaged copy.
 
-    Returns False on any read/parse failure: a carry is a best-effort
-    convenience, never a reason to abort an install. Only a top-level
+    Returns None on a read/parse failure, which the builtin sync takes as
+    False: a carry is best effort there. A missing file is False. Only a top-level
     ``inject_on_trigger: false`` counts, matching the writer and
     ``_parse_frontmatter`` (an indented occurrence is prose, not the setting).
     """
     skill_file = dest_dir / "SKILL.md"
     try:
         content = safe_read_file(str(skill_file))
+    except FileNotFoundError:
+        return False
     except (OSError, PermissionError, ValueError):
-        return False
+        return None
     try:
-        meta = parse_frontmatter(content, SKILL_LOADER)
+        return _authoring._opts_out(_authoring._loader_read(content))
     except (OSError, ValueError):
-        return False
-    return str(meta.get("inject_on_trigger", "")).strip().lower() == "false"
+        return None
 
 
 def _carried_skill_md(src_dir: Path) -> bytes | None:
@@ -539,8 +551,12 @@ def _copy_with_carried_skill_md(dest_dir: Path, carried: bytes) -> Callable[[str
     return _copy
 
 
-def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
+def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[str, Path]]:
     """Sync built-in skills: copy new/updated, remove known-stale ones.
+
+    ``only`` limits the pass to that one skill and skips the stale and relocated
+    cleanup, so restoring one deleted skill never sets aside or retires any other.
+    A gateway start passes nothing and syncs every skill.
 
     Returns ``(name, path)`` for each diverged skill directory (a user skill
     sharing a builtin's name, or a locally edited builtin) moved aside so the
@@ -571,11 +587,18 @@ def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
     supplied: set[str] = set()
     set_aside: list[tuple[str, Path]] = []
     released = _released_skill_owners()
+    # A shipped skill the user deleted stays deleted: without this, the copy
+    # below sees a missing destination and reinstalls it on every start.
+    uninstalled = read_uninstalled(base)
     for src_root in (_project_skills_dir(), _BUILTIN_SKILLS_DIR):
         if not src_root or not src_root.exists():
             continue
         for name, src_file in _iter_skill_files(src_root):
             source_names.add(name)
+            if only is not None and name != only:
+                continue
+            if name in uninstalled:
+                continue
             # First source root to ship a name owns it for this run. Without
             # this, the second root races the copy the first just made: the
             # destination is this run's own output rather than user data, and
@@ -597,7 +620,7 @@ def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
             dest_file = dest_dir / "SKILL.md"
             # Set only when a diverged destination carried the user's
             # Context-budget opt-out; applied as the packaged copy is written.
-            carry_opt_out = False
+            carry_opt_out: bool | None = False
             # The manifest's own mtime is not a proxy for the skill's: a
             # release that only changes ``scripts/`` leaves ``SKILL.md``
             # byte-identical with its packaged mtime, so a manifest-only
@@ -768,7 +791,7 @@ def _ensure_builtin_skills(base: Path) -> list[tuple[str, Path]]:
         # Not shipped: retire the installed copy.
         "kirocrew-dev/kirocrew-codebase-refactor",
     } - source_names
-    if base.exists():
+    if base.exists() and only is None:
         for name in stale_builtins:
             stale = base / name
             family = Path(name).parent

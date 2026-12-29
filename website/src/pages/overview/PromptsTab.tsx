@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useEffect, useMemo, useRef, useCallback, type RefObject } from 'react'
 import { ScrollText, Pencil, Trash2, MessageSquare } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
@@ -10,7 +11,7 @@ import { Card, CardTitle, Btn, Badge, SearchInput, EmptyState } from '../../comp
 import Modal from '../../components/Modal'
 import PromptForm, { PROMPT_FILENAME_MAX_BYTES, assemblePromptContent, parsePromptContent, promptNameProblem, type PromptFormData, type PromptScope } from '../../components/PromptForm'
 import InfoTip from '../../components/InfoTip'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import ListDetailBack from '../../components/ListDetailBack'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
@@ -202,6 +203,7 @@ export default function PromptsTab() {
     },
     onError: writeError,
   })
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deletePrompt = useMutation({
     mutationFn: (p: Prompt & { scope: PromptScope }) => api.deletePrompt(p.name, p.scope),
     onSuccess: () => { setSelectedKey(null); setMutationError(''); invalidate() },
@@ -523,7 +525,7 @@ export default function PromptsTab() {
     </Btn>
   )
   const deleteBtn = (
-    <Btn danger disabled={deletePrompt.isPending} onClick={confirmDelete}>
+    <Btn danger disabled={deletePrompt.isPending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={confirmDelete}>
       <Trash2 size={13} className="shrink-0" />
       {i18nT('pages.overview.promptsTab.delete')}
     </Btn>
@@ -559,9 +561,11 @@ export default function PromptsTab() {
             message={error.message || i18nT('pages.overview.promptsTab.failed_to_load_prompts')}
             askAgent
           />}
-          <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
-            {i18nT('pages.overview.promptsTab.retry_read')}
-          </Btn>
+          <HiddenWhileWaiting message={error?.message}>
+            <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>
+              {i18nT('pages.overview.promptsTab.retry_read')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
 

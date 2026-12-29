@@ -51,7 +51,9 @@ const {
 const { createUpdateReporter } = require("./runtime/update/state-reporter");
 const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
-const { createFeedLane, gatewayStillRunningNotificationBody } = require("./runtime/update/feed-lane");
+const { createFeedLane } = require("./runtime/update/feed-lane");
+const { createWinPrepare } = require("./runtime/update/win-prepare");
+const { windowsSystemRoot } = require("./find-bin");
 
 // The Linux package formats this app ships. A format is BOTH the feed
 // sub-directory a package install reads its channel file from AND the download
@@ -469,14 +471,14 @@ function canRewriteMarker(markerPath) {
 // The narrowed, non-user-writable PATH every marker command runs under: an
 // agent-writable entry on the user's own PATH cannot shadow a command. The
 // marker's commands must name ABSOLUTE binaries (a bare name will not resolve
-// here) — mirrors CommandProvider. Read per call, so it follows SystemRoot.
-const managedPath = () =>
-  process.platform === "win32"
-    ? [
-        `${process.env.SystemRoot || "C:\\Windows"}\\System32`,
-        process.env.SystemRoot || "C:\\Windows",
-      ].join(";")
-    : "/usr/bin:/bin:/usr/sbin:/sbin";
+// here) — mirrors CommandProvider. On Windows it is the directory the kernel
+// names, never `%SystemRoot%` (find-bin.js says why); `C:\Windows` stands in
+// only when the kernel's answer is not a plain `X:\Windows`.
+const managedPath = () => {
+  if (process.platform !== "win32") return "/usr/bin:/bin:/usr/sbin:/sbin";
+  const root = windowsSystemRoot(require("fs")) || "C:\\Windows";
+  return `${root}\\System32;${root}`;
+};
 
 // Can the AppImage replace itself, i.e. is the directory HOLDING the image
 // writable? AppImageUpdater stages the new image beside the old one and `mv`s it
@@ -1001,7 +1003,10 @@ function configureUpdater(autoUpdater) {
 function classifyError(err) {
   const raw = String((err && err.message) || err || "");
   const code = (err && err.code) || "";
-  const status = err && (err.statusCode || err.status);
+  // builder-util-runtime's HttpExecutor.doDownload puts a download's status in
+  // its message only: `Cannot download "<url>", status 504: Gateway Timeout`.
+  const downloadStatus = /^Cannot download ".*", status (\d{3}):/.exec(raw);
+  const status = (err && (err.statusCode || err.status)) || (downloadStatus ? Number(downloadStatus[1]) : undefined);
   const detail = raw.split("\n")[0].slice(0, 200);
 
   // Order matters: check the specific signals before the generic HTTP one,
@@ -1009,14 +1014,24 @@ function classifyError(err) {
   if (code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || /Cannot find channel/i.test(raw)) {
     return { code: "no-release", detail };
   }
+  if (code === "ENOSPC") {
+    return { code: "disk-space", detail };
+  }
   if (code === "ERR_UPDATER_NO_CHECKSUM" || code === "ERR_KIROCREW_UPDATE_UNVERIFIED" || /sha512|checksum/i.test(raw)) {
     return { code: "integrity", detail };
   }
-  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up|timed? ?out/i.test(`${code} ${raw}`)) {
-    return { code: "offline", detail };
-  }
+  // A status means the server answered, so it decides before any text test:
+  // the 408 and 504 reason phrases ("Request Timeout", "Gateway Timeout") are
+  // not a missing network.
   if (typeof status === "number") {
     return { code: "server", detail, httpStatus: status };
+  }
+  // `offline` means no response arrived: a network error code, or the
+  // library's own idle-socket error (builder-util-runtime's HttpExecutor
+  // raises "Request timed out" with no code). Any other "timed out" is a local
+  // step and falls through.
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up/i.test(`${code} ${raw}`) || raw === "Request timed out") {
+    return { code: "offline", detail };
   }
   if (code === "ERR_UPDATER_INVALID_UPDATE_INFO" || /ENOENT/i.test(`${code} ${raw}`)) {
     return { code: "misconfigured", detail };
@@ -1030,8 +1045,6 @@ function classifyError(err) {
  * @param {object} deps
  * @param {import("electron").App} deps.app
  * @param {object} deps.autoUpdater            - electron-updater AppUpdater
- * @param {typeof import("electron").dialog} deps.dialog
- * @param {typeof import("electron").Notification} deps.Notification
  * @param {() => string} deps.getFlavor        - returns "beta" | "stable"
  * @param {() => Promise<void>} deps.stopGateway - graceful, awaitable gateway stop
  * @param {string} [deps.osPlatform]           - process.platform override (tests)
@@ -1057,9 +1070,9 @@ function classifyError(err) {
  *   - every open window, so a darwin install can close one that refuses to
  *   (defaults to Electron's BrowserWindow.getAllWindows)
  * @param {string} [deps.feedBase]             - override feed host
- * @param {(state:object) => void} [deps.onUpdateState] - if provided, the
- *   in-app UI drives the install prompt: state transitions are pushed here
- *   ({state, version, notes, channel}) and the native dialog is suppressed.
+ * @param {(state:object) => void} [deps.onUpdateState] - if provided, state
+ *   transitions are pushed here ({state, version, notes, channel}) for the
+ *   dashboard's badge and update panel. No dialog is ever shown.
  * @param {{info:Function,warn:Function,error:Function}} [deps.log]
  * @returns {{check:Function, download:Function, install:Function, getInfo:Function}}
  */
@@ -1067,8 +1080,6 @@ function initAutoUpdate(deps) {
   const {
     app,
     autoUpdater,
-    dialog,
-    Notification,
     getFlavor,
     getChannelPreference = () => "",
     // The channel the policy requires, "" when none (an oss build). Read fresh,
@@ -1085,11 +1096,7 @@ function initAutoUpdate(deps) {
     // test/update-ipc-registration.test.js pins that wiring so it cannot
     // disappear unnoticed.
     getAutoDownloadPreference = () => false,
-    notifyUpdateFound = null,
     stopGateway,
-    // On Windows, BaseWindow emits 'session-end' but App does not. Pass the window
-    // provider so feed-lane can register the pending-update notice on the right object.
-    getMainWindow = () => null,
     // Host hook: an install is now in flight, so a gateway that stops answering
     // is INTENTIONAL. main.js uses it to disarm the liveness watchdog, which
     // otherwise resurrects the gateway mid-swap. Optional (absent in tests).
@@ -1147,6 +1154,8 @@ function initAutoUpdate(deps) {
     // caller (ipc-registrar.js) to a variable the renderer updates via
     // update:notify-policy-governed once the gateway status is known.
     isPolicyGoverned = () => false,
+    // win32 only: unpacks a downloaded update beside the install (win-prepare.js).
+    winPrepare = osPlatform === "win32" ? createWinPrepare({ log }) : null,
     // The managed lane's armed-update record (runtime/update/update-arm.js), the
     // client for the gateway's own record (gateway-arm.js) and a start-time
     // apply failure to show once. All optional: absent, the lane arms in memory
@@ -1155,8 +1164,14 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
+    // Whether the OS is ending the session (main.js); the managed lane's quit
+    // runs no update command then.
+    isOsSessionEnding = () => false,
     // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
     verifyLinuxUpdate = undefined,
+    // Feed lane, macOS: see createFeedLane. Optional.
+    onInstallStarting = undefined,
+    showInstallWindow = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1176,8 +1191,7 @@ function initAutoUpdate(deps) {
     ? externallyManaged
     : readExternallyManaged({ resourcesPath });
 
-  // When the in-app UI is wired (onUpdateState provided), it owns the prompt;
-  // the native dialog stays as the fallback for headless / no-renderer cases.
+  // Lifecycle pushes reach a renderer only when one is wired (onUpdateState).
   const uiDriven = typeof onUpdateState === "function";
   // The channel, lane pair, lifecycle pushes and replayable info payload both
   // lanes report through. Created BEFORE any gate for the same temporal-dead-
@@ -1236,15 +1250,13 @@ function initAutoUpdate(deps) {
       launchCheckDelayMs: LAUNCH_CHECK_DELAY_MS,
       checkIntervalMs: CHECK_INTERVAL_MS,
       isPolicyGoverned,
-      getMainWindow,
-      Notification,
-      osPlatform,
       log,
       ...(updateArm ? { updateArm } : {}),
       gatewayArm,
       startupApplyError,
       isNewerVersion,
       ...(isOwnGateway ? { isOwnGateway } : {}),
+      isOsSessionEnding,
     });
   }
   // Updating requires an installed, signed bundle (macOS code signature
@@ -1340,11 +1352,8 @@ function initAutoUpdate(deps) {
   return createFeedLane({
     app,
     autoUpdater,
-    dialog,
-    Notification,
     getAutoDownloadPreference,
     getRequiredChannel,
-    notifyUpdateFound,
     stopGateway,
     onInstallDispatched,
     onInstallFailed,
@@ -1355,9 +1364,7 @@ function initAutoUpdate(deps) {
     verifyLinuxUpdate,
     nativeAutoUpdater,
     getAllWindows,
-    getMainWindow,
     feedBase,
-    uiDriven,
     log,
     reporter,
     buildFeedBase,
@@ -1368,6 +1375,9 @@ function initAutoUpdate(deps) {
     launchCheckDelayMs: LAUNCH_CHECK_DELAY_MS,
     checkIntervalMs: CHECK_INTERVAL_MS,
     isPolicyGoverned,
+    ...(onInstallStarting ? { onInstallStarting } : {}),
+    ...(showInstallWindow ? { showInstallWindow } : {}),
+    winPrepare,
   });
 }
 
@@ -1376,7 +1386,7 @@ function initAutoUpdate(deps) {
  * spawns and before the main window opens (D-c). Only an install whose
  * EXTERNALLY-MANAGED marker names an updateCommand can have one.
  */
-function runStartupApply({ app, store, resourcesPath = process.resourcesPath, log, managed = undefined, probeGateway = null, Notification = null, showApplying = null }) {
+function runStartupApply({ app, store, resourcesPath = process.resourcesPath, log, managed = undefined, probeGateway = null, showApplying = null }) {
   return applyArmedUpdateAtStart({
     app,
     store,
@@ -1385,12 +1395,6 @@ function runStartupApply({ app, store, resourcesPath = process.resourcesPath, lo
     log,
     probeGateway,
     showApplying,
-    notifyGatewayRunning: Notification
-      ? (stopCommand) => new Notification({
-        title: "Update not installed",
-        body: gatewayStillRunningNotificationBody(stopCommand),
-      }).show()
-      : null,
   });
 }
 

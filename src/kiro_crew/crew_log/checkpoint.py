@@ -93,6 +93,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import os
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -124,10 +125,10 @@ from kiro_crew.crew_log.store import (
     ConsumedSpan,
     CrewLog,
     ResumePoint,
+    _listed_segments,
+    _segment_first_seq,
     crew_log_dir,
     log_exception_text,
-    segment_first_seqs,
-    segment_paths,
 )
 from kiro_crew.platform_compat import restrict_dir_to_owner
 from kiro_crew.projection import (
@@ -1210,7 +1211,9 @@ def _decoded_slot_state(payload: Any, name: str) -> "dict[str, Any] | None":
         return None
     try:
         state = json.loads(encoded)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # ``RecursionError`` is a ``RuntimeError``: a state nested past the parser's
+        # stack is as unreadable as one that is not JSON, and this read never raises.
         logger.debug("crew log slot savepoint for %s has an unreadable state", name)
         return None
     return state if isinstance(state, dict) else None
@@ -1372,9 +1375,10 @@ def save_slot(
             # ``sort_keys`` cannot reorder a state whose key order is part of its
             # meaning. See :data:`_SLOT_STATE_JSON`.
             encoded = json.dumps(state, ensure_ascii=False)
-        except (TypeError, ValueError):
-            # A fold state that will not serialize loses its savepoint and nothing
-            # else, which is the kernel store's own answer to the same thing.
+        except (TypeError, ValueError, RecursionError):
+            # A fold state that will not serialize, or nests past the encoder's stack,
+            # loses its savepoint and nothing else, which is the kernel store's own
+            # answer to the same thing.
             log_exception_text(
                 logger, logging.DEBUG, "crew log slot fold %s has an unserializable state", name
             )
@@ -1580,14 +1584,27 @@ def _history_present(handle: CrewLog) -> bool:
 
     ``False`` means the unit is being removed or already is. An error reading the
     directory is reported as PRESENT: it is not evidence of removal, and the
-    savepoint is checked against the log on every read anyway.
+    savepoint is checked against the log on every read anyway. Each listed segment is
+    stat'ed, because under a held listing the list is the record's and a writer that
+    removed the unit since has not changed it.
     """
     try:
-        return bool(segment_paths(handle.kind, handle.id))
+        return any(_segment_still_there(path) for path in _listed_segments(handle.kind, handle.id))
     except OSError:
         return True
     except Exception:
         return True
+
+
+def _segment_still_there(path: Path) -> bool:
+    """Whether *path* is still there; a stat that fails otherwise than "gone" is present."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _identity(handle: CrewLog) -> tuple[str, int] | None:
@@ -1601,7 +1618,11 @@ def _identity(handle: CrewLog) -> tuple[str, int] | None:
     if origin is None:
         return None
     try:
-        fronts = segment_first_seqs(handle.kind, handle.id)
+        fronts = [
+            first
+            for path in _listed_segments(handle.kind, handle.id)
+            if (first := _segment_first_seq(path)) is not None
+        ]
     except Exception:
         return None
     if not fronts:

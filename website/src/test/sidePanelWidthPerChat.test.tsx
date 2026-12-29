@@ -56,7 +56,7 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 import SidePanel from '../pages/chat/SidePanel'
 import { usePanelTabs, __resetPanelTabs } from '../hooks/usePanelTabs'
 import { setSidePanelDock } from '../hooks/useSidePanelDock'
-import { SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY, sidePanelDimKey } from '../pages/chat/sidePanelWidth'
+import { BOTS_SIDE_PANEL_WIDTH_KEY, SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY, sidePanelDimKey } from '../pages/chat/sidePanelWidth'
 import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition } from '../pages/chat/sidePanelMount'
 
 /** Default width and height when nothing is stored (SidePanel's own). */
@@ -71,9 +71,9 @@ const heightKey = (slot: string) => sidePanelDimKey(SIDE_PANEL_HEIGHT_KEY, slot)
 
 let ctl: ReturnType<typeof usePanelTabs> | null = null
 
-type PanelProps = { slot: string; slotOwner?: string; persistSlot?: string; tabsSlot?: string; expanded?: boolean; fillWidth?: number; canDockBottom?: boolean; extraReserveW?: number; defaultWidth?: number }
+type PanelProps = { slot: string; slotOwner?: string; persistSlot?: string; widthKey?: string; tabsSlot?: string; expanded?: boolean; fillWidth?: number; canDockBottom?: boolean; extraReserveW?: number; defaultWidth?: number }
 
-function Harness({ slot, slotOwner, persistSlot, tabsSlot, expanded, fillWidth, canDockBottom = false, extraReserveW, defaultWidth }: PanelProps) {
+function Harness({ slot, slotOwner, persistSlot, widthKey, tabsSlot, expanded, fillWidth, canDockBottom = false, extraReserveW, defaultWidth }: PanelProps) {
   // The strip is per slot too, so a slot switch swaps the tabs the way the chat
   // page does; the panel itself is NOT remounted, exactly as its stable-keyed
   // host wrappers keep it.
@@ -87,6 +87,7 @@ function Harness({ slot, slotOwner, persistSlot, tabsSlot, expanded, fillWidth, 
       slot={slot}
       slotOwner={slotOwner}
       persistSlot={persistSlot}
+      widthKey={widthKey}
       onFileSave={async () => {}}
       onClose={() => {}}
       canDockBottom={canDockBottom}
@@ -229,6 +230,23 @@ describe('SidePanel size per chat', () => {
     renderPanel()
     act(() => { ctl!.openView('git') })
     expect(renderedWidth()).toBe(`${DEFAULT_W}px`)
+  })
+
+  it('rests narrower on a laptop-sized window, beside the session sidebar', () => {
+    // A 1440 window, the expanded 236 rail and a 260 sidebar: the row is 944,
+    // 40% of it is 378, which leaves the chat 566.
+    window.innerWidth = 1440
+    renderPanel({ extraReserveW: 260 })
+    act(() => { ctl!.openView('git') })
+    expect(renderedWidth()).toBe('378px')
+  })
+
+  it('opens a chat at the width last dragged, not the resting width', () => {
+    window.innerWidth = 1440
+    localStorage.setItem(SIDE_PANEL_WIDTH_KEY, '500')
+    renderPanel({ extraReserveW: 260 })
+    act(() => { ctl!.openView('git') })
+    expect(renderedWidth()).toBe('500px')
   })
 
   it('lets a host choose the resting width without changing the chat default', () => {
@@ -440,6 +458,33 @@ describe('SidePanel size per chat', () => {
     releaseDrag(-40)
 
     expect(localStorage.getItem(widthKey(B))).toBe(String(DEFAULT_W + 40))
+  })
+
+  describe('a host width key (the Bots page)', () => {
+    it('ignores the seed a chat drag wrote and the thread keys', () => {
+      localStorage.setItem(SIDE_PANEL_WIDTH_KEY, '900')
+      localStorage.setItem(widthKey(B), '700')
+      renderPanel({ slot: B, widthKey: BOTS_SIDE_PANEL_WIDTH_KEY })
+      act(() => { ctl!.openView('git') })
+      expect(renderedWidth()).toBe(`${DEFAULT_W}px`)
+    })
+
+    it('saves a drag under its own key alone and keeps it across threads', () => {
+      localStorage.setItem(SIDE_PANEL_WIDTH_KEY, '900')
+      const { switchSlot } = renderPanel({ slot: A, persistSlot: '', widthKey: BOTS_SIDE_PANEL_WIDTH_KEY })
+      act(() => { ctl!.openView('git') })
+
+      dragHandle(-40)
+
+      expect(localStorage.getItem(BOTS_SIDE_PANEL_WIDTH_KEY)).toBe(String(DEFAULT_W + 40))
+      expect(localStorage.getItem(SIDE_PANEL_WIDTH_KEY)).toBe('900')
+      expect(localStorage.getItem(widthKey(A))).toBeNull()
+
+      // A new thread (a wake, a check-in) keeps the page's width.
+      switchSlot(B)
+      act(() => { ctl!.openView('git') })
+      expect(renderedWidth()).toBe(`${DEFAULT_W + 40}px`)
+    })
   })
 
   describe('bottom dock height', () => {

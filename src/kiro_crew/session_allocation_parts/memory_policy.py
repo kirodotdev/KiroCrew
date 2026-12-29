@@ -27,16 +27,12 @@ async def configure_provider_memory(
     from kiro_crew.agent_sdk import kas_memory
 
     kas_backend = bool(getattr(provider, "is_kas_backend", False))  # harness-ok: kas_memory plan
-    cloud_session = kas_backend and await asyncio.to_thread(_cloud_session, session_key)
-    personal_execution = (
-        kas_backend
-        and not cloud_session
-        and await asyncio.to_thread(_personal_execution, session_key, execution)
+    personal_execution = kas_backend and await asyncio.to_thread(
+        _personal_execution, session_key, execution
     )
     plan = kas_memory.memory_plan(
         setting_on=owner._cfg.agent.orchestrator_memory is True,
         kas_backend=kas_backend,
-        cloud_session=cloud_session,
         personal_session=(
             personal_execution
             and not channel_id
@@ -61,17 +57,6 @@ def warm_pool_requires_cold_start(owner: _AllocationOwner) -> bool:
         owner._cfg.agent.orchestrator_memory is True
         and owner._cfg.agent.acp_backend == ACP_BACKEND_KAS
     )
-
-
-def _cloud_session(session_key: str) -> bool:
-    """Read placement before a memory grant could rotate a cloud session."""
-    from kiro_crew.coder.session_launch import KIRO_CLOUD_PROVIDER_ID, SessionEnvironmentChoices
-    from kiro_crew.session_environment import choices_path, session_environments_enabled
-
-    if not session_environments_enabled():
-        return False
-    choice = SessionEnvironmentChoices(choices_path()).resolve_choice(session_key)
-    return choice is not None and choice[2] == KIRO_CLOUD_PROVIDER_ID
 
 
 def _personal_execution(session_key: str, execution: ExecutionContext | None) -> bool:

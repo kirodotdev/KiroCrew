@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import ast
 import io
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any
 
 import pytest
 
@@ -109,13 +110,20 @@ _ROOMY = {
 }
 
 
-def _host(files: dict[str, str], ram_gib: float = 184.7, sysconf: bool = True) -> dict:
-    """``open`` and ``os`` for the launcher's reads: *files* by path, nothing else."""
+def _host(files: Mapping[str, str | bytes], ram_gib: float = 184.7, sysconf: bool = True) -> dict:
+    """``open`` and ``os`` for the launcher's reads: *files* by path, nothing else.
 
-    def fake_open(path: str, *_args: Any, **_kwargs: Any) -> io.StringIO:
+    A text-mode open decodes and translates newlines the way ``open`` does.
+    """
+
+    def fake_open(path: str, mode: str = "r", **kwargs: Any) -> IO[Any]:
         if path not in files:
             raise FileNotFoundError(path)
-        return io.StringIO(files[path])
+        value = files[path]
+        raw = io.BytesIO(value if isinstance(value, bytes) else value.encode())
+        if "b" in mode:
+            return raw
+        return io.TextIOWrapper(raw, encoding=kwargs.get("encoding"), errors=kwargs.get("errors"))
 
     pages = int(ram_gib * _GIB) // 4096
     fake_os: Any = SimpleNamespace()
@@ -124,7 +132,7 @@ def _host(files: dict[str, str], ram_gib: float = 184.7, sysconf: bool = True) -
     return {"open": fake_open, "os": fake_os}
 
 
-def _dtype(device: str, files: dict[str, str], **host: Any) -> str:
+def _dtype(device: str, files: Mapping[str, str | bytes], **host: Any) -> str:
     return _load(_DTYPE_FNS, _host(files, **host), _CONSTANTS)["_dtype"](device)
 
 
@@ -167,6 +175,38 @@ def test_float32_on_a_cpu_without_native_bf16_that_holds_it() -> None:
 )
 def test_bfloat16_unless_every_condition_holds(files: dict[str, str], host: dict) -> None:
     assert _dtype("cpu", files, **host) == "bfloat16"
+
+
+#: Each kind of name a group's path can hold. The kernel prints the path raw, so a
+#: newline, which would end the line, is left out.
+_GROUP_NAMES = {
+    "plain": b"ab",
+    "space": b"a b",
+    "tab": b"a\tb",
+    "backslash": b"a\\b",
+    "carriage return": b"a\rb",
+    "vertical tab": b"a\x0bb",
+    "form feed": b"a\x0cb",
+    "next line": "a\u0085b".encode(),
+    "no-break space": "a\u00a0b".encode(),
+    "line separator": "a\u2028b".encode(),
+    "not UTF-8": b"a\xffb",
+}
+
+
+@pytest.mark.parametrize("kind", list(_GROUP_NAMES))
+def test_a_group_path_holding_each_kind_of_byte_is_read(kind: str) -> None:
+    group = b"/user.slice/" + _GROUP_NAMES[kind] + b"/plumb.scope"
+    scope = "/sys/fs/cgroup" + group.decode(errors="surrogateescape")
+    files: dict[str, str | bytes] = {
+        "/proc/cpuinfo": _NO_BF16,
+        "/proc/self/cgroup": b"0::" + group + b"\n",
+        f"{scope}/cgroup.controllers": "memory pids\n",
+        f"{scope}/memory.max": f"{120 * _GIB}\n",
+    }
+    assert _dtype("cpu", files) == "float32"
+    files[f"{scope}/memory.high"] = f"{20 * _GIB}\n"
+    assert _dtype("cpu", files) == "bfloat16"
 
 
 def test_the_apple_gpu_keeps_bfloat16() -> None:

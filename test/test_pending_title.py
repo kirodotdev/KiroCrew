@@ -364,7 +364,7 @@ class TestSkipFallbackBranch:
         state = _fake_state(slot)
 
         async def _skip(*_a, **_k):
-            return ""  # simulate SKIP/empty
+            return chat_title._NO_TOPIC
 
         orig = chat_title._generate_title_via_kiro
         chat_title._generate_title_via_kiro = _skip  # type: ignore[assignment]

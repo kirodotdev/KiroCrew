@@ -43,12 +43,12 @@ from kiro_crew.dashboard.chat_folders_records import (
     FolderOwnershipError,
     _audit_origin,
     _caller_reaches_a_channel,
-    _folder_history_counts,
     _folders_with_history_counts,
     _refuse_unattributable_caller,
     _slot_home_folder_id,
     _validate_folder_tags,
     agent_creator_key,
+    archived_folder_counts,
     caller_home_slot,
     clean_folder_chat_expiry_hours,
     clean_folder_default_prompt,
@@ -78,6 +78,7 @@ from kiro_crew.dashboard.mate_folders import (
     refuses_write_into,
 )
 from kiro_crew.dashboard.mate_subfolder_delete import delete_empty_bot_subfolder, is_person_browser
+from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
     slots_with_a_close_in_flight,
@@ -195,6 +196,21 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
         )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=False):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
+        )
     # Explicit emoji icon. An absent key and an explicit "" both mean the
     # default glyph — create never generates an icon, so there is no
     # behavioral difference between omission and opt-out. A value is stored
@@ -277,6 +293,8 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             name=str(body.get("name") or ""),
             parent_id=parent_id,
             project_dir=project_dir,
+            # A project a mate's folder inherits was resolved when it was saved.
+            project_dir_resolved=project_dir != str(body.get("project_dir") or ""),
             default_agent=str(body.get("default_agent") or "").strip(),
             default_destination_crew=clean_crew_ref(body.get("default_destination_crew")),
             default_prompt=body.get("default_prompt"),
@@ -348,7 +366,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
 
 
 async def api_chat_folder_update(request: web.Request) -> web.Response:
-    """PATCH /api/chat/folders/{id} — rename or reorder a folder."""
+    """PATCH /api/chat/folders/{id} — set the folder fields the body names (never ``owner_app``)."""
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
@@ -369,6 +387,21 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=True):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # A mate's home folder is managed by the gateway: it can be collapsed and
     # reordered, never renamed, moved or reconfigured. Nothing outside the
@@ -508,7 +541,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             )
         changes["parent_id"] = new_parent
     if "project_dir" in body:
-        pd, err = _validate_project_dir(str(body["project_dir"] or "").strip())
+        pd, err = await asyncio.to_thread(
+            _validate_project_dir, str(body["project_dir"] or "").strip()
+        )
         if err:
             return web.json_response({"error": err}, status=400)
         if pd:
@@ -1290,6 +1325,17 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     if (refusal := _refuse_unattributable_caller(state, request)) is not None:
         return refusal
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty app claim as the person, so no check below stops
+    # it. The folders are the owner's: it deletes none, in a Bot's home or out
+    # of it, and it is answered before the lookup says whether the id exists.
+    denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
+    if denied is not None:
+        return denied
+    # A chat brought back after the delete would still name the folder, and a folder whose
+    # chats are not back yet looks empty.
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:
@@ -1368,7 +1414,8 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     # (both refuse a folder that is absent from the live list). Archived
     # sessions are counted first, off the loop, because that is a disk scan; a
     # session that is filed AND closed inside that one scan is the residue, and
-    # its transcript keeps a folder id that every reader renders as unfiled.
+    # its transcript keeps a folder id that every reader renders as unfiled. A
+    # scan that could not list the whole store deletes nothing.
     if_empty = (request.query.get("if_empty") or "").strip().lower() in ("1", "true", "yes")
     if if_empty:
         # Only a folder the CALLER's own session created, and the person has not
@@ -1380,10 +1427,10 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         caller_key = agent_creator_key(state, request)
         not_yours = not caller_key or str(target.get(CREATED_BY_SESSION) or "") != caller_key
         loop = asyncio.get_running_loop()
-        archived = (
-            {}
+        archived, listed = (
+            ({}, True)
             if not_yours
-            else await loop.run_in_executor(discovery_executor(), _folder_history_counts, state)
+            else await loop.run_in_executor(discovery_executor(), archived_folder_counts, state)
         )
         if archived.get(fid, 0):
             return web.json_response(
@@ -1392,6 +1439,15 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
                     "code": "folder_not_empty",
                 },
                 status=409,
+            )
+        if not listed:
+            logger.warning("if_empty folder delete: session store not listed in full")
+            return web.json_response(
+                {
+                    "error": "archived sessions could not be read, so the folder was not deleted",
+                    "code": "history_unreadable",
+                },
+                status=503,
             )
 
         def _remove_if_empty(folders: list[dict[str, Any]]) -> tuple[bool, str]:

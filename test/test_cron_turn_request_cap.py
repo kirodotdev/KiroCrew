@@ -43,12 +43,15 @@ _STOP_REASONS = sorted(
     and isinstance(v, str)
     and unfinished_turn_error(AcpEvent(kind=EVENT_COMPLETE, stop_reason=v), "") is None
 )
+#: A cron turn has no continue-nudge, so only a finished or cancelled turn is clean.
+_CLEAN_CLASSES = (types_stop.STOP_CLASS_SUCCEEDED, types_stop.STOP_CLASS_CANCELLED)
 FAILED_REASONS = [
     r
     for r in _STOP_REASONS
-    if classify_stop_reason(r).is_terminal_failure and r != types_stop.STOP_REASON_MAX_TURN_REQUESTS
+    if classify_stop_reason(r).name not in _CLEAN_CLASSES
+    and r != types_stop.STOP_REASON_MAX_TURN_REQUESTS
 ]
-OTHER_REASONS = [r for r in _STOP_REASONS if not classify_stop_reason(r).is_terminal_failure]
+OTHER_REASONS = [r for r in _STOP_REASONS if classify_stop_reason(r).name in _CLEAN_CLASSES]
 
 JOB_KINDS = {
     "persistent": {},
@@ -191,6 +194,28 @@ async def test_every_other_failed_stop_reason_is_a_failed_run_too(tmp_path, stop
 
     assert run.outcome() == ("error", ["failure"], PRIOR_FAILURES + 1, 1), run
     assert stop_reason in (run.last_error or ""), run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", JOB_KINDS.values(), ids=JOB_KINDS.keys())
+async def test_a_turn_the_tool_stall_watchdog_ended_is_a_failed_run(tmp_path, fields) -> None:
+    """The stall is classed ``stalled``, not ``failed``, yet the cron turn
+    has nothing that continues it, so the line before the hung call is no answer."""
+    run = await _fire(tmp_path, types_stop.STOP_REASON_TOOL_STALL, **fields)
+
+    assert run.outcome() == ("error", ["failure"], PRIOR_FAILURES + 1, 1), run
+    assert "tool-stall watchdog" in (run.last_error or ""), run
+    assert types_stop.STOP_REASON_TOOL_STALL in (run.last_error or ""), run
+    assert run.last_result == f"{run.last_error}\n\n{REPLY}", run
+
+
+@pytest.mark.asyncio
+async def test_a_sequence_step_the_tool_stall_watchdog_ended_fails_the_run(tmp_path) -> None:
+    run = await _fire(tmp_path, types_stop.STOP_REASON_TOOL_STALL, agent_sequence=["alpha", "beta"])
+
+    assert run.outcome() == ("error", ["failure"], PRIOR_FAILURES + 1, 1), run
+    assert run.steps == 1, run
+    assert (run.last_result or "").startswith("Sequence step 'alpha': Stopped early"), run
 
 
 @pytest.mark.asyncio

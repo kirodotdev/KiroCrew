@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from app_bridges_helpers import app_mcp_env
 from builtin_adoption_helpers import (
     NAME,
     PACKAGE,
@@ -295,4 +296,7 @@ async def test_an_adopted_record_registers_its_server_from_the_adopted_tree(tmp_
     assert not any("kiro_crew.apps.builtins" in str(arg) for arg in after["args"]), after
     assert after["command"] == before["command"], "the gateway's own interpreter, as before"
     assert after.get("autoApprove") == before.get("autoApprove")
-    assert after.get("env") == before.get("env")
+    # The wheel copy runs a kiro_crew module, so it gets no app name or data folder; the
+    # adopted launcher is the app's own server and gets both, and nothing else changes.
+    assert "KIROCREW_APP_NAME" not in (before.get("env") or {}), before
+    assert after.get("env") == {**(before.get("env") or {}), **app_mcp_env(NAME)}

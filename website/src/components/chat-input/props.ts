@@ -9,6 +9,7 @@ import type { FileKind } from '../FilePickerMenu'
 import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { ApprovalModeRemote } from '../ApprovalModePicker'
 import type { MemorySource } from '../../lib/agentMemorySource'
+import type { ComposerSpotDraftState } from './AppComposerSpots'
 
 /* The composer's public prop contract. `components/ChatInput.tsx` takes it
    and re-exports `ComposerBusyMode`; the owners under this directory take the
@@ -288,6 +289,10 @@ export interface ChatInputProps {
    *  rows in the "+" menu whose app offers text the composer inserts as visible
    *  text, refused when it holds anything the composer would resolve. */
   composerActions?: readonly ComposerActionItem[]
+  /** The region startup apps draw in beside send (`useComposerSpots`), drawn at the
+   *  end of the right-hand cluster with the draft and send-slot state it reports.
+   *  Only the main chat page's dock passes one. */
+  appSpots?: (state: ComposerSpotDraftState) => React.ReactNode
   /** App-contributed session controls (contributes.sessionControls in app.json). */
   sessionControls?: {
     key: string

@@ -179,6 +179,31 @@ class TestEagerSpawn:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent", ["kirocrew-guest", "shop-helper"])
+    async def test_a_channel_guests_session_starts_as_the_channel_starts_it(self, agent, tmp_path):
+        """Moving a guest's tab to another project arms a start under the guest's key."""
+        from kiro_crew.messaging.dispatch_tools import _toolless_turn_work_dir
+
+        key = f"whatsapp:{agent}:direct:447700900000@s.whatsapp.net"
+        slot = _ChatSlot("t1")
+        slot.agent = agent
+        slot.linked_session_key = key
+        slot.project = str(tmp_path)
+        state = _mock_state(slot)
+        bindings = _bindings(agent=agent, alias="shop")
+        with (
+            patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+            patch.object(chat_runner, "resolve_agent_bindings", return_value=bindings),
+        ):
+            await _eager_spawn(state, slot)
+        started = state.sessions.get_or_create.await_args
+        assert started.args[0] == key and started.kwargs["agent"] == agent
+        as_the_tab = {"crew_agent": "shop", "cwd": str(tmp_path)}
+        as_the_channel = {"crew_agent": "", "cwd": str(_toolless_turn_work_dir(key))}
+        expected = as_the_channel if agent == "kirocrew-guest" else as_the_tab
+        assert {name: started.kwargs[name] for name in expected} == expected
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("allow_resume", [False, True])
     @pytest.mark.parametrize(
         ("agent", "restored_store", "make_cfg", "make_bindings"),

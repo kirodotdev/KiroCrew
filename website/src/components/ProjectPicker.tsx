@@ -11,6 +11,7 @@ import { NewFolderForm, NewFolderToggle } from './ProjectPickerNewFolder'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { endsWithSeparator, isWindowsPath, lastSegment, parentIsDriveList, pathSeparator, stripTrailingSeparator } from '../utils/browsePath'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { includesFolded } from '../utils/fuzzyMatch'
 import { searchErrorCause, type SearchErrorCause } from '../lib/searchErrorCause'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../lib/electron'
 
@@ -268,6 +269,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
   // A pick answers only the open it started in. Every open, close and unmount moves the
   // generation on, so an answer that lands after any of them is dropped.
   const openGen = useRef(0)
+  // The open whose directory listing `browsePath` holds. A reopen keeps the last open's
+  // `browsePath` until its own first listing lands, so the native chooser trusts it only when
+  // this matches the current open.
+  const listedGen = useRef(-1)
   const listFailed = listFailure?.kind ?? null
   const noteFailure = (kind: ListFailureKind, path: string, err: unknown) => {
     setListFailure({
@@ -377,6 +382,7 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     api.browseDirs(path).then(d => {
       if (ticket !== listingSeq.current) return
       setListingInFlight(false)
+      listedGen.current = openGen.current
       setBrowsePath(d.path); setBrowseParent(d.parent); setBrowseDirs(d.dirs); setBrowseSel(0); setListing('dir')
       if (carried) noteFailure('dir', carried.path, carried.err)
       else setListFailure(null)
@@ -613,7 +619,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     setNativePickError(null)
     const gen = openGen.current
     const current = () => openGen.current === gen
-    pickFolderNatively().then(result => {
+    // Start the dialog where the picker is: the folder Browse lists, else the caller's selection.
+    // Before this open's first listing lands, `browsePath` is still the last open's folder.
+    const listedNow = listedGen.current === gen ? browsePath : ''
+    pickFolderNatively(listedNow || startPathRef.current).then(result => {
       if (!current()) return
       if (result.status === 'failed') {
         setNativePickError({ message: i18nT('components.projectPicker.system_folder_picker_failed') })
@@ -632,10 +641,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
       })
     }).finally(() => setNativePickBusy(false))
   }
-  const rq = recentQuery.trim().toLowerCase()
-  const filteredRecent = rq ? recentDirs.filter(d => d.toLowerCase().includes(rq)) : recentDirs
-  const fq = favoriteQuery.trim().toLowerCase()
-  const filteredFavorites = fq ? favoriteDirs.filter(d => d.toLowerCase().includes(fq)) : favoriteDirs
+  const rq = recentQuery.trim()
+  const filteredRecent = rq ? recentDirs.filter(d => includesFolded(d, rq)) : recentDirs
+  const fq = favoriteQuery.trim()
+  const filteredFavorites = fq ? favoriteDirs.filter(d => includesFolded(d, fq)) : favoriteDirs
   // Membership by string, against the list the SERVER returned. The add path stores a resolved
   // path, and so does every writer of the recents list, so a recents row and its favourite
   // entry are the same bytes.

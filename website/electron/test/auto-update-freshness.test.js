@@ -296,11 +296,7 @@ test("a RETRACTED stage is not installed", async () => {
   await u.install();
 
   assert.strictEqual(h.calls.quitAndInstall.length, 0, "a withdrawn build must not install");
-  assert.match(
-    h.calls.notifications.at(-1).body,
-    /withdrawn or superseded/i,
-    "the user must be told the update went away",
-  );
+  assert.strictEqual(h.calls.notifications.length, 0, "updates are silent: no OS notification");
 });
 
 test("FAIL OPEN: an unreachable feed still installs the staged build", async () => {
@@ -499,18 +495,12 @@ test("install-on-quit refuses a stage the feed has moved past, and quits", async
   );
   assert.strictEqual(h.calls.stops, 0, "the gateway must not be stopped for an install that will not happen");
   assert.strictEqual(h.calls.quits, 1, "the user asked to quit; honour it");
-  assert.match(
-    h.calls.notifications.at(-1).body,
-    /withdrawn or superseded/i,
-    "a promised update that did not land must be explained, or the old version at next launch reads as a failure",
-  );
+  assert.strictEqual(h.calls.notifications.length, 0, "updates are silent: no OS notification");
 });
 
-test("the quit-time refusal does not claim a newer version for a RETRACTED build", async () => {
-  // Both refusals arrive through the same "superseded" answer -- a retraction
-  // clears the stage too -- so copy that announces a newer release would be a
-  // false statement of fact on this half, and the user would wait for an offer
-  // that never comes.
+test("the quit-time refusal of a RETRACTED build quits silently", async () => {
+  // A retraction clears the stage too, so it arrives as "superseded": the quit
+  // goes ahead, nothing installs, and no notification is raised.
   const h = makeHarness();
   initAutoUpdate(h.deps);
   h.emit("update-downloaded", { version: "1.1.0" });
@@ -521,8 +511,7 @@ test("the quit-time refusal does not claim a newer version for a RETRACTED build
 
   assert.strictEqual(h.calls.quitAndInstall.length, 0, "a withdrawn build must not install");
   assert.strictEqual(h.calls.quits, 1);
-  assert.doesNotMatch(h.calls.notifications.at(-1).body, /newer version has been published/i);
-  assert.match(h.calls.notifications.at(-1).body, /withdrawn or superseded/i);
+  assert.strictEqual(h.calls.notifications.length, 0, "updates are silent: no OS notification");
 });
 
 test("install-on-quit does not start a download it cannot finish", async () => {
@@ -875,17 +864,7 @@ test("a FAILED deferred install finishes the quit instead of surviving with a de
   );
   const failure = h.calls.states.filter((s) => s.state === "error").at(-1);
   assert.strictEqual(failure.phase, "install", "the failure is the installer's, not a check's");
-  const notice = h.calls.notifications.at(-1);
-  assert.match(
-    notice.body,
-    /offered it again next launch/,
-    "the user was promised an install on quit; the stage survives, so say so",
-  );
-  assert.doesNotMatch(
-    notice.body,
-    /withdrawn or superseded/,
-    "that is the OTHER refusal's reason and would be a false statement here",
-  );
+  assert.strictEqual(h.calls.notifications.length, 0, "updates are silent: no OS notification");
   // `deferredInstalling` must not LATCH: left standing it would quit the app on the
   // next failure instead of recovering in place, which is the same "app leaves
   // without explanation" bug in the opposite direction.
@@ -1237,26 +1216,6 @@ test("a check already in flight at quit is WAITED for, so a poll that answers in
 
   assert.strictEqual(h.calls.quitAndInstall.length, 1, "the confirmed stage installs on quit");
   assert.strictEqual(h.calls.notifications.length, 0, "and nothing claims the install was deferred");
-});
-
-test("a newer build found by the quit-time gate is not announced as downloading", async () => {
-  // The quiet gate suppresses the download, so the found-nudge's "downloading,
-  // installs on your next quit" would be false — and its once-per-version dedupe
-  // would also swallow the true nudge when the next launch finds the build again.
-  const h = makeHarness();
-  const nudges = [];
-  h.deps.notifyUpdateFound = (version, opts) => nudges.push([version, opts]);
-  const u = initAutoUpdate(h.deps);
-  h.emit("update-downloaded", { version: "1.1.0" });
-  h.feedServes("1.2.0");
-
-  h.fireQuit();
-  await flush();
-
-  assert.deepStrictEqual(nudges, [], "no nudge for a download that will not happen");
-  assert.strictEqual(h.calls.downloads, 0);
-  assert.strictEqual(h.calls.quitAndInstall.length, 0, "the superseded stage is not installed");
-  void u;
 });
 
 test("a stage that carries no version still installs: the gate has nothing to compare, so it fails open", async () => {

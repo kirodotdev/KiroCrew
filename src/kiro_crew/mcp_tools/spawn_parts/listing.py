@@ -31,7 +31,7 @@ from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
-from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
+from kiro_crew.validation import sanitize_string
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
@@ -95,6 +95,13 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
         lines.append("No subagents running.")
     else:
         for a in agents:
+            resumed_as = a.get("resumed_as")
+            resumed = bool(
+                a.get("done")
+                and a.get("error")
+                and isinstance(resumed_as, str)
+                and resumed_as.isalnum()
+            )
             # A run parked on an unanswered spawn-approval prompt has launched
             # no process and produced no turn, so reporting it as "running" is
             # actively misleading to a caller ``spawn_run``'s receipt points here
@@ -107,13 +114,17 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
                 if a.get("stopped") is True and not a.get("error"):
                     finished = a.get("answer_finished") is True
                     status = "stopped as it finished its answer" if finished else "stopped"
+                elif resumed:
+                    # A restart cut this run off and its work continues under
+                    # another id, as spawn_status says: not a failure to redo.
+                    status = f"continues as {a['resumed_as']}"
                 else:
                     status = "done"
             elif a.get("awaiting_approval"):
                 status = "awaiting-approval"
             else:
                 status = "running"
-            err = f" error: {_redact(a['error'])}" if a.get("error") else ""
+            err = f" error: {_redact(a['error'])}" if a.get("error") and not resumed else ""
             progress = ""
             if not a.get("done"):
                 turns = a.get("turns", 0)
@@ -130,6 +141,8 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             if a.get("failover_from"):
                 scope += f"  failover: {a['failover_from']}→{a.get('backend', '?')}"
             lines.append(f"{a['id']}  [{status}]{err}{progress}{scope}  {_redact(a['task'])[:60]}")
+            if guard_note := a.get("guard_note"):
+                lines.append(f"  {guard_note}")
     # Always append available agents (fresh read from disk). Same grammar filter and
     # redaction as the two bounded rosters (``_agent_roster_hint`` and the unknown-agent
     # refusal's), via the shared helper: this output is a
@@ -273,9 +286,15 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         stale = d.get("stale_turn_end")
         if isinstance(stale, str) and stale:
             notes.append(f"This agent {stale}")
+        downgrade = d.get("served_model_downgrade")
+        if isinstance(downgrade, str) and downgrade:
+            notes.append(f"This agent ran on {downgrade}.")
         withheld = d.get("crew_tools_withheld")
         if isinstance(withheld, str) and withheld:
             notes.append(f"This agent {withheld}")
+        guard_note = d.get("guard_note")
+        if isinstance(guard_note, str) and guard_note:
+            notes.append(guard_note)
         if notes:
             result = "\n".join([*notes, result])
 
@@ -330,12 +349,14 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
     elif d.get("done") is True and d.get("stopped") is True:
         out = f"[STOPPED · {stopped_run_note(d)}]\n{out}"
+    from kiro_crew.mcp_reply_limit import length, reply_limit
+
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)
         or d.get("done") is not True
         or d.get("outcome") != "completed"
-        or len(sanitize_string(out)) > MAX_RESPONSE_LEN
+        or length(sanitize_string(out)) > reply_limit()
     ):
         # Only a completed run whose whole sanitized reply fits the response
         # cap can settle its completion event.

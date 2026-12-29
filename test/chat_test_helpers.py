@@ -6,9 +6,14 @@ import asyncio
 import itertools
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiohttp import web
+from real_data_home import refuse_real_home
 
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
@@ -37,7 +42,9 @@ def pin_harness_choice(**choices: str) -> None:
     from kiro_crew.acp_backends import backend_to_stored
     from kiro_crew.config.loader import _invalidate_config_cache, config_path
 
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     agent = data.setdefault("agent", {})
     for key, backend in choices.items():
@@ -64,10 +71,11 @@ def move_transcript_past(log: ConversationLog, key: str, sig: float) -> None:
     """Deterministically advance a transcript's mtime past *sig*.
 
     Two writes can share one mtime tick (~15.6 ms on Windows), so the mtime is pinned
-    (testing-conventions.md § Determinism).
+    (testing-conventions.md § Determinism). The step is two seconds: a volume that stores
+    two-second stamps (FAT) can store one second past a stamp as that stamp again.
     """
     path = log._path(key)
-    os.utime(path, (sig + 1, sig + 1))
+    os.utime(path, (sig + 2, sig + 2))
 
 
 def close_before_resume(log: ConversationLog, key: str) -> None:
@@ -210,7 +218,7 @@ def _make_state(tmp_path, **kwargs):
     def _mint_nonce():
         return f"nonce-{next(_nonce_counter):04d}"
 
-    def _set_slack_link(key, thread_ts, channel_id):
+    def _set_slack_link(key, thread_ts, channel_id, *, owner_dm_mark=""):
         if thread_ts or channel_id:
             if _slack_links.get(key) != (thread_ts, channel_id) or key not in _slack_nonces:
                 _slack_nonces[key] = _mint_nonce()
@@ -555,3 +563,29 @@ class AsyncIterator:
         item = self._items[self._index]
         self._index += 1
         return item
+
+
+@contextmanager
+def store_unlistable(log: ConversationLog) -> Iterator[list[str]]:
+    """``os.scandir`` of the session store fails, as a transient read or permission
+    error does; yields each refused call, so a test shows the listing was tried."""
+    store = os.path.normcase(os.fspath(log._dir))
+    real = os.scandir
+    refused: list[str] = []
+
+    def _scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
+        # An open directory descriptor (``shutil.rmtree`` scans by fd) is not the store.
+        if not isinstance(path, int) and os.path.normcase(os.fspath(path)) == store:
+            refused.append(store)
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "scandir", _scandir)
+        yield refused
+
+
+def shown_session(row: dict[str, Any]) -> str:
+    """The session a row of the desktop agent's tools names, where a test's entry has its
+    slot as its identity."""
+    return row["target"].removeprefix("session:")

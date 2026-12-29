@@ -24,6 +24,8 @@ vi.mock('../../api/client', () => ({
     kirocrewConfig: vi.fn(),
     patchConfig: vi.fn(),
     tailnetStatus: vi.fn(),
+    viewerOwnerOk: async () => true,
+    viewerOwnerOnlyActions: async () => ['config.access'],
   },
 }))
 
@@ -104,6 +106,14 @@ describe('SecurityPanel — tailnet origin', () => {
     expect(sw).not.toHaveAttribute('aria-disabled')
   })
 
+  it('active: a teammate reads the origin and copies it, and cannot turn it off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    await renderTailnet(status())
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: TITLE })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: /Copy/ })).toBeEnabled()
+  })
+
   it('active: states the session-pin limitation plainly and links issue #1762', async () => {
     await renderTailnet(status())
 
@@ -114,6 +124,16 @@ describe('SecurityPanel — tailnet origin', () => {
 
     const link = screen.getByRole('link', { name: /Tracking issue #1762/ })
     expect(link).toHaveAttribute('href', expect.stringContaining('/issues/1762'))
+  })
+
+  it('active: the origin is a tab stop that shows its full text in the tip on focus, with no native title', async () => {
+    await renderTailnet(status())
+
+    const origin = screen.getByText(ORIGIN)
+    expect(origin).toHaveAttribute('title', '')
+    expect(origin).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(origin)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(ORIGIN)
   })
 
   it('active: Copy writes the origin to the clipboard and Open links to it', async () => {

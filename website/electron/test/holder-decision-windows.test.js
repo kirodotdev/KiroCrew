@@ -27,9 +27,15 @@ function windowsHolder({
   commandAfterDialog = null,
   snapshotGatewayPortPids = async () => pids,
   fs = null,
+  acceptsShutdown = false,
+  portWaits = [],
+  exitWaits = [],
+  stopFails = false,
 } = {}) {
   const dialogs = [];
   const stops = [];
+  // How many tree kills had run when each shutdown request went out.
+  const requests = [];
   const ownership = [];
   const probes = [];
   let dialogShown = false;
@@ -59,15 +65,17 @@ function windowsHolder({
     probeLockHolderPid: async (options) => { probes.push(options); return lock; },
     fetchHealthInfo: async () => health,
     fetchGatewayReadiness: async () => "ready",
-    waitForPortFree: async () => true,
-    waitForIncumbentExit: async () => "exited",
+    waitForPortFree: async () => (portWaits.length ? portWaits.shift() : true),
+    waitForIncumbentExit: async () => (exitWaits.length ? exitWaits.shift() : "exited"),
     resolveFamilyConflict: async () => "family",
     windowsCommand: async () => (dialogShown && commandAfterDialog !== null ? commandAfterDialog : command),
     async windowsStopPid(pid, isTrustedCommand) {
       stops.push({ pid, trustsProven: isTrustedCommand(command), trustsOther: isTrustedCommand("\"C:\\x.exe\"") });
+      if (stopFails) throw new Error(`Refusing taskkill for pid ${pid}: process identity changed`);
     },
+    async requestGatewayShutdown() { requests.push(stops.length); return acceptsShutdown; },
   });
-  return { decision, dialogs, stops, ownership, probes };
+  return { decision, dialogs, stops, ownership, probes, requests };
 }
 
 test("a proven older Windows gateway is named in a dialog and stopped on request", async () => {
@@ -78,6 +86,29 @@ test("a proven older Windows gateway is named in a dialog and stopped on request
   assert.match(dialogs[0].detail, /Process 4242: .*Old Kiro Crew/);
   assert.match(dialogs[0].detail, /version: 0\.11\.0 \(this app is version 0\.12\.0\)/);
   assert.deepStrictEqual(stops, [{ pid: 4242, trustsProven: true, trustsOther: false }]);
+});
+
+test("Stop it and restart asks the gateway to shut down first and tree-kills only one that does not stop", async () => {
+  const graceful = windowsHolder({ response: 0, acceptsShutdown: true });
+  assert.strictEqual(await graceful.decision.resolveGatewayConflict(), "spawn");
+  assert.deepStrictEqual(graceful.requests, [0]);
+  assert.deepStrictEqual(graceful.stops, [], "a gateway that stopped itself is not tree-killed");
+  // Refused the request, accepted it and still held the port, or released the
+  // port and was still running after the exit wait.
+  for (const [acceptsShutdown, portWaits, exitWaits] of [[false, [], []], [true, [false], []], [true, [], ["timeout"]]]) {
+    const { decision, requests, stops } = windowsHolder({ response: 0, acceptsShutdown, portWaits, exitWaits });
+    assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
+    assert.deepStrictEqual(requests, [0], "the request goes out before the tree kill");
+    assert.deepStrictEqual(stops, [{ pid: 4242, trustsProven: true, trustsOther: false }]);
+  }
+});
+
+test("a failed tree kill starts this app's gateway only once the old one has exited", async () => {
+  // It accepted the request, freed the port and exited as the kill began.
+  const exited = windowsHolder({ response: 0, acceptsShutdown: true, exitWaits: ["timeout", "exited"], stopFails: true });
+  assert.strictEqual(await exited.decision.resolveGatewayConflict(), "spawn");
+  const alive = windowsHolder({ response: 0, exitWaits: ["timeout"], stopFails: true });
+  assert.deepStrictEqual(await alive.decision.resolveGatewayConflict(), FOREIGN_HOLDER);
 });
 
 test("Use it adopts the proven gateway as a local one", async () => {
@@ -166,9 +197,10 @@ test("a lock holder whose command line is not a Kiro Crew server stays foreign",
 });
 
 test("a holder that changed while the dialog was open is not stopped", async () => {
-  const { decision, stops } = windowsHolder({ response: 0, commandAfterDialog: '"C:\\Tools\\other.exe" serve' });
+  const { decision, stops, requests } = windowsHolder({ response: 0, commandAfterDialog: '"C:\\Tools\\other.exe" serve' });
   assert.deepStrictEqual(await decision.resolveGatewayConflict(), FOREIGN_HOLDER);
   assert.deepStrictEqual(stops, []);
+  assert.deepStrictEqual(requests, [], "nor asked to shut down");
 });
 
 test("the lock probe is asked about this port, so a Windows run record can name the holder", async () => {

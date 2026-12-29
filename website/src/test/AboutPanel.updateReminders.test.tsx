@@ -1,7 +1,7 @@
 //
 // Contract under test: where Settings → About draws "Remind me about updates".
 //
-// The reminders (the popup, the system notification, the top-bar pill) exist
+// The reminder (the top-bar update button) exists
 // in a browser and in the desktop app alike, so the switch is drawn in both,
 // once, as the last of the update switches. Its own behaviour (default, save,
 // what it hides) is in updateReminders.test.tsx.
@@ -15,8 +15,7 @@ import { i18nT } from '../i18n/t'
 import type { StatusData } from '../types'
 
 const REMINDERS = i18nT('pages.settings.aboutPanel.remind_me_about_updates')
-const GATEWAY_AUTO_UPDATE = i18nT('pages.settings.aboutPanel.automatic_updates')
-const APP_AUTO_DOWNLOAD = i18nT('pages.settings.aboutPanel.install_app_updates_automatically')
+const GATEWAY_AUTO_UPDATE = i18nT('pages.settings.aboutPanel.overnight_update')
 
 function mountAbout(status: Partial<StatusData>) {
   const store = createTestStore()
@@ -52,7 +51,7 @@ describe('AboutPanel "Remind me about updates" placement', () => {
     expect(names.indexOf(REMINDERS)).toBe(names.indexOf(GATEWAY_AUTO_UPDATE) + 1)
   })
 
-  it('a desktop window draws it once, after the app switch, with no update on offer', async () => {
+  it('a desktop window draws it once, after the one overnight switch, which the gateway effect does not hold', async () => {
     ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
       onState: () => () => {},
       check: vi.fn().mockResolvedValue({ ok: true }),
@@ -66,10 +65,13 @@ describe('AboutPanel "Remind me about updates" placement', () => {
     }
     mountAbout({ update_available: false, update_bundled_by_app: true })
     const reminders = await screen.findByRole('switch', { name: REMINDERS })
-    await screen.findByRole('switch', { name: APP_AUTO_DOWNLOAD })
+    const overnight = await screen.findByRole('switch', { name: GATEWAY_AUTO_UPDATE })
     const names = switchNames()
+    expect(names.filter(n => n === GATEWAY_AUTO_UPDATE)).toHaveLength(1)
     expect(names.filter(n => n === REMINDERS)).toHaveLength(1)
-    expect(names.indexOf(REMINDERS)).toBeGreaterThan(names.indexOf(APP_AUTO_DOWNLOAD))
+    expect(names.indexOf(REMINDERS)).toBeGreaterThan(names.indexOf(GATEWAY_AUTO_UPDATE))
+    // The bundled gateway's own effect is notify; the app updates it, so the row stays live.
+    await waitFor(() => expect(overnight).not.toHaveAttribute('aria-disabled'))
     await waitFor(() => expect(reminders).not.toHaveAttribute('aria-disabled'))
     expect(reminders).toHaveAttribute('aria-checked', 'true')
   })

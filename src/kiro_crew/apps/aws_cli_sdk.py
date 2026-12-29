@@ -50,7 +50,8 @@ install. So this seam (App Kit level 33):
   made within :data:`HARDEN_WINDOW_SECS`, once, and that the gateway's own
   ``head-bucket`` found absent right before that create (in us-east-1 a create of a
   bucket the account already owns answers success). The steps run under that create's
-  grant and consent ticket, each checked as a paid call is, each writing its own row,
+  grant and consent ticket, each checked as a paid call is, each pinned with
+  ``--expected-bucket-owner`` to the ticket's account, each writing its own row,
   and the first that fails stops the run and names itself.
 
 The CLI's stdout and stderr go through the gateway's credential redactor before the app
@@ -71,12 +72,12 @@ import os
 import re
 import stat
 import threading
-import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.apps.aws_cli_operations import (
     CONFIGURE_ENTRY,
     CONFIGURE_GET_SETTINGS,
@@ -645,10 +646,10 @@ class AwsCliSDK:
             region=region,
             account=grant.account,
             _grant=grant.to_dict(),
-            _expires=time.monotonic() + TICKET_TTL_SECS,
+            _expires=platform_compat.deadline_now() + TICKET_TTL_SECS,
         )
         with self._lock:
-            now = time.monotonic()
+            now = platform_compat.deadline_now()
             self._tickets = {t for t in self._tickets if t._expires > now}
             self._tickets.add(ticket)
         await self._audit_async(operation, "allowed", resources, "")
@@ -662,9 +663,12 @@ class AwsCliSDK:
             return CONSENT_REQUIRED
         if region and region != ticket.region:
             return REGION_MISMATCH
-        if time.monotonic() >= ticket._expires:
+        # The consent file first, then the clock, and nothing between that check and the
+        # answer: a host that slept through the read may have outlived the ticket.
+        record = _grant_record(service)
+        if platform_compat.deadline_now() >= ticket._expires:
             return CONSENT_REQUIRED
-        return "" if _grant_record(service) == ticket._grant else CONSENT_CHANGED
+        return "" if record == ticket._grant else CONSENT_CHANGED
 
     def _account_refusal(self, service: str, ticket: ConsentTicket) -> str:
         """Why the profile bills an account other than the ticket's, or ``""``. Blocking.
@@ -875,7 +879,7 @@ class AwsCliSDK:
         if not bucket:
             return
         with self._lock:
-            now = time.monotonic()
+            now = platform_compat.deadline_now()
             self._created = {b: c for b, c in self._created.items() if c._expires > now}
             self._created[bucket] = CreatedBucket(
                 bucket=bucket,
@@ -926,7 +930,7 @@ class AwsCliSDK:
             raise self._refuse(operation, INVALID_ARGS)
         resources = f"bucket={bucket}" if BUCKET_NAME_RE.fullmatch(bucket) else ""
         with self._lock:
-            now = time.monotonic()
+            now = platform_compat.deadline_now()
             created = self._created.pop(bucket, None)
         if created is None or created._expires <= now:
             raise self._refuse(operation, NOT_JUST_CREATED, resources=resources)
@@ -940,6 +944,7 @@ class AwsCliSDK:
             taken.bucket,
             taken.profile,
             taken.region,
+            account=taken.consent.account,
             refusal=lambda: self._step_refusal(taken),
             audit=audit,
         )

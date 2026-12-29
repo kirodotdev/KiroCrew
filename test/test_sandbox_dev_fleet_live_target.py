@@ -10,9 +10,9 @@ is carved out.
 That carve-out was a hole, and this file exists to keep it closed: the backend spawns
 ``npm ci`` / build steps for arbitrary worktrees, a nested sandbox is denied by design,
 so those children run inside the backend's namespace — a leaf the backend could write,
-a worktree's lifecycle script could write. The cutover therefore moved into the GATEWAY
-process (``dev_fleet/gateway_routes.py``, pinned by ``test_dev_fleet_gateway_routes``),
-and what the sandbox keeps is:
+a worktree's lifecycle script could write. The cutover therefore runs in the GATEWAY
+process (``dashboard/handlers/gateway_cutover.py``, pinned by
+``test_gateway_cutover_routes``), and what the sandbox keeps is:
 
 * the mask, in every mode, on both platforms -- in the namespace plan the Linux
   launcher is handed and in the Seatbelt profile -- with NO owned-leaf exemption
@@ -25,6 +25,7 @@ and what the sandbox keeps is:
 
 from __future__ import annotations
 
+import errno
 import inspect
 import json
 import os
@@ -33,7 +34,7 @@ import sys
 
 import pytest
 
-from kiro_crew import sandbox, sandbox_plan
+from kiro_crew import platform_compat, sandbox, sandbox_plan
 from kiro_crew.service import live_target
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX launcher only")
@@ -188,6 +189,21 @@ class TestSeatbeltDeniesTheAbsentPointer:
         assert denied and not any(os.path.exists(path) for path in denied)
 
 
+def _skip_unless_the_rename_works_in(directory) -> None:
+    """Skip where the host has the no-replace rename but refuses it, or lacks it."""
+    (directory / "rename-probe").touch()
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        platform_compat.rename_noreplace(
+            "rename-probe", "rename-probed", src_dir_fd=fd, dst_dir_fd=fd
+        )
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"no atomic no-replace rename here: {exc}")
+    finally:
+        os.close(fd)
+    (directory / "rename-probed").unlink()
+
+
 class TestTheMaskGetsAMountTarget:
     """``mount(2)`` cannot mask an absent path, and the crew home root is writable.
 
@@ -290,6 +306,50 @@ class TestTheMaskGetsAMountTarget:
         target = sandbox._materialize_live_target_mask_target()
         assert target is not None
         assert os.stat(target).st_nlink == 1
+
+    @_POSIX_ONLY
+    def test_a_spawn_that_starts_during_the_publish_is_not_refused(self, crew_home, monkeypatch):
+        """On a new data home several spawns start together. One that looks at the pointer
+        the moment it appears must find one name, not the publisher's own temp as a second."""
+        _skip_unless_the_rename_works_in(crew_home)
+        others: list[str] = []
+
+        def _another_spawn_after(publish):
+            def _publish(*args, **kwargs):
+                publish(*args, **kwargs)
+                try:
+                    sandbox._materialize_live_target_mask_target()
+                    others.append("started")
+                except sandbox.SandboxCeilingUnsealable as exc:
+                    others.append(str(exc))
+
+            return _publish
+
+        monkeypatch.setattr(os, "link", _another_spawn_after(os.link))
+        monkeypatch.setattr(
+            platform_compat,
+            "rename_noreplace",
+            _another_spawn_after(platform_compat.rename_noreplace),
+        )
+
+        assert sandbox._materialize_live_target_mask_target() is not None
+        assert others == ["started"]
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize(
+        "refusal", [NotImplementedError("NFS"), PermissionError(errno.EPERM, "blocked call")]
+    )
+    def test_a_host_without_the_rename_still_publishes(self, crew_home, monkeypatch, refusal):
+        def _unavailable(*args, **kwargs):
+            raise refusal
+
+        monkeypatch.setattr(platform_compat, "rename_noreplace", _unavailable)
+
+        target = sandbox._materialize_live_target_mask_target()
+
+        assert target == str(crew_home / sandbox._LIVE_TARGET_LEAF)
+        assert os.stat(target).st_nlink == 1
+        assert list((crew_home / sandbox._LIVE_TARGET_STAGING_LEAF).iterdir()) == []
 
     def test_a_pre_existing_pointer_with_a_second_hard_link_refuses_the_spawn(
         self, crew_home

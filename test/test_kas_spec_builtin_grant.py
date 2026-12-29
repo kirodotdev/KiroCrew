@@ -26,6 +26,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from denied_builtins_on import config_with_builtins_on, manager_with_builtins_on
 from test_tool_call_classification_kas import _kas_builtin_flow
 
 from kiro_crew.acp import kas_agents, kas_spec_carry
@@ -43,7 +44,6 @@ from kiro_crew.hooks import (
     TOOL_AUTO_APPROVE,
     TOOL_DENY,
     HookManager,
-    HooksConfig,
     hook_gate_kwargs,
 )
 from kiro_crew.platform import context as ctx_mod
@@ -86,7 +86,7 @@ def _read(path: str) -> AcpEvent:
 
 def _judge(event: AcpEvent, grants: set[str] | frozenset[str], **surface: Any):
     event.spec_granted_builtins = frozenset(grants)
-    return HookManager(HooksConfig(**surface.pop("config", {}))).on_tool_call(
+    return HookManager(config_with_builtins_on(**surface.pop("config", {}))).on_tool_call(
         event.title, **hook_gate_kwargs(event), **surface
     )
 
@@ -191,7 +191,7 @@ def _facts(event: AcpEvent, grants: set[str], **surface: Any):
 
     event.spec_granted_builtins = frozenset(grants)
     return GateFacts(
-        HookManager(),
+        manager_with_builtins_on(),
         ToolCall.from_event(event),
         session_key="",
         agent="",

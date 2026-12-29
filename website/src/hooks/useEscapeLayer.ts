@@ -91,7 +91,7 @@ function push(layer: Layer): () => void {
  *  a new callback identity never re-registers (and never reorders) the layer;
  *  returning nothing means 'take'. A layout effect, so the layer is armed in
  *  the commit that shows its surface: a passive effect can run a task later,
- *  and a press made in that gap was missed (UpdateFoundModal). */
+ *  and a press made in that gap was missed. */
 export function useEscapeLayer(active: boolean, onEscape: (e: KeyboardEvent) => EscapeVerdict | void, priority = 0): void {
   const hidden = useLocalCrewHidden()
   const handler = useRef(onEscape)

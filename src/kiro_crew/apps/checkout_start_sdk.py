@@ -7,10 +7,8 @@ in-process route bringing up a preview instance from a worktree, has to see thos
 and be seen by them: it must not start while a removal holds the checkout, and no removal
 may begin while it runs. The registry is gateway memory
 (:mod:`kiro_crew.gateway_cutover.leases`), so only code in the gateway's process can hold
-it, and this is the public spelling of that hold. The hold lives here rather than in the
-``gateway_cutover`` package, whose every module Dev Fleet's wheel copy mirrors as an owner
-of its ``live`` facade; it reads the registries through ``leases`` at call time and keeps
-no state of its own.
+it, and this is the public spelling of that hold. The hold reads the registries through
+``leases`` at call time and keeps no state of its own.
 
 It is reached by the grant that already reaches the lease route: the app's approved exact
 ``permissions.api`` entry ``=/api/gateway/live-target/removal-lease``, with its owner's

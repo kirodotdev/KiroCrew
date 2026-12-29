@@ -12,6 +12,7 @@ top level without circular dependencies (agent.py imports cli.py).
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -21,9 +22,10 @@ from collections.abc import Collection, Iterable, Mapping, Sized
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, open_access_control_source
 from kiro_crew.config.paths import kiro_home
-from kiro_crew.mcp_provenance import SOURCE_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, SOURCE_KEY, WITHHELD_KEY
 from kiro_crew.user_json import loads_user_json
 
 #: kiro-cli's enterprise-governance discriminator. The spec WRITER owns the
@@ -77,6 +79,48 @@ def mcp_entry_installs_server(entry: Any) -> bool:
     grant an installed server gets. The MCP page's placeholder does neither.
     """
     return mcp_entry_names_launch(entry) or mcp_entry_is_registry_governed(entry)
+
+
+#: A server's whole launch: the stdio unit, and the remote one with the OAuth client
+#: that belongs to its ``url`` (the wire ``oauth``/``oauthScopes`` and ``mcp_utils``'
+#: internal ``scopes``/``clientId``).
+_LAUNCH_KEYS = (
+    "command",
+    "args",
+    "env",
+    "url",
+    "headers",
+    "type",
+    "oauth",
+    "oauthScopes",
+    "scopes",
+    "clientId",
+)
+
+
+def adopt_copied_launch(entry: dict, spec: dict) -> bool:
+    """Give a copy of a global's server the launch *spec* declares, and say whether it did.
+
+    A rebuild copies a Kiro-global server into the agent spec stamped
+    :data:`~kiro_crew.mcp_provenance.COPIED_KEY` and merges the next rebuild onto that
+    copy. ``mcp_sources._merge_command_unit`` follows a stdio source on a stdio copy;
+    when either side is remote (:func:`mcp_entry_is_remote`), the copy takes its whole
+    launch here, as a fresh copy would, so an old ``command`` never runs beside a new
+    ``url``, and ``headers`` and an OAuth client never outlive their ``url``. The
+    rebuild's own withheld mute (:data:`~kiro_crew.mcp_provenance.WITHHELD_KEY`) judged
+    the launch replaced, so it goes too and the pass decides afresh. False, with *entry*
+    untouched, for an unstamped entry (the user's own), a *spec* that starts nothing,
+    and stdio on both sides.
+    """
+    if entry.get(COPIED_KEY) is not True or not mcp_entry_names_launch(spec):
+        return False
+    if not (mcp_entry_is_remote(spec) or mcp_entry_is_remote(entry)):
+        return False
+    for key in (*_LAUNCH_KEYS, WITHHELD_KEY):
+        entry.pop(key, None)
+    # Copies: later passes mutate the entry, which must never alias the source.
+    entry.update(copy.deepcopy({k: spec[k] for k in _LAUNCH_KEYS if k in spec}))
+    return True
 
 
 #: ``type`` values that name a remote transport, as the agent spec schema and the
@@ -240,6 +284,13 @@ def mcp_server_muted_in_any_store(
     """
     if mcp_entry_is_muted(agent_entry):
         return True
+    if isinstance(agent_entry, Mapping):
+        from kiro_crew.mcp_server_policy import refusal
+
+        # A declaration no config scope holds can still name a server the
+        # organization's policy refuses.
+        if refusal(name, agent_entry):
+            return True
     from kiro_crew.mcp_utils import mcp_server_alias
 
     if scope_muted is None:
@@ -249,6 +300,9 @@ def mcp_server_muted_in_any_store(
 
 def mcp_scope_muted_aliases() -> frozenset[str]:
     """The canonical aliases of every server some MCP config scope mutes.
+
+    A server the organization's policy refuses (``mcp_server_policy``) is in the set
+    too: every reader of it decides what may start, and that one may not.
 
     The scope half of :func:`mcp_server_muted_in_any_store`, read once, for a
     caller deciding many servers in one pass (the gateway rewriter). Same files,
@@ -264,7 +318,9 @@ def mcp_scope_muted_aliases() -> frozenset[str]:
     except Exception:
         logger.debug("could not read the MCP scopes for the mute check", exc_info=True)
         return frozenset()
-    return frozenset(
+    from kiro_crew.mcp_server_policy import refused_aliases
+
+    return refused_aliases(by_source) | frozenset(
         mcp_server_alias(key)
         for servers in by_source.values()
         if isinstance(servers, dict)
@@ -645,8 +701,11 @@ def clean_stale_managed_mcp() -> list[str]:
     return removed
 
 
-def _replace_mcp_json(content: str) -> None:
+def _replace_mcp_json(content: str, path: Path | None = None) -> None:
     """Publish *content* as the global mcp.json by temp file + rename, never in place.
+
+    *path* names the file when the caller holds its own spelling of it (the app
+    bridge's legacy scrub); by default it is :func:`_kiro_mcp_json`.
 
     An in-place rewrite truncates first, and a reader that lands in that window
     sees a 0-byte file -- which the session-start reader deliberately treats as
@@ -661,19 +720,26 @@ def _replace_mcp_json(content: str) -> None:
     this process -- so a file another user owns is refused with ``OSError``
     rather than silently taken over; the caller already treats that as "could
     not clean", the same outcome as an unwritable file.
+
+    On Windows there are no mode bits to carry, and the file holds projected
+    MCP secrets, so the replacement gets an owner-only DACL instead of its
+    folder's inherited one: an owner-only file stays owner-only and a broadly
+    inherited one is narrowed. kiro-cli runs as the same user.
     """
-    target = _kiro_mcp_json().resolve()
+    target = (path or _kiro_mcp_json()).resolve()
     src_fd = open_access_control_source(target)
     try:
         info = os.fstat(src_fd) if src_fd is not None else target.stat()
         geteuid = getattr(os, "geteuid", None)  # absent on Windows
         if geteuid is not None and info.st_uid != geteuid():
             raise PermissionError(f"{target} is owned by uid {info.st_uid}; not replacing it")
+        windows = not platform_compat.IS_POSIX
         atomic_write(
             target,
             content,
-            mode=stat.S_IMODE(info.st_mode),
+            mode=None if windows else stat.S_IMODE(info.st_mode),
             preserve_access_control_from=src_fd,
+            restrict_to_owner=windows,
         )
     finally:
         if src_fd is not None:

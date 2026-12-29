@@ -21,7 +21,7 @@ let failed = 0
 // Every scene at a phone width; the Sharing row also at a desktop width, where
 // it is a table row.
 const shots = [
-  ...['page', 'review', 'value', 'dialog', 'row'].map(scene => ({ scene, width: 420, suffix: '' })),
+  ...['page', 'review', 'value', 'dialog', 'row', 'credentials'].map(scene => ({ scene, width: 420, suffix: '' })),
   { scene: 'row', width: 1100, suffix: '-desktop' },
 ]
 for (const { scene, width, suffix } of shots) {

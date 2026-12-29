@@ -16,9 +16,10 @@ read and patch them there. This module owns:
   (:func:`_replay_initialize`);
 * the server with no tools a ``--refuse`` stub answers as, never reaching the daemon
   (:func:`_serve_refusal`);
-* the reconnect after a live connection dies: its budget, its backoff, and the bounded
+* the reconnect after a live connection dies: its budget, its backoff, the bounded
   hold of kiro-cli's requests while the link is down (:func:`_reconnect`,
-  :func:`_drain_while_disconnected`, :func:`_reconnect_while_draining`).
+  :func:`_drain_while_disconnected`, :func:`_reconnect_while_draining`), and the error
+  every later request gets once no reconnect can help (:func:`_serve_terminal_error`).
 
 It logs under the stub's logger, defined in :mod:`kiro_crew.mcp_gateway.stub_bridge`. It never imports the facade.
 """
@@ -626,6 +627,58 @@ async def _serve_capacity_refusal(
     return 0
 
 
+async def _serve_terminal_error(
+    session: StubSession,
+    stop_event: asyncio.Event,
+    *,
+    message: str,
+    pool_label: str,
+) -> int:
+    """Answer every request kiro-cli sends with *message* until it hangs up.
+
+    The stub's last state, once ``initialize`` was consumed and a lost gateway
+    connection (``StubSession.RECONNECTABLE``) could not be restored, under a
+    kiro-cli the Kiro CLI harness started.
+    That kiro-cli read this server's tools at session start and keeps sending
+    it calls for the rest of the session, so after an exit each later call
+    fails the whole turn as a closed transport. Each gets *message*
+    instead, at once, and nothing is forwarded anywhere:
+    the same shape as :func:`_serve_capacity_refusal`. Notifications are
+    dropped (they have no id to answer). Returns 0 on stdin EOF or once
+    *stop_event* is set, and 1 when an answer cannot be written.
+    """
+    stop: "asyncio.Future[Any]" = asyncio.ensure_future(stop_event.wait())
+    try:
+        while True:
+            read: "asyncio.Future[Any]" = asyncio.ensure_future(session.next_line())
+            done, _ = await asyncio.wait({read, stop}, return_when=asyncio.FIRST_COMPLETED)
+            if read not in done:
+                read.cancel()
+                return 0
+            line = read.result()
+            if not line:
+                return 0
+            msg = parse_json_object_line(line)
+            if msg is None or "method" not in msg or "id" not in msg:
+                continue
+            error = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": {"code": -32603, "message": message},
+            }
+            payload = (json.dumps(error, separators=(",", ":")) + "\n").encode("utf-8")
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(_write_stdout_line, payload),
+                    timeout=_ERROR_EMIT_TIMEOUT_SECS,
+                )
+            except (asyncio.TimeoutError, OSError, ValueError):
+                logger.warning("could not answer a call after the bridge ended pool=%s", pool_label)
+                return 1
+    finally:
+        stop.cancel()
+
+
 #: The ``protocolVersion`` a refusing stub answers ``initialize`` with: the one Kiro
 #: Crew's own MCP servers answer kiro-cli with (``mcp_shared_dispatch``).
 _REFUSAL_PROTOCOL_VERSION = "2024-11-05"
@@ -1145,6 +1198,7 @@ async def _reconnect(
             continue
         if status != _REPLAY_OK:
             await _safe_close(writer)
+            session.server_replaced = detail == "handshake_result_changed"
             logger.warning(
                 "stub reconnect: refusing the new gateway generation (%s) pool=%s",
                 detail,

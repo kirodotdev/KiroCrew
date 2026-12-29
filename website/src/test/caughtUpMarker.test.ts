@@ -91,6 +91,21 @@ describe('findUnreadRun', () => {
     expect(findUnreadRun([msg(T[0]), msg(T[1]), queued], T[1])).toBeNull()
     expect(findUnreadRun([msg(T[0]), msg(T[1]), queued, msg(T[3])], T[1])).toEqual({ startId: T[3], count: 1 })
   })
+  it("starts after the reader's own last message, never at or above it", () => {
+    // The reader sent T[1] and T[3] after the marker T[0]; only the reply
+    // after the LAST of them is new.
+    const rows = [msg(T[0]), msg(T[1], 'user'), msg(T[2]), msg(T[3], 'user'), msg('a')]
+    const mine = () => true
+    expect(findUnreadRun(rows, T[0], undefined, mine)).toEqual({ startId: 'a', count: 1 })
+    // Nothing after the last send: no run, the default bottom placement.
+    expect(findUnreadRun(rows.slice(0, 4), T[0], undefined, mine)).toBeNull()
+    // A user row at or before the marker changes nothing.
+    expect(findUnreadRun([msg(T[0], 'user'), msg(T[1]), msg(T[2])], T[1], undefined, mine)).toEqual({ startId: T[2], count: 1 })
+    // A row that is not the reader's own (a teammate's), or no `own` test at
+    // all, moves nothing.
+    expect(findUnreadRun(rows, T[0], undefined, (m) => m.ts !== T[3])).toEqual({ startId: T[2], count: 3 })
+    expect(findUnreadRun(rows, T[0])).toEqual({ startId: T[1], count: 4 })
+  })
 
   it('needs a durable id on the first unseen message', () => {
     const noTs = [msg(T[0]), { role: 'assistant', content: 'streaming', cls: '' } as ChatMessage]

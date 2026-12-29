@@ -1,0 +1,2 @@
+#56282
+The chat slots' open takes memory_mode: persistent (or normal), incognito or temporary, stamped on a new slot only.

@@ -183,7 +183,8 @@ class TestMaybeStartFeishu:
         )
         assert "pip" not in badge
         # The log line keeps the short pip hint, naming the DEPENDENCY rather
-        # than `kirocrew[feishu]`: this project is not on an index.
+        # than `kirocrew[feishu]`: Kiro Crew is not on PyPI, so that form can fetch
+        # a different project.
         log = next(
             r.getMessage() for r in caplog.records if "needs the lark-oapi extra" in r.getMessage()
         )

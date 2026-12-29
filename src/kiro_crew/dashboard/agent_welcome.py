@@ -134,3 +134,12 @@ async def refresh_welcome_preview(state: "DashboardState", slot: "_ChatSlot") ->
     slot._welcome_preview = (*binding, text)
     if text != shown:
         state.push_slots_update()
+
+
+async def refresh_restored_welcome_previews(state: "DashboardState") -> None:
+    """Read the greeting again for each chat with no row once a gateway start has
+    restored the chats, since ``slot._welcome_preview`` is not persisted. Each read
+    is :func:`refresh_welcome_preview`'s; the start does not wait for them."""
+    for slot in list(state._slots.values()):
+        if not _has_rows(slot):
+            await refresh_welcome_preview(state, slot)

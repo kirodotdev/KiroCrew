@@ -24,12 +24,14 @@ import { offlineProps } from '../../utils/offline'
 
 import { i18nT } from '../../i18n/t'
 import { guidePick } from '../../uiLocations/targetRegistry'
-export default function AppListRow({ app, sources, busy, connected, onOpen, onGet, onUpdate, onEnable }: {
+export default function AppListRow({ app, sources, busy, connected, connecting = false, onOpen, onGet, onUpdate, onEnable }: {
   app: RegistryApp
   sources?: SourceName[]
   busy?: boolean
   /** The gateway connection flag: offline, Enable is refused. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   onOpen: (e?: React.MouseEvent | React.KeyboardEvent) => void
   onGet: () => void
   onUpdate: () => void
@@ -106,7 +108,7 @@ export default function AppListRow({ app, sources, busy, connected, onOpen, onGe
                 disabled={busy || !connected}
                 onClick={onEnable}
                 aria-describedby={needsDesktopApp(app) ? desktopHintId : undefined}
-                {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.appListRow.enable'))}
+                {...offlineProps(connected, i18nT('utils.offline.manage_apps'), i18nT('components.appstore.appListRow.enable'), connecting)}
               ><Power size={14} /> {i18nT('components.appstore.appListRow.enable')}</Btn>
               {needsDesktopApp(app) && (
                 <span className="inline-flex items-center gap-1 text-[12px] text-muted" title={i18nT('components.appstore.appListRow.desktop_app_hint')}>

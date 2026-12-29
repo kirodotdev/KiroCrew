@@ -42,12 +42,13 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.usage_cost",
     "kiro_crew.dashboard.handlers.usage_history",
 )
-#: ``usage_series`` and ``usage_outcome`` are sibling handlers that read the facade by
-#: attribute, not owners.
+#: ``usage_series``, ``usage_outcome`` and ``usage_wrapped`` are sibling handlers that
+#: read the facade by attribute, not owners.
 _NOT_OWNERS = frozenset(
     {
         "kiro_crew.dashboard.handlers.usage_series",
         "kiro_crew.dashboard.handlers.usage_outcome",
+        "kiro_crew.dashboard.handlers.usage_wrapped",
     }
 )
 

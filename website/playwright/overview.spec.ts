@@ -50,7 +50,8 @@ test.describe('Overview Page E2E Tests', () => {
   test('an old Overview usage link lands on the Usage report', async ({ page }) => {
     await page.goto('/settings/overview?view=usage', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(url => url.pathname === '/settings/usage' && url.searchParams.get('view') === 'usage')
-    await expect(page.getByTestId('side-panel-pane').getByRole('button', { name: 'Usage', exact: true })).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('usage-report')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByTestId('side-panel-pane').getByRole('button', { name: 'Usage', exact: true })).toHaveCount(0)
   })
 
   test('Memory page exposes the manual summarize action', async ({ page }) => {
@@ -63,13 +64,6 @@ test.describe('Overview Page E2E Tests', () => {
   })
 
   test.describe('Usage tab', () => {
-    test.beforeEach(async ({ page }) => {
-      await page.goto('/settings/usage', { waitUntil: 'domcontentloaded' })
-      // One summary card (Usage) exposes the drill-in verb; the WakaTime
-      // report has no card.
-      await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(1, { timeout: 10000 })
-    })
-
     // The drill-in's back button is named after the tab it returns to. The
     // section list has a Usage entry too, so the button is looked up inside
     // the pane only.
@@ -77,22 +71,18 @@ test.describe('Overview Page E2E Tests', () => {
       return page.getByTestId('side-panel-pane').getByRole('button', { name: 'Usage', exact: true })
     }
 
+    test('draws the usage report without a click', async ({ page }) => {
+      await page.goto('/settings/usage', { waitUntil: 'domcontentloaded' })
+      await expect(page.getByTestId('usage-report')).toBeVisible({ timeout: 10000 })
+      await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(0)
+    })
+
     test('opens the WakaTime report by its link and goes back', async ({ page }) => {
       // No card opens it: Settings > Secrets links here.
       await page.goto('/settings/usage?view=wakatime', { waitUntil: 'domcontentloaded' })
       await expect(backToUsage(page)).toBeVisible({ timeout: 5000 })
       await backToUsage(page).click()
-      await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(1, { timeout: 5000 })
-    })
-
-    test('drills into Usage and back', async ({ page }) => {
-      await page.getByRole('button', { name: 'View details' }).click()
-      // The drill-in chrome (back affordance) is the reliable marker — the
-      // Usage report body varies with provider billing capabilities.
-      await expect(page).toHaveURL(url => url.searchParams.get('view') === 'usage')
-      await expect(backToUsage(page)).toBeVisible({ timeout: 5000 })
-      await backToUsage(page).click()
-      await expect(page.getByRole('button', { name: 'View details' })).toHaveCount(1, { timeout: 5000 })
+      await expect(page.getByTestId('usage-report')).toBeVisible({ timeout: 5000 })
     })
   })
 })

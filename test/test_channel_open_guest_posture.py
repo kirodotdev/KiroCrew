@@ -136,6 +136,51 @@ def test_weixin_policy_closed_mid_ingestion_keeps_the_guest_posture(tmp_path, mo
     _assert_guest(turn)
 
 
+def test_weixin_open_stranger_gets_no_dashboard_link(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import kiro_crew.dashboard.token_auth as token_auth
+    import kiro_crew.weixin.transport_dispatch as td
+
+    d, _seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    d.cfg.dashboard = SimpleNamespace(url="http://localhost:8765")
+    real = token_auth.generate_token
+    minted: list[int] = []
+
+    def mint(subject, *, ttl_seconds, **kw):
+        minted.append(ttl_seconds)
+        return real(subject, ttl_seconds=ttl_seconds, **kw)
+
+    audited: list[dict] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(token_auth, "generate_token", mint)
+    # raising=False: with the command's code reverted (prove.py) there is no
+    # ``sel`` here, and the assertions below, not this patch, must catch that.
+    monkeypatch.setattr(td, "sel", lambda: recorder, raising=False)
+    asyncio.run(d.handle_message(_msg("/dashboard", user="stranger-1")))
+    # Nothing is minted, and the refusal itself is audited as denied.
+    assert minted == []
+    assert [(a["operation"], a["outcome"], a["caller"]) for a in audited] == [
+        ("weixin.dashboard_token", "denied", "weixin:stranger-1")
+    ]
+    # The stranger is answered, without a link.
+    assert d.client.sent and "?token=" not in d.client.sent[-1]["text"]
+
+    # A listed sender on the same open policy gets a link for a one-hour session,
+    # audited, and the reply names the shorter window to open it in.
+    asyncio.run(d.handle_message(_msg("/dashboard", user="owner-1")))
+    assert minted == [3600]
+    assert [(a["operation"], a["outcome"], a["resources"]) for a in audited[1:]] == [
+        ("weixin.dashboard_token", "ok", "ttl=3600")
+    ]
+    assert "?token=" in d.client.sent[-1]["text"]
+    from kiro_crew.messaging.commands import format_ttl
+
+    # Only the text before the token: a random token could spell "5m" itself.
+    head = d.client.sent[-1]["text"].split("?token=")[0]
+    assert format_ttl(token_auth.LINK_WINDOW_SECS) in head and format_ttl(3600) in head
+
+
 # ── WeCom ─────────────────────────────────────────────────────────────────────
 
 
@@ -278,6 +323,63 @@ def test_wecom_listed_transcript_keeps_the_operator_agent(tmp_path, monkeypatch)
     d, turn = _wecom_turn(monkeypatch, "alice")
     meta, _slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
     assert meta.get("agent") == "kirocrew"
+
+
+# ── The key alone says a guest's session is one: a dashboard turn starts it by its key ──
+
+
+def _keys(channel: str, tmp_path, monkeypatch) -> tuple[str, str]:
+    """The session keys *channel* builds for a guest and for a listed sender."""
+    if channel == "whatsapp":
+        from test_whatsapp_dispatch import _make as _whatsapp
+
+        d, scope = _whatsapp()[0], "447711111111@s.whatsapp.net"
+        return d._session_key(scope, is_operator=False), d._session_key(scope)
+    if channel == "weixin":
+        d = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])[0]
+        return d._session_key("stranger-1"), d._session_key("owner-1")
+    d = _wecom(monkeypatch, allow_all=True, allowed=["alice"])[0]
+    return d._session_key("mallory"), d._session_key("alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["weixin", "wecom", "whatsapp"])
+async def test_a_dashboard_start_knows_a_guests_session_by_its_key(channel, tmp_path, monkeypatch):
+    from kiro_crew.messaging.dispatch import guest_allocation_kwargs, is_guest_session_key
+    from kiro_crew.messaging.dispatch_tools import _toolless_turn_work_dir
+
+    guest, listed = _keys(channel, tmp_path, monkeypatch)
+    assert (is_guest_session_key(guest), is_guest_session_key(listed)) == (True, False)
+    as_the_channel = {"crew_agent": "", "cwd": str(_toolless_turn_work_dir(guest))}
+    assert await guest_allocation_kwargs(guest, TOOLLESS_TURN_AGENT) == as_the_channel
+    # A guest's tab on another agent, and a listed sender's tab on this one: neither is a
+    # start the channel makes.
+    assert await guest_allocation_kwargs(guest, "shop-helper") == {}
+    assert await guest_allocation_kwargs(listed, TOOLLESS_TURN_AGENT) == {}
+
+
+@pytest.mark.parametrize(
+    "key, shared",
+    [
+        ("webex:kirocrew:forum:space:R1", True),
+        ("webex:kirocrew:forum:space:R1:gen2", True),
+        ("feishu:shop-helper:forum:oc_1", True),
+        ("whatsapp:kirocrew:forum:1-2@g.us", True),
+        (f"whatsapp:{TOOLLESS_TURN_AGENT}:forum:1-2@g.us:guest", True),
+        (f"wecom:{TOOLLESS_TURN_AGENT}:direct:mallory", True),
+        ("webex:kirocrew:direct:ann@example.com", False),
+        # The channel's own turns carry the operator's full context in these two.
+        ("telegram:kirocrew:forum:-100:5", False),
+        ("discord:kirocrew:group:9", False),
+        ("unified:kirocrew", False),
+        ("dashboard:tab", False),
+        ("", False),
+    ],
+)
+def test_the_session_key_says_whether_others_read_the_conversation(key, shared):
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
+    assert is_shared_session_key(key) is shared
 
 
 # ── Generation seed: the guest bucket counts, so /new after a restart never reuses it ──

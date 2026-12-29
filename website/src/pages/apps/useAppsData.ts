@@ -207,6 +207,8 @@ export type AppsData = {
    * them: their apps are missing from the shelf, or shown as last synced.
    */
   registryFetchFailures: RegistryFetchFailure[]
+  /** Published usage score per app name for the Recommended order; empty when none. */
+  usageScores: Readonly<Record<string, number>>
   /** The Library list: installed apps with update state attached. */
   installedApps: LibraryApp[]
   /** Library apps Update All would touch (gateway-lifecycle with a pending update). */
@@ -381,6 +383,24 @@ function normalizeRegistryFetchFailures(value: unknown): RegistryFetchFailure[] 
  * not see normalization's fallbacks (`AppDetailPage` hands a built-in row to
  * the row-first `mergeBuiltinRow`). Every other reader uses `apps`.
  */
+/** Stable empty answer, so a listing without scores does not re-run the sort memo. */
+const NO_USAGE_SCORES: Readonly<Record<string, number>> = Object.freeze({})
+
+/**
+ * The published usage scores, screened at the fetch boundary like the other
+ * presentation fields: only a finite number in [0, 1] under a string key is
+ * kept, and anything else -- a missing field, an array, a NaN -- reads as no
+ * score for that app.
+ */
+export function normalizeUsageScores(raw: unknown): Readonly<Record<string, number>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return NO_USAGE_SCORES
+  const out: Record<string, number> = {}
+  for (const [name, score] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1) out[name] = score
+  }
+  return out
+}
+
 export async function registryQueryFn(): Promise<{
   apps: RegistryApp[]
   rawApps: unknown[]
@@ -389,6 +409,7 @@ export async function registryQueryFn(): Promise<{
   registryFetchFailures: RegistryFetchFailure[]
   categoryOrder: string[]
   editorialSections: EditorialBlock[]
+  usageScores: Readonly<Record<string, number>>
 }> {
     const res = await api.listRegistry()
     // Normalize at the single fetch boundary: registry_pipeline/manifests.py
@@ -472,14 +493,17 @@ export async function registryQueryFn(): Promise<{
       registryFetchFailures: normalizeRegistryFetchFailures(res.registryStatus),
       categoryOrder: publishedOrder,
       editorialSections: publishedSections,
+      usageScores: normalizeUsageScores(res.usageScores),
     }
 }
 
-export default function useAppsData(): AppsData {
+/** `rereadOnMount` reads the app list again on each mount: nothing says when an app's own server ends. */
+export default function useAppsData({ rereadOnMount = false }: { rereadOnMount?: boolean } = {}): AppsData {
   const libraryViewRef = useRef(new Map<string, LibrarySlot>())
   const { data: apps = [], isLoading: appsLoading, error: appsError } = useQuery<InstalledApp[]>({
     queryKey: ['apps'],
     queryFn: () => api.listApps(),
+    refetchOnMount: rereadOnMount ? 'always' : true,
     // The ['apps'] cache is shared with observers that fetch it raw
     // (MigrationCheck, the command palette's apps provider), and React Query
     // keeps one queryFn per key — whichever observer registered last fetches.
@@ -497,6 +521,7 @@ export default function useAppsData(): AppsData {
     registryFetchFailures: RegistryFetchFailure[]
     categoryOrder: string[]
     editorialSections: EditorialBlock[]
+    usageScores: Readonly<Record<string, number>>
   }>({
     queryKey: ['registry'],
     // Shared fetch boundary — see registryQueryFn's contract comment.
@@ -746,6 +771,7 @@ export default function useAppsData(): AppsData {
     catalogUnavailable: registryData?.catalogUnavailable === true,
     catalogFetchSkipped: registryData?.catalogFetchSkipped === true,
     registryFetchFailures: registryData?.registryFetchFailures ?? NO_FETCH_FAILURES,
+    usageScores: registryData?.usageScores ?? NO_USAGE_SCORES,
     installedApps,
     updatables,
     announceAppsChanged,

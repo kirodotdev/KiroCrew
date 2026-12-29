@@ -23,7 +23,7 @@ import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, TypeGuard
+from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, Sequence, TypeGuard
 
 from kiro_crew import ssh_auth_sock_consent
 from kiro_crew.config.loader import KiroCrewConfig
@@ -763,8 +763,9 @@ async def _await_owner_port(
 def _backend_work_dir() -> Optional[str]:
     """The directory every resolved backend runs in, or ``None`` when it cannot be named.
 
-    It is the gateway's own default work dir, ``workspace_root()/_default``: the
-    one ``--work-dir`` the rewriter writes into every stub it generates. The
+    It is the gateway's own default work dir (``workspace_root()/_default``, or
+    ``<data home>/run/mcp-work`` on Windows): the one ``--work-dir`` the rewriter
+    writes into every stub it generates. The
     daemon names it itself rather than reading it from the PoolKey, because
     ``PoolKey.work_dir`` comes from a stub's register frame, and any same-user
     process on the socket can send a frame. The launch approval covers command,
@@ -802,6 +803,16 @@ def _target_spec(pool_key: PoolKey) -> str:
         or os.environ.get(legacy_base)
         or ""
     )
+
+
+def declared_launch(pool_key: PoolKey, command: str, args: Sequence[str]) -> tuple[str, list[str]]:
+    """The launch the operator approved for *pool_key*: its mapping, which *command* and
+    *args*, the resolved start, may have replaced (:func:`resolve_once_resolver`).
+
+    The resolved start itself when no mapping names one, as with an injected resolver.
+    """
+    mapped = shlex.split(_target_spec(pool_key))
+    return (mapped[0], mapped[1:]) if mapped else (command, list(args))
 
 
 def _target_unknown_reason(pool_key: PoolKey) -> str:

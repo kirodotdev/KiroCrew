@@ -610,7 +610,7 @@ async def test_the_dots_go_on_the_repaired_text_only(monkeypatch: pytest.MonkeyP
     caps = TransportCapabilities(max_message_chars=60, max_buttons=0)
     r = WhatsAppRenderer(transport, client, CHAT, caps)
     await r.on_turn_start()
-    await _stream(r, "The first bubble holds this sentence and it is long enough. KEYTAIL next")
+    await _stream(r, "The first bubble holds this sentence and it is long enough.\nKEYTAIL next\n")
     r.note_message_below()
     await _stream(r, " one. " + ANSWER)
     await r.on_done()

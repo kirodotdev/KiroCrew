@@ -37,10 +37,24 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
 from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import await_until
+
+
+def _assert_turn_ended_row(slot) -> None:
+    """The compaction failure that queued no retry closed its turn with one row."""
+    rows = [
+        m for m in slot.messages if m.get("content") == gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT
+    ]
+    assert len(rows) == 1, slot.messages
+    meta = rows[0].get("meta") or {}
+    assert meta.get("notice") == gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED
+    # Terminal: no retry is queued, so the row is not tagged as one.
+    assert meta.get("kind") is None
+
 
 #: A native sub-agent row of the turn's own roster, already finished.
 _DONE_CHILD = {
@@ -1148,13 +1162,14 @@ class TestRunChatRecoveryLadders:
         assert not any("Session stuck" in err for err in errors), errors
         assert slot._acp_pipe_death_retries == 0
         assert slot._queue == []
-        # The failure is still explained — by the compaction notice the status
-        # path appended, which is the only message this turn needs.
+        # The failure is explained by the compaction notice the status path
+        # appended, and the turn is closed by a row saying it ended.
         assert any(
             "Compaction failed" in m.get("content", "")
             and "context window exceeded" in m.get("content", "")
             for m in slot.messages
         ), slot.messages
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_compaction_failure_resets_the_abandoned_backend_session(self, tmp_path):
@@ -1173,6 +1188,188 @@ class TestRunChatRecoveryLadders:
         state.sessions.reset.assert_awaited_once()
         assert slot._queue == []
         assert slot._acp_pipe_death_retries == 0
+
+    @pytest.mark.asyncio
+    async def test_a_requeued_turn_makes_a_marker_durable_without_placing_it(self, tmp_path):
+        """Both halves matter and they pull apart. A marker held mid-turn has no durable
+        copy until something writes one, so a restart before the next save drops it. But
+        RELEASING it at this seam appends its row before the re-queued turn's reply, which
+        moves the boundary permanently. So the seam persists the hold and writes no row,
+        and the ladder's own later seam is what places the marker — after everything the
+        re-queued turn produced, never before it."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.dashboard.slot_buffers import DeferredHoldOutcome
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+
+        _set_stream(client, [_complete()])
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": effective_session_key(slot),
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        saved: list[list[str]] = []
+        persisted: list[str] = []
+
+        async def _spy(_state, saved_slot, **_kwargs):
+            saved.append([m.get("role") for m in saved_slot.messages])
+
+        def _persist_spy(_log, _slot_arg, key):
+            persisted.append(key)
+            return DeferredHoldOutcome(written=True, evidence=MagicMock())
+
+        slot._empty_response_retries = 0
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "save_slot_off_loop", new=_spy),
+            patch.object(chat_runner, "persist_held_markers_sync", new=_persist_spy),
+        ):
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        assert persisted, "the held marker was never given a durable copy"
+        for roles in saved:
+            assert (
+                SECTION_MARKER_ROLE not in roles
+            ), "a save wrote the marker row ahead of the auto-continued reply"
+        roles = [m.get("role") for m in slot.messages]
+        if SECTION_MARKER_ROLE in roles:
+            at = roles.index(SECTION_MARKER_ROLE)
+            earlier = [r for r in roles[:at] if r in ("user", "assistant", "inject")]
+            later = [r for r in roles[at + 1 :] if r in ("user", "assistant", "inject")]
+            assert earlier, "the marker was placed before any row of the re-queued turn"
+            assert not later, (
+                "the marker was released at the re-queue seam, so rows the turn wrote "
+                f"afterwards now sit below the boundary: {roles}"
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_landing_turn_saves_the_marker_after_its_reply_and_keeps_notes_held(
+        self, tmp_path
+    ):
+        """``append`` only marks the slot dirty, so a marker released after the turn's
+        save rides the periodic flush and a restart in that window drops it. It must
+        be IN the landing save, after the reply, while a held ``/note`` waits for
+        the queue cycle that follows the turn."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="item-42 is done."), _complete()])
+        session = effective_session_key(slot)
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": session,
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        slot._deferred_notes.append({"content": "held-note", "cls": "", "session": session})
+        saved: list[list[str]] = []
+        saved_text: list[list[str]] = []
+
+        async def _spy(_state, saved_slot, **_kwargs):
+            saved.append([m.get("role") for m in saved_slot.messages])
+            saved_text.append([m.get("content") or "" for m in saved_slot.messages])
+
+        with _quiet_sel(), patch.object(chat_runner, "save_slot_off_loop", new=_spy):
+            await chat_runner._run_chat(state, slot, "hello")
+
+        assert saved, "fixture: the landing save never ran"
+        roles = saved[-1]
+        assert SECTION_MARKER_ROLE in roles, "the marker missed the turn's last save"
+        assert roles.index("assistant") < roles.index(
+            SECTION_MARKER_ROLE
+        ), f"the marker was saved ahead of the reply it closes: {roles}"
+        assert all(
+            "held-note" not in text for text in saved_text
+        ), "the marker release wrote a /note into the turn's save"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_queues_its_own_continuation_keeps_the_marker_held(self, tmp_path):
+        """A promise-only turn lands its save, then queues a continuation whose reply
+        finishes the item. Releasing the marker into that save would put the boundary
+        one reply early, permanently. The same holds for the capacity-retry arm, which
+        also queues this turn's continuation through ``_queue_recovery``."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.dashboard.slot_buffers import DeferredHoldOutcome
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(
+            client,
+            [
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="I'll go ahead and run the gate now."),
+                _complete(),
+            ],
+        )
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": effective_session_key(slot),
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        saved: list[list[str]] = []
+        persisted: list[str] = []
+
+        async def _spy(_state, saved_slot, **_kwargs):
+            saved.append([m.get("role") for m in saved_slot.messages])
+
+        def _persist_spy(_log, _slot_arg, key):
+            persisted.append(key)
+            return DeferredHoldOutcome(written=True, evidence=MagicMock())
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "save_slot_off_loop", new=_spy),
+            patch.object(chat_runner, "persist_held_markers_sync", new=_persist_spy),
+        ):
+            await chat_runner._run_chat(state, slot, "hello")
+
+        assert any(
+            "auto-continuing once" in (m.get("content") or "") for m in slot.messages
+        ), "fixture: the promise-only continuation never fired"
+        assert saved, "fixture: the landing save never ran"
+        assert persisted, "the held marker was never given a durable copy"
+        assert (
+            SECTION_MARKER_ROLE not in saved[0]
+        ), "the landing save wrote the marker ahead of the continuation's reply"
+
+    @pytest.mark.asyncio
+    async def test_a_requeued_turn_with_nothing_held_still_saves_nothing(self, tmp_path):
+        """The re-queue skips persistence so it cannot bank an empty turn or skew
+        the reliability counters. Only a marker that would otherwise be lost earns
+        a save here, so with nothing held the skip must still hold."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [_complete()])
+        saved: list[str] = []
+
+        async def _spy(_state, _slot):
+            saved.append("save")
+
+        slot._empty_response_retries = 0
+        with _quiet_sel(), patch.object(chat_runner, "save_slot_off_loop", new=_spy):
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        assert saved == [], "an empty re-queue with nothing held must not persist"
 
     @pytest.mark.asyncio
     async def test_a_throttled_compaction_requeues_the_abandoned_message(self, tmp_path):
@@ -1226,6 +1423,8 @@ class TestRunChatRecoveryLadders:
 
         assert slot._compaction_failed_retries == 0
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        # The person's Stop already says the turn ended.
+        assert gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT not in _errors(slot)
 
     @pytest.mark.asyncio
     async def test_a_user_followup_outranks_the_throttle_requeue(self, tmp_path):
@@ -1244,6 +1443,7 @@ class TestRunChatRecoveryLadders:
 
         assert slot._compaction_failed_retries == 0
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_the_throttle_requeue_is_bounded(self, tmp_path):
@@ -1262,6 +1462,7 @@ class TestRunChatRecoveryLadders:
         assert slot._compaction_failed_retries == chat_runner._COMPACTION_FAILED_RETRIES
         assert slot._queue == []
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_a_transient_failure_after_output_is_not_replayed(self, tmp_path):
@@ -1285,6 +1486,7 @@ class TestRunChatRecoveryLadders:
         assert slot._compaction_failed_retries == 0
         assert slot._queue == []
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_tool_stall_recovery_names_the_stalled_tool(self, tmp_path):

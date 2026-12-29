@@ -42,10 +42,12 @@ if TYPE_CHECKING:
         _decode_capped,
         _governance_pinned_command_ids,
         _hook_tool_matches,
+        _hook_tool_regex_matches,
         _read_capped_stream,
         _script_hooks_capability_denied,
         current_context,
         effective_denied_regexes_from_config,
+        is_unc_shape,
         logger,
         platform_compat,
         redact_via_context,
@@ -136,14 +138,14 @@ def _hook_path(inherited: str) -> str:
     gateway has a PATH: an unset one stays unset, as on main, so the shell uses
     its own default. A set but empty PATH is kept: the shell reads it as the cwd.
     """
-    from kiro_crew.env import augmented_path, dedup_path
+    from kiro_crew.env import augmented_path, dedup_path, fit_child_path
 
     # The inherited value is kept verbatim (an empty entry still means the cwd);
     # only the appended dirs are deduplicated against it.
     added = dedup_path(inherited + os.pathsep + augmented_path(""))
     seen = set(dedup_path(inherited).split(os.pathsep))
     extra = [d for d in added.split(os.pathsep) if d and d not in seen]
-    return os.pathsep.join([inherited, *extra])
+    return fit_child_path(os.pathsep.join([inherited, *extra]), inherited)
 
 
 def _hook_subprocess_env(
@@ -287,9 +289,19 @@ async def run_script_hook(
     import functools
     from contextvars import copy_context
 
+    from kiro_crew.hook_event_governance import (
+        HookDecision,
+        event_refusal,
+        hook_agent,
+        hook_origin,
+        hook_refusal,
+        task_decided,
+    )
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
+        audit_append_queue_full,
+        hook_audit_executor,
         hook_prepare_executor,
     )
 
@@ -297,25 +309,36 @@ async def run_script_hook(
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
     # Offloaded: resolving the governance scope can walk the profile store, which
     # must not run on the gateway's shared event loop.
-    capability_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
-    gov_denied = capability_denied
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import event_refusal
-
-        # The policy's ``events`` list names the trigger events a hook may fire on.
-        gov_denied = await timing.hop("gov_event", event_refusal, sk, firing_event)
-    if not gov_denied:
-        from kiro_crew.hook_event_governance import hook_refusal
-
-        # The policy's ``hooks`` list names the hooks that may run.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+    # The checks are one decision: each hop reads the profile snapshot the first took.
+    decision = HookDecision()
+    gov_denied = capability_denied = None
+    # A folded copy (``joined``) runs as this hook, so a task profile of its own agent can
+    # refuse it; the agent comes from the hook, as a sub-agent's is judged on its parent's key.
+    copies = (hook, *getattr(hook, "joined", ()))
+    if len(copies) > 1 and not await timing.hop("gov_joined", decision.ask, task_decided, copies):
+        copies = (hook,)  # the surface alone decides, as it did the one hook it ran
+    for each in copies:
+        agent = hook_agent(each)
+        origin = await timing.hop("gov_origin", hook_origin, each)
+        capability_denied = await timing.hop(
+            "gov_capability", decision.ask, _script_hooks_capability_denied, sk, agent, origin
+        )
+        # The ``events``, ``hooks`` and ``commands`` lists, on the command read above.
+        gov_denied = capability_denied or await timing.hop(
+            "gov_event", decision.ask, event_refusal, sk, firing_event, agent, origin
+        )
+        gov_denied = gov_denied or await timing.hop(
+            "gov_hook", decision.ask, hook_refusal, sk, each, command, agent, origin
+        )
+        if gov_denied:
+            break
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
         hook.last_error = f"Blocked by governance: {gov_denied}"
         hook.run_count += 1
         _audit_governance_hook_decision(
-            sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied
+            sk, f"run_script_hook:{each.name or each.id}", "denied", gov_denied, agent
         )
         refusal = f"Blocked by governance policy: {gov_denied}"
         if capability_denied:
@@ -326,7 +349,7 @@ async def run_script_hook(
             tools = "" if firing_event == HOOK_EVENT_PRE_TOOL_USE else "; tools are not affected"
             refusal = (
                 f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
-                f"{hook_policy_name(hook)!r}, so it was not run{tools} ({gov_denied})"
+                f"{hook_policy_name(each)!r}, so it was not run{tools} ({gov_denied})"
             )
         return ScriptHookResult(
             hook_id=hook.id,
@@ -405,9 +428,135 @@ async def run_script_hook(
         hook_event = {"hook_event_name": firing_event, "cwd": os.getcwd()}
     stdin_data = json.dumps(hook_event).encode()
 
+    if hook.bundled_audit:
+        # The bundled shell-audit hook only appends one record, so the gateway writes
+        # that record itself: the same bytes to the same file, after the same checks
+        # above, without the sandbox plan and the ``sh`` + ``python3`` it would start.
+        # In-memory flag, set only for the shipped entry in its own spec slot.
+        from kiro_crew.shell_audit_record import append_shell_audit_record
+
+        if audit_append_queue_full():
+            # Appends already wait behind stuck workers: queueing this one too would
+            # hold its record in memory for as long as the data home stays stuck.
+            # Each skipped append is one failed run, logged as a warning.
+            error = "skipped the audit.log append: earlier appends are still waiting"
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
+        env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        try:
+            # Bounded like the process it replaces: a data home on a stuck mount
+            # must not hold the fire past the hook's own timeout. On its own pool,
+            # because a write that stalls keeps its worker after the timeout.
+            await asyncio.wait_for(
+                timing.hop(
+                    "audit_append",
+                    append_shell_audit_record,
+                    env,
+                    stdin_data,
+                    executor=hook_audit_executor(),
+                ),
+                timeout=hook.timeout,
+            )
+        except asyncio.TimeoutError:
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "timeout"
+            hook.last_error = f"Timed out after {hook.timeout}s"
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=f"Timed out after {hook.timeout}s",
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except OSError as exc:
+            error = redact_via_context(f"could not append to audit.log: {exc}")[:500]
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
+        hook.last_run = time.time()
+        hook.run_count += 1
+        hook.last_status = "ok"
+        hook.last_error = ""
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            exit_code=0,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            command=command,
+        )
+
+    # The lines the spawn shim's group anchor reads (``_GROUP_ANCHOR_SCRIPT``): an
+    # empty probe line it skips, and the release line that makes it leave. Spelled
+    # here, not imported: importing the shim would run its file from disk in the
+    # gateway. test_script_hooks_gateway_death fails if the release line drifts.
+    anchor_probe = b"\n"
+    anchor_release = b"release\n"
     proc: Any = None
+    # The write end of the pipe the spawn shim's group anchor reads (POSIX).
+    # Only this process holds it, so when the gateway dies abruptly the anchor
+    # reads end of file with no release line and kills the hook's group: the
+    # hook's deadline dies with the gateway's event loop, and so does the hook.
+    group_anchor = -1
+
+    def group_still_anchored() -> bool:
+        # Only the anchor reads the pipe, and a pipe with no reader refuses a
+        # write, so this one lands only while the anchor still holds the id.
+        try:
+            os.write(group_anchor, anchor_probe)
+        except OSError:
+            return False
+        return True
+
+    async def kill_the_hook() -> bool:
+        # SIGKILL the hook's tree, or its group once the shell is reaped. True
+        # when a kill was sent.
+        if proc.returncode is None:
+            try:
+                # Async variant offloads the Windows taskkill spawn — the hook
+                # timeout path already runs on the event loop, so we never want
+                # to stall it further while taskkill.exe walks the tree
+                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                return True
+            except ProcessLookupError:
+                # The loop has reaped the shell but not yet run the callback
+                # that publishes its exit: kill its group by the id, below.
+                if not platform_compat.IS_POSIX:
+                    raise
+        if platform_compat.IS_POSIX and group_still_anchored():
+            # The shell has exited and been reaped, but a child it left
+            # running (``cmd &``) may still be in its group. The shell led
+            # a session of its own, so its pid is that group's id, and the
+            # anchor in the group keeps the id from being handed on.
+            platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
+            return True
+        return False
+
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
+        from kiro_crew.channel_host.mcp_stdio import _spawn_tier
         from kiro_crew.sandbox import (
             create_subprocess_limited,
             sandboxed_spawn_argv,
@@ -429,8 +578,16 @@ async def run_script_hook(
         # branch under the spawn).
         if platform_compat.IS_WINDOWS:
             argv = ["cmd", "/c", command]
+            # cmd.exe refuses a network-share working directory and starts in
+            # C:\Windows. The drive letter mapped to that folder names the same folder.
+            if cwd and is_unc_shape(cwd):
+                # Imported here: chat_folders_paths imports kiro_crew.hooks at module scope.
+                from kiro_crew.dashboard.chat_folders_paths import _drive_spelling
+
+                cwd = await timing.hop("hook_cwd", _drive_spelling, cwd) or cwd
         else:
             argv = ["/bin/sh", "-c", command]
+
         # Route argv and the strict hook allowlist through the shared spawn
         # funnel. Besides filesystem isolation and cgroup limits, this lets an
         # outer systemd-run wrapper receive its user-bus locators while inserting
@@ -440,13 +597,28 @@ async def run_script_hook(
         # hook could run.
         # The prepare reads the caller's platform scope and governed sandbox
         # floor, so its own pool runs it in a copy of this task's context.
+        def _prepare_at_hook_tier(
+            argv: list[str], **kwargs: Any
+        ) -> tuple[list[str], dict[str, str], str | None]:
+            # The operator's ``agent.sandbox`` with the governance floor, never looser
+            # than ``standard``, as a channel server gets it: ``strict`` and ``cc`` hide
+            # from a hook what they hide from the agent, since a hook often runs a linter
+            # or test over the agent's folder and so loads files the agent wrote. Read
+            # here, on the prepare pool, because it reads the config.
+            tier = _spawn_tier()
+            # ``standard`` is the chokepoint's own default, so only a stricter tier is
+            # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            if tier != "standard":
+                kwargs["mode"] = tier
+            return sandboxed_spawn_argv(argv, **kwargs)
+
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
             argv,
             env=env,
             executor=hook_prepare_executor(),
             _prepare=functools.partial(
-                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+                copy_context().run, prepare_phase.worker(_prepare_at_hook_tier)
             ),
         )
         timing.end(prepare_phase)
@@ -496,16 +668,29 @@ async def run_script_hook(
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
             )
         else:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env=env,
-                cwd=cwd,
-                start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
-            )
+            # The anchor keeps the hook's group id from being reissued while the
+            # run may still signal it; the ``finally`` at the end releases it.
+            # It outlives the shell, so a gateway that is pid 1 would adopt it and,
+            # reaping only the children it started, leave it a zombie. There no
+            # anchor starts, so no kill by the reaped shell's id is sent.
+            anchor_fd: int | None = None
+            if platform_compat.IS_POSIX and os.getpid() != 1:
+                anchor_fd, group_anchor = os.pipe()
+            try:
+                proc = await create_subprocess_limited(
+                    *wrapped_argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    cwd=cwd,
+                    start_new_session=platform_compat.IS_POSIX,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    group_anchor_fd=anchor_fd,
+                )
+            finally:
+                if anchor_fd is not None:
+                    os.close(anchor_fd)
         timing.end(spawn_phase)
         exit_phase = timing.begin("communicate")
         try:
@@ -587,9 +772,9 @@ async def run_script_hook(
     except asyncio.CancelledError:
         # A cancelled caller (a torn-down session, a cancelled turn) must not leave
         # the hook running: kill its tree, then let the cancellation propagate.
-        if proc is not None and proc.returncode is None:
+        if proc is not None:
             try:
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+                await kill_the_hook()
             except Exception:
                 logger.debug("hook tree kill on cancel failed", exc_info=True)
         raise
@@ -598,11 +783,7 @@ async def run_script_hook(
         # platform_compat: killpg on POSIX, taskkill /T on Windows (os.killpg /
         # signal.SIGKILL are POSIX-only and would AttributeError on win32).
         try:
-            if proc.returncode is None:
-                # Async variant offloads the Windows taskkill spawn — the hook
-                # timeout path already runs on the event loop, so we never want
-                # to stall it further while taskkill.exe walks the tree
-                await platform_compat.kill_process_tree_async(proc.pid, platform_compat.SIGKILL)
+            if await kill_the_hook():
                 # Reap the killed tree WITHOUT re-buffering: a hook that timed
                 # out having already flooded its pipes must not be able to OOM
                 # us during cleanup. Drain both pipes concurrently under
@@ -646,6 +827,16 @@ async def run_script_hook(
             error=safe_error,
             duration_ms=elapsed,
         )
+    finally:
+        # After the last signal this run sends by the group's id: the release
+        # line makes the anchor leave without touching the group, so a child the
+        # hook left running past a clean exit keeps running.
+        if group_anchor >= 0:
+            try:
+                os.write(group_anchor, anchor_release)
+            except OSError:
+                pass  # no anchor reads the pipe: nothing to release
+            os.close(group_anchor)
 
 
 class ScriptHookStore:
@@ -1025,6 +1216,8 @@ class ScriptHookStore:
         session_model: str | None = None,
         replay: bool = False,
         extra_hooks_tool_response: dict | None = None,
+        extra_hooks_tool_id: str | None = None,
+        turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1053,7 +1246,9 @@ class ScriptHookStore:
         leaves only an unscoped (``*``) extra hook matching. The first name is
         also the ``tool_name`` a ``~/.kiro/hooks`` file hook's stdin reports. An
         agent spec's own hook reads kiro-cli's field names instead
-        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`).
+        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`). A
+        standalone hook file's regex tool matcher is tested against
+        ``extra_hooks_tool_id``, the KAS tool id stated for the call, alone.
         For AgentSpawn/UserPromptSubmit/Stop, all hooks for that event fire.
 
         Optional ``subagent_id``, ``parent_session_key``, and ``agent_role`` are
@@ -1096,6 +1291,8 @@ class ScriptHookStore:
         only the ``KIROCREW_HOOK_CONTEXT`` env var is length-capped downstream in
         ``run_script_hook`` (ARG_MAX safety), so a hook keying on the tail of the
         segment reads it from stdin JSON rather than the truncated env var.
+        ``turn_transcript``, when given, goes on a Stop's stdin as is: the turn's
+        text and tool calls in order, which the caller has already redacted.
         """
         results = []
         # Build base hook event (Kiro CLI format)
@@ -1121,6 +1318,8 @@ class ScriptHookStore:
             # Stamped unconditionally so the keys are always present.
             hook_event["hook_continuation_count"] = hook_continuation_count
             hook_event["stop_hook_active"] = hook_continuation_count > 0
+            if turn_transcript is not None:
+                hook_event["turn_transcript"] = turn_transcript
         if tool_name:
             hook_event["tool_name"] = tool_name
         if tool_input is not None:
@@ -1178,6 +1377,7 @@ class ScriptHookStore:
             CURRENT_FIRE_TIMING,
             EventFireTiming,
             HookFireTiming,
+            hook_persist_executor,
         )
 
         event_timing = EventFireTiming(event)
@@ -1232,7 +1432,29 @@ class ScriptHookStore:
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
-                        if extra_hooks_tool_names is not None and id(hook) in extra_ids:
+                        if (
+                            id(hook) in extra_ids
+                            and getattr(hook, "matcher_mode", "glob") == "regex"
+                        ):
+                            # A hook file's regex tool matcher (``^(?!...)``) meets the
+                            # one tool id KAS states, as the engine tests it, in a bounded
+                            # child off the loop. With no id a PreToolUse hook runs (its
+                            # exit code decides) and a PostToolUse one does not. A
+                            # Hooks-page hook's matcher is a glob whatever its mode.
+                            matched = (
+                                await timing.hop(
+                                    "matcher",
+                                    _hook_tool_regex_matches,
+                                    hook.matcher,
+                                    extra_hooks_tool_id,
+                                )
+                                if extra_hooks_tool_id
+                                else event == HOOK_EVENT_PRE_TOOL_USE
+                            )
+                            if not matched:
+                                timing.warn_if_slow(logger)
+                                continue
+                        elif extra_hooks_tool_names is not None and id(hook) in extra_ids:
                             if hook.matcher != "*" and not any(
                                 _hook_tool_matches(hook.matcher, name)
                                 for name in extra_hooks_tool_names
@@ -1243,7 +1465,9 @@ class ScriptHookStore:
                             for name in (tool_match_names or (tool_name,))
                         ):
                             continue
-                    elif context:
+                    else:
+                        # An empty text (a Stop turn ending on a tool call) is still
+                        # matched, so only a matcher that meets "" (``*``) runs on it.
                         # Offload to a thread: regex mode spawns a bounded subprocess
                         # (_bounded_pattern_search), which must not block the event loop.
                         matched = await timing.hop(
@@ -1268,26 +1492,40 @@ class ScriptHookStore:
                     # The same governance gates as a command hook, so omitting the command
                     # cannot bypass a disabled capabilities.script_hooks.
                     sk = parent_session_key or session_key or ""
+                    import kiro_crew.hook_event_governance as heg
+
+                    owner = heg.hook_agent(hook)
+                    orig = await timing.hop("gov_origin", heg.hook_origin, hook)
                     # Off the event loop, as in run_script_hook: the scope lookup can walk
-                    # the governance profile store.
+                    # the governance profile store. One snapshot for all three checks.
+                    decision = heg.HookDecision()
                     gov_denied = await timing.hop(
-                        "gov_capability", _script_hooks_capability_denied, sk
+                        "gov_capability",
+                        decision.ask,
+                        _script_hooks_capability_denied,
+                        sk,
+                        owner,
+                        orig,
                     )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import event_refusal
-
-                        gov_denied = await timing.hop("gov_event", event_refusal, sk, event)
+                        gov_denied = await timing.hop(
+                            "gov_event", decision.ask, heg.event_refusal, sk, event, owner, orig
+                        )
                     if not gov_denied:
-                        from kiro_crew.hook_event_governance import hook_refusal
-
-                        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+                        gov_denied = await timing.hop(
+                            "gov_hook", decision.ask, heg.hook_refusal, sk, hook, None, owner, orig
+                        )
                     if gov_denied:
                         hook.last_run = time.time()
                         hook.last_status = "blocked"
                         hook.last_error = f"Blocked by governance: {gov_denied}"
                         hook.run_count += 1
                         _audit_governance_hook_decision(
-                            sk, f"skills_only_hook:{hook.name or hook.id}", "denied", gov_denied
+                            sk,
+                            f"skills_only_hook:{hook.name or hook.id}",
+                            "denied",
+                            gov_denied,
+                            owner,
                         )
                         logger.info(
                             "Hook %s (%s): skills-only blocked by governance: %s",
@@ -1304,6 +1542,7 @@ class ScriptHookStore:
                         f"skills_only_hook:{hook.name or hook.id}",
                         "allowed",
                         "skills-only hook permitted",
+                        owner,
                     )
                     from kiro_crew.skill_package_key import split_package_key
 
@@ -1357,7 +1596,11 @@ class ScriptHookStore:
                         "Hook %s (%s) failed: %s", hook.name, event, result.failure_detail
                     )
                 else:
-                    logger.info(
+                    # Exit 0 is the routine case (a PostToolUse hook fires after every
+                    # tool call it matches), so it is DEBUG; the SEL still records each
+                    # fire's governance decision. A block (exit 2) stays INFO.
+                    log = logger.debug if result.exit_code == 0 else logger.info
+                    log(
                         "Hook %s (%s): %s in %dms (exit=%d)",
                         hook.name,
                         event,
@@ -1367,9 +1610,13 @@ class ScriptHookStore:
                     )
             # Snapshot inside the worker under the mutex: a snapshot taken on the event
             # loop leaves a window for a concurrent CRUD mutation before the write.
+            # On its own pool, so saves stalled on the data home never hold the
+            # workers other hooks' governance checks run on.
             if touched and self._persists_fire_status:
                 persist_timing = HookFireTiming("hook status write", event)
-                await persist_timing.hop("persist", self._persist_current)
+                await persist_timing.hop(
+                    "persist", self._persist_current, executor=hook_persist_executor()
+                )
                 persist_timing.warn_if_slow(logger)
         finally:
             event_timing.warn_if_slow(logger)

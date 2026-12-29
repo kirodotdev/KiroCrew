@@ -34,6 +34,8 @@ _ARGS = {
 }
 _CONDUCTOR_ROW = {"key": "chat-1-100", "title": "Conductor", "agent": "kirocrew-conductor"}
 _LOST = {"error": "timed out", "transport_error": True}
+#: What the gateway decoder returns for aiohttp's page when a route raised.
+_RAISED = {"error": "500 Internal Server Error", "server_fault": True}
 _RECORD = "POST /api/work-ledger/record"
 _CREATE = "POST /api/session-control/create"
 _CLOSE = "POST /api/session-control/close"
@@ -248,6 +250,30 @@ def test_a_lost_reply_is_unknown_and_nothing_is_sent_after_it(
     assert _sent(dash) == writes
     assert f"step={step} outcome=outcome_unknown" in out
     assert "outcome=refused" not in out.splitlines()[0]
+
+
+@pytest.mark.parametrize(
+    ("step", "over"),
+    [
+        ("create", {_RECORD: _ledger(create=_RAISED)}),
+        ("bind", {_RECORD: _ledger(bind=_RAISED)}),
+    ],
+)
+def test_a_step_whose_route_raised_is_unknown_not_refused(step: str, over: dict[str, Any]) -> None:
+    """The route wrote the item, or bound it, and then raised: aiohttp's bare 500."""
+    out, _ = _call("work_dispatch", dict(_ARGS), _routes(**over))
+    assert f"step={step} outcome=outcome_unknown" in out
+    assert "outcome=refused" not in out.splitlines()[0]
+
+
+def test_a_cleanup_whose_route_raised_is_unknown_not_refused() -> None:
+    refused_bind = {"error": "not yours", "code": "worker_not_owned"}
+    out, _ = _call(
+        "work_dispatch",
+        dict(_ARGS),
+        _routes(**{_RECORD: _ledger(bind=refused_bind), _CLOSE: _RAISED}),
+    )
+    assert f"cleanup: close session `{_WORKER}`: outcome_unknown (code=none)" in out
 
 
 def test_a_lost_seed_returns_both_ids_and_warns_against_a_blind_resend() -> None:

@@ -11,7 +11,7 @@ derived here, on the gateway, from data this build ships:
   catalog at all, so an agent cannot even point at them.
 * ``crewmate.create`` pre-fills the create-a-crewmate flow. The crewmate is created
   only by the human's own click on the existing owner-only ``POST /api/agents``.
-* ``mcp.open_add`` points at the existing MCP servers tab and its Add Custom
+* ``mcp.open_add`` points at the existing MCP Servers page and its Add
   button. It pre-fills nothing and saves nothing: it completes when the user
   reaches the existing add form, never when a server is installed.
 * ``ui.show`` points at one indexed UI location (``chat.older-sessions``). The id
@@ -70,6 +70,9 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew import served_dist
+from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
+
 logger = logging.getLogger(__name__)
 
 ACTION_SETTINGS_SHOW = "settings.show"
@@ -77,6 +80,7 @@ ACTION_CREWMATE_CREATE = "crewmate.create"
 ACTION_MCP_OPEN_ADD = "mcp.open_add"
 ACTION_UI_SHOW = "ui.show"
 ACTION_UI_FIND = "ui.find"
+ACTION_APP_SHOW = "app.show"
 
 #: A guide carries between one and this many ordered actions.
 MAX_ACTIONS = 8
@@ -138,7 +142,7 @@ _REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.g
 _UI_INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped in the dashboard bundle and never committed
 #: (the same file :data:`kiro_crew.ui_index.AUTO_INDEX_PATH` names).
-_UI_AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+_UI_AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 #: Ceiling on the auto tier file this module reads (the find_ui loader's own).
 _UI_AUTO_MAX_BYTES = 8 * 1024 * 1024
 _T = TypeVar("_T")
@@ -198,6 +202,10 @@ _EXCLUDED_SETTING_IDS = frozenset(
         "skills.require-approval-before-generated-skills-go-live",
         # Reads by default: every plain New chat auto-approves read-only tools.
         "chat.approval-mode-for-new-chats",
+        # The mode new chats start on, Trust included, and moving every open chat.
+        "chat.default-approval-mode",
+        # Its card publishes the dashboard and makes a sign-in code.
+        "instances.phone-access",
     }
 )
 
@@ -409,9 +417,9 @@ ACTIONS: dict[str, ActionDef] = {
         id=ACTION_MCP_OPEN_ADD,
         title="Open the add-MCP-server page",
         description=(
-            "Take the user to the existing MCP servers tab, point at its Add "
-            "Custom button, then at the form's server JSON box, where the "
-            "command, args and env go. Nothing is pre-filled or saved: the user "
+            "Take the user to the existing MCP Servers page, point at its Add "
+            "button, then at the Add your own form's box, which takes an address, "
+            "a command or JSON. Nothing is pre-filled or saved: the user "
             "fills in and saves the existing form themselves. Completion means the "
             "add form was reached, never that a server was installed."
         ),
@@ -498,8 +506,10 @@ ACTIONS: dict[str, ActionDef] = {
                     "type": "string",
                     "maxLength": _FIND_LABEL_MAX_CHARS,
                     "description": (
-                        "Optional: the name of the menu, section or tab it is in, "
-                        "never a number: the user picks among several matches in the panel."
+                        "Optional: the name of the menu, section, tab or list row it is in, "
+                        "never a number: the user picks among several matches in the panel. "
+                        "A row is named by its item, e.g. label 'Disable hook' with "
+                        "container '<hook name>' for one hook's switch."
                     ),
                 },
                 "caution": {
@@ -524,6 +534,35 @@ ACTIONS: dict[str, ActionDef] = {
                 },
             },
             "required": ["label"],
+            "additionalProperties": False,
+        },
+        mutates=False,
+    ),
+    ACTION_APP_SHOW: ActionDef(
+        id=ACTION_APP_SHOW,
+        title="Point at a control on an app's page",
+        description=(
+            "Open an installed app's page and point at one control the app "
+            "declares in its manifest (contributes.guideTargets), named by the "
+            "app and target id find_ui returns. An app's own session may name "
+            "only its own app. Nothing is clicked or saved."
+        ),
+        steps=(StepDef("show", STEP_UI),),
+        params_schema={
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "maxLength": APP_NAME_MAX_LENGTH,
+                    "description": "The app's name.",
+                },
+                "target": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "A target id the app's manifest declares.",
+                },
+            },
+            "required": ["app", "target"],
             "additionalProperties": False,
         },
         mutates=False,
@@ -1614,8 +1653,31 @@ _VALIDATORS: dict[str, Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str
 }
 
 
-def validate_actions(raw: object) -> list[dict[str, Any]]:
+def _validate_app_show(
+    params: dict[str, Any], app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``app.show``, through the same label checks ``ui.find`` applies (``guide_app_show``)."""
+    from kiro_crew.guide_app_show import validate_app_show
+
+    return validate_app_show(
+        params,
+        app_targets,
+        clean_label=lambda v: clean_guide_text(v, "app.show label", _FIND_LABEL_MAX_CHARS),
+        refuses_label=lambda label: bool(CEILING_LABEL_RE.search(label)),
+        removes=lambda label: bool(REMOVAL_LABEL_RE.search(label)),
+    )
+
+
+def validate_actions(
+    raw: object,
+    *,
+    app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None = None,
+) -> list[dict[str, Any]]:
     """Validate a start request's ``actions`` list into the stored action records.
+
+    *app_targets* reads one app's declared guide targets for ``app.show``
+    (``guide_app_show.declared_targets``, already read by the caller); without
+    it every ``app.show`` is ``unknown_app``.
 
     Each record is ``{id, params, step_count}`` plus the server-derived fields an
     action carries (``route``/``label`` for ``settings.show``; ``ui.show``
@@ -1655,7 +1717,10 @@ def validate_actions(raw: object) -> list[dict[str, Any]]:
             params = {}
         if not isinstance(params, dict):
             raise GuideCatalogError("invalid_params", f"action {index}: params must be an object")
-        clean, derived = _VALIDATORS[action_id](params)
+        if action_id == ACTION_APP_SHOW:
+            clean, derived = _validate_app_show(params, app_targets)
+        else:
+            clean, derived = _VALIDATORS[action_id](params)
         record: dict[str, Any] = {
             "id": action_id,
             "params": clean,

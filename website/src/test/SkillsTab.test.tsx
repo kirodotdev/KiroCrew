@@ -196,6 +196,27 @@ describe('SkillsTab', () => {
     expect(screen.queryByText(/Loaded by/)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['über-uns', 'Über Uns'],
+    ['naïve_bayes', 'Naïve Bayes'],
+    ['cafe\u0301-menu', 'Cafe\u0301 Menu'],
+    ['pdf-2x-export', 'Pdf 2x Export'],
+    ['飞书cli', '飞书Cli'],
+    ['სკილი', 'სკილი'],
+    ['ışık', 'Işık'],
+  ])('shows the skill %s as %s, and the filter finds it by that', async (name, shown) => {
+    mockApi.skills.mockResolvedValue([
+      { key: 'a', name, description: 'first', source: 'kirocrew', loaded_by_agents: [] },
+    ])
+    renderWithQuery()
+    expect(await screen.findByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    // `a first` is the key and the description, side by side in the searched text.
+    for (const value of [shown, 'a first']) {
+      fireEvent.change(screen.getByPlaceholderText(/filter skills/i), { target: { value } })
+      expect(screen.getByLabelText(`Select ${shown}`)).toBeInTheDocument()
+    }
+  })
+
   it('groups package skills under their own section, kiro-user with local skills', async () => {
     mockApi.skills.mockResolvedValue([
       { key: 'kiro-user/x', name: 'x', description: 'kiro-x', source: 'kiro-user', loaded_by_agents: [] },
@@ -1260,6 +1281,25 @@ describe('SkillsTab update/delete failure surfacing', () => {
     expect(notice.textContent).toMatch(/Fragile/)
     expect(notice.textContent).toMatch(/managed on disk/)
     expect(notice.textContent).not.toMatch(/read-only territory/)
+  })
+
+  it('says a removed built-in comes back when its delete could not be saved', async () => {
+    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))
+    mockApi.deleteSkill.mockRejectedValue(new StubApiError(
+      500,
+      "skill 'fragile' was removed, but the deletion could not be saved",
+      JSON.stringify({
+        error: "skill 'fragile' was removed, but the deletion could not be saved",
+        code: 'skill_uninstall_not_recorded',
+      }),
+    ))
+
+    renderWithQuery()
+    fireEvent.click(await screen.findByText('Delete'))
+    await confirmAction('Delete')
+    const notice = await screen.findByTestId('skill-delete-failure')
+    expect(notice.textContent).toMatch(/Fragile/)
+    expect(notice.textContent).toMatch(/Delete it again once the skills folder can be written to/)
   })
 
   it('offers a dismiss on the delete notice, and dismiss retires it', async () => {    mockApi.skills.mockResolvedValueOnce(SKILL).mockImplementation(() => new Promise(() => {}))

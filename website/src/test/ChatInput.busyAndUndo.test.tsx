@@ -238,19 +238,20 @@ describe('ChatInput', () => {
       expect(optimizeRow()).not.toBeInTheDocument()
     })
 
-    it('offers it in the touch overflow, where + opens the file picker directly', () => {
+    it('offers it in the + menu on the collapsible touch host, with no overflow', () => {
       touchEnv.touch = true
       renderWithProviders(<ChatInput {...busy} collapsible />)
-      fireEvent.keyDown(screen.getByTestId('composer-more-trigger'), { key: 'Enter' })
-      expect(screen.getByTestId('composer-more-optimize')).toHaveTextContent('Optimize prompt')
+      expect(screen.queryByTestId('composer-more-trigger')).not.toBeInTheDocument()
+      openPlusMenu()
+      expect(screen.getByTestId('composer-menu-optimize')).toHaveTextContent('Optimize prompt')
     })
 
-    it('keeps it in the touch overflow when idle too, with no shortcut tooltip', () => {
+    it('keeps it in the + menu on touch when idle too, with no shortcut tooltip', () => {
       touchEnv.touch = true
       renderWithProviders(<ChatInput {...busy} isRunning={false} collapsible />)
       expect(screen.queryByRole('button', { name: 'Optimize prompt' })).not.toBeInTheDocument()
-      fireEvent.keyDown(screen.getByTestId('composer-more-trigger'), { key: 'Enter' })
-      const row = screen.getByTestId('composer-more-optimize')
+      openPlusMenu()
+      const row = screen.getByTestId('composer-menu-optimize')
       expect(row).toHaveTextContent('Optimize prompt')
       expect(row).not.toHaveAttribute('title')
     })

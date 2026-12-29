@@ -38,6 +38,9 @@ _KEPT_WHOLE = {
     ("doctor_checks/access.py", "_doctor_name_grant_platform_scope", "refusal.detail"): (
         "the PowerShell profile, under the Documents folder"
     ),
+    ("doctor_checks/access.py", "_doctor_name_grant_platform_scope", "remedy"): (
+        "the unset command for an exported which; the which2.sh path it names has no space"
+    ),
     (
         "doctor_checks/agents.py",
         "_doctor_agent_auth",
@@ -58,6 +61,9 @@ _KEPT_WHOLE = {
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "remedy"): (
         "the masked leaf and the data home its find command searches"
     ),
+    ("doctor_checks/confinement.py", "_doctor_sandbox_backend", "config_file"): (
+        "the data home's config.json"
+    ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "directory"): "the agents directory",
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "body"): "a request body to paste",
     ("doctor_checks/mcp.py", "_doctor_mcp_share_refused", "store"): "the launch approvals file",
@@ -65,9 +71,6 @@ _KEPT_WHOLE = {
 
 #: ``(file under src/kiro_crew, enclosing function, value)``: what it holds instead of a path.
 _NO_PATH = {
-    ("doctor_checks/access.py", "_doctor_name_grant_platform_scope", "remedy"): (
-        "one of two fixed sentences"
-    ),
     ("doctor_checks/access.py", "_doctor_credentials", "vendor"): "MCP server ids",
     ("doctor_checks/access.py", "_doctor_kerberos_ccache", "crew_env.KRB5_KEYRING_REMEDY"): (
         "fixed text, whose kinit command test_krb5_keyring_ccache.py pins on one line"
@@ -105,6 +108,9 @@ _NO_PATH = {
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "' '.join(reasons)"): (
         "fixed sentences"
     ),
+    ("doctor_checks/install.py", "_doctor_data_home_open", "FOREIGN_OWNER_REMEDY"): (
+        "fixed text, the move-your-data remedy"
+    ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "json.dumps(plain[0])"): (
         "an MCP tool ref"
     ),
@@ -131,6 +137,9 @@ _OTHER_LINE_WRAPPERS = {
     ),
     ("service/inherited_env.py", "dropped_host_env_warning", "textwrap.wrap"): (
         "environment variable names, which hold no spaces"
+    ),
+    ("cli_grants.py", "_described", "textwrap.wrap"): (
+        "a scope notice of a grant request, which is prose and names no path"
     ),
 }
 

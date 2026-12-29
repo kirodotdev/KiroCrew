@@ -129,6 +129,7 @@ async def connect(
     *,
     rebuild: bool = False,
     only_if_connected: bool = False,
+    only_if_intended: bool = False,
 ) -> TunnelStatus:
     """Open a tunnel + mint a token for *instance_id*; return its status.
 
@@ -171,6 +172,14 @@ async def connect(
     re-open a tunnel the user just closed, which a probe-then-connect from
     the browser could.
 
+    ``only_if_intended=True`` is the startup revive's: a crew whose
+    ``was_connected`` is clear spawns nothing and gets a DISCONNECTED status.
+    The revive read its list before it began, and a successful connect writes
+    ``was_connected`` back to true, so a Disconnect that lands while another
+    crew's connect holds this lock would otherwise be undone. The flag is read
+    under the same lock that :meth:`disconnect` clears it under, so the check
+    cannot miss a Disconnect.
+
     A disabled crew raises :class:`InstanceDisabledError` and spawns nothing,
     and so does a chained crew with a disabled crew anywhere up its chain. A
     crew whose cloud machine was stopped raises its subclass,
@@ -203,6 +212,13 @@ async def connect(
                 instance_id,
                 existing.status.state.value if existing is not None else "absent",
             )
+            return TunnelStatus(
+                instance_id=inst.id,
+                state=TunnelState.DISCONNECTED,
+                local_port=inst.local_port,
+                remote_port=inst.remote_port,
+            )
+        if only_if_intended and not inst.was_connected:
             return TunnelStatus(
                 instance_id=inst.id,
                 state=TunnelState.DISCONNECTED,

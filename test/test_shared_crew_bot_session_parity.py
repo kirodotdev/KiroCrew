@@ -90,6 +90,7 @@ async def test_a_teammates_bot_and_session_turn_apply_the_same_grants(tmp_path, 
     with (
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=0.0),
         patch.object(chat_runner, "safety_override") as override,
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=grant == "yolo"),
         patch.object(chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=None)),
         patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock(return_value=None)),
     ):

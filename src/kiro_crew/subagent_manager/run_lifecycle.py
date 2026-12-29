@@ -71,8 +71,8 @@ if TYPE_CHECKING:
 
 
 def _effective_turn_limit_impl(self: RunEventCoordinator, info: SubagentInfo) -> int:
-    """Resolved turn cap for a run: per-spawn ``max_turns`` → config
-    default (``agent.subagent_max_turns``) → hardcoded ``_TURN_LIMIT``.
+    """Resolved turn cap for a run: per-spawn ``max_turns`` → the manager's
+    ``default_turn_limit`` (set only by an embedder) → hardcoded ``_TURN_LIMIT``.
 
     ``0`` at any level means "not set" and falls through to the next.
     """
@@ -140,14 +140,40 @@ async def _teardown_run_session_impl(
             # Skip when the reaper already tore it down (info.reaped).
             # Retain-by-default: keep the transcript files — they are
             # spawn_continue's resume material. The tombstone pruner
-            # deletes them with the run folder (~1h after delivery)
+            # deletes them with the run folder (~1h after delivery; on KAS, the last holder's)
             # unless the conversation is promoted (continued / keep).
             if info._shared_provider and not info.reaped:
                 try:
                     info._shared_provider.set_keep_transcript(True)
                 except Exception:
                     logger.debug("set_keep_transcript failed", exc_info=True)
-                await info._shared_provider.shutdown()
+                # Bounded, because the caller frees the run's slot only after this
+                # returns. ``asyncio.wait`` rather than ``wait_for``: on its timeout
+                # ``wait_for`` cancels the shutdown and then waits for it to end,
+                # and the shutdown's own cleanup (its destroy, its claim release)
+                # can be the await that hangs. Past the bound, or on a
+                # cancellation, the shutdown is cancelled where it waits and runs
+                # on, held by ``_report_tasks``, which ``cancel_all`` drains within
+                # its bound.
+                shared_shutdown = asyncio.ensure_future(info._shared_provider.shutdown())
+                self._manager._report_tasks.add(shared_shutdown)
+                shared_shutdown.add_done_callback(self._manager._report_tasks.discard)
+                try:
+                    finished, _ = await asyncio.wait({shared_shutdown}, timeout=_RESET_TIMEOUT)
+                except asyncio.CancelledError:
+                    shared_shutdown.cancel()
+                    raise
+                if finished:
+                    shared_shutdown.result()
+                else:
+                    shared_shutdown.cancel()
+                    unfinished = (
+                        f"the shared session's shutdown had not finished "
+                        f"{_RESET_TIMEOUT:.0f}s after the run ended; not confirmed"
+                    )
+                    logger.warning("Subagent %s: %s", info.id, unfinished)
+                    if info.outcome != "completed":
+                        info.error = with_kill_failure(info.error or "", unfinished)
         else:
             # Retain-by-default: never delete session files at teardown.
             # The reset() below still expires the process, so an idle
@@ -281,7 +307,9 @@ async def _teardown_run_session_impl(
                     f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
                     "not confirmed"
                 )
+                info._late_kill = kill
             if kill_failed is not None:
+                info._kill_unconfirmed = True
                 # Record the LEAKED PROCESS, apart from the run's outcome, BEFORE
                 # the report publishes: the report waits on ``teardown_done``
                 # (set by the caller's ``finally``). A completed run gets no
@@ -342,6 +370,7 @@ async def _teardown_run_session_impl(
             # process from orphan reconciliation. Not when a reap cancelled this
             # task: the reap's own arm records the kill's outcome.
             if not info._reap_started:
+                info._kill_unconfirmed = True
                 info.error = with_kill_failure(
                     info.error or "",
                     f"{failure_name(exc)}: the teardown was cancelled before its kill decided",
@@ -414,10 +443,11 @@ def _leave_for_next_start_impl(
     stop, its deadline, a limit) is not the shutdown's: it is reported now, with
     the tombstone its arm writes.
 
-    The in-app restart (``_restart_gateway``) closes the sessions and re-execs
-    without calling ``cancel_all``, so ``_shutting_down`` stays False there and
-    the session manager's ``final_drain_started`` is what says its ``close_all``
-    began; an update pause also closes that manager, but it resumes, and is not a
+    The in-app restarts (``_restart_gateway``, the Slack ``/kirocrew restart``)
+    close the sessions before they call ``cancel_all``, so ``_shutting_down`` is
+    still False while ``close_all`` ends a run, and the session manager's
+    ``final_drain_started`` is what says its ``close_all`` began; an update pause
+    also closes that manager, but it resumes, and is not a
     final drain. The tail passes the stop its turn ended on, which is the
     shutdown's only when it is the drain's cancel: acked (``cancelled``), or
     unanswered while the runtime outlived it (``error: cancel unacked``). A reap
@@ -487,21 +517,33 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         bound = getattr(above, "_session_cwd", "")
         note_parent(session_key, parent_key, bound if isinstance(bound, str) else "")
         # Capture the deadline once, when execution starts. A record that
-        # unexpected-cancel recovery respawns keeps its nonzero value, so a
-        # config reload between the two attempts cannot move it.
-        if info.timeout_secs == 0:
-            info.timeout_secs = self._manager._default_timeout
+        # unexpected-cancel recovery respawns keeps what it captured, no
+        # deadline included, so a config reload between the two attempts
+        # cannot move it.
+        if not info._deadline_captured:
+            info.timeout_secs = info.timeout_secs or self._manager._default_timeout
+            info._deadline_captured = True
         # This run's turns sit under the spawn that admitted it, in the parent's
-        # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
+        # trace (tracing/subagents.py). ``asyncio.timeout`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents
         from kiro_crew.tracing import turns as trace_turns
 
         _trace_root = trace_subagents.bind_child(info)
+        # Before the session starts: a KAS session states background jobs on, and the
+        # run reads the turns its jobs' ends start before it ends
+        # (``agent_sdk.background_settle``).
+        from kiro_crew.agent_sdk import background_settle
+
+        background_settle.admit(session_key)
         try:
-            await asyncio.wait_for(
-                self._manager._run_inner(info, session_key), timeout=info.timeout_secs
-            )
+            async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
+                await self._manager._run_inner(info, session_key)
         finally:
+            if info._late_approvals is not None:
+                info._late_approvals.close()
+                info._late_approvals = None
+            background_settle.release(session_key)
+            info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
         if info._reap_started and not info.done:
             # Returned with no ending while a reap is in flight -- the tail
@@ -929,6 +971,7 @@ async def _touch_activity_impl(self: RunEventCoordinator, info: SubagentInfo) ->
     if info._stall_oracle is not None:
         info._stall_oracle = info._stall_oracle.fresh()
     info._stall_gen += 1
+    info._stall_notice_owed = None
     if info.stalled:
         info.stalled = False
         await self._manager._fire_event("subagent_stalled", info, {"stalled": False})
@@ -949,6 +992,7 @@ async def _fire_event_impl(
     # restarts, so the reaper needs two fresh sweeps to flag it again.
     if etype in ("subagent_retrying", "subagent_recovering"):
         info.stalled = False
+        info._stall_notice_owed = None
         info._stall_suspect_at = 0.0
     if self._manager._on_event:
         try:

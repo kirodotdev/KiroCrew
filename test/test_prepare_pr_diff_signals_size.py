@@ -65,21 +65,21 @@ def test_thresholds_equal_the_ci_check_thresholds() -> None:
     assert ds.AGE_HOURS == pr_size.HOURS_AGING
 
 
-@pytest.mark.parametrize("count", [0, 1, 49])
+@pytest.mark.parametrize("count", [0, 1, pr_size.FILES_HINT - 1])
 def test_under_the_hint_prints_nothing(count: int) -> None:
     assert ds.size_signal(count) is None
 
 
-@pytest.mark.parametrize("count", [50, 79])
+@pytest.mark.parametrize("count", [pr_size.FILES_HINT, pr_size.FILES_STOP - 1])
 def test_the_hint_names_the_limit_and_the_remedy(count: int) -> None:
     line = ds.size_signal(count)
     assert line is not None
     assert line.startswith("! SIZE: {} files".format(count))
-    assert "limit 80" in line
+    assert "limit {}".format(pr_size.FILES_STOP) in line
     assert "/pr-size approve" not in line
 
 
-@pytest.mark.parametrize("count", [80, 400])
+@pytest.mark.parametrize("count", [pr_size.FILES_STOP, pr_size.FILES_STOP * 5])
 def test_at_the_limit_the_signal_names_the_owner_override(count: int) -> None:
     line = ds.size_signal(count)
     assert line is not None
@@ -133,7 +133,11 @@ def _run(repo: Path, *args: str) -> tuple[int, str]:
 
 @pytest.mark.parametrize(
     ("files", "expected"),
-    [(49, None), (50, "! SIZE: 50 files"), (80, "! SIZE: 80 files")],
+    [
+        (pr_size.FILES_HINT - 1, None),
+        (pr_size.FILES_HINT, "! SIZE: {} files".format(pr_size.FILES_HINT)),
+        (pr_size.FILES_STOP, "! SIZE: {} files".format(pr_size.FILES_STOP)),
+    ],
 )
 def test_end_to_end_size_line_never_changes_the_exit_code(
     tmp_path: Path, files: int, expected: str | None
@@ -156,11 +160,11 @@ def test_age_is_opt_in_and_reads_the_pull_request(
     calls: list[list[str]] = []
     real_run = ds.run
 
-    def fake_run(args):
+    def fake_run(args, env=None):
         if args[:1] == ["gh"]:
             calls.append(list(args))
             return 0, "2026-10-01T00:00:00Z\n", ""
-        return real_run(args)
+        return real_run(args, env=env)
 
     monkeypatch.setattr(ds, "run", fake_run)
     monkeypatch.chdir(repo)
@@ -180,7 +184,11 @@ def test_age_with_no_pull_request_prints_nothing(
     repo = _wide_repo(tmp_path, 3)
     real_run = ds.run
     monkeypatch.setattr(
-        ds, "run", lambda args: (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args)
+        ds,
+        "run",
+        lambda args, env=None: (
+            (1, "", "no pull request") if args[:1] == ["gh"] else real_run(args, env=env)
+        ),
     )
     monkeypatch.chdir(repo)
     assert ds.main(["diff_signals.py", "main", "--age"]) == 0

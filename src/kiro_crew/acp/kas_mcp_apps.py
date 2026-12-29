@@ -149,6 +149,12 @@ def app_from_meta(meta: Any) -> KasMcpApp | None:
     return KasMcpApp(server, tool, uri, result if isinstance(result, dict) else None)
 
 
+def is_error_result(result: Any) -> bool:
+    """Whether a server's own answer to a tool call says that it failed. The engine reports the
+    call itself as completed then."""
+    return isinstance(result, dict) and result.get("isError") is True
+
+
 def owns_render(app: KasMcpApp, *, gateway_marker: bool, gateway_stubs: frozenset[str]) -> bool:
     """Whether the KAS path renders this tool call's app.
 
@@ -160,7 +166,7 @@ def owns_render(app: KasMcpApp, *, gateway_marker: bool, gateway_stubs: frozense
     """
     if gateway_marker or app.server_name in gateway_stubs:
         return False
-    return not (app.result is not None and app.result.get("isError") is True)
+    return not is_error_result(app.result)
 
 
 #: What a card's elicitation is handed to: called on the reader loop, so it must
@@ -548,7 +554,8 @@ async def fetch_ui_resource(
         delay = next(delays, None)
         if delay is None or clock() - started + delay >= FETCH_DEADLINE_SECS:
             raise FetchFailed(f"view resource unreadable: {error}") from error
-        logger.info("mcp-apps: retrying getResource for %s in %.1fs: %s", uri, delay, error)
+        # %r: the URI and the error text come from the server and may carry a newline.
+        logger.info("mcp-apps: retrying getResource for %r in %.1fs: %r", uri, delay, error)
         await sleep(delay)
 
 

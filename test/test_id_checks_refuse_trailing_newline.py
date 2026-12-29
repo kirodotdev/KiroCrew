@@ -141,3 +141,35 @@ async def test_cron_session():
     # Only a cron caller gets the owner's Slack DM by default.
     assert (await _send_as("cron:abc123")).open_dm.await_count == 1
     assert (await _send_as("cron:abc123\n")).open_dm.await_count == 0
+
+
+def test_remote_dispatch_peer_slot():
+    from kiro_crew.dashboard.handlers.remote_dispatch_routes import _slot_ok
+
+    assert _slot_ok("chat-1-2")
+    assert not _slot_ok("chat-1-2\n")
+
+
+def test_usage_spend_slot_key():
+    from kiro_crew.dashboard.handlers.usage_spend import spend_key_for_slot
+
+    assert spend_key_for_slot("chat-1-2") == "dashboard:chat-1-2"
+    assert spend_key_for_slot("chat-1-2\n") == "chat-1-2\n"
+
+
+def test_connections_provider_slug():
+    from kiro_crew.dashboard.handlers import connections
+
+    with patch.object(connections, "get_provider", return_value={"mcp_url": "https://x"}):
+        assert connections._requested_provider("github") is not None
+        assert connections._requested_provider("github\n") is None
+
+
+@pytest.mark.asyncio
+async def test_webapp_preview_slug():
+    from kiro_crew.dashboard.handlers import webapp_preview
+
+    request = MagicMock(spec=web.Request)
+    request.match_info = {"slug": "my-app\n"}
+    resp = await webapp_preview.api_artifact_app_preview(request)
+    assert resp.status == 400

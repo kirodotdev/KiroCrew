@@ -1,5 +1,5 @@
 import { describe, it, expect, onTestFinished, vi } from 'vitest'
-import { fuzzyMatch, substringIndices } from './fuzzyMatch'
+import { fuzzyMatch, includesFolded, substringIndices } from './fuzzyMatch'
 
 const NFC_CAFE = 'caf\u00e9'
 const NFD_CAFE = 'cafe\u0301'
@@ -96,5 +96,23 @@ describe('fuzzyMatch in a browser without Intl.Segmenter', () => {
     Intl.Segmenter = undefined
     const bare = await import('./fuzzyMatch')
     expect(bare.fuzzyMatch(NFC_CAFE, `${NFD_CAFE} notes`)?.indices).toEqual([0, 1, 2, 3, 4])
+  })
+})
+
+describe('includesFolded', () => {
+  it('finds a composed word in a decomposed name and the reverse', () => {
+    expect(includesFolded(`${NFD_CAFE} notes`, NFC_CAFE)).toBe(true)
+    expect(includesFolded(`${NFC_CAFE} notes`, NFD_CAFE)).toBe(true)
+  })
+
+  it('ignores case, accents and full-width letters', () => {
+    expect(includesFolded('Caf\u00e9 Notes', 'cafe')).toBe(true)
+    expect(includesFolded('abc docs', '\uff21\uff22\uff23')).toBe(true)
+  })
+
+  it('holds nothing for a query that folds to nothing, and misses an absent word', () => {
+    expect(includesFolded('cafe notes', '\u0301')).toBe(false)
+    expect(includesFolded('cafe notes', '')).toBe(false)
+    expect(includesFolded('cafe notes', 'tea')).toBe(false)
   })
 })

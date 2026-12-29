@@ -1567,10 +1567,10 @@ class TestLinkedThread:
 
 
 @pytest.mark.asyncio
-async def test_a_drained_entry_routes_with_no_inbound_record():
+async def test_a_drained_entry_routes_with_its_own_unsteerable_record():
     """The drain task inherits the context of the message whose task queued it;
-    the entry must route with no record, so it never steers or reacts on that
-    message's ts."""
+    the entry must route with its own record, one that cannot steer, so it never
+    steers or reacts on that message's ts."""
     from kiro_crew.slack import events_queue
 
     seen: list[midturn.Inbound | None] = []
@@ -1590,4 +1590,4 @@ async def test_a_drained_entry_routes_with_no_inbound_record():
         await events_queue._dispatch_queued(
             orch, "sk", "2.0", "queued text", {"channel": "C1", "thread_ts": "t1"}, slack=orch.slack
         )
-    assert seen == [None]
+    assert seen == [midturn.Inbound("2.0", None, False, "t1")]

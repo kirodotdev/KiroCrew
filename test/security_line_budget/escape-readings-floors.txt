@@ -1,0 +1,2 @@
++221
+The self-protection floors now also judge each escape reading of the command as submitted (escape_views and reads_escapes in shell_normalizer_escapes), decode ANSI-C byte escapes as UTF-8, and read the escapes of a decoded base64 program, so a name spelled with a string escape is refused. A reading keeps an escape that decodes to a quote or separator as written, so it cannot change the quoting of the line.

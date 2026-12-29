@@ -318,7 +318,7 @@ class TestConfigField:
         assert KiroCrewConfig().dashboard.session_card_source_links is True
 
     def test_save_load_round_trip(self, cfg_file) -> None:
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.dashboard.session_card_source_links = False
         cfg.save()
 

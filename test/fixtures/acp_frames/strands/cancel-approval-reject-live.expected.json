@@ -8,7 +8,7 @@
         "image": true
       }
     },
-    "agent_version": "0.6.0",
+    "agent_version": "0.7.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1

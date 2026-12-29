@@ -104,6 +104,7 @@ class MockWebSocket {
 class FakeTerm {
   reset = vi.fn()
   write = vi.fn<(data: Uint8Array | string, cb?: () => void) => void>()
+  resize = vi.fn<(cols: number, rows: number) => void>()
   cols = 80
   rows = 24
   element: { offsetParent: unknown } | undefined = undefined
@@ -630,6 +631,36 @@ describe('terminalRegistry', () => {
       ws.simulateOpen()
       expect(fit.fit).toHaveBeenCalledTimes(1)
       expect(JSON.parse(decode(ws))).toEqual({ type: 'resize', cols: 120, rows: 40 })
+    })
+
+    it("takes the PTY's size before the replay when the tab cannot fit yet", () => {
+      // A reload opens the socket while the dock still holds xterm closed. A
+      // replay parsed at 80x24 is reflowed by the later fit, which matches the
+      // PTY, so no SIGWINCH reaches the shell and nothing redraws the prompt.
+      const id = session('replay-size')
+      const term = new FakeTerm()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      ws.simulateOpen()
+
+      ws.simulateJson({ type: 'size', cols: 210, rows: 14 })
+      ws.simulateBinary(new TextEncoder().encode('user@host:~/workspace$ '))
+
+      expect(term.resize).toHaveBeenCalledExactlyOnceWith(210, 14)
+      expect(term.resize.mock.invocationCallOrder[0]).toBeLessThan(term.write.mock.invocationCallOrder[0])
+    })
+
+    it('keeps its own fit when the tab is laid out', () => {
+      const id = session('replay-size-laid-out')
+      const term = new FakeTerm()
+      term.layOut()
+      ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon())
+      const ws = WS_INSTANCES[0]
+      ws.simulateOpen()
+
+      ws.simulateJson({ type: 'size', cols: 210, rows: 14 })
+
+      expect(term.resize).not.toHaveBeenCalled()
     })
 
     it('writes binary frames straight to the terminal', () => {

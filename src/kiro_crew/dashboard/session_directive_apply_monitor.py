@@ -78,8 +78,12 @@ def _refuse_stale_wake_arm(
 
     A wake that names no loop id (a caller outside the fire path) falls back to
     the session's bound row, which answers the same three ways.
+
+    A row this session's own agent stopped (``agent_stop``) is admitted as
+    well: that stop does not hold the session (``agent_stop_admits_rearm``).
     """
     from kiro_crew.autonudge import _stopped_row_is_replaceable, get_instance
+    from kiro_crew.monitoring.models import agent_stop_admits_rearm
 
     svc = get_instance()
     if svc is None:
@@ -104,7 +108,15 @@ def _refuse_stale_wake_arm(
             "removed, so this turn may not start a replacement. A new user request "
             "is required."
         )
-    if not getattr(row, "active", False) and not _stopped_row_is_replaceable(row):
+    monitor = getattr(row, "monitor", None)
+    agent_stopped = monitor is not None and agent_stop_admits_rearm(
+        getattr(monitor, "outcome", None), getattr(monitor, "stopped_reason", "")
+    )
+    if (
+        not getattr(row, "active", False)
+        and not _stopped_row_is_replaceable(row)
+        and not agent_stopped
+    ):
         raise _DirectiveDenied(
             "Monitor NOT armed: the loop that delivered this wake was stopped by a "
             "person and is retained, so this turn may not start a replacement. A new "
@@ -695,14 +707,16 @@ async def _monitor_update(
                 )
             elif reason == CONSECUTIVE_FAILURE_REASON:
                 # Not a cap and not a human pause: several of its own cycles
-                # reached a session and died in a row. Raising a bound does not
+                # reached a session and died in a row, or one met a spent usage
+                # limit, which charges the whole streak. Raising a bound does not
                 # fix the fault, so this stays in the deny path with the remedy
                 # that works — look at the error, fix the cause, re-arm; a cycle
                 # that completes clears the streak.
                 bound = (
-                    "several of its cycles reached a model session and then died "
+                    "its cycles reached a model session and then died: several "
                     "in a row (a backend error, a persistent tool failure or a "
-                    "timeout); look at the session for the error, fix the cause, "
+                    "timeout), or one on a spent usage limit; look at the session "
+                    "for the error, fix the cause or wait for the limit to reset, "
                     "then re-arm it with monitor_start"
                 )
             elif reason == STOP_SENTINEL_REASON:
@@ -987,6 +1001,7 @@ async def _stop_resolved_loop(
             source="mcp-directive",
             caller="session-directive",
             user_reason=reason,
+            by_agent=True,
         )
         if error is not None:
             raise _DirectiveDenied(f"Failed to stop structured monitor: {error}")

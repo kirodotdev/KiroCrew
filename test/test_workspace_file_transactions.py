@@ -18,10 +18,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import make_dir_link
 from kiro_crew import platform_lock_compat
 from kiro_crew.platform.governance import WORKSPACE_TOOL_KINDS, classify_tool_args
 from kiro_crew.remote_session import workspace_tools as wt
+
+# From its owner, not the ``conftest`` re-export: the spawned agent child below
+# re-imports this module, and there a bare ``conftest`` is looked up on the sys.path
+# it inherits. An earlier test on the worker can leave the repo root ahead of
+# ``test/`` there, and the rootdir conftest.py has no ``make_dir_link``.
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
@@ -106,9 +111,28 @@ def _agent_writer(root, operation, observed):
         observed.close()
 
 
+def _agent_message(receiver, child, capfd):
+    """The agent child's next message, or a failure that says why it sent none.
+
+    A spawned child that dies first (it cannot import or unpickle its target, or the
+    host kills it) only closes its end of the pipe, so a bare ``recv`` raises an
+    ``EOFError`` that names nothing. Its exit code and the stderr it wrote do.
+    """
+    if receiver.poll(30):
+        try:
+            return receiver.recv()
+        except EOFError:
+            pass
+    child.join(30)
+    state = "still running" if child.exitcode is None else f"exit code {child.exitcode}"
+    pytest.fail(f"agent child sent no message ({state}); its stderr:\n{capfd.readouterr().err}")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX guest cross-process flock")
 @pytest.mark.parametrize("operation", ["write", "edit"])
-def test_dashboard_compare_and_replace_hold_the_agent_writer_lock(tmp_path, monkeypatch, operation):
+def test_dashboard_compare_and_replace_hold_the_agent_writer_lock(
+    tmp_path, monkeypatch, capfd, operation
+):
     path = tmp_path / "file.txt"
     path.write_text("base")
     ws = wt.Workspace(str(tmp_path))
@@ -131,8 +155,7 @@ def test_dashboard_compare_and_replace_hold_the_agent_writer_lock(tmp_path, monk
             assert compared.wait(30), "dashboard did not compare the original file"
             child.start()
             sender.close()
-            assert receiver.poll(30), "agent did not attempt its lock"
-            assert receiver.recv() == "blocked"
+            assert _agent_message(receiver, child, capfd) == "blocked"
         finally:
             release.set()
             dashboard_result = dashboard.result(timeout=30)
@@ -142,7 +165,7 @@ def test_dashboard_compare_and_replace_hold_the_agent_writer_lock(tmp_path, monk
                     child.terminate()
                     child.join(30)
         assert dashboard_result["ok"] is True
-        assert receiver.poll(30) and receiver.recv() == "done"
+        assert _agent_message(receiver, child, capfd) == "done"
         assert child.exitcode == 0
         receiver.close()
     assert path.read_text() == "agent"

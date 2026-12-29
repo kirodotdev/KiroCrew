@@ -63,16 +63,21 @@ export function dimAt(plan: SearchPlan | null, now: number, exitAt: number | nul
   return exitAt === null ? dim : dim * (1 - easeOut(clamp01((now - exitAt) / SEARCH_EXIT_MS)))
 }
 
+/** The arrival a mark that is no hit but that a clicked memory keeps is packed with: the search does not dim it. */
+export const KEPT_NO_HIT = -2
+
 /**
  * The per-point buffers for the shown marks: arrival in ms on the shader's clock
- * (-1 for a mark that is not a hit), and the glow packed with the pulse flag
- * (glow 0..0.999, plus 1 when it pulses). *base* is the runner clock's zero.
+ * (-1 for a mark that is not a hit, KEPT_NO_HIT for one in *kept*), and the glow
+ * packed with the pulse flag (glow 0..0.999, plus 1 when it pulses). *base* is
+ * the runner clock's zero. *kept*: a clicked memory and those it links to, whose
+ * lines are lit, so they are drawn undimmed whether or not they are hits.
  */
-export function packSearch(plan: SearchPlan, shown: { items: readonly GraphNodeRow[] }, base: number) {
+export function packSearch(plan: SearchPlan, shown: { items: readonly GraphNodeRow[] }, base: number, kept: ReadonlySet<string> | null = null) {
   const n = shown.items.length, at = new Float32Array(n).fill(-1), strength = new Float32Array(n)
   shown.items.forEach((item, i) => {
     const hit = plan.hits.get(item.id)
-    if (!hit) return
+    if (!hit) { if (kept?.has(item.id)) at[i] = KEPT_NO_HIT; return }
     // A mark lit before the clock began (reduced motion) shows at once.
     at[i] = Math.max(0, hit.at - base)
     strength[i] = Math.min(0.999, hit.glow) + (hit.pulse ? 1 : 0)

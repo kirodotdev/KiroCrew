@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import gc
 import logging
 import os
 import shutil
@@ -27,14 +28,17 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _commit_in,
     _git,
     _init,
+    _Slot,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
 )
+from path_identity import lists_worktree
 from test_crewmate_worktree import _scope_env
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.platform.defaults import DefaultAgentRuntime
+from kiro_crew.testing.links import make_dir_link
 
 #: Ceiling that only turns a hang into a named failure; every wait here is on a signal.
 _HANG_SECS = 60.0
@@ -111,13 +115,115 @@ def test_a_workers_turn_moves_into_its_own_worktree(repo, tmp_path, monkeypatch,
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: None))
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
 
     out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {repo}/docs"))
 
     expected = os.path.join(cw.worker_path_for(ws, "atlas", "w1", ("src", "tasklog")), "docs")
     assert out == expected and slot.project == expected
     assert _git(expected, "branch", "--show-current") == "crew/atlas/w1/tasklog"
+
+
+def test_a_worker_settled_in_its_worktree_starts_later_turns_without_git(
+    repo, tmp_path, monkeypatch
+):
+    """A lookup's answer stands until the folder, the workspace or the message gives a reason to look."""
+    from kiro_crew.config import loader
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    other = _init(tmp_path / "shared" / "other")
+    ws = str(tmp_path / "ws-atlas")
+    scope, config = _scope_env(monkeypatch, ws)
+    monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.setattr(wt, "_GIT_TIMEOUT", 30)  # a stalled git is named before the test's limit
+    ran: list[list[str]] = []
+    real_run_git = wt._run_git
+
+    def counting_run_git(args, cwd, **kw):
+        ran.append(args)
+        return real_run_git(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", counting_run_git)
+    state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: None))
+    slot = _Slot(project=repo, key="w1", _dirty=False)
+
+    def turn(message: str) -> int:
+        ran.clear()
+        asyncio.run(scope.scope_worker_turn(state, slot, config, None, message))
+        return len(ran)
+
+    home, away = cw.path_for(ws, "atlas", repo), cw.path_for(ws, "atlas", other)
+    assert turn("start") and slot.project == home  # moves in
+    assert turn("carry on")  # the turn after a move finds it in place
+    assert turn("carry on") == 0
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    outside, can_discover = os.path.realpath(plain), cw._git_can_discover
+    # Outside every checkout, also where a host keeps the temporary folder inside one.
+    monkeypatch.setattr(cw, "_git_can_discover", lambda p: p != outside and can_discover(p))
+    # Quoted, so a temporary folder with a space in its path is read whole.
+    assert turn(f'read "{plain}/new.txt"') == 0
+    assert slot.project == home
+
+    with monkeypatch.context() as patched:  # a picked project: no path of the message is read
+        patched.setattr(scope, "_settled_place", lambda *_a: pytest.fail("read the message"))
+        slot._project_picked = True
+        assert turn(f'read "{plain}/new.txt"') == 0 and slot.project == home
+    slot._project_picked = False
+    assert turn("carry on") and turn("carry on") == 0
+
+    looked = turn(f'edit "{home}/docs"')  # a path in a checkout: this answer is not kept
+    assert looked and slot.project == home
+    assert sum("-z" in args for args in ran) == 2  # it lists for the worktree and for its lock
+    assert turn("carry on") == looked and turn("carry on") == 0  # keeping one calls no git
+    assert turn(f'edit "{repo}/docs"') and slot.project == home
+    with monkeypatch.context() as patched:  # git cannot say whether the worktree was prepared
+        patched.setattr(wt, "_lock_reason", lambda _repo, _dest, unread=None: unread)
+        assert turn("carry on") and turn("carry on") and slot.project == home
+        moved = scope.resolve_worker_project(config, "Atlas", repo, "", "w1", repo)
+        assert moved.cwd == home and not moved.prepared  # after a close's move too
+    assert turn("carry on") and turn("carry on") == 0
+    link = tmp_path / "ws-link"
+    make_dir_link(link, tmp_path / "ws-atlas")
+    monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: str(link))
+    assert turn("carry on") == 0  # the same workspace, reached through a link
+    link.unlink()
+    (tmp_path / "ws-b").mkdir()
+    make_dir_link(link, tmp_path / "ws-b")
+    assert turn("carry on")  # the link leads to another workspace
+    monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: ws)
+    assert turn("carry on") and turn("carry on") == 0
+
+    assert turn(f'edit "{other}/README.md"') and slot.project == away
+    assert turn("carry on") and turn("carry on") == 0
+    shutil.rmtree(away)
+    assert turn(f'edit "{other}/README.md"')  # made again where it was
+    assert slot.project == away and os.path.isfile(os.path.join(away, "README.md"))
+    assert turn("carry on") and turn("carry on") == 0
+    os.unlink(os.path.join(away, ".git"))
+    _init(tmp_path / os.path.relpath(away, tmp_path))  # a repository in the worktree's place
+    assert turn("carry on") and slot.project == cw.path_for(ws, "atlas", away)
+
+    nested = tmp_path / os.path.relpath(home, tmp_path) / "docs"
+    slot.project = str(nested)
+    assert turn("carry on") and turn("carry on") == 0
+    shutil.rmtree(nested)
+    assert turn("carry on") and turn("carry on")  # its folder is gone: each turn looks
+    nested.mkdir()
+    assert turn("carry on") and turn("carry on") == 0
+    (nested / ".git").mkdir()  # half-made: git steps over it, so no answer is kept
+    assert turn("carry on") and turn("carry on") and slot.project == str(nested)
+    _init(nested)  # finished in place, in the folder the worker runs in
+    assert turn("carry on") and slot.project == cw.path_for(ws, "atlas", str(nested))
+
+    places = getattr(state, scope._SETTLED)
+    gone = _Slot(project=home, key="w2", _dirty=False)
+    asyncio.run(scope.scope_worker_turn(state, gone, config, None, "carry on"))
+    assert list(places) == [gone]
+    del gone  # its slot goes, however it left the slot map, and the answer with it
+    gc.collect()
+    assert not places
 
 
 @pytest.mark.parametrize(
@@ -161,7 +267,7 @@ def test_a_failed_prepare_undoes_the_add_and_a_later_turn_tries_again(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -362,7 +468,7 @@ def test_a_failed_prepare_leaves_no_checkout_where_a_tree_walk_cannot_pin(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -478,7 +584,9 @@ async def test_deleting_a_bot_names_the_open_workers_and_the_cli_names_none(monk
     named: list[object] = []
     monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
     monkeypatch.setattr(
-        cw, "remove_for_member", lambda _name, _cfg, live: named.append(live) or ([], [])
+        cw,
+        "remove_for_member",
+        lambda _name, _cfg, live, keep_shared=(): named.append(live) or ([], []),
     )
     state = SimpleNamespace(_slots={"w1": object()}, _worker_starts={"w3": set()})
 
@@ -532,7 +640,9 @@ class _MetaLog:
     def update_metadata(self, key, fields) -> None:
         self.meta.setdefault(key, {}).update(fields)
 
-    def update_metadata_if(self, key, fields, guard) -> bool:
+    def update_metadata_if(self, key, fields, guard, *, require_existing=False) -> bool:
+        if require_existing and key not in self.meta:
+            return False  # the real log refuses a deleted transcript rather than recreate it
         current = self.meta.setdefault(key, {})
         if not guard(dict(current)):
             return False
@@ -570,7 +680,7 @@ def test_a_worker_turn_records_its_worktree_facts(repo, tmp_path, monkeypatch, e
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None), conversation_log=log
     )
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
 
     asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {repo}/docs"))
 
@@ -596,7 +706,7 @@ def _worker_in_its_worktree(repo, tmp_path, monkeypatch):
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None), conversation_log=log
     )
-    slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
+    slot = _Slot(project=repo, key="w1", _dirty=False)
     asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {repo}/docs"))
     worktree = cw.worker_path_for(ws, "atlas", "w1", ("src", "tasklog"))
     assert os.path.isdir(worktree) and slot.project != repo
@@ -782,7 +892,7 @@ def test_a_rebind_resume_keeps_the_worktree_so_discovery_finds_the_repo(
     monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda _cls: config))
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     log = _MetaLog()
-    slot = SimpleNamespace(key="w1", project=repo, _dirty=False)
+    slot = _Slot(key="w1", project=repo, _dirty=False)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None),
         conversation_log=log,
@@ -828,7 +938,7 @@ def test_a_rebind_close_that_keeps_a_dirty_worktree_resumes_in_it_not_the_checko
     monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: current_ws[0])
     _close_reads(monkeypatch, config, name="Atlas")  # the Bot stays in the config
     log = _MetaLog()
-    slot = SimpleNamespace(key="w1", project=repo, _dirty=False)
+    slot = _Slot(key="w1", project=repo, _dirty=False)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None),
         conversation_log=log,
@@ -876,7 +986,7 @@ def test_a_resume_during_a_rebind_close_that_keeps_a_dirty_worktree_is_handed_ba
     monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: current_ws[0])
     _close_reads(monkeypatch, config, name="Atlas")
     log = _MetaLog()
-    slot = SimpleNamespace(key="w1", project=repo, _dirty=False)
+    slot = _Slot(key="w1", project=repo, _dirty=False)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None),
         conversation_log=log,
@@ -932,7 +1042,7 @@ def test_a_rebind_close_that_keeps_a_worktree_missing_its_project_folder_resumes
     monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: current_ws[0])
     _close_reads(monkeypatch, config, name="Atlas")
     log = _MetaLog()
-    slot = SimpleNamespace(key="w1", project=repo, _dirty=False)
+    slot = _Slot(key="w1", project=repo, _dirty=False)
     state = SimpleNamespace(
         sessions=SimpleNamespace(get_provider=lambda _k: None),
         conversation_log=log,
@@ -1125,16 +1235,23 @@ def test_a_gateway_stopped_during_prepare_leaves_a_worktree_the_next_lookup_make
     _assert_made_again_after_a_restart(repo, ws, worker, edition_runtime)
 
 
+@pytest.mark.parametrize("git_version", ["", "2.32.7"], ids=["this-git", "git-2.32"])
 @pytest.mark.parametrize("worker", ["", "w1"], ids=["shared", "per-worker"])
 def test_a_gateway_stopped_right_after_the_add_leaves_a_worktree_the_next_lookup_makes_again(
-    repo, tmp_path, monkeypatch, edition_runtime, worker
+    repo, tmp_path, monkeypatch, edition_runtime, worker, git_version
 ):
-    """The add itself writes the unprepared lock, so no stop leaves the tree unmarked."""
+    """The add itself writes the unprepared lock, so no stop leaves the tree unmarked.
+
+    A git older than 2.33 takes no ``--reason`` on the add; its own ``added with
+    --lock`` reason is the mark there.
+    """
     from kiro_crew.dashboard.handlers import worktree as wt
 
     real_run_git = wt._run_git
 
     def stopped_after_add(args, cwd, **kw):
+        if git_version and (answer := _git_version_answer(args, git_version)):
+            return answer
         proc = real_run_git(args, cwd, **kw)
         if args[:2] == ["worktree", "add"] and proc.returncode == 0:
             raise KeyboardInterrupt  # not an Exception: nothing in the gateway unwinds it
@@ -1188,6 +1305,13 @@ def _failing_git(monkeypatch, fails):
         return real_run_git(args, cwd, **kw) if failed is None else failed
 
     monkeypatch.setattr(wt, "_run_git", run_git)
+
+
+def _git_version_answer(args, version: str) -> subprocess.CompletedProcess | None:
+    """``git version`` answered as *version*; every other call runs as it is."""
+    if args != ["version"]:
+        return None
+    return subprocess.CompletedProcess(["git", *args], 0, f"git version {version}\n", "")
 
 
 def _refused(args) -> subprocess.CompletedProcess:
@@ -1249,19 +1373,14 @@ def test_a_failed_listing_after_prepare_still_unlocks_the_worktree(
 
 
 @pytest.mark.parametrize("failure", ["exit", "timeout"])
-@pytest.mark.parametrize("command", ["lock", "unlock"])
-def test_a_lock_or_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
-    repo, tmp_path, monkeypatch, edition_runtime, command, failure
+def test_an_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
+    repo, tmp_path, monkeypatch, edition_runtime, failure
 ):
-    """A tree is never handed to a worker unmarked during prepare, or still marked after it.
-
-    The separate lock runs only below git 2.33, so that case answers as git 2.32.
-    """
+    """A tree is never handed to a worker still marked unprepared after its prepare."""
     pending = [True]
+    command = "unlock"
 
     def fails_once(args):
-        if command == "lock" and args == ["version"]:
-            return subprocess.CompletedProcess(["git", *args], 0, "git version 2.32.7\n", "")
         if args[:2] != ["worktree", command] or not pending:
             return None
         pending.clear()
@@ -1278,25 +1397,29 @@ def test_a_lock_or_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it
     with pytest.raises(cw.WorktreeRefused):
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
     assert "locked" not in _git(repo, "worktree", "list", "--porcelain")
 
 
+@pytest.mark.parametrize("git_version", ["", "2.32.7"], ids=["this-git", "git-2.32"])
 @pytest.mark.parametrize("bot_deletion", [False, True], ids=["close", "bot-deletion"])
 def test_removal_removes_a_worktree_whose_prepare_never_finished(
-    repo, tmp_path, edition_runtime, bot_deletion
+    repo, tmp_path, monkeypatch, edition_runtime, bot_deletion, git_version
 ):
     """Its lock is the gateway's own and no worker ever had it, so nothing keeps it."""
     edition_runtime(_StoppedDuringPrepare())
     ws = str(tmp_path / "ws-atlas")
     dest = _place(ws, repo, "w1")
-    with pytest.raises(KeyboardInterrupt):
-        cw.ensure("atlas", ws, repo, worker="w1")
+    with monkeypatch.context() as patch:
+        if git_version:
+            _failing_git(patch, lambda args: _git_version_answer(args, git_version))
+        with pytest.raises(KeyboardInterrupt):
+            cw.ensure("atlas", ws, repo, worker="w1")
 
     assert _remove_workers_worktrees(ws, bot_deletion) == ([dest], [])
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
 
 def _unprepared_with_work(repo: str, tmp_path, edition_runtime) -> tuple[str, str, str]:

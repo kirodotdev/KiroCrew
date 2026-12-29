@@ -1,6 +1,6 @@
 ---
 name: artifact-deploy
-description: One-click deploy a user's pre-built app/artifact into their OWN AWS account and get a global public HTTPS link (Vercel-like), with a default TTL and promote-to-persistent. Use when the user says "deploy this", "ship this demo", "give me a public link", "share this externally", or "deploy to AWS".
+description: 'Use for "deploy this", "ship this demo", "give me a public link", "share this externally" or "deploy to AWS": a one-click, Vercel-like app deploy into their OWN AWS account (HTTPS, TTL or persistent).'
 triggers: deploy, ship, publish demo, public link, deploy to aws, share externally, one-click deploy, vercel
 ---
 
@@ -133,6 +133,8 @@ state           DynamoDB single table (--table), read via os.environ["TABLE_NAME
 ```
 
 Static-only apps need just `public/`. No auth in MVP (content is public).
+`<app>/api/` is never published as static content, including for an app with
+no `public/`, where `deploy-app.sh` uploads the app folder itself as the site.
 
 ## Adapter playbook — wrap, don't rewrite
 
@@ -178,8 +180,9 @@ not *rewrites business logic*.
 
 - **POSIX platform (Linux / macOS)** — deploy scripts require `bash`.
   Windows is not supported; use WSL (Windows Subsystem for Linux) to run the
-  Kiro Crew gateway if your host OS is Windows. The backend returns HTTP 400
-  with a clear message on unsupported platforms.
+  Kiro Crew gateway if your host OS is Windows. On native Windows the deploy
+  routes return HTTP 403 `cloud_deployment_denied` with an error that says to
+  use WSL.
 - AWS access configured **once in the Artifact Deploy console** (profiles registered
   in `~/.kiro/crew/deploy/profiles.json`, verified at `/deploy`).
   Prefer a **least-privilege deploy profile**, not admin (see Security).

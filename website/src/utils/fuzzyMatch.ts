@@ -259,6 +259,17 @@ export function makeScoreThenNameComparator<T>(
 }
 
 /**
+ * Whether *text* holds *query* as a substring once both are folded the way
+ * {@link fuzzyMatch} folds them (spelling forms, accents, case). For the plain
+ * "contains" filters, so a box finds what the palette and the highlight find.
+ * A query that folds to nothing holds nothing.
+ */
+export function includesFolded(text: string, query: string): boolean {
+  const needle = fold(query).text
+  return needle.trim() !== '' && fold(text).text.includes(needle)
+}
+
+/**
  * Contiguous indices of the (case-insensitive) *query* within *text*, for
  * highlighting an exact matched term (e.g. inside a content-search snippet).
  * Empty when the query is blank or absent from the text. Complements

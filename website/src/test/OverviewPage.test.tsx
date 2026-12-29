@@ -176,11 +176,26 @@ describe('OverviewPage — mission control', () => {
     expect(screen.getByText('All systems running')).toBeInTheDocument()
   })
 
-  // The Usage page shows only the usage part, and Secrets links its WakaTime
-  // report to /settings/usage?view=wakatime, so that part owns both drill-ins.
-  it.each(['usage', 'wakatime'] as const)('opens the %s drill-in on the Usage page', view => {
-    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route: `/settings/usage?view=${view}` })
-    expect(screen.getByTestId(`${view}-tab`)).toBeInTheDocument()
+  // The Usage page draws the usage report itself, with no summary card to
+  // click through; its old `?view=usage` address draws the same page, with no
+  // back row that would lead to a smaller one.
+  it.each(['/settings/usage', '/settings/usage?view=usage'])('draws the usage report at %s without a click', route => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route })
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View details/ })).not.toBeInTheDocument()
+    // The UsageTab stub has no buttons, so a "Usage" button here can only be
+    // the drill-in's back row.
+    expect(screen.queryByRole('button', { name: 'Usage' })).not.toBeInTheDocument()
+  })
+
+  // Secrets links the WakaTime report to /settings/usage?view=wakatime; it
+  // stays a drill-in whose back row returns to the Usage page.
+  it('opens the WakaTime drill-in on the Usage page and goes back to the report', () => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route: '/settings/usage?view=wakatime' })
+    expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
+    expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
   })
 
   // Overview reads state and edits nothing, so it offers no apply/restart

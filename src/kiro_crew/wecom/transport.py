@@ -678,10 +678,11 @@ class WeComTransport(MessagingTransport):
         """
         return bool(chat_id) and (chat_id == self._owner_id or chat_id in self._allowed)
 
-    def _prune_learned_peers_to_cap(self) -> int:
+    def _prune_learned_peers_to_cap(self) -> None:
         """Hold the LEARNED (non-roster) warm peers at ``WECOM_WARM_CHATS_MAX``.
 
-        Returns the number of entries dropped, so callers can disclose it (rule
+        Counts every entry dropped into ``_warm_dropped``, which the
+        ``configured_targets`` truncation marker discloses (rule
         ``a-bound-bounds-every-field-it-retains``): under ``allow_all`` the warm
         peers ARE the whole ``configured_targets`` list.
 
@@ -704,9 +705,7 @@ class WeComTransport(MessagingTransport):
         # `excess` of them.
         for chat_id in learned[:excess]:
             del self._warm_chats[chat_id]
-        dropped = len(oversized) + excess
-        self._warm_dropped += dropped
-        return dropped
+        self._warm_dropped += len(oversized) + excess
 
     # -- Lifecycle ----------------------------------------------------------
     async def connect(self) -> None:

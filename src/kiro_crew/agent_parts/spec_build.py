@@ -21,13 +21,17 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.agent import (
         _BUNDLED_CFG_DIR,
+        CrewConfigUnreadable,
         SecurityEvent,
         _mc_config_path,
+        _read_spec_capped,
+        _spec_path_is_safe,
         agentcore_posture,
         auto_approve,
         config_dir,
         current_context,
         governance_permits,
+        kiro_agents_dir_path,
         kiro_hooks,
         loads_user_json,
         logger,
@@ -121,12 +125,52 @@ def _background_agent_model() -> str:
     back to ``"auto"``.
     """
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.build_reuse import settings_in_force
 
-        return KiroCrewConfig.load().agent.resolve_model("background")
+        return settings_in_force().agent.resolve_model("background")
     except Exception:
         logger.debug("background model resolve failed; using 'auto'", exc_info=True)
         return "auto"
+
+
+def _config_settings_unknown() -> bool:
+    """Whether the saved settings cannot be known from the config files right now.
+
+    True while ``config.json`` or ``config.local.json`` cannot be read or does not
+    parse. A ``config.local.json`` link whose target is gone is not unknown: the
+    watcher adopts that load as the settings in force (``ConfigWatch._document_tear``),
+    so the specs follow it too, and a model changed meanwhile reaches them. A process
+    that started on an unreadable or torn file has no earlier settings to keep
+    (:func:`kiro_crew.config.live.load_last_valid` answers the loader's defaults), so a
+    model pin read from them is not the one the person saved.
+    """
+    from kiro_crew.build_reuse import settings_in_force
+    from kiro_crew.config import live
+
+    try:
+        cfg = settings_in_force()
+        return bool(
+            cfg._base_unreadable or cfg._overlay_unreadable or live.ConfigWatch._document_is_torn()
+        )
+    except Exception:  # noqa: BLE001 - an unknown answer keeps what is on disk
+        logger.debug("could not tell whether the config files are readable", exc_info=True)
+        return True
+
+
+def _model_kept_while_torn(path: Path, model: str) -> str:
+    """*model*, or the model the spec at *path* already carries while the settings are unknown.
+
+    A spec rewritten while :func:`_config_settings_unknown` keeps its model instead of
+    writing ``auto`` over a pin nothing would restore. The spec is read through the
+    hardened, size-capped reader, and only as a plain file inside the agents directory.
+    """
+    if not _config_settings_unknown():
+        return model
+    if not _spec_path_is_safe(path, kiro_agents_dir_path()):
+        return model
+    spec = _read_spec_capped(path)
+    kept = spec.get("model") if spec else None
+    return kept if isinstance(kept, str) and kept else model
 
 
 def _background_cc_model() -> str:
@@ -292,6 +336,19 @@ def _prompt_path() -> Path:
     return _shipped_prompt()
 
 
+def _json_object_or_empty(path: Path, text: str) -> dict[str, Any]:
+    """*text* parsed as a JSON object, or ``{}`` with a warning naming *path*."""
+    try:
+        data = loads_user_json(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        logger.warning("Ignoring invalid %s: %s", path, exc)
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("Ignoring %s: top-level JSON is not an object", path)
+        return {}
+    return data
+
+
 def _load_json(path: Path) -> dict[str, Any]:
     """Load a JSON file, returning ``{}`` on any error or non-dict root.
 
@@ -308,20 +365,58 @@ def _load_json(path: Path) -> dict[str, Any]:
     from kiro_crew.config import loosening_provenance
     from kiro_crew.config.loader_locations import read_endorsed_config_text
 
+    # In the function: it runs on kiro_crew.agent's globals, not on this module's.
+    from kiro_crew.config.resolution import log_unread_config
+
     protected = loosening_provenance.leaf_for(path) is not None
     if not protected and not path.is_file():
         return {}
     try:
         text = read_endorsed_config_text(path) if protected else path.read_text(encoding="utf-8")
-        data = loads_user_json(text)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
-        logger.warning("Ignoring invalid %s: %s", path, exc)
+    except (OSError, ValueError) as exc:
+        log_unread_config(logger, f"Ignoring invalid {path}", exc)
         return {}
+    return _json_object_or_empty(path, text)
+
+
+def _load_crew_config(path: Path) -> dict[str, Any]:
+    """A settings file at *path* whose answer is written into a spec, or ``{}`` when absent.
+
+    For the crew's ``config.json`` and the operator's ``agent.json``. An absent file
+    is no settings, and a sealed one reads as its endorsed copy, as :func:`_load_json`
+    reads it. A file that is there but cannot be read, is not UTF-8, does not parse or
+    is not a JSON object raises :class:`CrewConfigUnreadable` instead of reading as
+    empty, so the rebuild keeps the spec on disk as it is: a spec built without the
+    file would lose the user's hooks, overrides and model pins, and nothing rebuilds
+    it once the file is whole again.
+    """
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.config.loader_locations import read_endorsed_config_text
+
+    try:
+        if loosening_provenance.leaf_for(path) is None and path.exists() and not path.is_file():
+            # A folder or a FIFO in the file's place: opening a FIFO with no writer
+            # would block the rebuild instead of holding it.
+            raise CrewConfigUnreadable(path, "replace it with a plain file")
+        text = read_endorsed_config_text(path, any_depth=True)
+    except FileNotFoundError as exc:
+        if os.path.lexists(path):
+            # A link whose target is gone (an unmounted share): the file still stands.
+            raise CrewConfigUnreadable(path, "restore the file its link points to") from exc
+        return {}
+    except UnicodeDecodeError as exc:
+        raise CrewConfigUnreadable(path, "save it as UTF-8 text") from exc
+    except OSError as exc:
+        raise CrewConfigUnreadable(path) from exc
+    try:
+        data = loads_user_json(text)
+    except (ValueError, RecursionError) as exc:
+        # A syntax error, and the decoder's own limits (nesting depth, integer digits).
+        raise CrewConfigUnreadable(path, f"fix its JSON ({exc})") from exc
     if not isinstance(data, dict):
-        logger.warning("Ignoring %s: top-level JSON is not an object", path)
-        return {}
+        raise CrewConfigUnreadable(path, "its top-level JSON must be an object")
     return data
 
 
@@ -351,6 +446,8 @@ def _sel_hook_rejected(
     it held, so a refused matcher is not written as ``command=``. With *field*
     set, *command* and *name* identify the hook and are written only when known.
     """
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         # redact-then-truncate on each value, through the context-aware
         # shim: slicing a value raw could cut a credential at the
@@ -402,6 +499,8 @@ def _sel_hook_rejected(
 
 def _sel_hooks_merged(requested_explicit: int, requested_autoimport: int, added: int) -> None:
     """Emit the SEL summary of one user-hooks merge (``_apply_user_kiro_hooks``)."""
+    if kiro_hooks.host_scan_muted.get():
+        return
     try:
         sel().log(
             SecurityEvent(
@@ -601,8 +700,13 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
             caller's snapshot so one rebuild's emit path and its withhold audit
             agree; omitted, it is evaluated here.
     """
+    from kiro_crew.build_reuse import drop_if_moved  # noqa: PLC0415 - rebuild path
+
+    drop_if_moved()
     config = _load_json(_shipped_defaults())
-    config = _deep_merge(config, _load_json(_user_overrides_path()))
+    # The operator's overrides, read as strictly as config.json: an agent.json that is
+    # there but cannot be read or parsed raises, so no spec is written without it.
+    config = _deep_merge(config, _load_crew_config(_user_overrides_path()))
 
     # Ensure hooks always come from the bundled config,
     # even if the project-level defaults.json is stale.
@@ -620,7 +724,7 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
     _strip_legacy_denied_commands(config)
 
     # Merge user-defined kiro_hooks from ~/.kiro/crew/config.json (additive).
-    mc_cfg = _load_json(_mc_config_path()) or {}
+    mc_cfg = _load_crew_config(_mc_config_path())
     kiro_hooks._apply_user_kiro_hooks(config, mc_cfg)
 
     # Dynamic fields — always resolved at install time

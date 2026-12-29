@@ -37,7 +37,9 @@
  *
  * Nothing is transmitted for a discarded press: `useStreamingStt` buffers PCM
  * locally until the server's `ready` frame, which lands well after the threshold
- * has already resolved the gesture, so `cancel()` drops the buffer unsent.
+ * has already resolved the gesture, so `cancel()` drops the buffer unsent. Nor is
+ * anything reported: a capture failing while its press is still arming waits for
+ * `confirm()`, which only a hold or a latching tap calls.
  *
  * The ownership machinery itself — who owns the session, the in-flight-startup
  * flag, the startup sequence, the hard-cap timer — lives in
@@ -424,7 +426,7 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
       session.launch('gesture')
       armTimerRef.current = setTimeout(() => {
         armTimerRef.current = null
-        if (phaseRef.current === 'arming') session.beginHold()
+        if (phaseRef.current === 'arming') { session.beginHold(); voiceRef.current.confirm?.() }
       }, holdMs)
     }
 
@@ -454,6 +456,7 @@ export function usePushToTalk(voice: VoiceControls, { disabled, shiftDraftStop =
         // latch, which is what tells a late-resolving startup to leave it alone.
         // Toggle mode arrives here for every release, since it never arms a hold.
         session.setOwner('latch')
+        voiceRef.current.confirm?.()
       } else {
         // Pure push-to-talk: a tap means nothing, so discard. `cancel()` drops
         // the streaming buffer before its `ready` frame — nothing was sent.

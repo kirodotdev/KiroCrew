@@ -3,31 +3,47 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from dataclasses import asdict
+from typing import TYPE_CHECKING, Callable
 
 from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
-        DEFAULT_APPROVAL_MODES,
+        _MAX_BODY_BYTES,
+        ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
         LINK_PATTERNS_MAX,
         MODEL_PICKER_HIDDEN_MODEL_ID_RE,
         MODEL_PICKER_HIDDEN_MODELS_MAX,
         PREFERRED_LANGUAGES,
+        SESSION_FAVORITES_MAX,
+        SESSION_FAVORITES_MAX_JSON_BYTES,
         SESSION_FOLDER_ROOT_MAX_CHARS,
         VALID_MEMORY_MODES,
         _body_err_code,
         _sel,
+        all_chats_choice,
+        all_chats_stored,
+        audit_teammate_default,
         body_int,
         bytes_to_mb_figure,
+        dashboard_replacing_non_object,
         default_session_folder_choosable,
+        drained_to_thread,
+        fsync_dir,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
         logger,
         read_bounded_json,
+        relayed_by_pane,
         ring_for_refused_save,
+        session_favorite_from_raw,
+        session_favorite_key,
+        session_favorites_unchanged,
+        teammate_access_ended,
+        teammate_admission,
         validate_session_folder_root,
     )
 
@@ -70,8 +86,12 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         )
         raise
     if request.method == "PUT":
-        # Default cap: the body is a fixed set of dashboard toggles and numbers.
-        body, body_err = await read_bounded_json(request)
+        # The toggles and numbers fit the shared cap; a favorites save adds two
+        # lists (the new one and the `session_favorites_base` it was built on),
+        # each up to the largest the validator accepts.
+        body, body_err = await read_bounded_json(
+            request, max_bytes=_MAX_BODY_BYTES + 2 * SESSION_FAVORITES_MAX_JSON_BYTES
+        )
         if body_err is not None:
             _sel().log_tool_invocation(
                 session_key="dashboard",
@@ -98,6 +118,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "fork_inherits_pin",
             "link_previews",
             "link_patterns",
+            "session_favorites",
+            "session_favorites_base",
             "mcp_app_panel",
             "auto_open_git_panel",
             "side_panel_always_open",
@@ -149,6 +171,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             )
             return web.json_response({"error": f"Unknown fields: {unknown}"}, status=400)
         updates: dict[str, object] = {}
+        # An admitted Shared Crew teammate's recheck when they save the new-chat default.
+        default_writer: "Callable[[], bool] | None" = None
         hidden_model_add: list[str] | None = None
         hidden_model_remove: list[str] | None = None
 
@@ -259,19 +283,45 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
             updates["default_memory_mode"] = val
         if "default_approval_mode" in body:
-            val = body["default_approval_mode"]
-            if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
+            from kiro_crew.dashboard.handlers.source_providers import (
+                is_host_owner_dashboard_request,
+            )
+
+            # The start mode of new chats, Trust included: the machine owner's, and an
+            # admitted Shared Crew teammate's (the owner-only table has no row for it),
+            # rechecked under the config lock and audited under their own name. A
+            # relayed pane (which the relay already refuses this route) gives no
+            # standing grant.
+            default_writer = (
+                None if is_host_owner_dashboard_request(request) else teammate_admission(request)
+            )
+            if not (
+                is_host_owner_dashboard_request(request) or default_writer is not None
+            ) or relayed_by_pane(request):
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal' or 'trust_reads'",
+                        "error": "Only the machine owner can set the approval mode for new chats",
+                        "code": "default_approval_mode_owner_only",
+                    },
+                    status=403,
+                )
+            val = body["default_approval_mode"]
+            if not isinstance(val, str) or val not in ALL_CHATS_CHOICES:
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "default_approval_mode must be 'off', 'normal', "
+                        "'trust_reads', 'approve_for_me' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
                 )
-            updates["default_approval_mode"] = val
+            updates["default_approval_mode"] = all_chats_stored(val)
         if "new_chat_crew_mode" in body:
             val = body["new_chat_crew_mode"]
             if not isinstance(val, bool):
@@ -368,6 +418,61 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["link_patterns"] = cleaned
+        if "session_favorites" in body:
+            val = body["session_favorites"]
+            # Refused, not dropped: this path serves the settings editor, and a
+            # favorite dropped with a 200 would read as saved. The loader's
+            # validator, so a save that succeeds is one the next load keeps.
+            failed = "" if isinstance(val, list) and len(val) <= SESSION_FAVORITES_MAX else "list"
+            favorites: list[dict[str, str]] = []
+            # A favorite is kept once: the editor finds a row again by value, so a
+            # second identical row would let a change meant for one land on the other.
+            seen: set[tuple[str, ...]] = set()
+            if not failed:
+                for position, entry in enumerate(val):
+                    favorite, field_name = session_favorite_from_raw(entry)
+                    if favorite is not None and session_favorite_key(favorite) in seen:
+                        favorite, field_name = None, "duplicate"
+                    if favorite is None:
+                        failed = f"{position}.{field_name}"
+                        break
+                    seen.add(session_favorite_key(favorite))
+                    favorites.append(asdict(favorite))
+            if failed:
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": (
+                            f"session_favorites must be a list of at most {SESSION_FAVORITES_MAX}"
+                            f" favorites; invalid: {failed}"
+                        ),
+                        "code": "invalid_session_favorites",
+                        "field": failed,
+                    },
+                    status=400,
+                )
+            updates["session_favorites"] = favorites
+        # The list a favorites write was built on. The write replaces the whole
+        # list, so it lands only while that list is still the stored one, checked
+        # under the config locks below; otherwise 409 and the editor rebuilds its
+        # change on the list as saved now.
+        favorites_base: object = body.get("session_favorites_base")
+        if "session_favorites_base" in body and (
+            "session_favorites" not in body or not isinstance(favorites_base, list)
+        ):
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+            )
+            return web.json_response(
+                {
+                    "error": "session_favorites_base must be a list sent with session_favorites",
+                    "code": "invalid_session_favorites",
+                    "field": "base",
+                },
+                status=400,
+            )
         if "verbosity" in body:
             # An older client may still send the retired ``ultra``; store
             # what it now means instead of rejecting the write. Spelled out
@@ -677,6 +782,82 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             if error_response is not None:
                 return error_response
             updates["model_picker_configured"] = True
+        # 409, nothing written, when config.local.json sets a key this save writes:
+        # it merges over config.json, so the value would not take effect (the
+        # Settings save's answer, ``core_config_patch``).
+        from kiro_crew.config.loader import overlay_pins
+
+        written = [*updates]
+        if hidden_model_add is not None or hidden_model_remove is not None:
+            written.append("model_picker_hidden_models")
+        owned = await asyncio.to_thread(
+            lambda: next((key for key in written if overlay_pins("dashboard", key)), None)
+        )
+        if owned is not None:
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_overlay_owned",
+            )
+            return web.json_response(
+                {
+                    "error": f"dashboard.{owned} is set in config.local.json, which "
+                    "overrides this setting. Change or remove it there.",
+                    "code": "config_overlay_owned",
+                    "overlay_override": True,
+                },
+                status=409,
+            )
+        # What the drop of an old-YOLO move changed: put back if the default never lands.
+        # The All chats lock is held from the drop to that decision (released below).
+        move_undo: list = []
+        move_lock = None
+        if "default_approval_mode" in updates:
+            # Newer than an old-YOLO move still waiting for the chats: dropped under
+            # the All chats lock the move runs under, so the move either finished
+            # before this save or never runs. A drop the disk refused writes nothing.
+            from kiro_crew.dashboard import mode_scope, yolo_migration
+
+            move_lock = mode_scope._all_chats_lock(request.app["state"])
+            try:
+                await move_lock.acquire()
+            except asyncio.CancelledError:
+                # Cancelled while it queued behind a press: nothing was changed.
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="request_cancelled",
+                )
+                raise
+            try:
+                move_dropped = await drained_to_thread(yolo_migration.cancel, move_undo)
+            except BaseException as exc:
+                if isinstance(exc, asyncio.CancelledError):
+                    _sel().log_tool_invocation(
+                        session_key="dashboard",
+                        tool_name="dashboard_config_write",
+                        outcome="failure",
+                        error="request_cancelled",
+                    )
+                try:
+                    await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    move_lock.release()
+                raise
+            if not move_dropped:
+                try:
+                    await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    move_lock.release()
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="mode_not_saved",
+                )
+                return mode_scope.not_saved_response()
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock
@@ -692,22 +873,42 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         from kiro_crew.config.loader import (  # noqa: F811
             ConfigReadError,
             PendingEditBlocksSave,
+            _lock_target,
+            config_path,
             update_config_locked,
         )
         from kiro_crew.dashboard.handlers.agents import (  # lazy: import cycle
             _get_config_lock,
         )
 
-        def _apply_dashboard_updates(data: dict) -> dict:
+        ended_at_write = False
+        committed = False
+        favorites_changed: list[bool] = []
+
+        def _apply_dashboard_updates(data: dict) -> dict | None:
+            nonlocal ended_at_write
+            if default_writer is not None and not default_writer():
+                # Under both config locks: a teammate whose access ended writes nothing.
+                ended_at_write = True
+                return None
             # `dashboard` is normally a dict; tolerate a missing or malformed
             # (non-dict, e.g. a hand-edited/corrupt `[]`) section by replacing it
             # with a fresh dict rather than raising TypeError mid-write. The prior
             # non-dict value carried no valid dashboard settings, so this recovers
             # the section instead of losing data, and leaves other config keys
-            # untouched.
+            # untouched. It did read as every default-on preview off, and still does.
             section = data.get("dashboard")
             if not isinstance(section, dict):
-                section = data["dashboard"] = {}
+                fresh: dict = {}
+                if "dashboard" in data:
+                    fresh = dashboard_replacing_non_object(fresh)
+                section = data["dashboard"] = fresh
+            if favorites_base is not None and not session_favorites_unchanged(
+                section.get("session_favorites"), favorites_base
+            ):
+                # None writes nothing, so the other save's favorite survives.
+                favorites_changed.append(True)
+                return None
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []
@@ -731,11 +932,35 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 section[_field] = _value
             return data
 
+        # False once a refused directory sync leaves the replaced file's survival
+        # across a power loss unconfirmed.
+        synced = True
+        durable = "default_approval_mode" in updates
+
+        def _write_and_audit() -> None:
+            nonlocal committed, synced
+            update_config_locked(mutate=_apply_dashboard_updates, fsync=durable)
+            committed = not ended_at_write and not favorites_changed
+            if committed and durable and default_writer is not None:
+                # In the worker, with the write: the record of a teammate's committed
+                # change does not depend on the HTTP wait.
+                audit_teammate_default(request, str(updates["default_approval_mode"]))
+            if committed and durable:
+                try:
+                    fsync_dir(_lock_target(config_path()).parent)
+                except OSError:
+                    # The file is already replaced and the config cache invalidated,
+                    # so the new default is in effect: answered as saved but
+                    # unconfirmed, as the All chats press answers.
+                    logger.warning("Could not sync the new-chat default's directory", exc_info=True)
+                    synced = False
+
         try:
             async with _get_config_lock():
-                await asyncio.to_thread(
-                    lambda: update_config_locked(mutate=_apply_dashboard_updates)
-                )
+                # Waited out on a cancel, so what landed is known below.
+                await drained_to_thread(_write_and_audit)
+                if ended_at_write:
+                    return teammate_access_ended()
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
@@ -743,12 +968,17 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # the write -- so the authorized attempt would vanish from the SEL
             # chain. Log a failure outcome, then re-raise so cancellation still
             # propagates. Mirrors the load guard above; both satisfy the
-            # backend-security-controls audit contract.
+            # backend-security-controls audit contract. The worker was waited out, so
+            # a file it replaced is logged as a change in force.
             _sel().log_tool_invocation(
                 session_key="dashboard",
                 tool_name="dashboard_config_write",
-                outcome="failure",
-                error="request_cancelled",
+                outcome="success" if committed else "failure",
+                error=(
+                    "request_cancelled_sync_unconfirmed"
+                    if committed and not synced
+                    else "request_cancelled"
+                ),
             )
             raise
         except PendingEditBlocksSave:
@@ -793,9 +1023,47 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
-        _sel().log_tool_invocation(
-            session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
-        )
+        finally:
+            if move_lock is not None:
+                try:
+                    if not committed:
+                        from kiro_crew.dashboard import mode_scope
+
+                        await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    # Released even when a cancel lands in the restore.
+                    move_lock.release()
+        if favorites_changed:
+            # Another save changed the favorites after this one read them.
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="session_favorites_changed",
+            )
+            return web.json_response(
+                {
+                    "error": "the saved favorites changed since they were read",
+                    "code": "session_favorites_changed",
+                },
+                status=409,
+            )
+        if synced:
+            _sel().log_tool_invocation(
+                session_key="dashboard", tool_name="dashboard_config_write", outcome="success"
+            )
+        else:
+            from kiro_crew.dashboard import mode_scope
+
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="success",
+                error="dir_sync_refused",
+            )
+            state = request.app.get("state")
+            if state is not None:
+                mode_scope.notify_may_not_be_saved(state)
         chips_written = updates.get("session_card_source_links")
         if isinstance(chips_written, bool):
             # Publish the new value NOW instead of leaving it to the next
@@ -828,7 +1096,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 # round picks the value up within one TTL. Failing the request
                 # here would report a saved setting as unsaved.
                 logger.debug("chip-switch snapshot publish failed", exc_info=True)
-        return web.json_response({"ok": True})
+        return web.json_response({"ok": True} if synced else {"ok": True, "saved": False})
     _sel().log_tool_invocation(
         session_key="dashboard", tool_name="dashboard_config_read", outcome="success"
     )
@@ -838,6 +1106,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     # enforcement point. Resolved off-thread (profile resolution may read from
     # disk); every decision is SEL-audited by the probe itself.
     from kiro_crew.dashboard import social_share
+    from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
     from kiro_crew.decisions.capability import denied_sides
 
     social_share_denied = await asyncio.to_thread(social_share.is_share_denied)
@@ -865,13 +1134,21 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     knowledge_ceiling = knowledge_ceiling_bytes(
         cfg.dashboard.upload_max_mb, float(cfg.knowledge.max_ingest_file_mb)
     )
+    # Saved favorites can name projects and templates from other chats. A pane
+    # presents its owner's session, so check the relay marker as well as the caller.
+    can_read_favorites = (
+        "state" in request.app
+        and request.app["state"] is not None
+        and not relayed_by_pane(request)
+        and is_owner_dashboard_request(request)
+    )
     return web.json_response(
         {
             "restore_sessions": cfg.dashboard.restore_sessions,
             "restore_window_minutes": cfg.dashboard.restore_window_minutes,
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
-            "default_approval_mode": cfg.dashboard.default_approval_mode,
+            "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
             "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,
@@ -946,5 +1223,10 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "link_patterns": [
                 {"pattern": rule.pattern, "url": rule.url} for rule in cfg.dashboard.link_patterns
             ],
+            "session_favorites": (
+                [asdict(favorite) for favorite in cfg.dashboard.session_favorites]
+                if can_read_favorites
+                else []
+            ),
         }
     )

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -37,6 +37,45 @@ def edition_folder_free() -> frozenset[str]:
         _read,
         fallback_factory=frozenset,
         log_message="folder_free_mcp_servers lookup failed; declaring no server folder-free",
+    )
+
+
+def edition_per_chat(names: Collection[str]) -> frozenset[str]:
+    """*names* the edition keeps in each chat (``per_chat_mcp_servers``). BLOCKING.
+
+    A name matches the edition's list by itself or its canonical alias. A name
+    the operator lets receive the gateway's ssh-agent socket
+    (``ssh_auth_sock_consent.mcp_gateway_backends_granted``, matched by the name or
+    its alias, the name gatewayd serves the backend under) is left out: shared, its
+    backend still gets the socket. So is a name with a vault reference in any
+    declaration, which keeps its gateway routing: only the gateway resolves
+    ``secret://``. An older edition, or a hook that fails, keeps none.
+    """
+    from kiro_crew import ssh_auth_sock_consent
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> frozenset[str]:
+        reader = getattr(current_context().mcp_tooling, "per_chat_mcp_servers", None)
+        listed = reader() if callable(reader) else ()
+        return frozenset(n for n in listed if isinstance(n, str) and n)
+
+    listed: frozenset[str] = safe_context_call(
+        _read,
+        fallback_factory=frozenset,
+        log_message="per_chat_mcp_servers lookup failed; keeping no server per chat",
+    )
+    if not listed:
+        return frozenset()
+    kept = frozenset(n for n in names if roots_observed(n, listed))
+    if not kept:
+        return kept
+    vault = read_declarations(kiro_agents_dir(), mate_agents_dir()).vault
+    granted = ssh_auth_sock_consent.mcp_gateway_backends_granted()
+    return frozenset(
+        n
+        for n in kept
+        if n not in granted and mcp_server_alias(n) not in granted and not roots_observed(n, vault)
     )
 
 
@@ -142,8 +181,10 @@ class FolderDeclarations:
     #: pooled, whatever the share list says.
     labelled: set[str] = field(default_factory=set)
     #: One digest per declared stdio launch read: the launch (name, command,
-    #: args, env, disabled) and the file that declares it, so a watcher can tell
-    #: an added, changed or removed launch from an unrelated spec edit. In memory only.
+    #: args, env, disabled), the file that declares it and the tools the specs'
+    #: ``tools`` grant its stub one by one, so a watcher can tell an added,
+    #: changed or removed launch, or a changed grant, from an unrelated spec
+    #: edit. In memory only.
     launch_digest: set[str] = field(default_factory=set)
     #: Set when a declaration file was read but would not parse: the read stays
     #: usable, but a server missing from it is not proven removed.
@@ -223,12 +264,18 @@ class FolderDeclarations:
         )
 
 
-def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
+def _launch_digest(
+    source: str, name: str, entry: Mapping[str, Any], granted: Collection[Any] = ()
+) -> str:
     import hashlib
     import json
 
     from kiro_crew.agent_spec_format import without_volatile_mcp_entry_env
-    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command, _spec_args
+    from kiro_crew.mcp_gateway.rewriter_launch import (
+        _managed_invocation,
+        _resolve_target_command,
+        _spec_args,
+    )
 
     def sha(value: Any) -> str:
         text = json.dumps(value, sort_keys=True, default=str)
@@ -240,14 +287,26 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # (``auto_share.edited_launch_names``): the same server added to one more
     # agent is a new stub for that agent's chats, not a new launch for the
     # daemon. A hex digest holds no colon; a server name may.
+    # The file's part also holds *granted* (:func:`_per_tool_grants`), the
+    # ``--granted-tools`` the overlay writes on this stub, so a ``tools`` edit
+    # reads as an overlay change, not a new launch.
     # The launch leaves out the VALUE of a per-launch env nonce
     # (``agent_spec_format.volatile_env_keys``), as the MCP source-file digest
     # does: a launcher re-stamps it into every agent spec on each launch, and a
     # nonce is not a grant. The key, every other env value, the command, the
     # args and ``disabled`` still count.
     stable = without_volatile_mcp_entry_env(entry)
-    command, env = stable.get("command"), stable.get("env")
-    if isinstance(command, str) and command:
+    command, args, env = stable.get("command"), _spec_args(stable), stable.get("env")
+    managed = _managed_invocation(name) if name in KIROCREW_BIN_MCP_SERVERS else None
+    if isinstance(managed, dict) and managed.get("command"):
+        # A reserved name launches the managed invocation, never the declared one
+        # (``rewriter_launch._repair_control_plane_entry``), so a hand-written
+        # ``command`` for ``kirocrew-core`` is not a new launch for the daemon.
+        # Its env counts only as far as the rewriter's ownership rule
+        # (``_owned_control_plane_env``) lets it reach the launch.
+        command, args = str(managed["command"]), _spec_args(managed)
+        env = _owned_env_quietly(env)
+    elif isinstance(command, str) and command:
         # The command as the rewriter resolves it, which is what the daemon runs
         # and what the launch approval records (``rewriter_spec``): a bare name
         # and the absolute path it resolves to are one launch, so a tool that
@@ -256,8 +315,47 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
         pairs = env if isinstance(env, dict) else {}
         command = _resolve_target_command(command, pairs, None) or command
     # No args and an empty list launch the same argv, as do no env and an empty one.
-    launch = [name, command, _spec_args(stable), env or {}, stable.get("disabled")]
-    return f"{name}:{sha(launch)}:{sha(source)}"
+    launch = [name, command, args, env or {}, stable.get("disabled")]
+    return f"{name}:{sha(launch)}:{sha([source, list(granted)])}"
+
+
+def _per_tool_grants(name: str, tools_by_file: Mapping[str, Any]) -> list[list[Any]]:
+    """``[file, tools]`` for each file whose ``tools`` grants *name*'s stub one tool at a time.
+
+    What ``rewriter_spec._build_stub_entry`` writes on that stub as
+    ``--granted-tools``; Kiro Crew's own servers carry none.
+    """
+    from kiro_crew.agent_sdk.mcp_refs import per_tool_grants
+
+    if name in KIROCREW_BIN_MCP_SERVERS:
+        return []
+    grants = ((path, per_tool_grants(tools, name)) for path, tools in tools_by_file.items())
+    return sorted([path, sorted(tools)] for path, tools in grants if tools is not None)
+
+
+def _owned_env_quietly(env: Any) -> dict[str, str]:
+    """What ``rewriter_launch._owned_control_plane_env`` keeps of *env*, without its warnings.
+
+    The digest runs on every declarations read, so the rewriter's per-drop
+    warnings would repeat on each poll. A key this keeps that the rewriter
+    drops costs a needless restart; the reverse would miss a real one, which
+    ``test_the_reserved_digest_env_is_the_one_the_rewriter_launches`` pins.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.env import _SPEC_ENV_DENIED_PREFIXES, _SPEC_ENV_RESERVED_PREFIXES
+
+    if not isinstance(env, dict):
+        return {}
+    prefixes = (*_SPEC_ENV_DENIED_PREFIXES, *_SPEC_ENV_RESERVED_PREFIXES)
+    keys = agent_mod._HOME_DERIVING_ENV_KEYS | agent_mod._LAUNCHER_EXEC_ENV_KEYS
+    return {
+        k: v
+        for k, v in env.items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and not k.upper().startswith(prefixes)
+        and k.upper() not in keys
+    }
 
 
 #: ``ERROR_SHARING_VIOLATION`` and ``ERROR_LOCK_VIOLATION``: Windows refuses an open
@@ -271,20 +369,30 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.agent_sdk.agent_specs import declares_session_label
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.change_card_mcp_server import detects_chat_folder
+    from kiro_crew.gate_walk import one_walk
     from kiro_crew.mcp_gateway.hashing import hash_command
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
-    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_provenance import is_missing_mute, is_withheld_mute
     from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
+    # Each spec's ``tools``: a spec's own server is granted from its own, and a
+    # settings server, injected into every spec under its alias, from each spec's.
+    spec_tools: dict[str, Any] = {}
 
-    def collect(spec: Any, *, source: str, binding: bool = False, mate: bool = False) -> None:
+    def collect(
+        spec: Any, *, source: str, binding: bool = False, mate: bool = False, injected: bool = False
+    ) -> None:
+        if isinstance(spec, dict) and not (binding or injected):
+            spec_tools[source] = spec.get("tools")
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         if not isinstance(servers, dict):
             return
         for name, entry in servers.items():
-            if not isinstance(entry, dict):
+            # The rebuild's missing-program mute: nothing launches it, so it neither
+            # nominates, vetoes nor re-keys a share; its program's return lifts it.
+            if not isinstance(entry, dict) or is_missing_mute(entry):
                 continue
             if not binding:
                 if secret_reference_keys(entry.get("env")):
@@ -293,14 +401,19 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                         facts.mate_vault.update((name, mcp_server_alias(name)))
                 if entry.get("command"):
                     facts.stdio.add(name)
-                    facts.launch_digest.add(_launch_digest(source, name, entry))
+                    granted = (
+                        _per_tool_grants(mcp_server_alias(name), spec_tools)
+                        if injected
+                        else _per_tool_grants(name, {source: spec.get("tools")})
+                    )
+                    facts.launch_digest.add(_launch_digest(source, name, entry, granted))
                     if detects_chat_folder(name, entry):
                         facts.folder_named.add(name)
                     if declares_session_label(entry):
                         facts.labelled.add(name)
                 # The rebuild's own withhold of an unrouted ``secret://`` server
                 # is not the owner's off: routing is what lifts it.
-                if entry.get("disabled") is True and not is_withheld_mute(entry):
+                if mcp_entry_is_muted(entry) and not is_withheld_mute(entry):
                     facts.disabled.add(name)
                 continue
             command, args = entry.get("command"), entry.get("args")
@@ -308,52 +421,71 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                 argv = [str(a) for a in args] if isinstance(args, list) else []
                 facts.launches.setdefault(name, set()).add(hash_command(command, argv))
 
-    try:
+    with one_walk():
         try:
-            agent_paths = iter_agent_spec_files_strict(source_dir)
-        except FileNotFoundError:
-            agent_paths = []
-        paths = with_conductor_source(list(agent_paths), mate_source_dir)
-        if mate_source_dir is not None:
-            mates = list_mate_sources(mate_source_dir)
-            facts.complete = mates.complete
-            paths.extend(mates.files)
-        for sources, binding in ((agent_paths, True), (paths, False)):
-            for path in sources:
-                try:
-                    collect(
-                        read_agent_spec_strict(
+            try:
+                agent_paths = iter_agent_spec_files_strict(source_dir)
+            except FileNotFoundError:
+                agent_paths = []
+            paths = with_conductor_source(list(agent_paths), mate_source_dir)
+            if mate_source_dir is not None:
+                mates = list_mate_sources(mate_source_dir)
+                facts.complete = mates.complete
+                paths.extend(mates.files)
+            # Each file is read once, and both passes take that read.
+            read: dict[Path, Any] = {}
+
+            def spec_of(path: Path) -> Any:
+                if path not in read:
+                    try:
+                        read[path] = read_agent_spec_strict(
                             path, operation="mcp_folder_facts", source="unknown"
-                        ),
-                        source=str(path),
-                        binding=binding,
-                        mate=mate_source_dir is not None
-                        and Path(path).is_relative_to(mate_source_dir),
-                    )
-                except (OSError, ValueError) as exc:
-                    # The rewriter and the row scan skip an invalid or unreadable
-                    # spec too, so one bad file leaves every other launch readable.
-                    # A Windows sharing violation (another writer replacing the file
-                    # this moment) is not a spec that declares nothing: the read is
-                    # incomplete, so a server it holds is not taken for removed
-                    # (``auto_share.stale_on``) and the next look reads it again.
-                    if getattr(exc, "winerror", None) in _SHARING_VIOLATIONS:
-                        facts.complete = False
-                    # A file that would not parse may still declare a server once
-                    # it is fixed, so nothing it held is taken for removed either.
-                    facts.some_unparsed = True
-                    continue
-        settings = source_dir.parent / "settings" / "mcp.json"
-        try:
-            collect(loads_user_json(settings.read_text(encoding="utf-8")), source=str(settings))
-        except FileNotFoundError:
-            pass
-        except ValueError:
-            # Invalid settings inject no servers, as in the rewriter.
-            facts.some_unparsed = True
-    except OSError:
-        facts.complete = False
-        logger.warning("MCP folder facts could not read every source; keeping normal approvals")
+                        )
+                    except (OSError, ValueError) as exc:
+                        read[path] = exc
+                found = read[path]
+                if isinstance(found, (OSError, ValueError)):
+                    raise found
+                return found
+
+            for sources, binding in ((agent_paths, True), (paths, False)):
+                for path in sources:
+                    try:
+                        collect(
+                            spec_of(path),
+                            source=str(path),
+                            binding=binding,
+                            mate=mate_source_dir is not None
+                            and Path(path).is_relative_to(mate_source_dir),
+                        )
+                    except (OSError, ValueError) as exc:
+                        # The rewriter and the row scan skip an invalid or unreadable
+                        # spec too, so one bad file leaves every other launch readable.
+                        # A Windows sharing violation (another writer replacing the file
+                        # this moment) is not a spec that declares nothing: the read is
+                        # incomplete, so a server it holds is not taken for removed
+                        # (``auto_share.stale_on``) and the next look reads it again.
+                        if getattr(exc, "winerror", None) in _SHARING_VIOLATIONS:
+                            facts.complete = False
+                        # A file that would not parse may still declare a server once
+                        # it is fixed, so nothing it held is taken for removed either.
+                        facts.some_unparsed = True
+                        continue
+            settings = source_dir.parent / "settings" / "mcp.json"
+            try:
+                collect(
+                    loads_user_json(settings.read_text(encoding="utf-8")),
+                    source=str(settings),
+                    injected=True,
+                )
+            except FileNotFoundError:
+                pass
+            except ValueError:
+                # Invalid settings inject no servers, as in the rewriter.
+                facts.some_unparsed = True
+        except OSError:
+            facts.complete = False
+            logger.warning("MCP folder facts could not read every source; keeping normal approvals")
     return facts
 
 

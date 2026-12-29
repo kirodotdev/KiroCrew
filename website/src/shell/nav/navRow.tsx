@@ -3,7 +3,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { setActiveId } from '../../store/instancesSlice'
-import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount } from '../../surfaces/registry'
+import { getBuiltinSurface, selectSurfaceBadgeCount, selectSurfaceActivityCount, useSurfaceCountInputs } from '../../surfaces/registry'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { AlertTriangle, ArrowUp, Bot, ShieldAlert } from 'lucide-react'
 import { useMayLeaveForNavigation, useIsCurrentUrl } from '../../components/NavigationLeaveGuard'
@@ -213,9 +213,11 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
   appStatus?: AppRailStatus
 }) {
   const surface = getBuiltinSurface(navId)
-  // selectSurfaceBadgeCount caches per-navId so this stays referentially
-  // stable across renders inside a `.map()`.
-  const builtinCount = useAppSelector(selectSurfaceBadgeCount(navId))
+  // selectSurfaceBadgeCount caches per navId and input value, so this stays
+  // referentially stable across renders inside a `.map()`, and a count that
+  // depends on a setting (Smart notification) is taken again when it flips.
+  const countInputs = useSurfaceCountInputs()
+  const builtinCount = useAppSelector(selectSurfaceBadgeCount(navId, countInputs))
   // Dynamic-app badges live outside Redux (set via a window event or a
   // direct setAppBadges sync). Consult them whenever the surface itself
   // doesn't own a badge source — including stub surfaces that only exist to
@@ -250,7 +252,7 @@ export function NavBadge({ navId, collapsed, appBadges, runState, permissionsWai
 /** Exported for `capture/nav-badge-chord.tsx`, which measures the row's
  *  right-edge geometry in a real browser — the one check that can see the
  *  badge-over-chord overlap this row's unit tests can only pin structurally
- *  (happy-dom computes no layout). Same seam `UpdateOverlay` is exported on. */
+ *  (happy-dom computes no layout). */
 /** What can move the rail's rows (their order and the rail's width), as one
  *  string. A row's layout glide measures the row only when this changes, not on
  *  every render: the shell re-renders the rail many times while a page opens,

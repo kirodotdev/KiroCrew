@@ -45,8 +45,8 @@ SPAN_PARENT_CHANGE = "kirocrew.session.parent_change"
 
 _MAX = 4096
 _lock = threading.Lock()
-#: New slot key -> ``(trace_id, span_id)`` of the span that created it, taken once.
-_first: "OrderedDict[str, tuple[str, str]]" = OrderedDict()
+#: New slot key -> the span that created it, taken once.
+_first: "OrderedDict[str, runs.SpanRef]" = OrderedDict()
 
 
 def _next_ordinal(turn: Any) -> int:
@@ -114,7 +114,7 @@ def created(sessions: Any, caller_session_key: str, target: str, op: str) -> Non
             },
         ).end()
         with _lock:
-            _first[target] = (turn.trace_id, span_id)
+            _first[target] = runs.SpanRef(turn.trace_id, span_id)
             _first.move_to_end(target)
             while len(_first) > _MAX:
                 _first.popitem(last=False)

@@ -169,8 +169,9 @@ export type CostConvo = {
    * session with nowhere for a dashboard link to go.
    */
   channel: string
-  // Present only while the conversation is still open — titles are not persisted.
   title?: string
+  /** True when no open chat has the session. Its title then comes from its transcript. */
+  closed?: boolean
   credits: number
   /**
    * What the session's sub-agents spent over the whole session, read from its

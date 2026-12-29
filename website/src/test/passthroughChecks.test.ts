@@ -59,7 +59,7 @@ describe('untranslated-script — a value must carry its locale’s script', () 
   })
 
   it('never judges English, the pseudolocale, or a Latin-script locale', () => {
-    for (const lang of ['en', 'en-XA', 'de', 'fr', 'es', 'it', 'pt']) {
+    for (const lang of ['en', 'en-XA', 'de', 'fr', 'es', 'it', 'pt', 'tr']) {
       expect(flagsScript('Host memory is tight', lang), lang).toBe(false)
     }
   })
@@ -125,6 +125,7 @@ describe('untranslated-english — a Latin-script value must not read as English
       fr: 'La mémoire de l’hôte est faible, donc le travail lourd peut être plus lent.',
       it: 'La memoria dell’host è insufficiente, quindi il lavoro pesante può rallentare.',
       pt: 'A memória do host está baixa, portanto o trabalho pesado pode ficar mais lento.',
+      tr: 'Ana makinenin belleği az, bu yüzden ağır işler daha yavaş çalışabilir.',
     }
     for (const [lang, value] of Object.entries(translated)) {
       expect(flagsEnglish(value, lang), lang).toBe(false)

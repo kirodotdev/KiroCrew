@@ -7,7 +7,9 @@ monkeypatch this one function.
 
 Credentials are resolved by the ``aws`` CLI's own provider chain — KiroCrew
 passes only ``--profile <name>`` (and never a raw key). The argv is always a
-fixed list (no shell), and the invocation is routed through the OS-level sandbox
+fixed list (a batch-file head gets the ``cmd.exe`` line
+:func:`kiro_crew.deploy.engine.aws_spawn_command` quotes), and the invocation is
+routed through the OS-level sandbox
 (:func:`kiro_crew.sandbox.wrap_argv`, ``mode="standard"``) exactly like the
 deploy-web subprocess, because the ``aws`` CLI must read ``~/.aws`` to resolve
 credentials.
@@ -15,18 +17,41 @@ credentials.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
+import re
+import signal
 import subprocess
-from typing import Any, Optional
+import time
+from typing import Any, Iterator, Optional
 
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
-from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, without_python_env, wrap_argv
+from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
+from kiro_crew.platform_compat import (
+    IS_LINUX,
+    IS_POSIX,
+    get_process_start_id,
+    kill_popen_tree,
+    pinned_descendants,
+    read_proc_stat,
+    signal_pid_pinned,
+    terminate_pids_pinned,
+)
+from kiro_crew.sandbox import (
+    cgroup_scope_argv,
+    launch_refused_pipe,
+    popen_limited,
+    published_config_files,
+    refused_by_config_save,
+    scrub_agent_denied_env,
+    without_python_env,
+    wrap_argv,
+)
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 logger = logging.getLogger(__name__)
@@ -134,6 +159,10 @@ def warn_if_started_from_agent_session() -> bool:
 def assert_human_action(action: str) -> None:
     """Refuse a destructive/sensitive cloud mutation from an agent session.
 
+    The gateway is the allowed caller: for the owner's own click, and for an app's host
+    under the owner's standing ``hosts`` grant (``apps/hosts_sdk.py``), whose unattended
+    deletes name the stack id the launch recorded.
+
     Kiro Crew marks every process it spawns for an agent (see
     :func:`_in_agent_session`: the spawn markers, the sandbox marker it remembers,
     and the agents cgroup). A human running ``kirocrew cloud …`` in their own
@@ -239,6 +268,7 @@ class AWSError(Exception):
     account id or role ARN) and ``detail`` AWS's own text, whole, for a surface
     that shows the sentence and folds the text under it. Both are "" when the
     failure has no plain cause; the message is then all there is.
+    ``denials`` holds the text of each refusal by itself: ``stderr`` alone unless given.
     """
 
     def __init__(
@@ -251,6 +281,7 @@ class AWSError(Exception):
         stderr: str = "",
         summary: str = "",
         detail: str = "",
+        denials: Optional[list[str]] = None,
     ) -> None:
         super().__init__(message)
         self.action = action
@@ -259,6 +290,7 @@ class AWSError(Exception):
         self.stderr = stderr
         self.summary = summary
         self.detail = detail
+        self.denials = [stderr] if denials is None else denials
 
 
 def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
@@ -279,9 +311,10 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
-# and a process it started that inherited the piped stdout/stderr keeps their write
-# ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out CLI is killed. On POSIX a process it started can
+# outlive it (:func:`end_timed_out_aws` ends those it sees), and one that inherited the
+# piped stdout/stderr keeps their write ends open, so a drain with no bound lasts until
+# that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
@@ -289,15 +322,16 @@ def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
     Returns "" when the bound expires. On POSIX a process the CLI started still
-    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
-    it would need the CLI in a group of its own, and neither form is safe here. A new
+    holds the pipes then, and it is not signalled here: it runs until it exits. Reaching
+    every one would need the CLI in a group of its own, and neither form is safe here. A new
     session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
     A new group in the terminal's session is a background group, which the terminal
     stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
     instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
     walks it by parent pid, so no group is needed), so a ``credential_process``
     helper ends with the CLI; the bound still returns the call when a process that
-    left the tree before the kill holds a pipe.
+    left the tree before the kill holds a pipe. Under the Linux sandbox launcher the
+    caller ends the tree by pid first (:func:`end_timed_out_aws`).
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -333,7 +367,7 @@ def run_aws(
     the single function unit tests monkeypatch. It never raises on a non-zero
     exit — callers decide whether to raise (see :func:`checked`).
 
-    ``proc_sink``, if given, is called once with the live ``Popen`` right after
+    ``proc_sink``, if given, is called with the live ``Popen`` right after each
     spawn. A caller running this on a background thread (e.g. the wizard's deploy
     worker) can capture the handle and terminate the child from the main thread
     on Ctrl+C — otherwise a long ``cloudformation deploy`` (up to 1800s) would be
@@ -353,20 +387,88 @@ def run_aws(
     that this one child must still read (a staged secret or payload file). They
     are passed to the sandbox as ``extra_visible_dirs``, which lifts the mask for
     this child only.
+
+    On Linux a call whose launch another process's config save refused under the
+    sandbox pin (``kirocrew config set`` in a terminal) runs once more, with its own
+    pass and pin. Nothing ran in the refused one. A second refusal, or a launch a
+    signal ended, is the answer.
     """
     assert_chokepoint_allowed(args)
     argv = _build_argv(args, profile, region)
+    result, refused = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+    if refused:
+        logger.info(
+            "aws call's launch was refused by a config save under its sandbox pin; "
+            "running it once more"
+        )
+        result, _ = _run_aws_once(args, argv, timeout, proc_sink, visible_dirs)
+    return result
+
+
+def end_timed_out_aws(proc: "subprocess.Popen[str]") -> None:
+    """End a timed-out call on POSIX: on Linux what runs under *proc* first, then *proc*.
+
+    The Linux sandbox launcher forks the CLI and only waits for it, so killing *proc*
+    alone leaves the CLI running. The launcher goes last because it collects the CLI:
+    once it is gone, a container whose first process collects no orphans keeps the CLI
+    as a zombie, which the grace of ``terminate_pids_pinned`` would wait out.
+    """
+    try:
+        if IS_LINUX:
+            with contextlib.suppress(Exception):  # a failed read must not reach the caller
+                start_id = get_process_start_id(proc.pid) or ""
+                tree = pinned_descendants(proc.pid)
+                # No child yet: stopped, the launcher cannot fork the CLI behind the next look.
+                if (
+                    not tree
+                    and proc.poll() is None
+                    and signal_pid_pinned(proc.pid, start_id, signal.SIGSTOP)
+                ):
+                    for _ in range(20):  # about 100 ms: a slow read delays the stop
+                        stat = read_proc_stat(proc.pid)
+                        if stat is None or stat.state in ("T", "Z"):  # stands, or has exited
+                            break
+                        time.sleep(0.005)
+                    tree = pinned_descendants(proc.pid)
+                    if tree:  # it has to run to collect the CLI
+                        signal_pid_pinned(proc.pid, start_id, signal.SIGCONT)
+                # A ``proc_sink`` holder polls too. Uncollected now, the pid was ours at each look.
+                if tree and proc.poll() is None:
+                    # A helper that stays a zombie costs the whole 3 s grace. Accepted: it only
+                    # delays an answer that is late already, and nothing is left running.
+                    terminate_pids_pinned(list(reversed(tree)))
+    finally:
+        proc.kill()
+
+
+def _run_aws_once(
+    args: list[str],
+    argv: list[str],
+    timeout: int,
+    proc_sink: Optional[Any],
+    visible_dirs: tuple[str, ...],
+) -> tuple[tuple[int, str, str], bool]:
+    """One sandboxed run of *argv* for :func:`run_aws`, and whether to run it again.
+
+    The flag is ``sandbox.refused_by_config_save``'s answer for a launch that exited
+    above 0: one a signal ended is never run again.
+    """
+    seen = published_config_files()
     # Passed only when set, so every existing call is unchanged.
     if visible_dirs:
         sandboxed, cleanup = wrap_argv(argv, mode="standard", extra_visible_dirs=visible_dirs)
     else:
         sandboxed, cleanup = wrap_argv(argv, mode="standard")
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     proc: Optional[subprocess.Popen[str]] = None
+    mark: int | None = None
     try:
+        mark, fds = launch_refused_pipe(env, cleanup)
         try:
-            proc = popen_limited(  # noqa: S603 — fixed argv, no shell, sandbox-wrapped
-                sandboxed,
+            proc = popen_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+                aws_spawn_command(sandboxed),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
@@ -379,7 +481,8 @@ def run_aws(
                 # runs it inside the child, on whatever env it is handed.
                 # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME
                 # would make it import the gateway's packages instead.
-                env=without_python_env(aws_spawn_env(argv[0])),
+                env=env,
+                pass_fds=fds,
             )
             if proc_sink is not None:
                 try:
@@ -390,11 +493,7 @@ def run_aws(
             # `aws` (or the sandbox wrapper) is not installed — return the
             # conventional 127 instead of a raw traceback so the first
             # `cloud launch` on a bare install gets an actionable message.
-            missing = (
-                "aws CLI not found — install it first "
-                f"({AWS_CLI_INSTALL_URL}) "
-                "or run cloud-install.sh / install.ps1, then retry"
-            )
+            missing = f"aws CLI not found — install it first ({AWS_CLI_INSTALL_URL}), then retry"
             if not IS_POSIX:
                 # Only the default install folder is searched beyond the PATH this
                 # process started with.
@@ -402,17 +501,23 @@ def run_aws(
                     " (if you installed it to a folder other than the default, "
                     "restart Kiro Crew first)"
                 )
-            return 127, "", missing
+            return (127, "", missing), False
+        finally:
+            for fd in fds:
+                os.close(fd)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if IS_POSIX:
-                proc.kill()
+            if IS_POSIX and not cleanup:
+                proc.kill()  # no launcher: this is the CLI itself
+            elif IS_POSIX:
+                end_timed_out_aws(proc)
             else:
                 kill_popen_tree(proc)
             out = _drain_killed_call(proc)
-            return 124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"
-        return proc.returncode or 0, out or "", err or ""
+            return (124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"), False
+        refused = proc.returncode > 0 and refused_by_config_save(err or "", seen, mark)
+        return (proc.returncode or 0, out or "", err or ""), refused
     except KeyboardInterrupt:
         if proc is not None and proc.poll() is None:
             try:
@@ -425,6 +530,8 @@ def run_aws(
                     pass
         raise
     finally:
+        if mark is not None:
+            os.close(mark)
         if cleanup:
             try:
                 os.unlink(cleanup)
@@ -484,6 +591,69 @@ def service_error_code(stderr: str) -> str:
     return code if closed else ""
 
 
+#: The service's words for a refusal by a Deny statement, not by a missing Allow.
+_EXPLICIT_DENY_MARK = "with an explicit deny"
+#: The longest part of the service's sentence a remedy quotes.
+_DENY_QUOTE_CHARS = 120
+
+
+def is_explicit_deny(stderr: str) -> bool:
+    """True when *stderr* is a refusal by a Deny statement, which no grant lifts."""
+    return is_access_denied(stderr) and _EXPLICIT_DENY_MARK in stderr
+
+
+#: The service's words for a refusal by a limit above the identity's own policies.
+_POLICY_CEILING_RE = re.compile(
+    r"because no (?:(?:service control|resource control|session|resource-based|VPC endpoint) policy"
+    r"|permissions boundary) allows"
+)
+
+
+def is_policy_ceiling(stderr: str) -> bool:
+    """True when *stderr* is a refusal that a policy on the user or role cannot lift."""
+    return is_access_denied(stderr) and _POLICY_CEILING_RE.search(stderr) is not None
+
+
+def grant_remedy(missing: str, stderr: str, *, see_policy: bool = True) -> str:
+    """What the owner does about the denied action *missing*, as a clause ending in "retry".
+
+    A missing Allow: grant it. A Deny statement: say so, in the service's own words, since
+    the owner may hold the grant already and adding it again changes nothing.
+    """
+    if is_explicit_deny(stderr):
+        tail = stderr[stderr.find(_EXPLICIT_DENY_MARK) :].splitlines()[0]
+        quoted = tail[:_DENY_QUOTE_CHARS].rstrip(" .")
+        return (
+            f'a Deny statement refused `{missing}` (the service: "{quoted}"); a grant does '
+            "not lift it, so find that statement in the policies of this AWS profile's "
+            "principal and retry"
+        )
+    see = f" (see `{policy_command()}`)" if see_policy else ""
+    return f"grant `{missing}`{see} and retry"
+
+
+#: The command that prints the policy a denied call needs: the launch lane's own, set
+#: for the length of a launch or a teardown (:func:`lane_policy`), else the EC2 lane's.
+_POLICY_COMMAND: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "kirocrew_policy_command", default="kirocrew cloud iam-policy"
+)
+
+
+def policy_command() -> str:
+    """The command a missing-permission remedy names, for the lane this call runs for."""
+    return _POLICY_COMMAND.get()
+
+
+@contextlib.contextmanager
+def lane_policy(command: str) -> Iterator[None]:
+    """Name *command* in every missing-permission remedy made inside the block."""
+    token = _POLICY_COMMAND.set(command)
+    try:
+        yield
+    finally:
+        _POLICY_COMMAND.reset(token)
+
+
 def map_missing_action(stderr: str) -> Optional[str]:
     """Extract the exact ``service:Action`` the user was denied, if present.
 
@@ -528,13 +698,11 @@ def checked(
         cause = err.strip()[:400]
         summary = ""
         if missing:
-            summary = (
-                f"{action} failed: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
-            )
+            summary = f"{action} failed: {grant_remedy(missing, err)}"
         elif is_access_denied(err):
             summary = (
-                f"{action} failed: add the missing permission (see `kirocrew cloud iam-policy`) "
-                "and retry"
+                f"{action} failed: add the missing permission "
+                f"(see `{policy_command()}`) and retry"
             )
         raise AWSError(
             f"{summary} — {cause}" if summary else f"{action} failed: {cause}",

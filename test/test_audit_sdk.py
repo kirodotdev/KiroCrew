@@ -114,7 +114,7 @@ def test_the_fail_closed_row_is_published_at_seam_level_seventeen() -> None:
     from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
     from kiro_crew.apps.audit_sdk import METHOD_LEVELS
 
-    assert METHOD_LEVELS == {"record_or_raise": 17}
+    assert METHOD_LEVELS["record_or_raise"] == 17
     assert 17 <= APP_SDK_LEVEL
     assert callable(AuditSDK.record_or_raise)
 

@@ -64,13 +64,15 @@ def note_missing_caps(dashboard_user: bool, declared: Collection[str]) -> None:
 
 
 def handle_slots_resync(state: "DashboardState", ws: web.WebSocketResponse) -> None:
-    """A diff socket missed its base: send it the list its view last received.
+    """A dashboard tab missed its base, or its connect snapshot: send it a list.
 
-    Ignored from any other socket, so a legacy tab or an app token cannot use
-    the message to trigger a broadcast.
+    A tab without the capability (the kill switch is on) holds no numbered list to
+    replay, so a coalesced push answers it. Ignored from an app token, which must not
+    use the message to trigger a broadcast.
     """
-    if ws.get(_ws_hub.SLOT_DIFF_WS_FLAG) is not True:
-        return
     if ws.get("_is_dashboard_user") is not True:
+        return
+    if ws.get(_ws_hub.SLOT_DIFF_WS_FLAG) is not True:
+        state.push_slots_update()
         return
     state.answer_slots_resync(ws)

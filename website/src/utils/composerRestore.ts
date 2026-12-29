@@ -26,6 +26,9 @@ export function registerMainComposer(target: MainComposer): () => void {
   return () => { mainComposers.delete(target) }
 }
 
+/** Whether a main chat composer is mounted, and so owns the stored drafts. */
+export function hasMainComposer(): boolean { return mainComposers.size > 0 }
+
 /** Text no composer showed and no stored draft took, per chat, until a composer
  *  showing that chat takes it with `takeHeldText`. In memory only: the last
  *  resort when the browser will not store the draft. */

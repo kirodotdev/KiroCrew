@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, AbstractSet, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, AbstractSet, Any, Iterable, Mapping, Sequence
 
 from ._component import ManagerComponent
 
@@ -83,6 +83,8 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
+            from kiro_crew.subagent_manager import recovery_reasons
+
             try:
                 # Explicit handshake: wait for the original task's finally
                 # (session release/reset, slot decrement, task-registry pop)
@@ -100,6 +102,7 @@ class CancellationCoordinator(ManagerComponent):
                 if info.done or info._reap_started or info.reaped or self._manager._shutting_down:
                     info._recovering = False
                     return
+                await recovery_reasons.refuse_beside_unended_kill(info)
                 if reason in ("context_overflow", "backend_failover"):
                     # Reset preserves a dedicated session's durable pointer so
                     # an ordinary keep run can resume it. This session was
@@ -238,9 +241,7 @@ class CancellationCoordinator(ManagerComponent):
                     # arm with it so a sibling cannot read this member as
                     # done-but-unarmed. The report's own arm is a backstop.
                     self._manager.arm_report_in_flight(info)
-                    from kiro_crew.subagent_manager.recovery_reasons import recovery_failed
-
-                    info.error, tombstone_cause = recovery_failed(reason, info)
+                    info.error, tombstone_cause = recovery_reasons.recovery_failed(reason, info)
                     info.elapsed = time.time() - info.started
                     Stats().inc_subagent_failed()
                     # The shutdown's cancel under a tab is left to the next start; a give-up is not.
@@ -661,14 +662,6 @@ class CancellationCoordinator(ManagerComponent):
             agent_id for agent_id in approval_parked if agent_id
         )
         self._manager._teardown_cancelled_ids.update(batching)
-        # A follow-up watcher is a SECOND announce path for the same run, and the id gate
-        # cannot see it: when a queued follow-up cannot be delivered the watcher announces a
-        # SYNTHETIC failure built with a fresh id, so it walks past a gate keyed on the run
-        # that produced it -- the same shape as the wave digest's flush record. Disarm it at
-        # the source for the same reason. The accepted continuation is cancelled rather than
-        # announced: its parent has ended, so an announcement would itself recreate the
-        # retired conversation.
-        #
         # Include watcher-held records as well as ``_agents``. A watcher deliberately
         # outlives its completed run and can therefore be the only remaining owner record
         # after completed-state eviction.
@@ -680,21 +673,27 @@ class CancellationCoordinator(ManagerComponent):
             )
             if info.parent_session_key == parent_session_key
         }
-        for info in followup_infos.values():
+        self.disarm_followups(followup_infos.values())
+        return selected
+
+    def disarm_followups(self, infos: "Iterable[SubagentInfo]") -> None:
+        """Drop the follow-ups accepted for *infos*, and end the watcher that would send them.
+
+        A watcher is a SECOND announce path that the id gate cannot see: it announces a
+        follow-up it cannot deliver in a synthetic record with a fresh id.
+        """
+        for info in infos:
             if getattr(info, "pending_followups", None):
                 info.pending_followups = []
                 self._manager._audit_followup(info, "followup_suppressed")
-            followup_watcher = self._manager._followup_watchers.get(info.id)
-            if followup_watcher is not None and not followup_watcher.done():
+            watcher = self._manager._followup_watchers.get(info.id)
+            if watcher is not None and not watcher.done():
                 self._manager._cancel_task_intentionally(
-                    followup_watcher,
-                    info,
-                    reason="parent teardown cancelled owned follow-up",
+                    watcher, info, reason="parent teardown cancelled owned follow-up"
                 )
             self._manager._followup_watchers.pop(info.id, None)
             getattr(self._manager, "_followup_watcher_parents", {}).pop(info.id, None)
             getattr(self._manager, "_followup_watcher_infos", {}).pop(info.id, None)
-        return selected
 
     async def cancel_for_teardown_impl(
         self,
@@ -1971,6 +1970,13 @@ class CancellationCoordinator(ManagerComponent):
                     QUEUED_STOP_TOMBSTONE_CAUSE,
                 )
 
+                def _clear_recoverable_tombstone(agent_id: str, owner_queued: bool) -> bool:
+                    tombstone = read_tombstone(agent_id)
+                    cause = (tombstone or {}).get("cause")
+                    if owner_queued or cause == QUEUED_STOP_TOMBSTONE_CAUSE:
+                        return False
+                    return clear_tombstone(agent_id)
+
                 for task, owner in zip(stragglers, abandoned):
                     if owner is None or not task.cancelled():
                         continue
@@ -1978,14 +1984,9 @@ class CancellationCoordinator(ManagerComponent):
                         continue
                     try:
                         owner._report_abandoned = True  # a write still in flight clears itself
-                        marker = (read_tombstone(owner.id) or {}).get("cause")
-                        if marker == QUEUED_STOP_TOMBSTONE_CAUSE:
-                            # The marker a stop whose cancel did not land leaves:
-                            # the next boot settles the row ``cancelled`` on it,
-                            # and the run never started, so there is nothing to
-                            # re-deliver.
-                            continue
-                        if clear_tombstone(owner.id):
+                        if await asyncio.to_thread(
+                            _clear_recoverable_tombstone, owner.id, owner.queued
+                        ):
                             logger.warning(
                                 "cancel_all: %s's completion was not delivered — "
                                 "re-admitted to orphan recovery for the next start",

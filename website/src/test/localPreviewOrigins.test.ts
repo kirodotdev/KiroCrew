@@ -71,6 +71,18 @@ describe('normalizeListedOrigin', () => {
       expect(normalizeListedOrigin(bad), bad).toBeNull()
     }
   })
+  it('keeps an RFC 1918 address with a port, for the agent browser only', () => {
+    expect(normalizeListedOrigin('10.0.0.1:80')).toBe('10.0.0.1:80')
+    expect(normalizeListedOrigin('http://10.0.0.1/')).toBe('10.0.0.1:80')
+    expect(normalizeListedOrigin('172.31.255.254:8443')).toBe('172.31.255.254:8443')
+    expect(normalizeListedOrigin('192.168.0.1:443')).toBe('192.168.0.1:443')
+    for (const bad of ['10.0.0.1', '010.0.0.1:80', '10.0.0.256:80', '169.254.169.254:80', '100.64.0.1:80',
+      '172.32.0.1:80', '8.8.8.8:80', '10.0.0.1:0']) {
+      expect(normalizeListedOrigin(bad), bad).toBeNull()
+    }
+    expect(normalizeLocalOrigin('10.0.0.1:80')).toBeNull()
+    expect(previewAllowsUrl('http://10.0.0.1/', ['10.0.0.1:80'])).toBe(false)
+  })
   it('a listed dev name is never framed by the Preview tab', () => {
     expect(previewAllowsUrl('http://myapp.test/', ['myapp.test:80'])).toBe(false)
     expect(previewAllowsUrl('http://localhost:5173/', ['myapp.test:80', 'localhost:5173'])).toBe(true)

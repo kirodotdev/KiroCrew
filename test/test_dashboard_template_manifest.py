@@ -79,11 +79,11 @@ def test_an_agentic_source_may_not_also_name_a_fold():
 
 def test_parity_refuses_both_directions():
     m = parse_manifest(_raw())
-    check_parity(m, PAGE)
+    check_parity(m, PAGE, ())
     with pytest.raises(ManifestError, match="declares 'phase'"):
-        check_parity(m, '<div><b data-dashboard-field="credits"></b></div>')
+        check_parity(m, '<div><b data-dashboard-field="credits"></b></div>', ())
     with pytest.raises(ManifestError, match="binds 'extra'"):
-        check_parity(m, PAGE.replace("</div>", '<s data-dashboard-field="extra"></s></div>'))
+        check_parity(m, PAGE.replace("</div>", '<s data-dashboard-field="extra"></s></div>'), ())
 
 
 def test_a_page_may_carry_a_script(tmp_path):
@@ -178,3 +178,110 @@ def test_a_manifest_id_with_a_trailing_newline_is_refused():
     """Through the real entry point, so the pattern is reached the way an import is."""
     with pytest.raises(ManifestError, match="must match"):
         parse_manifest(_raw(id="goal-board\n"))
+
+
+# Every value a refusal quotes from a template, a page or a record is bounded
+
+_LONG = "x" * 300_000
+#: Far above one bounded line (80 characters quoted plus the sentence around it)
+#: and far below the 300,000-character value it quotes.
+_LINE_CAP = 600
+
+
+def _all_bounded(problems):
+    return all(len(line) < _LINE_CAP for line in problems)
+
+
+def test_a_300000_character_binding_gives_a_bounded_parity_problem():
+    m = parse_manifest(_raw())
+    page = PAGE.replace("</div>", f'<s data-dashboard-field="{_LONG}"></s></div>')
+
+    with pytest.raises(ManifestError) as info:
+        check_parity(m, page, ())
+
+    assert _all_bounded(info.value.problems), [len(p) for p in info.value.problems]
+    assert "cut from 300000 characters" in str(info.value)
+
+
+def test_a_300000_character_binding_is_bounded_in_the_catalog(tmp_path):
+    from kiro_crew.dashboard_templates import catalog
+
+    page = tmp_path / "goal-board"
+    page.mkdir()
+    (page / "manifest.json").write_text(json.dumps(_raw(source="user")))
+    (page / "template.html").write_text(
+        PAGE.replace("</div>", f'<s data-dashboard-field="{_LONG}"></s></div>')
+    )
+
+    entries, problems = catalog._scan(tmp_path, catalog.USER_SOURCE)
+
+    assert entries == [] and problems
+    assert all(len(why) < _LINE_CAP * 2 for _name, why in problems), [len(w) for _n, w in problems]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"id": _LONG},
+        {"version": _LONG},
+        {"source": _LONG},
+        {"fields": {"phase": {"type": _LONG, "source": {"agentic": True}}}},
+        {"fields": {"credits": {"type": "number", "source": {"fold": _LONG, "path": "a"}}}},
+        {
+            "fields": {
+                "credits": {"type": "number", "source": {"fold": "usage", "path": _LONG + "!"}}
+            }
+        },
+        {
+            "fields": {
+                "phase": {
+                    "type": "object",
+                    "properties": {_LONG: {"type": "string"}},
+                    "source": {"agentic": True},
+                }
+            }
+        },
+        {"fields": {_LONG: {"type": "number", "source": {"agentic": True}}}},
+    ],
+    ids=["id", "version", "source", "type", "fold", "path", "property", "field-name"],
+)
+def test_a_300000_character_manifest_value_gives_bounded_problems(over):
+    with pytest.raises(ManifestError) as info:
+        parse_manifest(_raw(**over))
+
+    assert _all_bounded(info.value.problems), [len(p) for p in info.value.problems]
+
+
+def test_a_manifest_with_many_bad_entries_keeps_a_bounded_refusal():
+    from kiro_crew.dashboard_templates.shown import PROBLEMS_SHOWN
+
+    props = {f"bad key {i}": {"type": "string"} for i in range(10_000)}
+    with pytest.raises(ManifestError) as info:
+        parse_manifest(
+            _raw(
+                fields={
+                    "phase": {"type": "object", "properties": props, "source": {"agentic": True}}
+                }
+            )
+        )
+
+    assert len(info.value.problems) == PROBLEMS_SHOWN + 1
+    assert info.value.problems[-1] == f"and {10_000 - PROBLEMS_SHOWN} more problems"
+
+
+def test_a_300000_character_tag_gives_a_bounded_page_refusal():
+    m = parse_manifest(_raw())
+
+    with pytest.raises(ManifestError) as info:
+        check_parity(m, PAGE + f"</{_LONG}>", ())
+
+    assert len(str(info.value)) < _LINE_CAP * 2, len(str(info.value))
+    assert "cut from 300000 characters" in str(info.value)
+
+
+def test_a_record_value_is_quoted_bounded():
+    from kiro_crew.dashboard_templates.shown import shown
+
+    assert shown("goal-board") == "'goal-board'"
+    assert len(shown(_LONG)) < 200 and shown(_LONG).endswith("(cut from 300000 characters)")
+    assert len(shown([_LONG])) < 200

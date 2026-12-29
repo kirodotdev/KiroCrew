@@ -9,7 +9,8 @@ import { resolveLegacyHighlightId } from '../../hooks/useSettingHighlight'
  * Theme and Zoom & Font pages became Display > Appearance, its View page split
  * into General (language, top bar, command bar, desktop window), Display >
  * Sidebar (which pages the sidebar lists) and Chat > Transcript (chat or CLI),
- * and its Sidebar colors page moved to Chat > Sessions.
+ * and its Sidebar colors page moved to Chat > Sessions. A row that left
+ * Developer > Feature previews keeps its old links working the same way.
  *
  * Bookmarks, tips, docs and the desktop shell still carry these addresses, so
  * each is forwarded instead of opening the first tab. A `?highlight=` of a row
@@ -26,6 +27,7 @@ export interface SettingsMove {
 }
 
 const GENERAL = '/settings/general'
+const FEATURE_PREVIEWS_SUB = 'feature-previews'
 const DISPLAY_MOVES = new Map([
   ['theme', '/settings/display/appearance'],
   ['zoom', '/settings/display/appearance'],
@@ -63,6 +65,12 @@ export function legacySettingsMove(
   // bare `/settings`.
   if (tab === undefined && usageView) return { path: '/settings/usage', view }
   if (tab === 'imports') return { path: GENERAL }
+  // A row that left Feature previews (Auto background went to Chat > Advanced
+  // when background jobs graduated) is forwarded to where it is drawn now.
+  if (tab === 'developer' && sub === FEATURE_PREVIEWS_SUB) {
+    const moved = movedRow(highlight, true)
+    return moved && moved.path !== `/settings/developer/${FEATURE_PREVIEWS_SUB}` ? moved : null
+  }
   if (tab !== undefined && tab !== 'display') return null
   const fallback = tab === 'display' && sub ? DISPLAY_MOVES.get(sub) : undefined
   return movedRow(highlight, fallback !== undefined) ?? (fallback ? { path: fallback } : null)

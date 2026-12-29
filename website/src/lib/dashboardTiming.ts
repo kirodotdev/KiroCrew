@@ -6,9 +6,10 @@
 //   step2  POST /api/sandbox-doc                 — the browser hands it back up
 //   step3  frame GET /sandbox-doc/{id}/{token}   — the iframe loads it
 //
-// The server costs were measured on the gateway (compose+scrub ~12 ms; the
-// field read is memoised for an unchanged page). What is NOT yet measured is
-// the browser's own timing and the network between the app and a REMOTE
+// The server cost of step 1 is mostly one scrub of the page, about 200 ms of
+// CPU for the ~180 KB page (the field read is memoised for an unchanged page),
+// and a Bot's step 1 starts at the front of the read line (`asFrontRead`). What is NOT
+// yet measured is the browser's own timing and the network between the app and a REMOTE
 // gateway — which, for an unchanged page, is structurally the three serial
 // transfers above. This records those, so the reporter has the numbers that
 // decide whether a future round-trip-elimination change is worth it.

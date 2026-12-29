@@ -251,6 +251,9 @@ DELIVERY_ROUTING_FIELDS: "dict[str, str]" = {
     # Run bookkeeping these modules also write. None of them says where an outcome is.
     "_deadline_ending": NOT_DELIVERY_STATE,
     "_finalized": NOT_DELIVERY_STATE,
+    # A reap's kill could not confirm the process ended. It holds the conversation
+    # against a continuation; the outcome's delivery is decided by the states above.
+    "_kill_unconfirmed": NOT_DELIVERY_STATE,
     "_reap_reason": NOT_DELIVERY_STATE,
     "_reap_started": NOT_DELIVERY_STATE,
     "_recovering": NOT_DELIVERY_STATE,
@@ -302,8 +305,8 @@ def delivery_is_parked(info: "SubagentInfo") -> bool:
     """True when this run's outcome has not reached its parent.
 
     Reads :data:`DELIVERY_ROUTING_FIELDS` rather than naming fields inline, so the
-    predicate and the classification cannot drift -- the drift is what let a parked
-    representation through on four separate rounds.
+    predicate and the classification cannot drift -- a drift would let a parked
+    representation through.
 
     The union is deliberately conservative. Answering True for a run whose delivery has in
     fact landed costs nothing: the gate only SKIPS an injection, and a run that already

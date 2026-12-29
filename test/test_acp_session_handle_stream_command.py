@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from redaction_structured_cases import github_classic
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
@@ -71,7 +72,7 @@ class _CommandRuntime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         self.marks.append((session_id, active))
 
-    async def send_request(self, method: str, params: dict) -> int:
+    async def send_request(self, method: str, params: dict, **_kwargs: object) -> int:
         self.requests.append((method, params))
         for frame in self._updates:
             self._queue.put_nowait(frame)
@@ -308,7 +309,7 @@ async def test_send_failure_keeps_handle_reusable():
     BaseException guard — so the handle is not wedged permanently active."""
     handle, rt = _make()
 
-    async def _boom(method: str, params: dict) -> int:
+    async def _boom(method: str, params: dict, **_kwargs: object) -> int:
         raise AcpRuntimeError("broken pipe")
 
     rt.send_request = _boom  # type: ignore[method-assign]
@@ -426,6 +427,7 @@ def _silent_queue_on_clock(monkeypatch, handle: AcpSessionHandle) -> ManualClock
 
     clock = ManualClock()
     clock.install(monkeypatch, session_handle_dispatch)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     empty_reads: list[object] = []
     get = handle._queue.get
 
@@ -741,6 +743,7 @@ async def _run_with_late_frame(monkeypatch, clock: _Clock, late_frame: JsonRpcMe
     from kiro_crew.acp import session_handle as sh
 
     monkeypatch.setattr(sh, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
     handle, rt = _make(respond=False, updates=[_own_update()])
     # Both references have to be repointed: the runtime double enqueues the

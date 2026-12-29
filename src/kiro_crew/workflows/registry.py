@@ -145,6 +145,9 @@ class RunHandle:
     # When the run was admitted (epoch seconds): the one start time every run has, kept
     # across a restart so the run list keeps its order. None on an older record.
     admitted_at: Optional[float] = field(default_factory=time.time)
+    # The run's ``ctx.now``, kept so a rerun that replays calls sees the same prompts
+    # (and so the same fingerprints) the prior run built. "" on an older record.
+    now: str = ""
     agent_results: dict = field(default_factory=dict)  # call_index → result (resume cache)
     # call_index → bounded reason that call failed. Kept next to agent_results so a
     # missing payload always comes with an explanation instead of a bare ok=False.
@@ -171,6 +174,9 @@ class RunHandle:
         default=None, init=False, repr=False, compare=False
     )
     _persist_generation: int = field(default=0, init=False, repr=False, compare=False)
+    # When this process saw the run end, as the registry's ended counter; 0 for a
+    # run still going or one a load restored. Eviction drops the lowest first.
+    _ended_order: int = field(default=0, init=False, repr=False, compare=False)
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
@@ -395,6 +401,7 @@ class RunHandle:
             "timeout_secs": self.timeout_secs,
             "budget_total": self.budget_total,
             "admitted_at": self.admitted_at,
+            "now": self.now,
             "workflow_id": self.workflow_id,
             "workflow_slug": self.workflow_slug,
             "workflow_revision": self.workflow_revision,
@@ -454,6 +461,7 @@ class RunHandle:
             timeout_secs=_stored_limit(obj.get("timeout_secs")),
             budget_total=_stored_limit(obj.get("budget_total")),
             admitted_at=_stored_time(obj.get("admitted_at")),
+            now=obj["now"] if isinstance(obj.get("now"), str) else "",
             workflow_id=obj.get("workflow_id", ""),
             workflow_slug=obj.get("workflow_slug", ""),
             workflow_revision=int(obj.get("workflow_revision") or 0),
@@ -496,6 +504,8 @@ class RunRegistry:
         # before any terminal transition could notify their chats. Drained once by
         # :meth:`notify_runs_ended_by_restart`.
         self._ended_by_restart: list[RunHandle] = []
+        # Counts terminal transitions, so eviction follows end order, not admission.
+        self._ended_count = 0
 
     # --- wiring (set by the gateway at startup) ---
     def set_on_done(self, cb: Optional[OnDoneFn]) -> None:
@@ -546,12 +556,19 @@ class RunRegistry:
             await _await_owned(asyncio.create_task(self.delete_async(handle.run_id)))
             raise
 
+    def _eviction_candidate(self) -> Optional[str]:
+        """The terminal run that ended longest ago; never a running run.
+
+        Runs a load restored share order 0, so they go first, oldest admitted first.
+        """
+        terminal = [h for h in self._runs.values() if h.status not in ACTIVE_STATUSES]
+        if not terminal:
+            return None
+        return min(terminal, key=lambda h: h._ended_order).run_id
+
     async def _evict_async(self) -> None:
         while len(self._runs) > self._max_runs:
-            rid = next(
-                (rid for rid, h in self._runs.items() if h.status not in ACTIVE_STATUSES),
-                None,
-            )
+            rid = self._eviction_candidate()
             if rid is None:
                 break
             await self.delete_async(rid)
@@ -564,14 +581,11 @@ class RunRegistry:
             self._persist(handle)
 
     def _evict(self) -> None:
-        # Drop oldest TERMINAL runs first; never evict a still-running run.
         while len(self._runs) > self._max_runs:
-            for rid, h in list(self._runs.items()):
-                if h.status not in ACTIVE_STATUSES:
-                    self.delete(rid)
-                    break
-            else:
+            rid = self._eviction_candidate()
+            if rid is None:
                 break  # all running — keep them
+            self.delete(rid)
 
     def record_event(self, run_id: str, event: WorkflowEvent, *, persist: bool = True) -> None:
         h = self._runs.get(run_id)
@@ -651,6 +665,8 @@ class RunRegistry:
         h.status = status
         h.result = json_plain(result)
         h.error = error
+        self._ended_count += 1
+        h._ended_order = self._ended_count
         return h
 
     def _notify_done(self, run_id: str, handle: RunHandle) -> None:
@@ -707,11 +723,18 @@ class RunRegistry:
         if h is not None:
             self._persist(h)
 
-    async def persist_async(self, run_id: str) -> None:
-        """Snapshot on-loop and serialize the durable mirror off-loop per run."""
+    async def persist_async(self, run_id: str, *, name: Optional[str] = None) -> bool:
+        """Snapshot on-loop and serialize the durable mirror off-loop per run.
+
+        A ``name`` is never skipped for a newer checkpoint and reaches the live handle
+        once its write lands. False: the run left the registry or its write failed.
+        """
         handle = self._runs.get(run_id)
-        if handle is None or self._store is None or not handle.allows_persistence:
-            return
+        if handle is None:
+            return False
+        if self._store is None or not handle.allows_persistence:
+            handle.name = name if name is not None else handle.name
+            return True
         handle._persist_generation += 1
         generation = handle._persist_generation
         if handle._persist_lock is None:
@@ -723,23 +746,33 @@ class RunRegistry:
         # holds the lock and is still the newest, so a replaced one copies nothing.
         payload = None if lock.locked() else handle.to_store_json()
 
-        async def _write_latest() -> None:
+        async def _write_latest() -> bool:
             async with lock:
-                if self._runs.get(run_id) is not handle or not handle.allows_persistence:
-                    return
+                if self._runs.get(run_id) is not handle:
+                    return False
+                if not handle.allows_persistence:
+                    handle.name = name if name is not None else handle.name
+                    return True
                 if payload is not None:
                     record = payload
-                elif generation == handle._persist_generation:
+                elif name is not None or generation == handle._persist_generation:
                     record = handle.to_store_json()
                 else:
-                    return
+                    # shortcut: the newer checkpoint copies this change and records its
+                    # own write's health; wait for it here if a caller needs that result.
+                    return True
+                # Every snapshot carries the committed name, read under the lock.
+                record = {**record, "name": handle.name if name is None else name}
                 handle._persistence_error = await asyncio.to_thread(
                     self._persist_snapshot, run_id, record
                 )
+                if handle._persistence_error is None and name is not None:
+                    handle.name = name
+                return handle._persistence_error is None
 
         # A worker cannot be stopped after dispatch. Retain its lock and drain
         # even repeated cancellations before allowing a successor checkpoint.
-        await _await_owned(asyncio.create_task(_write_latest()))
+        return bool(await _await_owned(asyncio.create_task(_write_latest())))
 
     def delete(self, run_id: str) -> bool:
         """Forget one run and its durable record."""
@@ -910,6 +943,10 @@ class RunRegistry:
     def get(self, run_id: str) -> Optional[RunHandle]:
         return self._runs.get(run_id)
 
+    def handles(self) -> list[RunHandle]:
+        """Every run this registry holds, oldest first (a copy of the list)."""
+        return list(self._runs.values())
+
     def status(self, run_id: str, *, include_events: bool = False) -> Optional[dict]:
         h = self._runs.get(run_id)
         return h.snapshot(include_events=include_events) if h else None
@@ -959,6 +996,7 @@ async def start_background_run(
     admission_closed: Optional[Callable[[], bool]] = None,
     timeout_secs: Optional[int] = None,
     budget_total: Optional[int] = None,
+    now: str = "",
 ) -> str:
     """Schedule a workflow run on the loop, register a handle, return its run_id.
 
@@ -989,6 +1027,7 @@ async def start_background_run(
         fallback_folder_id=fallback_folder_id,
         timeout_secs=timeout_secs,
         budget_total=budget_total,
+        now=now,
     )
     await registry.register_async(handle)
     if admission_closed is not None and admission_closed():

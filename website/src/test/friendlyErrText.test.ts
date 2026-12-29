@@ -35,10 +35,23 @@ describe('friendlyErrText', () => {
     expect(friendlyErrText(429, JSON.stringify({ detail: 'slow down' }))).toBe('slow down')
   })
 
-  it('keeps the tunnel-edge 429 message for an edge throttle or a 429 with no reason', () => {
-    for (const body of ['{"message":"Rate exceeded","throttlingReasons":null}', '', '{"error":"  "}', '{"code":"rate_limited"}']) {
+  it('names the tunnel edge only for its own throttle body', () => {
+    const out = friendlyErrText(429, '{"message":"Rate exceeded","throttlingReasons":null}')
+    expect(out).toContain('Rate limited by the tunnel edge')
+  })
+
+  it('names the Kiro relay for its rate_limited body', () => {
+    const out = friendlyErrText(429, '{"reason":"rate_limited","message":"Too many requests. Slow down."}')
+    expect(out).toContain('Kiro relay')
+    expect(out).not.toContain('tunnel edge')
+  })
+
+  it('keeps a 429 whose sender it cannot tell neutral', () => {
+    for (const body of ['', '{"error":"  "}', '{"code":"rate_limited"}', '<html>429</html>']) {
       const out = friendlyErrText(429, body)
-      expect(out).toContain('Rate limited by the tunnel edge')
+      expect(out).toContain('HTTP 429')
+      expect(out).not.toContain('tunnel edge')
+      expect(out).not.toContain('Kiro relay')
       expect(out).not.toContain('session')
     }
   })

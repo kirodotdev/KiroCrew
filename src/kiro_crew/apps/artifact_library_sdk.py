@@ -219,7 +219,8 @@ class ArtifactLibrarySDK:
             raise _BadRecord("slug")
         if art.kind == IMAGE_KIND:
             return art, "", False
-        if art.source_path and not art.source_copy_only:
+        # A pending mirror: the file still has the text the last save replaced.
+        if art.source_path and not art.source_copy_only and not art.source_mirror_pending:
             live = self._live_source(art)
             if live is not None:
                 return art, live, False

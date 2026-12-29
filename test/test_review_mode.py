@@ -582,6 +582,11 @@ def mock_orch():
     orch.slack.set_thread_status = AsyncMock()
     orch.slack.views_open = AsyncMock()
     orch.sessions = MagicMock()
+    orch.sessions.dequeue = MagicMock(return_value=None)
+    # The router surface the revision turn registers with; its end drains an empty queue.
+    orch._handler_tasks = set()
+    orch._session_tasks = {}
+    orch._pending_queue = {}
     orch.ctx_builder = MagicMock()
     orch.cron_svc = MagicMock()
     orch.conv_log = MagicMock()
@@ -927,6 +932,7 @@ class TestHandleReviewEditSubmit:
             },
         )
         await _handle_review_edit_submit(payload)
+        assert _review_drafts_get(key) == ("edited text", REQUESTER_ID)
         assert mock_orch.slack.post_ephemeral.await_args.kwargs["thread_ts"] is None
 
     @pytest.mark.asyncio

@@ -71,12 +71,25 @@ export const isNotFoundError = (e: unknown): boolean =>
 export const apiErrorCode = (e: unknown): string =>
   e instanceof ApiError ? errorBodyCode(e.body) : ''
 
+/** A string field besides `code` that a refusal body carries, or `''` (see {@link apiErrorCode}). */
+export const apiErrorField = (e: unknown, field: string): string =>
+  e instanceof ApiError ? errorBodyField(e.body, field) : ''
+
 /**
  * True for the gateway's refusal of a call to an app that is switched off: the
  * `app_not_enabled` code the app reverse proxy answers with. Keyed on the code,
  * not the 403, because the same routes answer 403 to other refusals too.
  */
 export const isAppNotEnabledError = (e: unknown): boolean => apiErrorCode(e) === 'app_not_enabled'
+
+/** The remote crew proxy's codes for a request that never reached the crew:
+ *  the tunnel is down, has no credential, the crew did not answer, or it
+ *  refused the tunnel's credential. */
+const CREW_UNREACHABLE_CODES: ReadonlySet<string> = new Set(['proxy_peer_not_connected', 'proxy_no_credential', 'proxy_peer_unreachable', 'proxy_unauthorized', 'instances_manager_unavailable'])
+
+/** Whether a call through the remote crew proxy failed because the crew could
+ *  not be reached, not because the crew said no. */
+export const isCrewUnreachable = (e: unknown): boolean => CREW_UNREACHABLE_CODES.has(apiErrorCode(e))
 
 /**
  * Refusal codes that mean "this caller is not permitted", not "the call failed":
@@ -109,12 +122,14 @@ export const isPermissionRefusal = (e: unknown): boolean => {
  * {@link apiErrorCode}, for readers that run before an ApiError exists --
  * `friendlyErrText` builds the ApiError's message from the raw body.
  */
-const errorBodyCode = (body: string): string => {
+const errorBodyCode = (body: string): string => errorBodyField(body, 'code')
+
+const errorBodyField = (body: string, field: string): string => {
   try {
     const parsed = JSON.parse(body) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
-    const code = (parsed as { code?: unknown }).code
-    return typeof code === 'string' ? code : ''
+    const value = (parsed as Record<string, unknown>)[field]
+    return typeof value === 'string' ? value : ''
   } catch {
     return ''
   }
@@ -314,15 +329,16 @@ const jsonMessage = (trimmed: string, keys: readonly string[]): string => {
   if (!trimmed.startsWith('{')) return ''
   try {
     const parsed = JSON.parse(trimmed)
-    const msg = keys.map((key) => parsed?.[key]).find((value) => value != null)
-    if (typeof msg === 'string' && msg.trim()) return msg
+    const msg = keys.map((key) => parsed?.[key]).find((value) => typeof value === 'string' && value.trim())
+    if (msg) return msg
   } catch { /* not JSON — the caller falls back */ }
   return ''
 }
 
 /**
- * True when a 429 came from the EDGE rather than from the gateway: exactly the
- * 429s `friendlyErrText` labels as a tunnel-edge throttle.
+ * True when a 429 came from in front of the gateway (the tunnel edge, the Kiro
+ * relay, another proxy) rather than from the gateway: exactly the 429s
+ * `friendlyErrText` reads as a wait-and-retry.
  *
  * The edge rejects a burst before the request reaches the gateway, so nothing
  * was applied and re-sending is safe. A 429 the gateway sends is a decision (a
@@ -369,9 +385,18 @@ export const friendlyErrText = (status: number, body: string): string => {
   // saves, turns it into the config.json sentence.
   if (status === 429) {
     // Any other 429 the gateway sent names its reason in `error`; one with no
-    // reason, like the tunnel edge's burst throttle, is a wait-and-retry.
-    return jsonMessage(trimmed, ['error', 'detail'])
-      || i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    // reason was sent by something in front of it and is a wait-and-retry. Name
+    // the sender only when its body says who it is: the Kiro relay answers
+    // `{"reason": "rate_limited"}`, the tunnel edge (API Gateway) answers
+    // `{"message": "Rate exceeded"}`. Anything else stays neutral.
+    const gatewayReason = jsonMessage(trimmed, ['error', 'detail'])
+    if (gatewayReason) return gatewayReason
+    const sender = jsonMessage(trimmed, ['reason'])
+    if (sender === 'rate_limited') return i18nT('api.client.relay_rate_limited_http_429')
+    if (jsonMessage(trimmed, ['message']) === 'Rate exceeded') {
+      return i18nT('api.client.rate_limited_by_the_tunnel_edge_http_429_too_man')
+    }
+    return i18nT('api.client.rate_limited_http_429')
   }
   // Backends return errors as {"error": "…"} (or detail/message). Unwrap the
   // field so the UI shows the human message with its real newlines, not the
@@ -379,6 +404,10 @@ export const friendlyErrText = (status: number, body: string): string => {
   // keeps the slot attached, so every surface showing it says what to stop.
   const msg = jsonMessage(trimmed, ['error', 'detail', 'message'])
   if (msg) return [msg, slotAttachedDetail(trimmed)].filter(Boolean).join('\n')
+  // A proxy that gave up waiting (504, Cloudflare-style 524) answers with its own
+  // text, which names its upstream socket rather than the failure. Say what
+  // happened; the raw body stays on `ApiError.body` and in the error report.
+  if (status === 504 || status === 524) return i18nT('api.client.gateway_took_too_long_http_status', { status })
   // An error PAGE has no message field to unwrap, so returning it verbatim put
   // `<!DOCTYPE html><html><head><meta charset="utf…` in the dashboard's topbar.
   if (looksLikeHtmlDocument(trimmed)) return ''
@@ -389,12 +418,28 @@ export const friendlyErrText = (status: number, body: string): string => {
  * The message for a failure whose body carried no human message
  * ({@link friendlyErrText} returned `''`). A proxy's own 502/503 page, sent
  * while the gateway restarts or is unreachable, says the outage is temporary;
- * anything else, a 504 included (the request may have run), reads `HTTP <status>`.
+ * anything else reads `HTTP <status>` (a proxy timeout never reaches here:
+ * {@link friendlyErrText} names it).
  */
 export const statusErrText = (status: number, body: string): string =>
   (status === 502 || status === 503) && looksLikeHtmlDocument(body)
     ? i18nT('api.client.server_temporarily_unavailable_http_status', { status })
     : `HTTP ${status}`
+
+/** The reads `api/transportHealth` recorded as the outage, shared by both error factories. */
+const outageReads = new WeakSet<Response>()
+
+/** Mark a read refused in front of the gateway whose message the outage recorded. */
+export const markOutageRead = (r: Response): void => { outageReads.add(r) }
+
+/**
+ * A marked read's message: its own cause, then the waiting sentence. That is the
+ * exact text the outage recorded for it, so only such a read's notice turns into
+ * the wait line (`isOutageMessage` matches by suffix). Every other message, any
+ * write's included, is unchanged and keeps its card.
+ */
+export const withOutageRead = (r: Response, message: string): string =>
+  outageReads.has(r) ? `${message.trimEnd()} ${i18nT('components.errorNotice.waiting_for_crew')}` : message
 
 /**
  * Read a failed `Response` and build the {@link ApiError} for it.
@@ -430,9 +475,9 @@ export async function toApiError(r: Response): Promise<ApiError> {
   const edge = gatewayAuth
     ? null
     : noteEdgeAuthChallenge(r.status, r.headers?.get?.('content-type') ?? null, body)
-  const message = edgeChallengeMessage(edge)
+  const message = withOutageRead(r, edgeChallengeMessage(edge)
     || friendlyErrText(r.status, body)
-    || statusErrText(r.status, body)
+    || statusErrText(r.status, body))
   // Every one of these needs a person: the gateway never saw the request, so a silent
   // retry a second later reproduces it whether a session lapsed or a firewall refused.
   const edgeChallenge = edge !== null

@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import { SEARCH } from '../../scripts/cosmos-graph-activity.mjs'
 import {
   SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_PULSE_TOP, SEARCH_RISE_MS, SEARCH_SPREAD_MS,
-  dimAt, packSearch, planSearch, rankDelay,
+  KEPT_NO_HIT, dimAt, packSearch, planSearch, rankDelay,
 } from '../pages/overview/memoryGraph/graphSearchLight'
 
 const match = (id: string, score: number, cluster = 0) => ({ id, score, cluster })
@@ -39,6 +39,16 @@ describe('the search light-up plan', () => {
     expect([...at]).toEqual([-1, 400, 400 + SEARCH_SPREAD_MS])
     expect(strength[1]).toBeCloseTo(1.999)
     expect(strength[2]).toBeCloseTo(1)
+  })
+
+  it('packs a kept mark that is no hit as KEPT_NO_HIT with no glow, and leaves a kept hit as its hit', () => {
+    const plan = planSearch([match('a', 1), match('b', 0)], 500, 0)
+    const items = { items: [node('x'), node('a'), node('b'), node('y')] as never }
+    const plain = packSearch(plan, items, 100)
+    const kept = packSearch(plan, items, 100, new Set(['x', 'a']))
+    expect([...kept.at]).toEqual([KEPT_NO_HIT, plain.at[1], plain.at[2], -1])
+    expect([...kept.strength]).toEqual([...plain.strength])
+    expect(kept.strength[0]).toBe(0)
   })
 
   it('starts a new search from how dim the graph is, and an exit takes it back to none', () => {

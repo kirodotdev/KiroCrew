@@ -42,6 +42,17 @@ describe('ArtifactDeployPage cloud-deployment gating', () => {
     expect(screen.queryByText(/Published URLs are public-by-link/)).toBeNull()
   })
 
+  it('tells a native Windows gateway to use WSL instead of an administrator', async () => {
+    mockConfig({ cloudDeploymentEnabled: false, cloudDeploymentDisabledReason: 'native_windows' })
+
+    render(<ArtifactDeployPage />, { wrapper })
+
+    await waitFor(() => {
+      expect(screen.getByText(/gateway under WSL/)).toBeDefined()
+    })
+    expect(screen.queryByText(/Contact your administrator/)).toBeNull()
+  })
+
   it('keeps the deployments table reachable when deployment is withheld', async () => {
     // A policy that stops NEW deployments must not strand existing exposure: the
     // recall/destroy path has to stay usable, which is the same reason those

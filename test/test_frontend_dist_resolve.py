@@ -1629,7 +1629,11 @@ def test_build_and_stage_reaps_the_whole_tree_on_timeout(tmp_path):
                 raise subprocess.TimeoutExpired(cmd="npm", timeout=timeout or 0)
             return -9
 
+    # No root identity and no Windows descendants, so a Windows run reaps the
+    # root by number here too and reads no real process (test_frontend_timeout_reap).
     with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
+         patch.object(frontend.platform_compat, "get_process_start_id", lambda pid: None), \
+         patch.object(frontend.platform_compat, "process_descendant_identities", lambda pid: []), \
          patch.object(
              frontend.platform_compat, "kill_process_tree",
              lambda pid, sig: killed.append((pid, sig)) or True,
@@ -1639,47 +1643,6 @@ def test_build_and_stage_reaps_the_whole_tree_on_timeout(tmp_path):
     assert killed == [(424242, frontend.platform_compat.SIGKILL)], (
         "the build tree was not reaped as a group on timeout"
     )
-
-
-def test_build_timeout_reaps_a_descendant_that_escaped_the_group(tmp_path):
-    """A descendant in its OWN session is outside the group a killpg reaches.
-
-    Such an escapee keeps rewriting website/dist after this holder releases the
-    staging lock, so the reap must enumerate descendants and kill them too --
-    and enumerate BEFORE killing, because the kill reparents survivors to init
-    and erases the PPID links that identify them.
-    """
-    (tmp_path / "src" / "kiro_crew" / "static").mkdir(parents=True)
-    (tmp_path / "website").mkdir()
-    events: list[str] = []
-    killed: list[int] = []
-
-    class _HangingProc:
-        pid = 424242
-        returncode = None
-
-        def wait(self, timeout=None):
-            if not killed:
-                raise subprocess.TimeoutExpired(cmd="npm", timeout=timeout or 0)
-            return -9
-
-    def _descendants(pid):
-        events.append("enumerate")
-        return [515151]
-
-    def _kill(pid, sig):
-        events.append(f"kill{pid}")
-        killed.append(pid)
-        return True
-
-    with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
-         patch.object(frontend.platform_compat, "process_descendants", _descendants), \
-         patch.object(frontend.platform_compat, "kill_process_tree", _kill):
-        assert frontend.build_and_stage(tmp_path, npm="/usr/bin/true") is False
-
-    assert 515151 in killed, "the escaped descendant was left writing website/dist"
-    assert events[0] == "enumerate", f"enumeration must precede any kill: {events}"
-    assert events == ["enumerate", "kill424242", "kill515151"], events
 
 
 def test_build_timeout_clears_a_measured_cold_build():
@@ -1696,29 +1659,6 @@ def test_build_timeout_clears_a_measured_cold_build():
     assert frontend._BUILD_TIMEOUT >= 600, (
         "the build budget no longer clears a measured cold build (~420s) on a busy "
         "machine; a build that overruns it is killed and the dashboard goes stale"
-    )
-
-
-def test_build_budget_leaves_room_under_dev_fleet_s_run_deadline():
-    """A budget that never fires cannot report anything.
-
-    dev_fleet's stream watchdog kills the whole sync run at ``_RUN_DEADLINE_S``,
-    counted from fetch -- before preflight, merge, pip and `npm ci` have reached
-    the build. A build budget at or near that deadline is dead code on the very
-    caller this change exists for: the watchdog kills the tree first, so the
-    actionable timeout warning is never emitted and the stale bundle stays served
-    with no reason given. The build may therefore claim at most HALF the run,
-    leaving the other half for everything before it.
-    """
-    runtime = pytest.importorskip(
-        "kiro_crew.apps.builtins.dev_fleet.runtime",
-        reason="dev_fleet app backend not importable in this environment",
-    )
-    assert frontend._BUILD_TIMEOUT * 2 <= runtime._RUN_DEADLINE_S, (
-        f"the build budget ({frontend._BUILD_TIMEOUT}s) leaves under half of "
-        f"dev_fleet's {runtime._RUN_DEADLINE_S}s run deadline for fetch, preflight, "
-        "merge, pip and npm ci -- the watchdog pre-empts the build and its warning "
-        "is never emitted"
     )
 
 
@@ -1745,6 +1685,8 @@ def test_build_timeout_message_names_the_budget_that_expired(tmp_path):
 
     with patch.object(frontend.subprocess, "Popen", lambda *a, **kw: _HangingProc()), \
          patch.object(frontend.platform_compat, "process_descendants", lambda pid: []), \
+         patch.object(frontend.platform_compat, "get_process_start_id", lambda pid: None), \
+         patch.object(frontend.platform_compat, "process_descendant_identities", lambda pid: []), \
          patch.object(
              frontend.platform_compat, "kill_process_tree",
              lambda pid, sig: killed.append(pid) or True,

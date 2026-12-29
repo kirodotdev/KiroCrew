@@ -72,13 +72,26 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
-  /** The same five fields for an `aws` CLI the gateway found and refused, set
+  /** For 'other_owner': every file and folder the check refuses on the way to
+   *  the plugin, each with its path and the check's English reason; empty when
+   *  the reason above names the only one. */
+  session_manager_plugin_refused_components?: { path: string; reason: string }[]
+  /** An installed plugin the gateway's aws and ssh children still do not find by
+   *  name: where it was found, the folder the gateway leaves off their PATH, and the
+   *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
+  session_manager_plugin_left_off_path?: string
+  session_manager_plugin_left_off_folder?: string
+  session_manager_plugin_left_off_reason?: string
+  /** 'strict_policy' when the strict check is on (its step names that check's rules), else "". */
+  session_manager_plugin_left_off_code?: string
+  /** The same six fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string
   aws_cli_refused_reason?: string
   aws_cli_refused_code?: string
   aws_cli_refused_owner?: string
   aws_cli_refused_owner_uid?: number | null
+  aws_cli_refused_components?: { path: string; reason: string }[]
 }
 
 /** One remote-instance provisioner the gateway offers, from
@@ -178,6 +191,10 @@ export interface LaunchJob {
   /** AWS's own text for the failure, whole, when `error` is its plain sentence;
    *  shown folded under it. Absent from an older gateway. */
   error_detail?: string
+  /** The AWS action a failed launch lacked that attaching the launcher policy grants.
+   *  Empty when AWS named none, the policy does not cover it, or a Deny statement, an
+   *  organization's policy or a boundary refused each one; absent from an older gateway. */
+  missing_action?: string
   /** True only when a failed provision's rollback found no stack or task for
    *  the launch's tag and its delete confirmed. False or absent (an older
    *  gateway) says nothing either way. */
@@ -188,6 +205,16 @@ export interface LaunchJob {
   failure_log?: string
   /** A failed launch that left no machine and no crew: closing its card deletes the record. */
   left_nothing?: boolean
+  /** The app that launched this host. Its record stays when the card closes: the app reads it. */
+  launched_by?: string
+  /** When the host was asked to go, and when that was confirmed, epoch seconds; 0 or
+   *  absent before. */
+  removal_requested_at?: number
+  removed_at?: number
+  /** Removals of an app's host that failed in a row; 0 or absent while none has. */
+  removal_failures?: number
+  /** One sentence naming the uploaded source archive a cleanup could not delete. */
+  source_left?: string
   created_at: number
   updated_at: number
 }

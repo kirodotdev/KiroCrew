@@ -72,6 +72,7 @@ from typing import Any
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp.kas_permissions import (
+    APPROVED_MCP_SERVER_PREFIX,
     CREW_ANSWERED_BUILTINS_KEY,
     CREW_ANSWERED_COMMANDS_KEY,
     CREW_ANSWERED_HOOK_HELD_KEY,
@@ -94,6 +95,7 @@ from kiro_crew.acp.kas_target_hooks import (
     OwnHooks,
     declared_hooks,
     hooks_left_out,
+    one_profile_snapshot,
     session_cover,
     session_hooks,
     unfired_under,
@@ -106,7 +108,7 @@ from kiro_crew.agent_files import (
     kas_wire_agent_id,
 )
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
-from kiro_crew.mcp_provenance import COPIED_KEY
+from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, COPIED_KEY, MOUNT_ONLY_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
 
@@ -120,6 +122,9 @@ KAS_SUBAGENT_TOOL = KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"][0]
 #: SUBAGENT_META]``). The engine's matcher takes an entry equal to one of these, or
 #: a ``*`` or ``?`` pattern that matches one, so ``@builtin`` mounts it.
 _SUBAGENT_TOOL_NAMES = (KAS_SUBAGENT_TOOL, "@builtin", "@subagent")
+
+#: The server name whose ``@<name>/...`` refs built-in tools answer to as well.
+_BUILTIN_TAG_NAME = "builtin"
 
 #: What the tag of one agent's own sub-agent tool starts with: the engine tags the
 #: tool that starts agent ``<name>`` ``subagent/<name>``.
@@ -223,25 +228,27 @@ _BINDS_NO_CHILD: frozenset[str] = frozenset(
 )
 
 #: The :data:`CREW_SPEC_DENIES_KEY` fields that only grant: what the gate answers
-#: once the record's denies are checked, and ``askedCommands``, which only narrows
-#: them (its rules travel to the engine). It empties them for a sub-agent's request
-#: (``spec_denied_grant.denies_only``).
+#: once the record's denies are checked, and ``askedCommands`` and ``askedRules``,
+#: which only narrow them (their rules travel to the engine). It empties them for a
+#: sub-agent's request (``spec_denied_grant.denies_only``).
 _RECORD_GRANTS: frozenset[str] = frozenset(
-    {"builtins", "commands", "webFetchTrusted", "askedCommands"}
+    {"builtins", "commands", "webFetchTrusted", "askedCommands", "askedRules"}
 )
 
 #: Every other field of that record refuses, with the one value under which it
-#: refuses nothing. A field named in neither, and a value of another type, count
-#: as a refusal.
+#: refuses nothing (``hookShellAsk``, only ever written ``true``, is a note on the
+#: grants). A field named in neither, and a value of another type, count as a
+#: refusal.
 _RECORD_REFUSES_NOTHING: dict[str, Any] = {
     "deniedCommands": [],
     "deniedPaths": [],
     "webFetchBlocked": [],
     "webFetchBlockedComplete": True,
+    "hookShellAsk": True,
 }
 
 #: Server-entry keys that never change which process a server launches or which
-#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus the copy stamp). Here
+#: endpoint it reaches (the shared ``mcp_cleanup.NOT_LAUNCH_KEYS`` plus two stamps). Here
 #: ``disabledTools`` is carried in the target's own ``excludedTools`` whichever copy
 #: it reaches, and ``disabled`` as the whole ``@server`` there
 #: (:func:`_excluding_switched_off`), so the stub still serves the session's own
@@ -249,9 +256,11 @@ _RECORD_REFUSES_NOTHING: dict[str, Any] = {
 #: the wire, and ``timeout`` and its ``timeoutMs`` alias are a start budget
 #: (``kas_settings_mcp._with_timeout``). ``poolable`` is a hint the pooling
 #: rewriter reads, not a launch input (``rewriter_launch.py``), and
-#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry.
+#: :data:`~kiro_crew.mcp_provenance.COPIED_KEY` records who copied the entry, and
+#: :data:`~kiro_crew.mcp_provenance.MOUNT_ONLY_KEY` that a change card added it
+#: (with :data:`~kiro_crew.mcp_provenance.ASK_TOOLS_KEY`, which of its tools ask).
 #: Every other key counts, so a key not named here refuses rather than shares.
-_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY}
+_NOT_LAUNCH_KEYS = NOT_LAUNCH_KEYS | {COPIED_KEY, MOUNT_ONLY_KEY, ASK_TOOLS_KEY}
 
 #: The transport a command entry launches when it names none.
 _DEFAULT_TRANSPORT = "stdio"
@@ -474,6 +483,7 @@ def audit_subagent_policy(operation: str, agent_id: str, what: str) -> None:
         logger.debug("SEL audit unavailable for a KAS sub-agent rule", exc_info=True)
 
 
+@one_profile_snapshot
 def project_subagent_targets(
     parent: str,
     parent_spec: dict[str, Any],
@@ -601,7 +611,11 @@ def project_subagent_targets(
     # The entries the turn fires from the session agent's own spec: a target's own
     # preToolUse hooks are no loss when each is one of these. Only a registered
     # target is read again at each claim, so with no mount nothing covers one.
-    cover = session_cover(parent, session_key) if names and mounted else []
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    projects = bool(work_dir) and kas_harness.session_projects_folder_hooks(session_key)
+    checkout = str(work_dir) if projects else None
+    cover = session_cover(parent, session_key, checkout) if names and mounted else []
     target_hooks: dict[str, OwnHooks | None] = {}
     for i, name in enumerate(names):
         if len(entries) >= room:
@@ -649,7 +663,7 @@ def project_subagent_targets(
     hook_reasons = (_OWN_HOOKS.format(parent=parent), _OTHER_HOOKS)
     hooked = {name for name, own in target_hooks.items() if own and own[0]}
     left_out = [name for name, why in missed.items() if why in hook_reasons or name in hooked]
-    entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key)
+    entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key, checkout)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
     if refused_out is not None:
@@ -664,6 +678,7 @@ def _deny_unfired(
     declared: dict[str, OwnHooks | None],
     left_out: Sequence[str],
     session_key: str,
+    checkout: str | None = None,
 ) -> list[dict[str, Any]]:
     """Registered target *entries*, each denied the agents whose own PreToolUse
     hooks its turn would not fire.
@@ -678,7 +693,7 @@ def _deny_unfired(
     """
     registered = {str(e.get("id")) for e in entries}
     batch: dict[str, OwnHooks | None] = {
-        parent: session_hooks(parent, session_key),
+        parent: session_hooks(parent, session_key, checkout),
         **{n: h for n, h in declared.items() if n in registered},
         **{n: None for n in left_out},
     }
@@ -686,7 +701,7 @@ def _deny_unfired(
     for entry in entries:
         name = str(entry.get("id"))
         # The engine checks the id an agent is registered under (*parent*'s may differ).
-        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key)]
+        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key, checkout)]
         [entry] = deny_refused_targets([entry], name, unfired)
         out.append(entry)
     return out
@@ -944,7 +959,7 @@ def _project_target(
     The spec comes through the gates the session's own agent passes (fork
     governance, nearest-first resolution with a checkout's spec trusted for
     nothing), and the entry from the same projection, stamped with the same
-    ``mcp.json`` settings read (:func:`stamp_settings_mcp`). A derived agent is
+    ``mcp.json`` settings read (``stamp_with_env_shadows``). A derived agent is
     not registered, whatever its freshness gate answers. *parent_servers* names
     the servers the session's own entry declares: a Kiro Crew server outside them
     refuses the target, and one inside them is left out of its entry.
@@ -969,11 +984,7 @@ def _project_target(
     from kiro_crew import agent as agent_mod
     from kiro_crew.acp.harness import kas as kas_harness
     from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
-    from kiro_crew.acp.kas_settings_mcp import (
-        declared_servers,
-        include_mcp_json,
-        stamp_settings_mcp,
-    )
+    from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
     from kiro_crew.acp.session_mcp import (
         session_mcp_disabled_servers,
         session_mcp_disabled_tools,
@@ -988,6 +999,7 @@ def _project_target(
         return _SERVICE
     agents_dir = paths_mod.kiro_agents_dir()
     project_hooks = kas_harness.session_projects_folder_hooks(session_key)
+    read_from: list[Path] = []
     try:
         agent_mod.require_fork_governance(name, work_dir)
         if agent_mod.require_fresh_derived_spec(name, work_dir) is not None:
@@ -1003,6 +1015,7 @@ def _project_target(
             work_dir,
             own_notices,
             project_hooks=project_hooks,
+            read_from=read_from,
         )
     except kas_agents_mod.KasAgentSpecAbsent:
         return _NOT_FOUND
@@ -1013,7 +1026,16 @@ def _project_target(
     ) as exc:
         logger.warning("sub-agent %r is not registered for this session: %s", name, exc)
         return _UNUSABLE
-    own = declared_hooks(name, spec, folder=prompt_dir, session_key=session_key)
+    checkout = str(work_dir) if work_dir and project_hooks else None
+    spec_file = read_from[0] if read_from else None
+    own = declared_hooks(
+        name,
+        spec,
+        folder=prompt_dir,
+        session_key=session_key,
+        checkout=checkout,
+        spec_file=spec_file,
+    )
     left_out = hooks_left_out(own, cover)
     if declared_out is not None and not left_out:
         declared_out[name] = own
@@ -1040,7 +1062,13 @@ def _project_target(
         return _SHARED.format(servers=", ".join(elsewhere))
     # The target runs in the parent's session, whose cwd *settings_dir* is.
     scope_rules, skill_copies = kas_harness._skill_scope(
-        name, spec, prompt_dir, work_dir, own_notices, session_dir=settings_dir
+        name,
+        spec,
+        prompt_dir,
+        work_dir,
+        own_notices,
+        session_dir=settings_dir,
+        kas_subagent=True,
     )
     projected = spec
     if skill_copies:
@@ -1080,15 +1108,19 @@ def _project_target(
     # ``disabledTools`` of the ones it reaches, and kiro-cli's start budget. The
     # session's own stamp already reported an unreadable file. A switched-off
     # server is not one it declares, so a pooled stub of the file's server that no
-    # agent of the batch loads is not sent (``without_excluded_stubs``).
-    [entry] = stamp_settings_mcp(
+    # agent of the batch loads is not sent (``without_excluded_stubs``). A file
+    # server whose ``${env:NAME}`` KAS would not expand gets the target's own shadow.
+    [entry] = stamp_with_env_shadows(
         [entry],
         name,
+        spec,
         settings_dir,
-        declared=declared_servers(spec, scope_muted=scope_muted),
         legacy_mcp_json=legacy_mcp_json(name, agents_dir, spec) and prompt_dir == agents_dir,
-        # From the spec: the projected entry never carries a ``true``.
-        opted_in=include_mcp_json(spec) is True,
+        stub_server_names=stub_server_names,
+        session_key=session_key,
+        engine_features=engine_features,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        scope_muted=scope_muted,
     )
     entry = _withhold_session_hooks(entry, name, session_hooks)
     if for_default_mount:
@@ -1320,7 +1352,9 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
 
     *active* is the answer recorded for the agent the session runs
     (``kas_auto_approved``), then each entry's of the registered batch
-    (``unprompted_capabilities``), each once and none empty. Never their union:
+    (``unprompted_capabilities``), each once and none empty. An answer that only
+    names servers (``mcp-server:``) lets KAS decide nothing, so it counts as empty.
+    Never their union:
     an ``mcp-held:`` pattern, or the servers an entry's ``mcp`` grant is confined
     to, says nothing about another entry's grant. KAS keeps the whole batch for
     the session's life, and a registered target's calls run under its own entry
@@ -1333,7 +1367,11 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
         active,
         *(unprompted_capabilities(a.get("permissions")) for a in entries if isinstance(a, dict)),
     ):
-        if part and part not in parts:
+        decides = any(
+            not (isinstance(e, str) and e.startswith(APPROVED_MCP_SERVER_PREFIX))
+            for e in part or ()
+        )
+        if decides and part not in parts:
             parts.append(part)
     return parts
 
@@ -1472,13 +1510,18 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     own agent, or an ``mcp.json`` server. Crew's servers and KAS's always-started
     ones are not exempt, as they are in ``kas_settings_mcp.excluded_whole``: that
     spares servers an agent never named, and the target named these and switched
-    them off. Its existing exclusions keep their order.
+    them off. Its existing exclusions keep their order. Each ref is
+    ``default_crew_servers.kas_server_exclusion``'s: ``@<name>/*`` for a name KAS
+    reads as its own tag (``@mcp`` is on every MCP tool). One named ``builtin``
+    gets no ref, since built-in tools answer to ``@builtin/...`` too.
     """
     if not muted:
         return entry
+    from kiro_crew.acp.default_crew_servers import kas_server_exclusion
+
     current = entry.get("excludedTools")
     kept = current if isinstance(current, list) else []
-    refs = [f"@{n}" for n in sorted(muted)]
+    refs = [kas_server_exclusion(n) for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 

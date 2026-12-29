@@ -13,14 +13,12 @@ export const DROPDOWN_ROW = 'w-full flex items-center gap-2.5 px-2 py-1.5 rounde
  * so the menu does not change shape between keystrokes.
  *
  * Two hosts, one definition (the same arrangement as ChatInput's
- * `collapseMenuRow`): the composer's hand-rolled "+" drop-up on a pointer
- * device takes plain buttons (`host="plus"`), and the touch overflow -- the
- * Radix `DropdownMenu` behind `composer-more-trigger` -- takes
+ * `collapseMenuRow`): the composer's hand-rolled "+" drop-up takes plain
+ * buttons (`host="plus"`), and the ⋯ overflow -- the Radix `DropdownMenu`
+ * behind `composer-more-trigger`, on a host with no "+" -- takes
  * `DropdownMenuItem`s (`host="dropdown"`) so the rows type-ahead, arrow-key
- * and close exactly like their Sketch and collapse siblings. The touch host
- * exists because a touch keyboard has no Cmd/Ctrl and `directFilePicker`
- * never mounts the "+" menu, which would otherwise leave stash and restore
- * unreachable on a phone (`narrow-viewport-required`).
+ * and close exactly like their collapse sibling. Without that host, stash and
+ * restore would be unreachable there (`narrow-viewport-required`).
  */
 export function PromptStashMenuItems({
   stash,

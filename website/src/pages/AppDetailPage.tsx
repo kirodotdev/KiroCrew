@@ -24,14 +24,16 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import AppIcon from '../components/AppIcon'
 import TrustAppModal, {
   APP_EXECUTION_DENIED, DESKTOP_BUILD_STEP_UNSUPPORTED, isSessionApprovalConsentRequiredError,
-  hasOneSegmentWildcard, isTrustDeniedError, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
+  callsHostsAttach, hasOneSegmentWildcard, isTrustDeniedError, listedGrantsConsent, localOnlyTrustRepository, SESSION_APPROVAL_CONSENT_REQUIRED, useTrustGate,
 } from '../components/appstore/TrustAppModal'
 import { isMarketSourced, isRegistrySourced } from '../components/appstore/types'
 import { desktopRequestOf } from '../components/appstore/desktopRequest'
+import AddedPermissions from '../components/appstore/AddedPermissions'
+import { addedBy, updateAskOf, withUpdateAsk, type UpdateAsk } from '../components/appstore/updateAsk'
 import { REGISTRY_STALE_MS, registryQueryFn } from './apps/useAppsData'
 import AppSource from '../components/appstore/AppSource'
 import { consentTierFor } from '../components/appstore/registryTier'
-import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs } from '../components/appstore/backendRefused'
+import { appActionNotice, backendRefusedNotice, botChatStopFailedSlugs, approvalNotInEffect } from '../components/appstore/backendRefused'
 import { botStopAppState, carryState, stopResultOf, useBotChatStop } from '../components/appstore/useBotChatStop'
 import { recordEvent } from '../rum'
 import { useTheme } from '../hooks/useTheme'
@@ -39,6 +41,7 @@ import { useActionsInFlight } from '../hooks/useActionsInFlight'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
+import OwnerOnly from '../components/OwnerOnly'
 import { useConfirm } from '../components/ConfirmDialog'
 import { findReport, recordError } from '../utils/errorReport'
 import { copyCode } from '../utils/clipboard'
@@ -59,15 +62,19 @@ import { useGitMissingRefusal } from './AppDetailPageGitMissingNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
 import { StagedBotScopes } from './AppDetailBotGrants'
+import AppDetailServerDown from './AppDetailServerDown'
 import AppDetailStartup from './AppDetailStartup'
 import { selectionActionGrantLabel } from '../selectionActions/selectionActionRegistry'
 import type { AppInfo, NormalizedRegistryEntry, RegistryEntry } from './appDetailPageTypes'
 import { actionGrant } from '../composerActions/composerActionRegistry'
 import { managerLabel, originLabel } from './appDetailPageLabels'
-import { AgentToolsStaged, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { OwnerActionList } from '../components/appstore/OwnerActionList'
+import { AgentToolsStaged, crewApiScopeLine, runsToolsUnasked, GrantsReconsentUndo, StagedBrowserRecipes, BrowserVerbsStaged, StagedCodeList, DesktopCapabilitiesStaged, HostDataStaged, HostsStaged, hostDataLabels, UserSessionReachStaged, WorkerAutoApproveStaged, MembersStaged, UnattendedStaged, SlackStaged, PodsStaged, PullRequestsStaged, WebhookConnectionsStaged, browserVerbLine } from './AppDetailGrantBoxes'
+import { ApprovalsUnreadable, CrewApiWaiting, OwnBotsUnreadableHint, confirmOwnBots } from './AppDetailOwnBotNames'
 import { agentToolEntries, trustGrants } from '../components/appstore/trustGrants'
 import { recipeLine } from '../components/appstore/browserRecipes'
-import { hasPermissionsWaiting, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
+import { OWN_BOTS_PREFIX } from '../components/appstore/stagedGrants'
+import { PODS_GRANT_ENTRIES, hasApprovalBanner, stagedBotScopes, stagedGrantsOf } from './appDetailPageStagedGrants'
 // The page's parts live in sibling owners that never import this module:
 // `AppDetailPageArt.tsx` (the hero banner and the screenshot gallery, each with
 // its local-art second chance), `appDetailPageTypes.ts` (the page's view
@@ -107,13 +114,13 @@ export default function AppDetailPage() {
   const {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, firstKiroApproval: firstKiroOnly, firstApproval,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests, stagedHosts, stagedWebhookConnections,
+    onlyOwnBots, firstBesideOwnBots, stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedHarnessRequirements, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, stagedOwnerActions, firstKiroApproval: firstKiroOnly, firstApproval,
   } = stagedGrantsOf(app)
   // Bot scopes the owner has not approved wait the same way (the Bot card is `AppDetailBotGrants.tsx`).
   const stagedBots = stagedBotScopes(app)
-  // The one banner test, which the Library tile and the sidebar marks read too.
-  const hasStagedGrants = !!app && hasPermissionsWaiting(app)
+  // The banner test. The Library tile and the sidebar marks add an unread approval to it.
+  const hasStagedGrants = !!app && hasApprovalBanner(app)
   const firstKiroApproval = firstKiroOnly && stagedBots.length === 0
   const reconsentInGrantsBox = !!reconsentMsg && !!app?.installed && !app.enabled && hasStagedGrants
   // Shown where the notice was once the owner approves, so the moment is confirmed.
@@ -154,6 +161,8 @@ export default function AppDetailPage() {
    * permanent refusal from a failure worth retrying.
    */
   const installFailureRef = useRef<{ message: string; code: string }>({ message: '', code: '' })
+  /** What a trust refusal says the update adds too, so one window asks for both. */
+  const trustAddsRef = useRef<UpdateAsk | undefined>(undefined)
   /** An `app_trust_local_only` refusal's repository, offered while its message is the error. */
   const [localSwitch, setLocalSwitch] = useState<{ message: string; repository: string } | null>(null)
   const gitMissing = useGitMissingRefusal()
@@ -312,12 +321,12 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant, webhookConnectionsGrant: installed.webhookConnectionsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, ownerActionsGrant: installed.ownerActionsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -326,8 +335,6 @@ export default function AppDetailPage() {
             origin: installed.origin,
             resources: installed.resources,
             lifecycle: installed.lifecycle,
-            // Set when boot skipped this built-in; the notice below reads it.
-            unavailable: installed.unavailable,
             updateAvailable: registryEntry.updateAvailable || false,
             // Built-ins never carry a star count (they have no repository of
             // their own) — enforce the invariant here rather than trusting the
@@ -443,12 +450,12 @@ export default function AppDetailPage() {
             linkOpenGrant: installed.linkOpenGrant,
             composerActionGrant: installed.composerActionGrant,
             selectionActionGrant: installed.selectionActionGrant,
-            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant,
+            workerAutoApproveGrant: installed.workerAutoApproveGrant, membersGrant: installed.membersGrant, unattendedGrant: installed.unattendedGrant, slackGrant: installed.slackGrant, podsGrant: installed.podsGrant, pullRequestsGrant: installed.pullRequestsGrant, hostsGrant: installed.hostsGrant, webhookConnectionsGrant: installed.webhookConnectionsGrant,
             userSessionReachGrant: installed.userSessionReachGrant,
             desktopCapabilitiesGrant: installed.desktopCapabilitiesGrant,
             frameSourcesGrant: installed.frameSourcesGrant,
             browserSitesGrant: installed.browserSitesGrant,
-            kiroOperationsGrant: installed.kiroOperationsGrant, agentToolsGrant: installed.agentToolsGrant, githubCliGrant: installed.githubCliGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
+            kiroOperationsGrant: installed.kiroOperationsGrant, harnessRequirementsGrant: installed.harnessRequirementsGrant, agentToolsGrant: installed.agentToolsGrant, ownerActionsGrant: installed.ownerActionsGrant, githubCliGrant: installed.githubCliGrant, crewApiGrant: installed.crewApiGrant, awsCliGrant: installed.awsCliGrant, workflowsGrant: installed.workflowsGrant, hostDataGrant: installed.hostDataGrant,
             browserRecipesGrant: installed.browserRecipesGrant,
             browserGrant: installed.browserGrant,
             managed: installed.managed,
@@ -457,8 +464,6 @@ export default function AppDetailPage() {
             origin: installed.origin,
             resources: installed.resources,
             lifecycle: installed.lifecycle,
-            // Set when boot skipped this built-in; the notice below reads it.
-            unavailable: installed.unavailable,
             updateAvailable: registryEntry?.updateAvailable || false,
             manifest: m,
           })
@@ -538,7 +543,7 @@ export default function AppDetailPage() {
    * `'done'` therefore left a grant standing over a name no app occupies — a
    * consent bypass for whatever gets installed under that name next.
    */
-  const runInstall = async (agentToolsConsent?: string[]): Promise<'done' | 'trust-required' | 'failed' | 'aborted'> => {
+  const runInstall = async (agentToolsConsent?: string[], grantsConsent?: Record<string, string[]>, permissionsConsent?: string): Promise<'done' | 'trust-required' | 'failed' | 'aborted' | 'declined'> => {
     if (!app) return 'done'
     startAction('install')
     setRailBusyMsg('')
@@ -552,6 +557,8 @@ export default function AppDetailPage() {
     setLocalSwitch(null)
     setBackendRefusedMsg('')
     setClientInstall(null)
+    trustAddsRef.current = undefined
+    let asks: UpdateAsk | null = null
     installAbortRef.current?.abort()
     const controller = new AbortController()
     installAbortRef.current = controller
@@ -567,7 +574,7 @@ export default function AppDetailPage() {
             }
           })
         },
-        controller.signal, agentToolsConsent,
+        controller.signal, agentToolsConsent, grantsConsent, ...(permissionsConsent ? [permissionsConsent] : []),
       )
       // Server says this app needs client-side installation
       //
@@ -592,13 +599,20 @@ export default function AppDetailPage() {
       // The stream RESOLVES this refusal (SSE `done` carries the code), so it is
       // checked on the result, not only in the catch below.
       if (isTrustDeniedError(result)) {
+        trustAddsRef.current = addedBy(result) ?? undefined
         setShowInstallLog(false)
         return 'trust-required'
       }
-      setInstallDone(true)
-      if (result.ok) {
+      asks = updateAskOf(result)
+      if (asks) setShowInstallLog(false)
+      else setInstallDone(true)
+      if (asks) { /* Asked below, once this attempt has ended. */ } else if (result.ok) {
         recordEvent('app_install', { app: app.name, source: 'registry', version: app.version })
-        setBackendRefusedMsg(backendRefusedNotice(appDisplayName(app), result))
+        // Over an installed app this is its registry Update, which answers the
+        // update's warnings (a cron entry it could not schedule) as Sync does.
+        setBackendRefusedMsg(app.installed
+          ? appActionNotice(appDisplayName(app), result, 'update')
+          : backendRefusedNotice(appDisplayName(app), result))
         // Refresh in place: the loader would unmount the install log being read.
         await load({ keepView: true })
         window.dispatchEvent(new Event('mc:apps-changed'))
@@ -641,6 +655,7 @@ export default function AppDetailPage() {
         finishAction('install')
       }
     }
+    if (asks) return await askAdded(asks) ? runInstall(agentToolsConsent, grantsConsent, asks.consent) : 'declined'
     return 'done'
   }
 
@@ -676,6 +691,13 @@ export default function AppDetailPage() {
     ? { ...trust.target, _registry: app._registry, ...consentTierFor(app._registry, sourceNames, registriesData === undefined) }
     : trust.target
   const { confirm: confirmConsent, confirmDialog: consentDialog } = useConfirm()
+  /** The question before an update that gains something at once. */
+  const askAdded = (asks: UpdateAsk) => confirmConsent({
+    title: i18nT('components.appstore.updateAsk.title', { app: app ? appDisplayName(app) : '', version: asks.version }),
+    body: <AddedPermissions app={app?.name ?? ''} added={asks.added} />,
+    confirmLabel: i18nT('components.appstore.updateAsk.confirm'),
+    primary: true,
+  })
 
   /**
    * Get / Install / Update entry point — owns the consent modal.
@@ -689,17 +711,19 @@ export default function AppDetailPage() {
   const handleInstall = async () => {
     if (!app) return
     if (await runInstall() !== 'trust-required') return
+    const adds = trustAddsRef.current
     trust.open(
       {
         name: app.name,
         displayName: app.displayName,
         trustRepository: app.trustRepository,
         origin: app.origin,
-        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools),
+        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools, app.installed ? undefined : app.manifest?.ownerActions),
         desktop: desktopRequestOf(app.manifest),
         retryInstalls: true,
         // The Update buttons funnel here too, over an app that is already there.
         replacesInstalled: app.installed === true,
+        adds,
       },
       async () => {
         // ANY unsuccessful retry must REJECT, not resolve. `useTrustGate` rolls the
@@ -708,7 +732,8 @@ export default function AppDetailPage() {
         // occupies. A second trust refusal additionally means the grant did not
         // take effect, which the modal reports inline rather than closing on a
         // silent no-op.
-        const outcome = await runInstall(app.installed ? undefined : agentToolEntries(app.manifest?.agentTools))
+        const outcome = app.installed ? await runInstall(undefined, undefined, adds?.consent)
+          : await runInstall(agentToolEntries(app.manifest?.agentTools), listedGrantsConsent(app.name, app.manifest?.permissions, app.manifest?.ownerActions))
         // Carries the code as a property so `isTrustDeniedError` reads it as the
         // trust refusal it is, the same as a refused enable's response body.
         if (outcome === 'trust-required') {
@@ -720,7 +745,9 @@ export default function AppDetailPage() {
         // direct `code` property). `installFailureRef` holds what
         // `reportInstallFailure` journaled; an abort reports nothing, so it falls
         // back to the generic string rather than reusing a stale reason.
-        if (outcome !== 'done') {
+        // A no to what the update adds is not a failure: the trust just given stays, as after
+        // any update that did not happen, and the window closes.
+        if (outcome !== 'done' && outcome !== 'declined') {
           const { message, code } = installFailureRef.current
           throw Object.assign(
             new Error(message || i18nT('pages.appDetailPage.install_failed')),
@@ -742,6 +769,7 @@ export default function AppDetailPage() {
         window.dispatchEvent(new Event('mc:apps-changed'))
       },
       setBackendRefusedMsg,
+      askAdded,
       showSuccess: (msg) => { setSuccessMsg(msg); setTimeout(() => setSuccessMsg(''), 4000) },
     })
   }
@@ -798,15 +826,22 @@ export default function AppDetailPage() {
         setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'disable'))
         botStop.show('disable', app.name, appDisplayName(app), botChatStopFailedSlugs(result))
       }
-      else if (action === 'update') updateResult = await api.updateApp(app.name)
+      else if (action === 'update') {
+        const answered = await withUpdateAsk(
+          consent => (consent ? api.updateApp(app.name, undefined, undefined, consent) : api.updateApp(app.name)), askAdded,
+        )
+        if (answered.declined) return
+        updateResult = answered.result
+      }
       if (action === 'disable') {
         recordEvent('app_disable', { app: app.name, version: app.installedVersion || app.version })
       }
       // Reload in place: Sync keeps its focus, and the page never drops to the loader.
       await load({ keepView: true })
       // Say where the update came from: a registry app re-clones, a local one re-copies.
-      // An update whose backend the host refused gets the warning, not the toast.
-      const refused = action === 'update' ? backendRefusedNotice(appDisplayName(app), updateResult) : ''
+      // An update whose backend the host refused, or that carries gateway warnings,
+      // gets the warning, not the toast.
+      const refused = action === 'update' ? appActionNotice(appDisplayName(app), updateResult, 'update') : ''
       if (refused) setBackendRefusedMsg(refused)
       else if (action === 'update') {
         // A widened session-approval grant leaves the app DISABLED pending
@@ -954,6 +989,15 @@ export default function AppDetailPage() {
   const light = app.screenshots || []
   const useDark = resolvedMode === 'dark' && dark.length > 0
   // Pair fallback and primary screenshots by index within the same theme.
+  // What waits for the app's own Bots: alone it leads the notice, and nothing approves it
+  // while the gateway cannot read which Bots the app made.
+  const ownBotsWait = stagedCrewApi.some(e => e.startsWith(OWN_BOTS_PREFIX))
+  const ownBotsUnreadable = ownBotsWait && app.crewApiGrant?.ownBots === null
+  const approvalsUnreadable = !!app.crewApiGrant?.unknown
+  // A self-managed app's page has no Disable button.
+  const offInLibrary = isSelfManaged && !isBuiltin
+  const ownBotsLead = !!app.enabled && onlyOwnBots
+  const crewApiWaiting = <CrewApiWaiting waiting={stagedCrewApi} grant={app.crewApiGrant} onlyOwnBots={onlyOwnBots} approvable={!!app.enabled} label={appDisplayName(app)} />
   const screenshots = (
     <ScreenshotGallery
       screenshots={useDark ? dark : light}
@@ -1016,9 +1060,11 @@ export default function AppDetailPage() {
       <PageHeader title={i18nT('pages.appDetailPage.apps')} subtitle={appDisplayName(app)} />
       <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
         {/* Back link */}
-        <button className="flex items-center gap-1.5 text-[13px] text-muted hover:text-text mb-5 bg-transparent border-none cursor-pointer p-0 font-body transition-colors" onClick={() => navigate('/apps')}>
-          <ArrowLeft size={14} /> {i18nT('pages.appDetailPage.back_to_apps')}
-        </button>
+        <div className="mb-5 pl-rail-offset-0 pr-rail-offset-0">
+          <button className="flex items-center gap-1.5 text-[13px] text-muted hover:text-text bg-transparent border-none cursor-pointer p-0 font-body transition-colors" onClick={() => navigate('/apps')}>
+            <ArrowLeft size={14} /> {i18nT('pages.appDetailPage.back_to_apps')}
+          </button>
+        </div>
 
         {/* In-place sync succeeded. Stated because nothing else on the page
             changes when a re-copy carries the same version. No dismiss control:
@@ -1045,18 +1091,6 @@ export default function AppDetailPage() {
             message={backendRefusedMsg}
             askAgent
             onDismiss={() => setBackendRefusedMsg('')}
-            className="mb-4 animate-rise"
-          />
-        )}
-
-        {/* A built-in app the gateway skipped at boot: its page cannot open, so say
-            why here instead of leaving the user with a page that fails silently.
-            It is a caught import error, so it renders through ErrorNotice; the
-            hand-off is safe because this page holds no unsaved state. */}
-        {app.installed && app.unavailable && (
-          <ErrorNotice
-            message={i18nT('pages.appDetailPage.unavailable_notice', { reason: app.unavailable.reason })}
-            askAgent
             className="mb-4 animate-rise"
           />
         )}
@@ -1091,16 +1125,15 @@ export default function AppDetailPage() {
             className="mb-4 flex flex-wrap items-start gap-3 rounded-lg border border-warn/30 bg-warn-subtle p-3 animate-rise"
           >
             <ShieldAlert size={14} className="mt-[3px] shrink-0 text-warn" />
-            <div className="text-text text-sm flex-1 min-w-0 grid gap-2">
+            <div className="text-text text-sm flex-[1_1_14rem] min-w-0 grid gap-2">
+              {ownBotsLead && <><strong>{i18nT('pages.appDetailPage.own_bots_title')}</strong>{crewApiWaiting}</>}
               <span>
                 {app.enabled
-                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval ? 'pages.appDetailPage.grants_first_notice' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
+                  ? i18nT(firstKiroApproval ? 'pages.appDetailPage.kiro_operations_first_notice' : firstApproval || firstBesideOwnBots ? 'pages.appDetailPage.grants_first_notice' : onlyOwnBots ? 'pages.appDetailPage.grants_reconsent_notice_own_bots' : 'pages.appDetailPage.grants_reconsent_notice', { name: appDisplayName(app) })
                   : reconsentInGrantsBox ? reconsentMsg
                   : i18nT(firstKiroApproval || firstApproval ? 'pages.appDetailPage.grants_first_notice_disabled' : 'pages.appDetailPage.grants_reconsent_notice_disabled', { name: appDisplayName(app) })}
               </span>
-              {app.enabled && !firstKiroApproval && !firstApproval && (
-                <span className="text-[13px] text-text">{i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>
-              )}
+              {app.enabled && !firstKiroApproval && !firstApproval && <span className="text-[13px] text-text">{onlyOwnBots ? i18nT('pages.appDetailPage.own_bots_keep') : i18nT('pages.appDetailPage.grants_reconsent_keep', { name: appDisplayName(app) })}</span>}
               {stagedApi.length > 0 && (
                 <div>
                   <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_api')}</div>
@@ -1109,6 +1142,9 @@ export default function AppDetailPage() {
                       <code key={p} className="bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{p}</code>
                     ))}
                   </div>
+                  {callsHostsAttach(stagedApi) && (
+                    <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_hosts_attach')}</div>
+                  )}
                   {hasOneSegmentWildcard(stagedApi) && (
                     <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</div>
                   )}
@@ -1171,7 +1207,9 @@ export default function AppDetailPage() {
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_frame_sources')} entries={stagedFrameSources} testId="staged-frame-sources" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_browser_sites')} entries={stagedBrowserSites} testId="staged-browser-sites" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_kiro_operations')} entries={stagedKiroOperations} testId="staged-kiro-operations" />
+              <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_harness_requirements')} entries={stagedHarnessRequirements} testId="staged-harness-requirements" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_github_cli')} entries={stagedGithubCli} testId="staged-github-cli" />
+              {!ownBotsLead && crewApiWaiting}
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_aws_cli')} entries={stagedAwsCli.map(op => `aws ${op}`)} testId="staged-aws-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_workflows')} entries={stagedWorkflows} testId="staged-workflows" />
               <HostDataStaged staged={stagedHostData} />
@@ -1197,21 +1235,23 @@ export default function AppDetailPage() {
                 </div>
               )}
               {stagedOpenFullUrl && <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_link_open_full_url')}</div>}
-              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}
+              {stagedWorkerAutoApprove && <WorkerAutoApproveStaged />}{stagedMembers && <MembersStaged />}{stagedUnattended && <UnattendedStaged />}{stagedSlack && <SlackStaged />}{stagedPods && <PodsStaged />}{stagedPullRequests && <PullRequestsStaged />}{stagedHosts && <HostsStaged />}{stagedWebhookConnections && <WebhookConnectionsStaged />}
               <UserSessionReachStaged staged={stagedUserSessionReach} />
               <DesktopCapabilitiesStaged staged={stagedDesktopCapabilities} />
-              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} />
-              {app.enabled && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} name={appDisplayName(app)} />}
+              <BrowserVerbsStaged staged={stagedBrowser} first={firstApproval} /><AgentToolsStaged staged={stagedAgentTools} /><OwnerActionList actions={stagedOwnerActions} testId="staged-owner-actions" />
+              {app.enabled && !onlyOwnBots && <GrantsReconsentUndo agentTools={stagedAgentTools.length > 0} ownBots={ownBotsWait} name={appDisplayName(app)} offInLibrary={offInLibrary} />}
             </div>
             {/* Approval is offered only on a running app: on a disabled one the
                 enable route would also switch the app on. Enabling it first runs
                 it on the approved set, and the notice stays until approval. */}
             {app.enabled && (
+            <div className="flex flex-col items-start gap-2 sm:max-w-[16rem] sm:items-end">
             <Btn
               primary
               onClick={async () => {
+                if (onlyOwnBots && !await confirmOwnBots(stagedCrewApi, offInLibrary)) return
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...(stagedSlack ? ['slack'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_full_url')] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? [i18nT('pages.appDetailPage.grant_label_link_open_full_url')] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? [i18nT('pages.appDetailPage.grant_label_worker_auto_approve')] : []), ...(stagedMembers ? [i18nT('pages.appDetailPage.grant_label_members')] : []), ...(stagedUnattended ? [i18nT('pages.appDetailPage.grant_label_unattended')] : []), ...(stagedSlack ? [i18nT('pages.appDetailPage.grant_label_slack')] : []), ...(stagedPods ? [i18nT('pages.appDetailPage.grant_label_pods')] : []), ...(stagedPullRequests ? [i18nT('pages.appDetailPage.grant_label_pull_requests')] : []), ...(stagedHosts ? [i18nT('pages.appDetailPage.grant_label_hosts')] : []), ...(stagedWebhookConnections ? [i18nT('pages.appDetailPage.grant_label_webhook_connections')] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedHarnessRequirements, ...stagedGithubCli, ...stagedCrewApi.map(s => crewApiScopeLine(s, runsToolsUnasked([...(app.crewApiGrant?.approved || []), ...stagedCrewApi]))), ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name), ...stagedOwnerActions.map(a => a.kind)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,
@@ -1225,17 +1265,17 @@ export default function AppDetailPage() {
                     linkOpenFullUrl: stagedOpenFullUrl ? ['fullUrl'] : [],
                     composerActions: stagedComposerActions.map(actionGrant),
                     selectionActions: stagedSelection,
-                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [],
+                    workerAutoApprove: stagedWorkerAutoApprove ? ['ownSlots'] : [], members: stagedMembers ? ['ownBots'] : [], unattended: stagedUnattended ? ['ownAgentTurns'] : [], slack: stagedSlack ? ['configuredChannels'] : [], pods: stagedPods ? [...PODS_GRANT_ENTRIES] : [], pullRequests: stagedPullRequests ? ['read'] : [], hosts: stagedHosts ? ['ownLaunches'] : [], webhookConnections: stagedWebhookConnections ? ['ownTargets'] : [],
                     reachableByUserSessions: stagedUserSessionReach,
                     desktopCapabilities: stagedDesktopCapabilities,
                     frameSources: stagedFrameSources,
                     browserSites: stagedBrowserSites,
-                    kiroOperations: stagedKiroOperations, ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
+                    kiroOperations: stagedKiroOperations, ...(stagedHarnessRequirements.length ? { harnessRequirements: stagedHarnessRequirements } : {}), ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedOwnerActions.length ? { ownerActions: stagedOwnerActions.map(a => a.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedCrewApi.length ? { crewApi: stagedCrewApi } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
                   })
                   setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
-                  setGrantsApprovedMsg(i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
+                  setGrantsApprovedMsg(approvalNotInEffect(result) ? '' : i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
                   // The Bot card's own query: `mc:apps-changed` marks it stale without a refetch.
                   if (stagedBots.length) void queryClient.invalidateQueries({ queryKey: ['apps', app.name, 'bot-grants'] })
@@ -1247,10 +1287,14 @@ export default function AppDetailPage() {
                   finishAction('approve_grants')
                 }
               }}
-              disabled={actionBusy}
+              disabled={actionBusy || ownBotsUnreadable || approvalsUnreadable}
+              aria-describedby={approvalsUnreadable ? 'approvals-unreadable' : ownBotsUnreadable ? 'own-bots-unreadable' : undefined}
             >
-              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : 'pages.appDetailPage.approve_new_permissions')}
+              {i18nT(firstKiroApproval ? 'pages.appDetailPage.approve_kiro_operations' : firstApproval ? 'pages.appDetailPage.approve_permissions' : onlyOwnBots ? 'pages.appDetailPage.own_bots_allow' : 'pages.appDetailPage.approve_new_permissions')}
             </Btn>
+            {approvalsUnreadable && <ApprovalsUnreadable id="approvals-unreadable" label={appDisplayName(app)} />}
+            {ownBotsUnreadable && <OwnBotsUnreadableHint id="own-bots-unreadable" />}
+            </div>
             )}
           </div>
         )}
@@ -1259,6 +1303,7 @@ export default function AppDetailPage() {
             <span className="text-ok text-sm block">{grantsApprovedMsg}</span>
           </div>
         )}
+        {app.installed && <AppDetailServerDown name={app.name} label={appDisplayName(app)} />}
         {app.installed && <AppDetailStartup key={app.name} name={app.name} />}
         {app.installed && <LinkOpenChoices appName={app.name} label={appDisplayName(app)} />}
 
@@ -1355,10 +1400,12 @@ export default function AppDetailPage() {
 
               <p className="text-[13px] text-muted mb-4">{i18nT('pages.appDetailPage.this_will_remove_the_app_and_all_its_registered')}</p>
 
-              <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none">
-                <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
-                {i18nT('pages.appDetailPage.keep_app_data')}
-              </label>
+              <OwnerOnly action="app_data.delete" message={i18nT('sharedCrew.app_data_owner_only')}>
+                <label htmlFor="keep-app-data" className="flex items-center gap-2 text-[13px] text-muted mb-5 cursor-pointer select-none has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
+                  <input id="keep-app-data" type="checkbox" checked={keepData} onChange={e => setKeepData(e.target.checked)} className="rounded" aria-label={i18nT('pages.appDetailPage.keep_app_data')} />
+                  {i18nT('pages.appDetailPage.keep_app_data')}
+                </label>
+              </OwnerOnly>
 
               <div className="flex items-center gap-2 justify-end">
                 <Btn onClick={() => setShowUninstallConfirm(false)}>{i18nT('pages.appDetailPage.cancel')}</Btn>
@@ -1590,6 +1637,7 @@ export default function AppDetailPage() {
 
         <AppDetailContent
           app={app} state={contentState} canUpdate={canUpdate}
+          offInLibrary={offInLibrary} unreadableSaidAbove={hasStagedGrants && !!app.enabled && approvalsUnreadable}
           staged={{ stagedApi, stagedEvents, stagedWorkerAutoApprove, stagedUserSessionReach, stagedDesktopCapabilities, stagedBrowser }}
           onGrantsChanged={() => void load({ keepView: true })}
           screenshots={screenshots}

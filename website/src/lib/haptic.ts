@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from './moduleStateReset'
+
 // One haptic tap, best effort. Android: `navigator.vibrate`. iOS 18+ Safari and
 // PWAs expose no vibration API, but clicking a hidden `<input type=checkbox switch>`
 // fires the Taptic engine -- the same trick every haptic npm package wraps.
@@ -68,3 +70,11 @@ export function haptic(kind: HapticKind = 'light'): void {
     // no haptics on this device
   }
 }
+
+/** Test seam: no hidden switch in the document, as at load. */
+export function __resetHapticForTests(): void {
+  iosSwitch?.remove()
+  iosSwitch = null
+  iosInput = null
+}
+registerModuleStateReset(__resetHapticForTests)

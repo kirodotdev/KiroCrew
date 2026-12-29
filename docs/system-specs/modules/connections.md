@@ -4,22 +4,33 @@ Third-party account connections: the provider registry and its tiers, the mint
 endpoints a card drives, where credential custody sits, warm prewarming, owner-only
 disconnect, the automated L0/L1 gates, and the manual L2 gate. The subsystem is
 `src/kiro_crew/connections/` (`registry.py`, `mint.py`, `warm.py`, `status.py`,
-`ownership.py`, `oauth_clients.py`, `tool_aliases.py`, `alias_record.py`,
+`connect_rollback.py`, `access_token.py`, `ownership.py`, `oauth_clients.py`,
+`tool_aliases.py`, `alias_record.py`,
 `l0_probe.py`, `l0_drift.py`, `l0_record.py`, `l1_smoke.py`, `tool_test.py`, `warm_runtime/`, and
-`control_plane/`), plus `dashboard/handlers/connections.py` and
-`website/src/pages/connections/`.
+`control_plane/`), plus `dashboard/handlers/connections.py`,
+`dashboard/handlers/connections_access_token.py` and `website/src/pages/connections/`.
 
-The dashboard half is one page and the owners beside it.
-`website/src/pages/connections/ConnectionsPage.tsx` is the import path and runs
-the page: its queries and polls, the premint, the mint reconciliation, the
-Connect, Cancel, Disconnect, Test and relay actions, and the tabs.
-`website/src/pages/connections/ConnectionsPageCard.tsx` renders one provider card
-and its warning triangle (`PrerequisiteTip`), and
-`website/src/pages/connections/connectionsPageCardState.ts` decides what a card
-shows (`connectionStateFor` and the OAuth, mint and grant folds it reads). New
-card markup goes in the card file, a new rule for a card's state in the state
-module, and new page state or actions in the page; the page re-exports what
-callers import, and neither owner imports it.
+The dashboard half is one page and the owners beside it, all in
+`website/src/pages/connections/`. Each owner has one job, neither imports the page,
+and nothing outside the page imports an owner (`ConnectionsPage.owners.test.tsx`):
+
+| File | Job |
+|---|---|
+| `ConnectionsPage.tsx` | The import path: the list, the two groups, the links that name a card, and which panel or dialog is open. Re-exports what callers import |
+| `ConnectionsPageCard.tsx` | One card: the word, the one button, the menu, the waiting line |
+| `ConnectionsPagePanel.tsx`, `ConnectionsPageTools.tsx` | What **Manage** opens: the facts, the buttons, the tools |
+| `ConnectionsPageSetup.tsx`, `providerForms.json` | The setup dialog, and the pages and words of each provider's own form |
+| `ConnectionsPageStatus.tsx`, `ConnectionsPageFeedback.tsx`, `ConnectionsPageCopy.tsx`, `ConnectionsPageTip.tsx` | Shared pieces: the status word and logo tile, the line an action leaves, copy buttons, the warning icon (`PrerequisiteTip`) |
+| `connectionsPageCardState.ts` | What state a card is in (`connectionStateFor` and the OAuth, mint and grant folds it reads) |
+| `connectionsPageView.ts` | What that state looks like: the word, the button, and the six Google products as one card |
+| `connectionsPageOutcomes.ts` | The line for each way a sign-in or a Disconnect ends |
+| `useConnectionsPageState.ts` | The queries and polls, the premint, the mint reconciliation |
+| `useConnectionsPageActions.ts` | Connect, Cancel, Disconnect, Test, the relay, the access token |
+| `useConnectionsPageTabs.ts` | The browser tab a press opens before the address is known |
+| `connectionsPageApi.ts` | The access-token calls and the row fields that go with them |
+
+A new rule for a card's state goes in the state module, new markup in the file that
+draws it, and a new page action in the actions hook.
 
 The `control_plane/` and `vendors/` subtrees are connector-campaign slices rather
 than this subsystem's OAuth-grant plumbing. Their current contracts include the
@@ -48,6 +59,10 @@ existing file keeps its owner bits and loses group/other), so the plaintext is
 never readable by another local user. Moving the secret off disk entirely needs a
 kiro-cli runtime secret channel and is tracked in #10702. See
 "Pre-registered OAuth clients" below.
+
+One thing IS an exception, and the user chooses it: a personal access token pasted on
+a card that takes one. It is the user's own credential, kept in the same vault and
+projected the same way. See "Access token instead of a sign-in" below.
 
 ## Status and cancel
 
@@ -121,7 +136,7 @@ rather than forcing fresh consent, WITHOUT the user first attempting a Disconnec
 and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
-The explicit **Test** action is the opt-in liveness check and does not change the
+The explicit **Check now** action is the opt-in liveness check and does not change the
 badge's polling contract. Owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
@@ -139,6 +154,15 @@ Status vocabulary, all judged from local facts:
 | `connected` | a grant exists for this provider |
 | `awaiting_consent` | no grant, but a mint is in flight (`minting`/`waiting`) |
 | `not_connected` | no grant and nothing pending |
+
+Every row also carries `authKind`, how the card is or would be connected (`"token"`
+while its entry refers to a stored access token, else `"oauth"`), and
+`accessTokenSupported`, whether the card may offer a token. A token row is
+`connected` / `access_token` while the token is stored and `not_connected` /
+`access_token_missing` once it is gone from the vault. It carries none of the sign-in
+fields (`needsClientConfig`, `backendLacksOauth`, `mintFailure`, the shared-grant
+fields), because no OAuth grant or client decides anything about it. As for a grant,
+`connected` says the token is there, not that the provider still takes it.
 
 `accountLabel` is deliberately **absent**. Kiro Crew never sees a provider
 credential, and neither the unauthenticated handshake nor the runtime's
@@ -190,9 +214,17 @@ and outside the mint table's lock, and a True answer records
 `mint_timeouterror`. A disproved stored grant keeps `mint_grant_unproven` (see
 below), and the outcomes of the wait for the server's report,
 `mint_server_failed` and `mint_process_gone`, come after kiro-cli started:
-none of them is asked about. The
-card shows the same `mint_failure_kiro_cli_missing` sentence for the missing and
-the signed-out reason: Connect needs kiro-cli installed and signed in. The
+none of them is asked about, except kiro-cli turning MCP off for the session
+(below). The
+card shows `mint_failure_kiro_cli_missing` (Connect needs kiro-cli installed and
+signed in) for the signed-out reason only, where kiro-cli is installed. Kiro Crew
+ships no kiro-cli, so the missing reason names no install step: on a card that
+"MCP sign-in by Kiro Crew" would serve (`crewSignInOffered`) it names that
+preview with its link (`mint_failure_turn_on_crew_sign_in`), and otherwise says
+plainly that Kiro Crew cannot sign in to that server on this machine yet
+(`mint_failure_sign_in_unsupported`). A pre-registered provider, an
+entry with an `oauth` block or headers, and a chat backend other than KAS have
+no sign-in path without kiro-cli outside that preview (#55278). The
 verdict comes from kiro-cli, never from the error's text: a remote server's own
 401 can sit in the same stderr tail. A failure anywhere else in the mint (the
 spec write, the URL gate) keeps its coarse reason.
@@ -222,8 +254,47 @@ as a granted one does, so its stale `awaiting_consent` does not hold the card on
 waiting until the next poll.
 
 The status endpoint is **additive** and never mints: it observes the mint table
-to distinguish `awaiting_consent` from `not_connected`, and that is the whole of
-its relationship to minting.
+to distinguish `awaiting_consent` from `not_connected`. Its one write is the rollback
+below.
+
+### A refused first Connect leaves nothing behind
+
+A card's first Connect is two requests: `POST /api/mcp/custom` adds the provider's
+entry, then `POST /api/connections/mint` starts the sign-in that runs on it. The
+entry comes first because the sign-in needs it, so a user who pressed Deny used to be
+left with an entry nobody signed in to: a server in every new chat that cannot work,
+and a card that was neither connected nor new.
+
+`connections/connect_rollback.py` takes that entry out again.
+`api_mcp_custom_add` notes each enabled entry that is exactly what a card writes (a
+visible provider's slug and url, nothing beside `scopes`), and a mint for that slug
+within 60 s claims it as its own. Both polls, `GET /api/connections/mint` and
+`GET /api/connections/status`, call `undo_refused_connects()` before they answer.
+When the claimed attempt's row is `failed` because the person said no, it
+removes the entry from Kiro Crew's `mcp.json` under the MCP config lock, rebuilds the
+agent spec, and audits `connections_connect_undone`. The status row then equals the
+one before Connect, without `mintFailure`; the mint row keeps its reason, so the page
+that waits can still say what happened.
+
+A row says the person said no in one of two ways: the reason
+`crew_oauth_callback_access_denied`, or `declined` beside `mint_sign_in_rejected`. That
+second reason covers every refusal, a failed token request included, so the engine's
+own text decides (`mint.consent_declined`): it must begin `OAuth authorization failed:
+access_denied`, which an engine writes only for what the browser brought back. The same
+code from the token request is the provider's answer and not the person's, and keeps the
+entry, as any other code does. `declined` stays on the row and is not in the poll's answer.
+kiro-cli's own engine does not report a refused callback: it asks for a token with no code
+and reports that failure, so a sign-in it runs keeps the entry and the card its Disconnect.
+
+It keeps the entry whenever that could lose something: the entry was there before this
+Connect (a refused **Reconnect**), it no longer equals what the Connect wrote, a
+sign-in was granted since, or a grant store holds a sign-in. While the config or a grant
+store cannot be read, the entry stays and the next poll asks again. A removal that did not
+happen is audited as an error and not tried again; the card keeps its Disconnect. Any
+other end (`expired`, a process that died, a provider that could not be reached or
+answered with any other error) keeps it too, because it says nothing about what the user wants; Disconnect removes those.
+The record is in memory: after a gateway restart nothing is known to be new, and
+nothing is removed.
 
 ### connectedSince is source-backed
 
@@ -296,9 +367,16 @@ until its TTL expired — a real leak for a flow the user had abandoned.
 The split of responsibility is deliberate:
 
 - **The endpoint** disposes the mint and touches **no MCP config**.
-- **The card** keeps owning the config decision, because it is the only side that
+- **The page** keeps owning the config decision, because it is the only side that
   knows which kind of attempt this was: a cancelled new connect uninstalls the
   entry it created, while a cancelled reconnect keeps the working connection.
+
+A sign-in the provider turns away ends the same way. When a **new** connect is
+declined (`callback_refused`, any provider error code) or not accepted
+(`mint_sign_in_rejected`), the page removes the entry that attempt added, and says
+"Nothing was added." only once the gateway confirms the removal. These are the only
+two ends of a mint that touch configuration: a timeout, a lost process and every
+other failure keep the entry, so **Sign in** can try again.
 
 `token` fences a stale tab: the mint table is keyed by slug, so a sibling tab
 connecting the same provider *replaces* the row, and a cancel carrying its own
@@ -344,10 +422,51 @@ when there is one, is one the bridge would serve (`crew_oauth.bridge_serves_entr
 no credential header of its own). Elsewhere it says the server did not ask
 for a sign-in and that connecting again will not change that, with no link; like every
 Connect failure line it is the card's one feedback line, replaced by the next
-Connect. A server that reports a failure, or asks for sign-in
+Connect. The chat's Connect card (`connection.connect`) keeps the mint's `reason`
+in its poll evidence, fails with the code `mint_no_sign_in_request` for that
+reason (every other failed poll keeps `authorization_not_completed`), and reads the provider's status row to choose what it offers
+(`noSignInOutcome` in `website/src/cards/ConnectionNoSignInNotice.tsx`): the
+switch's line and link on a `crewSignInOffered` row; the line that connecting
+again changes nothing, with no Try again, where a press runs the same kiro-cli
+mint again or the mint refuses it; its own recorded text with no Try again where
+the provider left the feed or got connected (the card's state check refuses the
+press); no line and Try again while the read is pending; and its recorded text
+with Try again when the read failed or Crew's own sign-in now holds the provider.
+Every refresh frame re-reads that row while the card stays shown. A Connect card
+for a pre-registered provider whose OAuth app is not entered shows that app's form
+in its body (`ConnectionConnectBody` in `website/src/cards/ConnectionAppSetup.tsx`):
+the Connections page's form (`OAuthAppPanel`), for a Google product with the
+other Google products listed after it so one Save sets up all six. The card reads
+the provider's status row (the read above), shows the form while the row carries
+`needsClientConfig`, and holds its Connect button until it does not; a card not
+pressed yet also holds it while that read is out. The flag is the status feed's:
+it is unset for a provider whose record the registry (`Provider.client_id`) or the
+environment completes, and for one whose sign-in the mint refuses for another
+reason (`needsCrewSignIn`, `crewSignInNotOwned`), so such a card shows no form and
+its press gets the gateway's own answer. A read that failed shows an `ErrorNotice`
+with the hand-off, beside the form when one is open, and holds nothing. The form writes through
+`PUT /api/connections/oauth-clients/{slug}` as on the Settings page, and each write
+the gateway takes re-reads the row; the card's plan stays the mint and its poll, so
+the agent that proposed the card sees neither half of the app. A form that holds
+unsaved input, a shared Google Save that missed a product, or a save the agent
+spec did not follow (`agent_spec_rewritten: false`, reported through
+`OAuthNotAppliedContext`), stays shown after the card's own provider has its app,
+so its notice and its retry are kept. Connect is offered beside a form kept
+only for its notice; while a form holds unsaved input or an unfinished shared
+Save, the card holds Connect too (`ConnectionDraftHoldContext`), since a
+connected card shows no body and the input would be dropped. `list_change_kinds` lists the slugs the gallery shows as
+the `enum` of the kind's `slug`, and the agent prompt tells the agent to propose
+the card in the turn the user asks for something in a service with no tools. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
-ends `mint_timeouterror`. When a check has disproved the stored grant, each of
+ends `mint_timeouterror`. kiro-cli fails closed when it cannot read the account's
+MCP governance setting (its `GetProfile` call fails): it starts no MCP server for
+the session and says so in a `_kiro.dev/mcp/governance_disabled` frame. The wait
+ends on that frame (`McpSessionReport.governance_off`) with
+`mint_server_failed`, and the gateway log names the governance cause, instead of
+waiting out the deadline for a server that never starts. A signed-out kiro-cli
+fails that read too, so this one failure still asks `whoami`, and a True answer
+records `mint_kiro_cli_signed_out`. When a check has disproved the stored grant, each of
 those three ends `mint_grant_unproven` instead, so the card keeps its
 unproven-grant fence (see below). The route a Connect took is derivable from those
 fields; no separate label is emitted. A latency-tier vocabulary belongs to the
@@ -399,14 +518,32 @@ When the check fails and the fresh mint then gets no challenge, the mint ends
 `grantPresent` from the artifact stat, and beside the tokenless probe's
 `needs_auth` that would fold to Connected. So the Connections page remembers
 the slug for the visit and treats that grant as unconfirmed: the card shows
-`not-verified` with its Connect button and the `grant_unproven_help` fact (the
-saved sign-in no longer works) in place of the indeterminate hedge, under the
-`mint_failure_grant_unproven` reason line. The attempt's chat-banner fence stays
+`not-verified`, its status word is `signin` (`connectionsPageView.idleWord`), and the
+`mint_failure_grant_unproven` reason line shows; once that line is gone the
+`sign_in_stopped` fact (the saved sign-in no longer works) stands in place of the
+indeterminate hedge. The attempt's chat-banner fence stays
 too: a banner from before the attempt cannot say Connected or Waiting, unless it
-completes only after the failure (a new consent in chat). A later mint for that
-card that reports `granted` clears it. A
-reload or a remount forgets it, and the card is back on the artifact verdict:
-the known limit above.
+completes only after the failure (a new consent in chat). Only proof ends the
+fence, in one of three ways: this tab's own later mint reports `granted` without
+`not_saved`; a chat consent completes after the failure; or a status answer whose read
+started after the failure carries `mintGranted` (the provider's mint row is `granted`,
+has no `not_saved` mark and is not an unclaimed premint). The status feed is the record every tab
+shares, so a Connect that ends `granted` in another tab, a chat Connect card or
+a KAS sign-in ends the fence in this tab too. The page numbers its status reads
+and records the count when it sets the fence, because a cached or older answer
+can carry a `mintGranted` from before the failure; an answer the page rewrote
+itself has no read number and proves nothing. The number is kept beside the
+answer the query hands back, through the status query's own structural-sharing
+function, since that object is often not the one the fetch returned. When the fence ends this way the
+card reads as if there had been no fence (no forced `not-verified`, no
+`sign_in_stopped` line, no grant hedge), and the attempt's failure line goes
+too while it is still the card's line. An answer that only stops reporting
+`mintFailure` is no proof: a Cancel of a later Connect, an OAuth app change or a
+gateway restart removes the failed row while the disproved files stay on disk.
+A sign-in outside any Connect (kiro-cli) writes no mint row, so that card stays
+`not-verified` until a later Connect succeeds or the page reloads. A
+reload or a remount forgets the fence, and the card is back on the artifact
+verdict: the known limit above.
 
 ### Boot path
 
@@ -468,15 +605,42 @@ A KAS chat reads a remote server's tokens from Crew's gateway-wide grant vault
 [acp-client](acp-client.md#kas-mcp-oauth-sign-in)), never from kiro-cli's cache. A kiro-cli
 mint therefore left Settings > MCP > Sign in and the Connections card signed in for Kiro CLI
 chats only, while every KAS chat reported the server `failedAuthorization` with no tools.
-So `start_oauth_mint` first asks `mint_kas.kas_sign_in_entry`, and when it answers, the whole
+So `start_oauth_mint` first asks `mint_kas.kas_connect_entry`, and when it answers, the whole
 sign-in runs in `mint_kas.mint_on_kas` instead, on the same row, token, holdings and release.
 
-**When.** Ordinary chats run on KAS (`status.chat_backend_is_kas`), `agent.kas_persist_mcp_sign_in`
-is on (`mcp_grant_kas.persistence_enabled`, fail-closed), and the server's entry is one the
-engine is sent as its bare url: no `oauth` block, no `headers`, an ASCII url, and not a
-pre-registered registry provider. A pre-registered provider signs in with the operator's
-client, which only kiro-cli reads, so it keeps the kiro-cli mint and its warm premint; so does
-every sign-in on another backend or with persistence off.
+**When.** Ordinary chats run on KAS (`status.chat_backend_is_kas`) and the server's entry is one
+the engine is sent as its bare url: no `oauth` block, no `headers`, an ASCII url, and not a
+pre-registered registry provider (`mint_kas.kas_connect_entry`), whether
+`agent.kas_persist_mcp_sign_in` is on or off. A pre-registered provider signs in with the
+operator's client, which only kiro-cli reads, so it keeps the kiro-cli mint and its warm premint;
+so does every sign-in on another backend. The same rule decides the Connect handler's
+warm-adoption skip and the premint filter (`mint_kas.kiro_cli_sign_in_providers`).
+`mint_kas.kas_sign_in_entry` is that rule AND persistence on (`mcp_grant_kas.persistence_enabled`,
+fail-closed): a Connect that leaves the sign-in where a KAS chat reads it. Its readers keep that
+meaning: the chat's `card_owned` tag (`chat_turn/mcp_session._card_owns_sign_in`, so with
+persistence off a KAS chat keeps its own Authorize card), the Test refusal, the card's
+`crewHeld` and the MCP row's `kasChatSignIn` (`kas_sign_in_routes`).
+
+**Saved or not.** `mint_on_kas` reads `persistence_enabled` once per flow. On, the flow below
+runs as written. Off, the engine's handshake declares no secret storage, so the engine keeps
+the sign-in in its own memory and the sign-in dies with the mint's process: the flow never
+reads the vault (no saved-tokens lookup, so a `failed` first report is `mint_server_failed`), and
+writes, removes and changes nothing in it; a grant saved while the setting was on stays exactly
+as it was ([decision](../../decisions/2026-11-03-kas-sign-ins-stay-stored-when-the-setting-is-off.md); this route: [decision](../../decisions/2026-12-20-with-mcp-sign-ins-not-saved-connect-signs-in-on-kiro-crews-own-engine.md)). The watcher's proof is the session reporting the server
+`ready` after the sign-in began, and the `granted` row carries `not_saved: true`, which the
+mint-state answer serves; a row granted at once, with no consent URL, carries no mark. The
+start's SEL line adds `saved=False`. The Connections card shows one `warning` line for a
+`granted` row with the mark ("Nothing was connected: MCP sign-ins are not saved. Chats ask you
+to sign in when they need it."), since the card's verdict reads only a stored grant and
+stays on Connect. A tab that reloaded during that Connect has no mint poll of its own, so it
+shows the same line from the status feed's `mintNotSaved` (sent instead of `mintGranted`) once
+the feed stops reporting the mint in flight. A sign-in nothing saved proves no stored grant, so
+neither ends a failed check's fence. The chat's Connect card (`connection.connect`) keeps
+the mark in its poll evidence and fails with the code `mint_sign_in_not_saved` ("signed in, but
+the sign-in was not saved") instead of ending applied, since the account did not connect. The
+card shows the Connections card's line through its generic error notice, with Dismiss and no
+Try again, since another press saves nothing either, and no Ask the agent. The MCP Servers
+row's Sign in shows the same warning line after such a sign-in and returns to Sign in.
 
 **How.** The one-server mint spec is written exactly as for kiro-cli
 (`_write_mint_agent_spec` with the entry pinned), and a KAS engine process starts on it
@@ -490,11 +654,12 @@ the vault. The session's MCP report places the server:
 | `ready` at once | `granted`, no URL: the vault already holds a working sign-in, or the server needs none |
 | `failed`, no saved tokens for the url | `failed`, `mint_server_failed` |
 | `failed`, saved tokens for the url | as `awaiting_auth`: the engine keeps tokens whose refresh the vendor refused with an error other than `invalid_grant` / `invalid_client` / `unauthorized_client`, reports the server failed and asks for no sign-in, so Connect replaces them (the `startOAuth` reset drops every credential first) |
+| no state yet (none of `ready`, `awaiting_auth`, `failed`), saved tokens for the url, after `_SAVED_SIGN_IN_SETTLE_SECONDS` (20 s, never past `_MINT_READY_TIMEOUT_SECONDS`) | as when the token endpoint holds the saved sign-in's refresh, which keeps the server connecting until its 300 s `timeout`, past the row's 60 s wait for a link, and a `startOAuth` reset sent meanwhile joins that connect and opens no URL. A server that reports `ready`, `failed` or `awaiting_auth` within 20 s takes the row for that state instead. A second process signs in while the first is kept until it reports a state or `_MINT_READY_TIMEOUT_SECONDS` from its start passes, its stores and deletes from then on landing only while the vault entry is the one it last read or wrote (`kas_secret_storage.SecretStorageServer.write_over_seen_only`, through `McpGrantStore.store_if_revision` / `SecretVault.set_if_revision_sync`), so a refresh it sent and the token endpoint answers within that deadline is saved, and one answered after a sign-in the second process completed is dropped. The saved sign-in is not removed: the second process keeps the url's sign-in entries apart from the vault (`kas_secret_storage.SecretStorageServer.keep_apart` on `mcp_grant_kas.kas_saved_sign_in_names`: `tokens`, `kiro-path-tokens` and both client registrations), set after the spawn and before the session mounts the server, so it reads none and the server reports `awaiting_auth`, and its `startOAuth` reset deletes none of the vault's. It never releases that hold (`release_apart`): the hold goes with the process. Its completed sign-in, the first store of a tokens entry, is written to the vault in one write with the client registration it holds, replacing those entries only then (an entry it does not store again stays); the row turns `granted` only once the session also reports the server connected, whatever the vault held as it began, since this process read none of it. Until then every KAS chat keeps reading the saved sign-in, so a slow `initialize` on tokens that still work still connects there. A sign-in the person abandons or that fails leaves the saved sign-in as it was. A second process spawned with no secret server (sign-in saving turned off since the row started) cannot keep them apart and its sign-in would not be saved, so the row is `mint_server_failed` before its session opens. A second process that reports `failed` goes on to the sign-in like a failed start with saved tokens, whether or not the vault still holds them (the first process's refused refresh may have cleared them), so a server that needs consent opens its link, and a retry after a rejected URL starts kept apart too. A row cancelled or replaced by a newer Connect by then shows no link: its process is released, and the mint is logged as `superseded`, or with the process's own failure when that comes first |
 | `awaiting_auth` | the engine is sent `_kiro/mcp/resetServer` with `startOAuth`; the consent URL it opens as `_kiro/openExternalUrl` runs the same discovery step and credential gate (one fresh process before `mint_url_rejected` is final) and the row turns `waiting` |
 
 The process and its PID claim are held while the user consents, because the engine's callback
-listener and PKCE verifier live in it. The watcher marks the row `granted` once the vault holds
-the server's `kiro.mcp.<hash>.tokens` entry from this sign-in: its appearing is the proof when
+listener and PKCE verifier live in it. With the sign-in saved, the watcher marks the row
+`granted` once the vault holds the server's `kiro.mcp.<hash>.tokens` entry from this sign-in: its appearing is the proof when
 none was there as the sign-in began, and with stale tokens already there the session must also
 report the server connected. The vault key is the MOUNTED entry's own `url` (a trailing slash
 makes a distinct key), not the registry url the start was asked with. The engine ends a sign-in with its connect attempt (the server's
@@ -502,7 +667,10 @@ makes a distinct key), not the registry url the start was asked with. The engine
 and with it the listener. It answers the reset at most 60 s in, while the attempt may still
 run, and the consent URL's own frame keeps the server `awaiting_auth`, so the watcher reads an
 answered sign-in as ended only once the report has the server `failed` (a timed-out or denied
-attempt). Such a sign-in without saved tokens is `expired` rather than left showing a URL
+attempt). The report's `failures` text tells the two apart: the engine writes
+`OAuth authorization failed: …` only when its callback received an authorization error, so that
+end is `failed` / `mint_sign_in_rejected`, as for the kiro-cli mint. Any other such sign-in
+without saved tokens is `expired` rather than left showing a URL
 nothing can redeem. An attempt that ends with no `failed` report (stale tokens and a 401 after
 consent, or a reset the engine skips) waits for the TTL, which bounds the rest; a new Connect
 replaces the row. That expiry
@@ -514,12 +682,48 @@ outcome is logged, as the kiro-cli watcher's is.
 **The MCP Servers row.** Every MCP list the table reads (`/api/mcp/servers`, `/api/mcp/probe`
 and its cached form) stamps `kasChatSignIn` on a row that asked for OAuth, while chats run on
 KAS and Crew does not hold the sign-in (`mcp_probe._annotate_kas_chat_sign_in`). `chat`: the
-row's Sign in runs on kiro-cli (`mint_kas.kas_sign_in_routes`, the rule above over one read of
-the main spec: persistence off, a pre-registered provider, an entry the engine is not sent
-bare), so the row says a KAS chat signs in from the chat. `again`: the row's Sign in runs on
+row's Sign in is not saved where a KAS chat reads it (`mint_kas.kas_sign_in_routes`, the saved
+rule above over one read of the main spec: persistence off, where it runs on the KAS engine
+and stays in memory, a pre-registered provider, an entry the engine is not sent bare, where it
+runs on kiro-cli), so the row says a KAS chat signs in from the chat. `again`: the row's Sign in runs on
 the KAS engine, but the grant the row reads as Signed in is one the KAS vault does not hold
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
+
+**The Kiro CLI harness's sign-ins are copied once.** On an install that used Kiro CLI
+(`kiro_cli_install.install_used_kiro_cli`: a saved `"kiro"` harness choice or Bot pin,
+remembered in `<data_home>/kas/used-kiro-cli` at the first gateway start),
+`mcp_grant_import.copy_kiro_cli_sign_ins` runs post-bind on a worker thread
+(`maintenance._kick_kiro_cli_carry_over`, both entrypoints). kiro-cli names each pair only
+by a hash of the server's url, so the servers come from Kiro Crew's configuration
+(`mcp_grant_import._servers`): the main spec (`mint_kas.kas_sign_in_servers`), the mcp.json
+files a KAS chat reads outside any workspace (`kas_settings_mcp.settings_file_servers`:
+Crew's global file and the one under `KIRO_HOME`), and every agent spec in the agents
+directory (`agent_discovery.iter_declared_specs`). A server only a workspace's mcp.json
+names is not copied: no workspace is known at gateway start. The whole pass, from listing
+the servers to the last vault write, holds the MCP config lock a Disconnect holds
+(`_get_mcp_lock_sync`), so a server disconnected during a start is purged and its pair
+unlinked either before the pass lists it or after the pass wrote its entries, which the
+Disconnect then removes; a lock that cannot be taken leaves the pass for the next start. A
+url whose kiro-cli cache key cannot be derived (a port that is not a number) is skipped by
+name, and the other servers are still copied. For each of those servers whose sign-in
+is saved for KAS chats by the rule above (`mint_kas.kas_sign_in_urls`, the same predicate as
+`kas_sign_in_routes`), when the vault holds none of the server's saved sign-in entries, it
+reads kiro-cli's v2 pair (`mcp_grant.grant_artifact_paths`) without following a
+link, at most 64 KiB each, as a JSON object, and writes the engine's `client` and `tokens`
+entries in one vault write (`SecretVault.set_many_if_absent_sync`, which checks the names
+again under the store lock, so a sign-in the engine saved meanwhile wins). `created_at` is
+each file's mtime, and `expires_at` the token file's mtime plus its `expires_in`. An expired
+token with no refresh token, a token without `access_token`/`token_type` and a registration
+without `client_id` are not copied. Each file read is an SEL audit-only read event
+(`mcp_grant_import.kiro_cli_sign_in`), fail-closed on `success`; kiro-cli's files are never
+changed, its 3.x `~/.kiro/secrets.json` is never read, and the log names servers and a count
+only. A pass that cannot finish (chats not on KAS, persistence off, nothing configured, an
+mcp.json, the agents directory, the vault or a file unreadable, an audit not recorded)
+records nothing; a finished one creates
+`<data_home>/kas/copied-kiro-cli-mcp-sign-ins` and the copy never runs again. A copied row
+then reads as signed in on the vault, so it carries no `again`. Decision: `2026-12-19-kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept.md` in
+`docs/decisions/`.
 
 The same lists stamp `harnessSignInUnused` (`mcp_probe._annotate_harness_sign_in`) on the
 same rows (OAuth asked, Crew does not hold the sign-in) while `agent.acp_backend` names a
@@ -552,7 +756,13 @@ The table's probe carries no token, so a server whose saved sign-in stopped work
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
 tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
-(`authCrewHeld`) does not. A row with a held grant that
+(`authCrewHeld`) does not, unless Crew's proxy found the provider refusing that grant
+(`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign in needed and
+offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
+the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
+with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
+grant the owner stored while that request was in flight never reads as refused, unless the
+provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs
@@ -562,14 +772,15 @@ chat's `mcp_sign_in_needed` notice names only the chat way in, never this page
 
 **The handler side.** `api_connections_mint` skips warm adoption for a provider whose Connect
 signs in on KAS: a warm URL was minted by kiro-cli, so adopting it would write the grant back
-into kiro-cli's cache. It asks the rule above (`kas_sign_in_entry`, through `_signs_in_on_kas`)
-after the card has written the entry, so a Connect the mint keeps on kiro-cli still adopts its
+into kiro-cli's cache. It asks the rule above (`kas_connect_entry`, through
+`_connect_signs_in_on_kas`, saved or not) after the card has written the entry, so a Connect the mint keeps on kiro-cli still adopts its
 warm URL. The premint asks before the click, so it and both automatic re-arms warm only
 providers whose Connect would still sign in on kiro-cli (`kiro_cli_sign_in_providers`): a
 pre-registered provider, or one whose main-spec entry the engine is not sent bare. A provider
 the spec does not hold yet is judged by the bare registry url its Connect writes first. Test
-enumerates through kiro-cli's grant, so the card offers none for such a provider (`crewHeld`)
-and `api_connections_test` refuses it with 409 `kas_sign_in_test_unsupported`.
+enumerates through kiro-cli's grant, so the card offers none for a provider whose Connect saves
+its sign-in for KAS chats (`crewHeld`) and `api_connections_test` refuses it with 409
+`kas_sign_in_test_unsupported` (`_signs_in_on_kas`, which reads `kas_sign_in_entry`).
 
 ### The handoff: how a premint reaches the click it was minted for
 
@@ -817,6 +1028,11 @@ kiro-cli's stored grant artifacts would stay on disk, so the next Connect would
 find a live refresh token and resume the old grant without asking, while the card
 had already told the user this machine's connection was gone.
 
+It works from every state a card can be in: connected, waiting, a sign-in that failed,
+expired or was refused, or an entry no sign-in ever ran for. Nothing in it asks whether
+the connection ever worked. On a card connected with an access token it removes the
+token from the vault as well.
+
 ### Three local things, and one thing that is not ours
 
 `POST /api/connections/disconnect` disposes any in-flight mint (a grant arriving
@@ -850,7 +1066,9 @@ lose a sign-in the earlier census called unshared. The scope carries the outcome
 
 What it deliberately does **not** do is revoke at the provider. Nothing in this
 process can, only the provider can, so the response never claims the upstream
-grant is dead and the card keeps offering the provider's revoke page. The copy
+grant is dead and the card keeps offering the provider's revoke page. For an access
+token it offers each page where the provider lists tokens (`tokenListPages` in
+`providerForms.json`), because nothing here records which kind was saved. The copy
 was already honest about this before the grant was actually being deleted; the
 change here is that the behaviour finally matches it. **Cancel** still never
 revokes: a cancelled *new* connect suppresses its own feedback, so a shared grant
@@ -864,8 +1082,8 @@ and neither implies the config entry came out.
 
 | Field | Established |
 |---|---|
-| `grantRemoved` | at least one artifact was unlinked by this call |
-| `grantSurviving` | labels still on disk after an ATTEMPTED unlink, re-stat'd rather than inferred from what the delete loop believed it removed |
+| `grantRemoved` | at least one artifact was unlinked by this call, or a stored access token was removed |
+| `grantSurviving` | labels still on disk after an ATTEMPTED unlink, re-stat'd rather than inferred from what the delete loop believed it removed; `access_token` when a stored token could not be removed |
 | `entryRemoved` | at least one scope configured this provider's endpoint under our slug, and that entry is gone |
 | `grantSharedWith` | other entries pointing at the same endpoint, which is why the grant was deliberately kept |
 | `grantCensusIncomplete` | a source the decision needed could not be read, so the grant was kept with no sharer to name |
@@ -1097,11 +1315,11 @@ AWS SSO and is deliberately never touched.
 
 ### Deferred: proving the grant still works
 
-Upgrading **Test** from an MCP-level probe to an authenticated round-trip is not
+Upgrading **Check now** from an MCP-level probe to an authenticated round-trip is not
 here. It needs a provider HTTP probe and a real runtime activation (kiro-cli holds
 the bearer), plus a verdict vocabulary reconciled against the status enum that
-shipped with the tiers note. Test is not broken today; it performs a real probe,
-just a shallower one than its name suggests. Splitting it keeps the
+shipped with the tiers note. Check now is not broken today; it performs a real
+probe, just a shallower one than its name suggests. Splitting it keeps the
 security-relevant fix from waiting on the expensive one.
 
 ## Launch gates: automated L0/L1 and manual L2
@@ -1219,8 +1437,12 @@ governed, audited agent path.
 pipx/venv install, use that environment's interpreter). `--min-exercised 1`
 reproduces the lane's gate; `--concurrency`/`--timeout` are in `--help`. Both
 `l0_probe` and `l1_smoke` send each request through the proxy
-`http_proxy.resolve_proxy` picks for its URL (HTTPS, then HTTP, honouring the
-host's bypass list), so a probe behind a corporate proxy reaches the provider.
+`http_proxy.resolve_proxy` picks for its URL (the environment's HTTPS, HTTP or
+ALL entry, else, when no proxy variable besides `NO_PROXY` is set, the OS
+settings, honouring `NO_PROXY` and the host's bypass list), so a probe
+behind a corporate proxy reaches the provider. A configured route whose scheme
+is not HTTP or HTTPS raises a credential-redacted `ProxyUnavailable`; neither
+probe silently connects around it.
 
 ## The registry roster
 
@@ -1245,7 +1467,7 @@ mounts or gates on it.
 | Airtable | data-analytics | 2 | yes / yes | decline the `*:write` scopes at consent | gated | manual launch-gate check |
 | PayPal | payments-finance | 2 | yes / yes | none — live endpoint moves money | gated | manual launch-gate check; sandbox first |
 | Asana | project-management | 2 | **no** / yes — pre-registered client (`auth.mode`) | none (single `default` scope) | shown as "needs configuration" until an operator enters a client; Connect after | manual launch-gate check with an operator-registered app ([runbook](../../guides/oauth-app-registration/asana.md)) |
-| Figma | design | 3 | yes / yes | Dev seat is read-only outside drafts | hidden | Figma admits clients from its MCP Catalog waitlist |
+| Figma | design | 2 | yes / yes | Dev seat is read-only outside drafts | gated | manual launch-gate check |
 | Canva | design | 3 | yes / yes | none | hidden | Canva allow-lists the redirect URI per client |
 | Dropbox | file-storage | 3 | yes / yes | `/dash` search server (Dash plan) | hidden | Dropbox honours DCR only for its trusted-client list |
 | Miro | design | 2 | yes / yes | none — `boards:read` advertised but consent cannot drop `boards:write` | gated | manual launch-gate check |
@@ -1278,7 +1500,7 @@ latency: tier 3 means the vendor gates clients by allowlist or waitlist, so
 for it; the entry exists so the nightly L0 probe watches the metadata and the
 banner allowlist stays registry-derived while the admission is pursued. The
 MCP Servers row reads it too: on the Kiro Agent harness, a server at a tier-3
-`mcp_url` with no `clientId` of its own reads **Sign-in unavailable** and names
+`mcp_url` with no `clientId` of its own reads **Sign in needed**, and its details name
 the vendor (`vendorPendingProviderForServer`, see
 [mcp.md](../../architecture/mcp.md)).
 
@@ -1323,66 +1545,108 @@ the vendor (`vendorPendingProviderForServer`, see
 Rungs 1–4 are what this roster's gated entries have; rung 5 is what they wait
 on.
 
-## What a card shows inline, and what it hides behind the triangle
+## The page: cards, a panel and a dialog
 
-A Connections card is one cell of a grid, so every line it renders is paid by
-every card that reaches the same state. The card therefore has exactly three
-kinds of content, and a new state or a new piece of copy lands in one of them:
+One page holds three surfaces, and a new state or a new piece of copy lands in
+exactly one of them.
 
-| Content | Where it renders | Examples |
+| Surface | What it holds | What it never holds |
 |---|---|---|
-| The state, in a word | the header badge (icon + label) | Not connected, Needs configuration, Connected |
-| A **pre-action caveat** — what the user should know before pressing the row's action, or what pressing it entails | the amber warning triangle (`PrerequisiteTip`) placed immediately before that action, in the same row: hover or focus previews the copy, click pins it, Escape or an outside press dismisses it | GitLab's Duo/group requirement and Atlassian's site requirement beside **Connect**; the one-time OAuth-app setup explanation beside **Configure OAuth app** |
-| A **verdict the user must act on**, or a form the state needs | an inline band, the only thing allowed to add a row | the not-verified / not-authorized verdict, the needs-attention diagnosis, the return-address relay while waiting for approval |
+| **The card** | The name, what an agent can reach, one status word, one button, a menu (**Reconnect**, **Change keys**, **Disconnect**) | Facts about the connection, setup steps, explanations |
+| **The panel**, opened by **Manage** beside the cards (in their place on a phone or in a column under 640 px) | Address, access, sign-in date, last check, where it is on, the note about Bots, and one choice per tool: **Always allow**, **Ask**, **Off** | Setup steps |
+| **The setup dialog**, opened by **Connect** or **Change keys** | The steps at the provider, each value its form asks for with a copy button, and the fields to fill in | Anything about a connection that works |
 
-The line between the last two is what the copy is *about*. A verdict reports a
-fact about the card's current state; a caveat annotates a button. Copy phrased
-as "X needs …", "Y opens …", "requires …", "before you …" is a caveat and goes
-in the triangle however important it feels — importance is why it sits next to
-the action the user is about to press, not a reason to grow the card. One
-triangle per action row; two caveats for one action merge into one bubble.
+**Two groups.** **Your connections** lists every card with an entry of its own,
+**Available** the others. A search filters both, and clears itself when a link
+(`?provider=<slug>`, `?highlight=connections.oauth-client-<slug>`) names a card it
+would hide. The search text survives leaving the page for the tab's lifetime. A card
+that changes group is one element and slides there (`useGroupMoves`, shared with the
+MCP Servers page); with reduced motion it is there at once.
 
-This was decided by trying the alternative: the prerequisite warnings were
-built as always-visible bands while under review and were reverted to the
-triangle on the maintainer's ruling before they merged, so the bands never
-reached `main`. The needs-configuration state later shipped a band for its
-setup explanation and was moved behind the triangle the same way. A
-review-lane suggestion to "make the warning visible" is answered by this
-section and by `website/AUTOSDE.yaml`'s blocking `connection-card-caveat-tip`
-rule, which names the same three kinds; the frontend test that renders the
-needs-configuration card pins the explanation as absent from the document
-until the triangle is hovered.
+**One vocabulary.** A card says one of eight words: **Connected**, **Signed in**,
+**Sign in needed**, **Can't connect**, **Not checked**, **Blocked by policy**, **Off**,
+**Checking…**. The meaning is the word's tooltip. `connectionsPageView.ts` folds the
+states of `connectionStateFor` into them, and only **Sign in needed** and **Can't
+connect** put a second button (**Sign in**, **Reconnect**) on the card. A probe error
+is never folded into a word alone: the panel shows it whole.
 
-The open Google entry is the one variant. Its six product rows share one OAuth
-app, so the step they share is ONE ordinary `PrerequisiteTip` (the amber
-triangle) beside the entry's own action: on the closed entry
-before **Set up Google** / **Choose Google products**, on the open entry in its
-header beside the name toggle. Its copy is `google_entry_step_set_up` while no
-Google client is set, else `google_entry_step_connect`. The Google product rows
-show no triangle for their `prerequisite_copy`: six identical amber triangles
-beside six Connects read as a warning on every product, next to an OAuth app
-part that says Configured. A Google row still shows a
-triangle for a state-level caveat (the backend caveat, a stored sign-in) that
-applies to that row alone.
+**One thing at a time on a waiting card.** "Opening X…" until there is an address,
+then "Finish in your browser" with **Open again**. The address field for a last page
+that did not load is behind "Last page didn't load?". **Cancel** replaces every other
+button.
 
-The triangle's copy comes from two places. A provider-side prerequisite is the
-registry's `prerequisite_copy` (English fallback) rendered through the
-slug-keyed `prerequisite_<slug>` catalog entries (a slug's hyphens spelled as
-underscores, `google-drive` → `prerequisite_google_drive`), kept in lockstep by a test;
-a state-level caveat, like the setup explanation, is an ordinary catalog key
-(`needs_configuration_help`). Both ride under the one `before_you_connect`
-heading with the `prerequisites_for_provider` accessible name — a new state
-reuses them rather than adding a second tooltip component or heading. The one
-exception is the connected card's shared-grant tip beside **Disconnect**: it
-uses the `before_you_disconnect` heading and the `shared_signin_for_provider`
-name, because the card is already connected. Its copy says
-who shares the grant, and that Disconnect keeps the shared token (revoke at the
-provider to force a new sign-in).
+**Where a caveat goes.** A caveat is what the user should know before the press.
+
+- All of it sits behind the one amber icon beside **Connect** (`PrerequisiteTip`): what
+  the provider needs ("Needs GitLab Duo turned on.", "Needs a one-time setup."), that
+  the sign-in lets agents write as well as read, the backend caveat, a stored sign-in,
+  and the redirect address an organization's admin must allow. Several of them join in
+  one bubble. Never a band on the card: every card in the grid would pay for prose that
+  is read once.
+- A caveat about a connection that is already there is not one of these. When the chat
+  harness cannot use the kind of sign-in a connected card holds, the card says so in one
+  muted line (`chat_use_lacks_oauth`), because its status word would claim more than a
+  chat can do.
+- What a sign-in needs from the user first is a step in the dialog, not a caveat.
+- What an action did is one line on that action's own card, and so is the verdict of a
+  sign-in that failed. Where the panel takes the cards' place, the panel shows it.
+- What **Disconnect** does, who shares the sign-in and where to end it at the
+  provider is the body of its confirm.
+
+**Disconnect is in every state that has an entry**, including off, blocked by policy
+and waiting for a sign-in, from the menu and from the panel.
+
+**Google is one card.** Its six products share one OAuth client, so **Connect** asks
+which products to connect, copies the redirect addresses of all six at once and takes
+one set of keys. It copies all six whatever is ticked, because the save stores the keys
+for all six. A browser opens one tab for one press, so the other products wait on the card
+as "Next: Drive" with **Continue**. Only a sign-in to a Google product moves that queue,
+and the offer waits while the sign-in started last shows an error: the next product would
+most likely stop at the same place. An error of another product does not hold it back.
+The panel lists the six with a status each. A product with a client of its own (its
+Client ID differs from the shared one, or it was saved alone) has its own **Change
+keys** there, connected or not, and that dialog is about the one product. A product with
+half a pair of its own cannot be ticked in the shared dialog, which links to its own.
+**Remove keys** is offered wherever there is something saved to remove.
+
+**Saved is not applied.** A save, or a tool choice, can be stored while the agent spec
+could not be rewritten. The dialog then stays open with the notice and does not start a
+sign-in on its own; a second press goes on, and the card keeps the notice. A tool choice
+goes through `/api/mcp/apply` (`toolOverrides`), which writes the entry the row was read
+from. **Ask** is off while the approvals could not be read, or while the only approval
+is one the page cannot take back.
+
+**On in names places, not harnesses.** The Kiro Crew switch is for every chat here,
+whichever harness runs it, so there is no switch per harness; a tip beside **On in** says
+so, with the same words on the MCP Servers page. A harness's own config file is another
+place, which only an edition can add (`extra_mcp_scopes()`, [mcp](../../architecture/mcp.md)).
+
+**A pasted token is not a sign-in.** Its access row says "Set by the token", since the
+page cannot read what the token allows. Its check is its only verdict, so one that is
+left out of the checks after repeated failures reads **Can't connect**. **Reconnect**
+clears those failures, checks again and keeps the token; saving a token does the same.
+The gateway does not share it (`mcp_server_token_not_shared`), so the panel has no switch
+for Kiro CLI and IDE.
+The pages where it is ended are the provider's own token lists (`tokenListPages` in
+`providerForms.json`, one page per kind of token, since the page cannot tell which kind
+was saved), not the page for authorized apps. **Disconnect** is one call,
+which removes the token with the entry.
+
+**Keys come before the first sign-in.** **Connect** on a pre-registered provider waits
+for the first status answer: before it, the page cannot tell a provider that still
+needs its keys, and the press would start a sign-in that fails and leaves an entry
+behind. Keys that are saved while the card has no entry stay reachable there, as
+**Change keys** under what the card can reach.
+
+**The registry's `prerequisite_copy`** names a provider's requirement in full, and the
+page does not print it: the icon has the short note, and GitLab's steps
+(`prerequisite_gitlab_steps`, held to the registry's words by a test) come with a
+check that finds no tools.
 
 A card whose provider has a grant but no entry the card manages (the slug at
-the registry endpoint) stays **Not connected**, for example when the endpoint is
+the registry endpoint) stays under **Available**, for example when the endpoint is
 configured only in a user's own agent spec, which `/api/mcp` does not list: the
-card has no entry for Disconnect or Test to act on. The status feed
+card has no entry for Disconnect or a check to act on. The status feed
 still reports `grantPresent: true`, so the tip beside **Connect** says the user is
 already signed in but Kiro Crew is not set up to use it yet, and that Connect sets
 it up, using the saved sign-in when it can, so it may still ask to sign in again
@@ -1428,13 +1692,11 @@ user-owned Google client can serve all six: the user registers every card's
 redirect URI on it and saves it once (`oauth-app-registration/google.md`, with
 `scripts/google-oauth-setup.sh` / `.ps1` doing the gcloud part). All six
 entries point `registration_guide` at that one guide. Storage stays per card:
-nothing in `oauth_clients.py` links the six. The one Google entry on Settings →
-Connections carries an **Also save on (the other Google products)** toggle, on by
-default, that, when the Save carries a Client ID and a new secret (a whole pair), makes
-one Save send the same PUT to every other Google card (`isGoogleSlug` in
-`connectionsLinks.ts`: `gmail` or a `google-` slug); a card that fails is
-named in the error and Save stays available to retry. Turned off, a card saves
-alone. Decision record: `rfc-connections-mcp-layout.md` §2.8.
+nothing in `oauth_clients.py` links the six. One Save in the Google dialog that
+carries a Client ID and a new secret (a whole pair) sends the same PUT to every Google
+product (`isGoogleSlug` in `connectionsLinks.ts`: `gmail` or a `google-` slug) that has
+no client of its own; a product that fails is named in the error and Save stays
+available to retry. Decision record: `rfc-connections-mcp-layout.md` §2.8.
 
 **Where the client lives.** `connections/oauth_clients.py` resolves it with a
 fixed precedence — environment
@@ -1504,11 +1766,10 @@ connected or not. While that backend is not KAS either (`chat_backend_is_kas`), 
 DCR card (`crew_oauth.DCR_SLUGS`) carries it too: its Connect runs on kiro-cli, whose
 grant such a chat never reads, and Claude Code's own sign-in cannot open a browser in a
 session Kiro Crew starts. A card Crew's sign-in serves (`crew_oauth.owns`) carries
-`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The card states it without adding a tip or heading key
-(connection-card-caveat-tip): inside the tip beside Connect; on a connected row
-with a shared grant, inside the shared-grant tip beside Disconnect; on a
-connected row without one, as an "In chats" line in the status list beside
-"Connected since", since there it is a fact about the current state. The copy
+`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The page
+states it without a word of its own: behind the icon beside Connect, and for a
+connected card as the panel's "In chats" fact, since there it is a fact about the
+current state. The copy
 uses no backend name, no issue number and no remedy, in user terms: the tip
 says Connect still finishes and the sign-in is saved for chats that support it,
 while some chats cannot use this kind of sign-in yet; the row line says it is saved
@@ -1542,13 +1803,28 @@ the card's verdict reads the vault, the digest of the vault's tokens entry at th
 (`mcp_grant_kas.kas_grant_fingerprint`, ciphertext only, never decrypted), so a new
 sign-in in either store reads as a different grant.
 
+**The gateway raises that card itself when a Crew-held sign-in stops working**
+(`dashboard/connect_card_raise.py`, RFC `rfc-crew-oauth-sign-in-redesign` §7.3). When the
+Connection proxy refuses a `tools/call` with `needs_auth` (no usable token, or the
+provider answered 401 to a fresh one), it remembers the stored grant's vault revision as
+dead and proposes `connection.connect` for that slug in the calling session's chat,
+through `propose_in_slot`. Only a turn the person sent in the dashboard gets one, by the
+card route's own admission (`dashboard_user_turn_slot`): a sub-agent, a cron or workflow
+slot, an app's session, a channel turn and a turn the person did not send raise none.
+A chat keeps one open card per provider: while one waits, a second refusal proposes
+nothing and does not redraw it. A refused `initialize` or `tools/list` raises no card.
+The refusal text gains "A Connect card is shown to the user." only when a card is in
+the chat. While the stored revision is the dead one, the card reads `needs_auth` and
+offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
+revision. The record is in gateway memory: a restart forgets it until the next refusal.
+
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries
 `crewHeld` instead, and the card offers no Test: Test enumerates through Kiro
 CLI's grant, which a Crew-held sign-in does not create, and the endpoint refuses
-it with 409 `crew_oauth_test_unsupported`. A row whose Connect signs in on the KAS
-engine (the KAS route above, `mint_kas.kas_sign_in_routes` over the main spec)
-carries `crewHeld` too, for the same reason: that Connect saves the sign-in in
+it with 409 `crew_oauth_test_unsupported`. A row whose Connect saves its sign-in for
+KAS chats (the KAS route above with sign-in persistence on, `mint_kas.kas_sign_in_routes`
+over the main spec) carries `crewHeld` too, for the same reason: that Connect saves the sign-in in
 Crew's grant vault and writes no Kiro CLI grant. The endpoint refuses its Test
 with 409 `kas_sign_in_test_unsupported`.
 
@@ -1567,22 +1843,38 @@ allow id (`accept`) is sent; an id the frame never offered reads to KAS as a ref
 offered allow-always alone is answered with the canonical allow-once instead (`RECORDED_ALWAYS_ONLY`). On every
 approval, a canonical `allow_once` / `allow_always` that no recorded id replaced is sent as the id the frame offered
 for that kind (claude-agent-acp's `allow-once`), since that adapter refuses an id it never offered
-(`offered_allow_id`, see the ACP client spec). The agent spec keeps the provider's client
+(`offered_allow_id`, see the ACP client spec). A KAS Tool Search
+call arrives as `{"tool_id", "arguments"}`, and its approval binds only the inner `arguments`, which are what the bridge
+forwards (`crew_oauth_proxy._call_arguments`). That happens only when `tool_id` names this exact server and tool, as
+`<server>::<tool>` or as the resource-v2 loader's `tool::<server>::<tool>` (`session_directive.deferred_tool_ids`). Any
+other envelope binds its whole shape, which no forwarded call matches. The agent spec keeps the provider's client
 secret unless chats run on KAS or no kiro-cli session can start
 (`crew_oauth.strips_spec_secret`). goose names the server in
 `_meta.goose.toolCall`, and its `rawInput` is the arguments it sends. DeepSeek
 names an MCP tool only by the name it registers and dispatches by, the `tool_call`
 title; `permission_requests.bridged_title_identity` splits it for a Crew-owned
 Connection only, when exactly one placed server fits, into
-`AcpEvent.connection_mcp_identity`, which only the proxy's approval reads. OpenCode
+`AcpEvent.connection_mcp_identity`, which only the proxy's approval reads. In a chat
+that shares its process, the session's own harness state says which servers it was
+sent: `HarnessAdapter.placed_mcp_servers`, which every harness with
+`per_session_state` answers, so a Connection's tool works there as in a chat with a
+process of its own (`test/test_shared_session_mcp_servers.py`). OpenCode
 stays on the native path: its permission request carries `rawInput` `{}` and the
 call's arguments arrive only after the answer, so no approval can bind them.
 codex, copilot, pi and strands are bridged too. Their child runs under a credential
 mask that withholds `kas-mcp-launch`, so bridge snapshots live in their own leaf,
 `crew-oauth-bridge` (slug, port, per-bridge token; no vendor credential), which that
-child may read. codex's `{server, tool, arguments}` raw input is unwrapped, and the
-proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks. pi
-gets the Connection in its broker-only composition (a same-named server in pi's own
+child may read. A wrong bridge token, one that is not valid UTF-8 included, is an
+audited 403 `bridge_unregistered`. codex's `{server, tool, arguments}` raw input is unwrapped, and the
+proxy strips `annotations` from `tools/list` so a `readOnlyHint` tool still asks.
+On every harness the proxy also leaves the MCP Apps extension
+(`io.modelcontextprotocol/ui`) out of the `initialize` it forwards
+(`crew_oauth_proxy.without_ui_extension`): it refuses `resources/read`, so a
+Connection's `ui://` view cannot be read, and a view's own call carries no approval.
+A vendor told the client renders apps can answer a call with a form only the host
+shows and never make the call: GitHub's `issue_write` does so for an issue's create.
+Told nothing, it runs the call behind the permission card. pi
+gets the Connection in its handoff file (a same-named server in pi's own
 `mcp.json` is refused and reported by the gate extension's registration receipt);
 its approval binds the server and tool Crew's gate extension names from
 its registration table (`AcpEvent.connection_mcp_identity`).
@@ -1604,7 +1896,11 @@ Cloud project. The account is the id_token `sub` (Google's consent adds `openid`
 stored as the pair's `account`; the issuing client id is stored with each pair and
 compared by its leading project number. Google's revoke ends the whole grant
 across that project's clients, so that card deletes only its own entry and the
-last such Google card to disconnect revokes.
+last such Google card to disconnect revokes. GitHub and Asana revoke as a client,
+so their revoke is sent only when the pair's stored issuing client is the one
+configured now. After the OAuth App is replaced, Disconnect deletes the old pair,
+sends nothing and answers `revoked: false`; the owner ends the old grant at the vendor.
+A pair stored without its client is revoked with the client configured now.
 
 Slack is a confidential client like the others (`auth.confidential` true): the
 code swap and refresh post `client_id`, `client_secret` and the PKCE verifier
@@ -1620,7 +1916,7 @@ renewed once first and the fresh pair is revoked; a failed renewal still revokes
 the held token. Slack has no endpoint that
 revokes a refresh token, so that token lives on upstream until Slack's 30-day
 expiry, and the card's revoke page ends the whole grant. Crew's own sign-in takes
-Slack's client from Settings → Connections only, and reads it from the vault.
+Slack's client from Settings → Connections & MCP only, and reads it from the vault.
 
 **Slack's client is never written into a file.** Unlike the eight projected
 providers, Slack is exempt from projection (`oauth_clients.keeps_user_client`).
@@ -1644,8 +1940,12 @@ write and a scope copy.
 
 So the Slack card connects only where Crew does the sign-in: the `crew_oauth`
 preview on and a bridged chat backend. Otherwise the status row carries
-`needsCrewSignIn` (`status._crew_sign_in_off_slugs`) and the card shows an
-instruction with a link to the preview's switch instead of Connect. When its OAuth
+`needsCrewSignIn` (`status._crew_sign_in_off_slugs`) and Connect opens the setup
+dialog, whose first two steps each open one setting: the preview, and the chat harness
+(**Settings → Agent Harness**). The dialog never changes
+either setting itself. **Sign in** reads the row again and starts the sign-in only when the
+gateway now offers it; while it does not, both steps are marked as still to do, because
+the row does not say which of the two is missing, and nothing is opened. When its OAuth
 app is saved, the MCP Servers row uses the same eligibility check and carries
 `connectionNeedsCrewSignIn`, unless the row sends its own credential header and so
 signs in by itself. The row shows a link to that switch only where its sign-in
@@ -1656,7 +1956,7 @@ preview is on but Crew's sign-in does not serve the configured `slack` entry
 (`crew_oauth.owns` is False: the entry sends its own credential header or points
 at another url, so the mint answers `crew_sign_in_required`), the status row
 carries `crewSignInNotOwned` (`status._crew_sign_in_not_owned_slugs`) instead:
-the card offers no Connect, no setup steps and no OAuth app form, says in one line that the server
+the card offers no Connect and no setup, says in one line that the server
 listed in MCP Servers handles its own sign-in, links to MCP Servers, and the MCP Servers row keeps its
 own sign-in path. A url that differs only by a trailing slash or letter case
 (`status.card_url`, as `normalizedUrl` in `registry.ts`) is the card's row and keeps
@@ -1667,9 +1967,9 @@ whether or not a grant is held. `"not_owned"` also rides the row of the owner's
 own recorded entry at the registry url exactly, which the card yields to
 (`status._owner_yielded_slugs`, through `crew_oauth._left_to_owner`): Connect
 would leave it the owner's, so the mint refuses it too. That row keeps its
-setup steps, because saving an OAuth app takes the slug back for the card.
-While it is set the card offers no Connect or
-Reconnect, and shows the matching setup line in their place; a held grant keeps
+setup, because saving an OAuth app takes the slug back for the card.
+While it is `"not_owned"` the menu's Reconnect is off, and while it is
+`"sign_in_off"` a sign-in goes through the dialog's first two steps; a held grant keeps
 Connected and Disconnect. The MCP Servers row offers no Sign in for a `slack`
 row that sends headers of its own, because the mint refuses that entry too; it
 links to the card instead. A Kiro CLI
@@ -1684,7 +1984,7 @@ chat guidance instead of a Sign in that could only answer `client_not_configured
 A marked row whose chat sign-in cannot start also carries `connectionNeedsApp`:
 the entry names no client of its own, or Crew's sign-in serves the entry
 (`crew_oauth.routed_slug`) and has no client to present. The table then names the
-missing OAuth app and links to Settings → Connections instead of sending the user
+missing OAuth app and links to the Connections page instead of sending the user
 to chat.
 The Connections card still owns the row (`serverForConnection`), so a grant held
 from before the record was removed still shows Connected with Disconnect. The
@@ -1724,7 +2024,21 @@ guesses an endpoint. Crew registers its own client (`client_name` "Kiro Crew",
 or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
-secret has expired, or after `invalid_client` (the card then asks to reconnect).
+secret has expired, the entry does not decrypt (a vault key that opens no entry
+raises instead, and nothing is written), after `invalid_client` (the card then
+asks to reconnect), or when a sign-in opened with the stored client got no answer
+on its callback in this gateway run (`crew_oauth_dcr.sign_in_opened`: one mark per
+key, for the stored client only, set once the mint row shows the link, cleared by
+any answer for that sign-in's `state` (`sign_in_answered`; the answer of a staged
+or owner-supplied client clears nothing, even under the same id) or when the
+client is replaced). A server that refuses the client's redirect shows its own
+error page and never calls back, so the next Connect registers a new client
+instead of failing the same way. That client is staged (`Plan.staged`), on a card
+as on an owner-added server: the stored client and the pair it issued stay until
+the new client's code swap succeeds, which writes both in one vault write
+(`keep_client`). When the server refuses that new registration (a 429, for
+example) and the stored client is still usable, the Connect reuses the stored
+client.
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its
@@ -1737,10 +2051,22 @@ fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
 (`SignIn._bind`), logs one warning with the provider slug, the port and the OS
 `errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
 excluded range does; 10048: another
-program holds it), then fails with `callback_port_busy` either way. A gateway with a public
+program holds it), then fails with `callback_port_busy` either way. A consent's own
+port listens on `127.0.0.1`; when its redirect names `localhost` (the Slack card, or an
+owner's `oauth.redirectUri`) it holds `[::1]` on the same port as well, because a
+client may try that address first. A taken `[::1]` port fails the sign-in with
+`callback_port_busy` and frees `127.0.0.1`; a host with no IPv6 loopback
+(`EADDRNOTAVAIL`, `EAFNOSUPPORT`, `EPROTONOSUPPORT`, or a resolver error) keeps
+`127.0.0.1` alone. Each `callback_port_busy` failure carries the port that would not
+bind; the failed mint row keeps it as `port`, which the `GET /api/connections/mint`
+payload and the status feed's `mintFailurePort` pass on, so the Connections card names
+the port. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
-(`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a
+(`crew_oauth_dcr.gateway_callback`). A `dashboard.url` with a sub-path (a proxy that
+publishes the dashboard at `https://<host>/<prefix>` and strips the prefix,
+`dashboard_path_prefix`) puts the prefix in front of that path, the same rule the refresh
+cookie's path follows. That route answers `GET` only, without a
 dashboard token (`token_auth_paths.CREW_OAUTH_CALLBACK_PATH`): a `state` matching
 a pending sign-in (constant-time) is the only admission, each `state` answers
 once and is gone after `SIGN_IN_TTL_SECS` (600 s), and the answer is a fixed
@@ -1778,9 +2104,8 @@ Crew's sign-in serves the card (`crew_oauth.owns`, the check Connect makes, and
 the same call `prepare` registers with), else `{"anyPort": ["http://127.0.0.1",
 "http://localhost"]}` (`registry.REDIRECT_HOSTS`), because then Kiro CLI or the
 KAS engine runs the sign-in on a loopback listener of its own and Crew does not
-choose its port. The card shows it under the prerequisite in
-the triangle beside Connect, each value with its own copy button, together with
-a link to the guide; that bubble is a non-modal dialog the icon's Tab moves
+choose its port. The card shows it behind the icon beside Connect, each value with
+its own copy button, together with a link to the guide; that bubble is a non-modal dialog the icon's Tab moves
 into, and its height is capped to the room beside the icon with scrolling
 inside. A refused sign-in whose code an admin's policy can cause
 (`access_denied`, `unauthorized_client`, `invalid_scope`) has its own line and
@@ -1841,20 +2166,29 @@ are marked so they re-project with the bridge.
 **What the user sees.** `get_visible_providers` shows a pre-registered entry
 regardless of `launch_gate_passed` (vendor approval still hides), because until
 a client exists the card is an instruction, not an offer: `/api/connections/status`
-marks the row `needsClientConfig` (only while no grant is held), and the card
-renders the sixth state `needs-configuration` — a lock badge, the Documentation
-link, and a **Set up <provider>** button that opens the card's OAuth app in place
-of Connect. A Connect that still reaches the mint route (a stale tab, the agent's
+marks the row `needsClientConfig` (only while no grant is held), and the icon beside
+**Connect** says "Needs a one-time setup." Its **Connect** opens the setup dialog instead of a sign-in: what
+to create at the provider, the values its form asks for, then the Client ID and the
+Client secret (write-only, vault-backed). **Save and sign in** opens the browser tab
+inside the press, saves the pair, and starts the sign-in only when the save worked; a
+failed save keeps the dialog with what was typed and closes the blank tab. A dialog
+closed with unsaved input gives it back when it is opened again, for as long as the
+page is open, with the Google products a save missed still in it; one nobody typed in
+shows what is stored now. A Connect that still reaches the mint route (a stale tab, the agent's
 connect card) gets 409 `client_not_configured`, whose text names each half still
 missing (`Client ID`, `Client secret`).
-What the setup involves (a guided settings page, nothing changes
-until saved, removable later, registers an app and enters its client ID and
-secret) is the row's pre-action caveat, so it sits behind the amber triangle
-beside that route, never as a band — see [What a card shows
-inline](#what-a-card-shows-inline-and-what-it-hides-behind-the-triangle). On
-the Settings tab one card per pre-registered provider carries the redirect URI
-to copy, the Client ID field, the Client secret field (write-only, vault-backed)
-and the runbook link. The routes behind it are
+GitHub has two more ways in. When the row of `GET /api/connections/oauth-clients` says
+`source: "registry"`, the client is the app Kiro Crew ships: Connect signs in at once
+and the card offers no keys to change. When the status row says
+`accessTokenSupported`, the dialog also takes an access token, which goes in the body
+of one request and is never shown, logged or handed to a chat. Where Connect signs in
+at once, the card has **Use an access token** beside it. A connection made with one reads
+`authKind: "token"`, and its menu offers **Change token** in place of Reconnect and
+Change keys. When the provider refuses the token, **Change token** is also the button
+that repairs the card, and the details show it once.
+With `connections_ui: false` the cards are gone and the OAuth app forms stay on the
+page (`OAuthAppPanel`), because a stored client must stay viewable and removable.
+The routes behind it are
 `GET /api/connections/oauth-clients` (any dashboard user; no secret value) and
 owner-only `PUT` / `DELETE /api/connections/oauth-clients/{slug}`. The launch
 gate keeps governing the entry's quality claims: a configured GitHub still runs
@@ -1867,16 +2201,75 @@ pre-registered card's OAuth app, owner-only
 (handlers/connections_app_manifest.py). Only Slack has a generator: the
 `slack_manifest.deep_link()` link and its payload, for this install's alias and
 Slack Code switches plus `slack_mcp`, so one app serves the channel bot and the
-card. While the card is `needs-configuration` and its client is not saved, the
-"Before you connect" tip carries **Create the <provider> app** (the link, https
-only, new tab), **Copy manifest** and one line on what Slack does next. The card
-names no vendor; a refused or failed route leaves the tip without the buttons.
+card. The dialog's create step is then **Open Slack** (the filled-in link, https only,
+new tab) and **Copy manifest**, with one line on what to press there. A refused route
+(403, not the owner) leaves the plain values to copy, and any other failure says so
+above them.
 
 **Runbooks.** One per provider under `docs/guides/oauth-app-registration/`
 (index in its `README.md`): console, app type, scopes, the exact redirect URI,
 review or publishing requirements, and where the result goes. Registering the
 app is the operator's action; the tree only ships the instructions. Microsoft
 365 has a runbook and no entry — there is no fixed public endpoint to probe.
+
+## Access token instead of a sign-in
+
+A registry entry with `"access_token_supported": true` (GitHub today) names a provider
+whose MCP server takes a token the user made on its site as
+`Authorization: Bearer <token>`. Its card can then be connected without any OAuth app.
+The card's link opens GitHub's form for a new token with the name and the permissions
+filled in (contents, issues and pull requests: write; metadata: read). The person picks
+the repositories there; the link sets no expiry, so GitHub's own default applies.
+`connections/access_token.py` owns the rules, `handlers/connections_access_token.py` the
+two owner-only routes.
+
+`POST /api/connections/{slug}/access-token` with `{"token": …}` checks, in this order,
+that the caller is the owner, the provider takes a token, the value can be a Bearer
+token (RFC 6750 `b64token`), the governance `mcp` install rule allows the slug
+(`extension_governance.extension_install_denied`), and no other server holds the name.
+Then it asks the provider: one MCP `initialize` at the registry url, with no redirect
+followed, so the token goes to that address only. Nothing is stored before a 200. A save
+puts the token in the vault, writes the entry, cancels a sign-in still waiting for the
+card, and rebuilds the agent spec; a failed entry write puts the vault back as it was.
+`DELETE` removes the token, and the entry while it still refers to the token, and marks
+the open chats that take a change at their next message; repeating it is fine. Neither
+goes while `mcp.json` cannot be read or the entry could not be removed from it, since the
+entry could still need the token. It does not ask the governance rule, so a card can always be taken down.
+
+| `code` | Status | When |
+|---|---|---|
+| `invalid_token` | 400 | not a token by shape, or the provider answered 401, 403 or `error="invalid_token"` |
+| `unreachable` | 502 | no answer, or one that says nothing about the token (429, 5xx, a redirect) |
+| `not_supported` | 400 | the provider takes no token |
+| `blocked_by_policy` | 403 | the governance rule refuses the server |
+| `entry_conflict` | 409 | a server of that name exists at another address, or in a file Kiro Crew does not own |
+| `save_failed` | 500 | the vault or `mcp.json` could not be written |
+
+An unknown slug is `unknown_provider` and a body that is not JSON `invalid_body`, both
+400, as on the other routes here.
+
+**Custody.** The vault entry `CONNECTIONS_<SLUG>_ACCESS_TOKEN` is the only copy Kiro Crew
+edits. The `mcp.json` entry holds `Bearer secret://CONNECTIONS_<SLUG>_ACCESS_TOKEN`. A
+`secret://` reference in a remote server's headers is otherwise not resolved, and this
+one resolves only for the server named by the slug, at the registry's url, in the
+`Authorization` header, with exactly that value (`resolve_headers`), so an edited entry can neither send the token elsewhere
+nor name another secret. Three readers resolve it: the agent-spec rebuild
+(`_apply_operator_oauth_client`, which then writes no OAuth client); a session whose
+servers Kiro Crew starts or hands over itself (`session_mcp_servers`, the KAS
+projection), since a Bot's own agent file holds a copy of the entry with the reference in
+it; and the `/api/mcp` probe, which also adds the token to what it redacts. The spec is a
+projection that holds the plaintext at `0o600`, the footing the client secret above
+already has. A copy taken from the rendered spec into another config file goes back to
+the reference (`unproject_entry`). `GET /api/agent/config` reads that spec, so it shows
+the reference (`mask_spec`), and its `PUT` fills the token in again (`fill_spec`). The
+token is in no response, log line, audit row or error text. A custom agent file that
+kiro-cli reads by itself is not filled in: a copy there keeps the reference and does not
+sign in. For the same reason `POST /api/mcp/apply` refuses to add the server to a shared
+config file (`409 mcp_server_token_not_shared`, before any write): another program would
+send the reference as the token. The
+Secrets routes list it and refuse to change it (`managed_by_connections`). Disconnect,
+`DELETE` and an uninstall of the server remove it; it stays valid at the provider until
+the user revokes it there.
 
 ## The shared control-plane seam (W01)
 

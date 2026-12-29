@@ -35,7 +35,8 @@ vi.mock('../../api/client', async importActual => {
 
 import mermaid from 'mermaid'
 import NeedsMeHoverLayer, { CLOSE_GRACE_MS, FINE_POINTER_QUERY, OPEN_DELAY_MS } from './NeedsMeHoverCard'
-import { collectAsks, pickRecap } from './needsMeCard'
+import { collectAsks } from './needsMeCard'
+import { pickRecap } from '../../types/sessionSummary'
 import { store } from '../../store'
 import { sseSlots } from '../../store/dashboardSlice'
 import { clearQuestionCard, setQuestionCard } from '../../store/chatSlice'
@@ -139,7 +140,7 @@ describe('NeedsMeHoverCard', () => {
     expect(screen.getByTestId('needs-me-recap').textContent).toBe('Ready to push.')
     expect(screen.queryByRole('button', { name: /^open/i })).toBeNull()
     expect(screen.getByTestId('needs-me-purpose').textContent).toBe('Run the auth tests, then show the last commits')
-    expect(screen.getByText('Replies go to the chat. Use Approve or Deny above.')).toBeTruthy()
+    expect(screen.getByText('Replies go to the chat. To decide, use the buttons above.')).toBeTruthy()
     expect(screen.getByTestId('needs-me-decision-hint').textContent).toBe('Approve lets the agent do this once. Deny skips it.')
   })
 
@@ -311,7 +312,7 @@ describe('NeedsMeHoverCard', () => {
   it('shows no card for a session that is only blocked by a safety rule', async () => {
     mount()
     hover('blocked')
-    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80))
+    await waitFor(() => expect(api.chatSlotDetail).toHaveBeenCalledWith('blocked', 80, undefined, expect.any(AbortSignal)))
     await act(async () => { await Promise.resolve() })
     expect(screen.queryByTestId('needs-me-card')).toBeNull()
   })
@@ -329,6 +330,35 @@ describe('NeedsMeHoverCard', () => {
     expect(api.resolveApproval).not.toHaveBeenCalled()
     expect(api.approveChatSlot).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+  })
+
+  it('names what a yes covers for the rest of the session', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ session_allow: 'aws ec2' })],
+    })
+    mount()
+    hover('gate')
+    const allow = await screen.findByRole('button', { name: 'Allow for this session: all aws ec2 commands Shell' })
+    // Not the filled button, and never without the line that it cannot be undone.
+    expect(allow).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it says the yes is for once.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve Shell' })).toBeNull()
+    fireEvent.click(allow)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve', expect.any(String)))
+  })
+
+  it('warns on a cloud command that cannot be undone outside Trust too', async () => {
+    api.chatSlotDetail.mockResolvedValue({
+      key: 'gate', running: true, total: 1, has_more: false, next_before: 0, messages: [permission({ soft_confirm: 'aws-s3-rb' })],
+    })
+    mount()
+    hover('gate')
+    expect(await screen.findByRole('button', { name: 'Allow once Shell' })).not.toHaveClass('bg-ok')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    // No line beside it names an Approve button.
+    expect(screen.queryByTestId('needs-me-decision-hint')).toBeNull()
   })
 
   it('a press refused as no longer pending shows the refusal as status, not the muted expired label (#18203)', async () => {
@@ -414,7 +444,7 @@ describe('NeedsMeHoverCard', () => {
     mount()
     hover('ask')
     await screen.findByText('Which tone should the notes use for the release?')
-    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask'))
+    await waitFor(() => expect(api.sessionSummary).toHaveBeenCalledWith('ask', expect.any(AbortSignal)))
     // No approval is pending, so the transcript is never fetched.
     expect(api.chatSlotDetail).not.toHaveBeenCalled()
     const q = screen.getAllByTestId('needs-me-ask').find(el => el.dataset.kind === 'question')!
@@ -548,7 +578,7 @@ describe('NeedsMeHoverCard', () => {
     container.firstElementChild!.dispatchEvent(new PointerEvent('pointerleave', { relatedTarget: card }))
     await act(async () => { vi.advanceTimersByTime(OPEN_DELAY_MS + CLOSE_GRACE_MS) })
     expect(screen.getByTestId('needs-me-card')).toBe(card)
-    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', expect.anything())
+    expect(api.chatSlotDetail).not.toHaveBeenCalledWith('ask', 80, undefined, expect.any(AbortSignal))
   })
 
   describe('closing leaves nothing on screen', () => {

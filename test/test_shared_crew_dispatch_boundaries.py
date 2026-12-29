@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from chat_test_helpers import _make_state
 from test_shared_crew_queued_admission import (
@@ -350,11 +351,14 @@ async def test_saved_definition_key_is_bound_to_definition_and_operation(install
     monkeypatch.setattr(
         workflows, "read_bounded_json", AsyncMock(return_value=({"source": "pass"}, None))
     )
+    app = web.Application()
+    app["state"] = SimpleNamespace(owner_id="")
 
     async def request(ref):
         req = make_mocked_request(
             "POST",
             f"/api/workflows/definitions/{ref}/run",
+            app=app,
             match_info={"workflow_ref": ref},
             headers={"X-Session-Key": "same-session", "Idempotency-Key": "same-key"},
         )
@@ -371,6 +375,7 @@ async def test_saved_definition_key_is_bound_to_definition_and_operation(install
     req = make_mocked_request(
         "POST",
         "/api/workflows/run",
+        app=app,
         headers={"X-Session-Key": "same-session", "Idempotency-Key": "same-key"},
     )
     other_operation = await workflows.api_workflow_run(req)

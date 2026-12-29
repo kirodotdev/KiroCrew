@@ -37,7 +37,13 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
-from kiro_crew.discord.client import EDIT_FAILED, EDIT_OK
+from kiro_crew.discord.client import (
+    DISCORD_OK,
+    DISCORD_TRANSIENT,
+    EDIT_FAILED,
+    EDIT_OK,
+    DiscordApiResult,
+)
 from kiro_crew.hooks import HOOK_REPLY, TOOL_DENY
 from kiro_crew.messaging.renderer import DONE, OutputEvent, Renderer
 from kiro_crew.session_allocation import SessionBusyError, SessionClosingError
@@ -537,6 +543,15 @@ class FakeDiscordClient:
         self, channel_id: str, text: str, files: Any, **_kw: Any
     ) -> Any:
         return await self.send_message(channel_id, text)
+
+    async def send_message_result(
+        self, channel_id: str, text: str, *, files: Any = (), **kw: Any
+    ) -> DiscordApiResult:
+        """The classified send a seal posts through; a refusal here is never a 429."""
+        mid = await self.send_message_with_files(channel_id, text, files, **kw)
+        if mid is None:
+            return DiscordApiResult(DISCORD_TRANSIENT, detail="fake send refused")
+        return DiscordApiResult(DISCORD_OK, data={"id": mid}, status=200)
 
     async def api_json(self, *_a: Any, **_kw: Any) -> Any:
         return None

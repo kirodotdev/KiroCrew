@@ -13,7 +13,8 @@ it on each call (``seams``).
 Instance fields written: ``_admission_deferring``, ``_admission_last_log``,
 ``_last_tick_ts``, ``_on_timer_running``, ``_timer_task``.
 
-Instance fields read: ``_jobs``, ``_loop``, ``_pending_removals``, ``_running``.
+Instance fields read: ``_breaker_deferred``, ``_dir``, ``_jobs``, ``_load_failed``, ``_loop``,
+``_path``, ``_pending_removals``, ``_running``.
 """
 
 from __future__ import annotations
@@ -22,9 +23,10 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from kiro_crew import host_timezone, shutdown_event
+from kiro_crew import cron_inflight, host_timezone, shutdown_event
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.schedule import _TIMER_POLL_SECS, next_wake_secs
+from kiro_crew.cron_service.service.stall_breaker import _cut_unsettled
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
@@ -51,6 +53,10 @@ def _effective_delay(self: CronService) -> float:
     Ensures the timer always wakes within _TIMER_POLL_SECS to _sync()
     externally-added jobs, even when the next job is far in the future.
     """
+    if self._claims_held:
+        # A due job stays due while claims are held, which would re-arm at zero
+        # delay; the end of the hold re-arms the timer itself (hold_claims).
+        return _TIMER_POLL_SECS
     delay = self._next_wake_secs()
     if delay is None:
         return _TIMER_POLL_SECS
@@ -62,6 +68,9 @@ def _effective_delay(self: CronService) -> float:
         # pressure. Back off to the poll cadence: the episode is
         # re-evaluated (and deferred jobs fire) within one poll of
         # posture recovery.
+        return _TIMER_POLL_SECS
+    if self._breaker_deferred and delay < _TIMER_POLL_SECS:
+        # While the breaker is pending, a withheld cut one-shot stays overdue: poll, do not spin.
         return _TIMER_POLL_SECS
     return min(delay, _TIMER_POLL_SECS)
 
@@ -136,9 +145,11 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
     # worker-thread hop: the read is filesystem (or registry) I/O.
     host_timezone.refresh_host_timezone()
     drained: list[str] = []
+    present = False
     try:
         with self._file_lock():
             self._sync()
+            present = self._path.exists()
             drained = self._drain_pending_removals_locked()
             self._save_held_run_records_locked()
     except CronStoreBusy:
@@ -154,7 +165,41 @@ def _tick_scan_locked(self: CronService) -> list[CronJob]:
     # queue append cannot block the event loop either.
     for jid in drained:
         self.audit_one_shot_removal(jid, "cron_deferred_drain")
+    if self._breaker_deferred and not self._load_failed and present:
+        # The breaker's last pass is still pending. Run it again before this snapshot,
+        # so a run the crash cut is paused or filed before the due scan sees it.
+        self._apply_loop_stall_breaker()
+    if self._breaker_deferred:
+        # Still pending: a job that lacks the park an executing run's cut calls for
+        # (_cut_unsettled, the test that keeps the pass pending), its marker's owner
+        # not known to be alive here, stays out of the due scan.
+        try:
+            markers = cron_inflight.read_markers(self._dir)
+        except OSError:
+            markers = []  # an unlistable marker directory withholds nothing
+        cut = [m for m in markers if m.owner_alive() is not True]
+        return [
+            j for j in self._jobs if not any(m.job_id == j.id and _cut_unsettled(j, m) for m in cut)
+        ]
     return list(self._jobs)
+
+
+def _reread_store(service: CronService) -> None:
+    """Refresh ``service._jobs`` from the store after the admission await. WORKER-THREAD ONLY.
+
+    Every fault keeps the cached jobs and the tick goes on, as the scan's does.
+    """
+    try:
+        service._synced_snapshot(True)
+    except CronStoreBusy:
+        logger.debug("Cron timer tick: store busy at the re-read, using in-memory snapshot")
+    except CronStoreMigrationError:
+        logger.warning(
+            "Cron timer tick: the old-location store is not moved yet at the re-read, "
+            "using the in-memory snapshot"
+        )
+    except OSError as exc:
+        logger.warning("Cron timer tick: store re-read failed, using in-memory snapshot: %s", exc)
 
 
 async def _on_timer(self: CronService) -> None:
@@ -169,14 +214,18 @@ async def _on_timer(self: CronService) -> None:
     against the returned snapshot.
 
     Brackets the whole body with ``self._on_timer_running`` so a job
-    completing during either ``to_thread`` await below (the scan, and the
-    admission check) cannot have its ``_arm_timer()`` call cancel
+    completing during any ``to_thread`` await below (the scan, the
+    admission check and the store re-read after it) cannot have its ``_arm_timer()`` call cancel
     ``self._timer_task`` out from under this sweep — see ``_arm_timer``.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     self._on_timer_running = True
     try:
+        if self._claims_held:
+            # A restart's committed hold (hold_claims): claim nothing, and keep
+            # the previous tick time so a cron minute passed now is caught up.
+            return
         snapshot = await asyncio.to_thread(self._tick_scan_locked)
         now = seams.time.time()
         # A cron minute between the previous tick and this one is due late (is_due).
@@ -200,6 +249,14 @@ async def _on_timer(self: CronService) -> None:
         # it runs anyway. Manual runs skip this scan. Fails open on unknown
         # posture; the INFO log fires once per episode, then every 15 minutes.
         decision = await asyncio.to_thread(seams.admission_check)
+
+        # Another process (the CLI) may have removed, paused or rescheduled a
+        # due job in the store during that await, and self._jobs sees it only
+        # at a store read. Re-read the store off the loop before the re-check
+        # below. A store that cannot be read leaves the cached jobs, as the
+        # tick scan above does.
+        if due:
+            await asyncio.to_thread(_reread_store, self)
 
         # The await yielded the loop: a manual run may have claimed or finished
         # a job, and a job may have been edited or disabled. Rebuild the due
@@ -244,6 +301,12 @@ async def _on_timer(self: CronService) -> None:
         elif self._admission_deferring:
             self._admission_deferring = False
             logger.info("Cron: memory posture recovered — resuming scheduled firings")
+
+        if self._claims_held:
+            # The hold was taken during an await above. The jobs stay due, and
+            # this tick does not count as seen, so its cron minute is caught up.
+            self._last_tick_ts = since
+            return
 
         if not due:
             return

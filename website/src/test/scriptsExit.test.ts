@@ -21,6 +21,7 @@ const SCRIPTS = [
   'check-phantom-classes.mjs',
   'check-restyle-ratchet.mjs',
   'patch-happy-dom-iframe.mjs',
+  'patch-pierre-diffs-row-heights.mjs',
   'check-theme-colors.mjs',
   'bundle-report.mjs',
 ]

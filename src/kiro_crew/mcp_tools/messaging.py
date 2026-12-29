@@ -57,6 +57,14 @@ _SLACK_ONLY_FIELDS: tuple[str, ...] = (
 )
 
 
+#: Said when Smart notification held the only copy of a send: the caller must not read it
+#: as seen (``notifications.inbox``).
+_HELD_SENTENCE = (
+    " But the user has Smart notification on, so it is stored and NOT shown to them. If they "
+    "must act on it or asked to be told, send it again with waits_on_person=true."
+)
+
+
 def send_message(name: str, args: dict[str, Any]) -> str:
     session = args.get("session") or ""
     if session and session not in _SESSION_TARGETS:
@@ -117,6 +125,8 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # resolves the caller identity and builds the URL, so no session key is sent.
     if args.get("include_session_link"):
         payload["include_session_link"] = True
+    if args.get("waits_on_person") is True:
+        payload["waits_on_person"] = True
     if session:
         payload["session"] = session
     # Always tell the gateway when the caller is a cron — even on a bare
@@ -265,8 +275,10 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # dashboard notification, and its target may be a room rather than a DM, so it
     # cannot borrow the DM-leg's "DM + notification" string below (that leg always
     # notifies first and only ever targets the owner's DM). Report what actually
-    # happened, keyed off the pair this call sent.
-    if payload.get("channel_type"):
+    # happened, keyed off the pair this call sent. ``channel_type`` alone is the
+    # session's own conversation (or, beside ``session="origin"``, the fallback
+    # behind the origin chat): the route's ``delivered_to`` below names that one.
+    if payload.get("channel_type") and payload.get("target_id"):
         parts = resp.get("parts", 1)
         suffix = "" if parts == 1 else f" ({parts} parts)"
         return f"Message sent to {payload['channel_type']} target {payload.get('target_id', '')}{suffix}."
@@ -294,23 +306,25 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # was intended (explicit session=slack or a channel session, or a cron —
     # which defaults to Slack) so the caller can detect the miss and retry
     # instead of reading a success string for a notification-only send.
+    held = _HELD_SENTENCE if resp.get("held") is True else ""
     if session == "slack":
         return (
             "Warning: Slack unavailable — delivered as dashboard notification only (NOT in Slack)."
+            + held
         )
     if session in _CHANNEL_SESSIONS:
         return (
             f"Warning: {session} unavailable (not connected, or no configured DM target) — "
-            f"delivered as dashboard notification only (NOT in {session})."
+            f"delivered as dashboard notification only (NOT in {session})." + held
         )
     if session:
-        return "Session injection unavailable — delivered as notification."
+        return "Session injection unavailable — delivered as notification." + held
     if is_cron:
         return (
             "Warning: Cron send reached the dashboard notification only — NOT posted to Slack "
-            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery."
+            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery." + held
         )
-    return "Notification delivered."
+    return "Notification delivered." + held
 
 
 def send_notification(name: str, args: dict[str, Any]) -> str:
@@ -545,6 +559,10 @@ def read_slack_history(name: str, args: dict[str, Any]) -> str:
     if gov_chan:
         _audit("denied")
         return f"Error: {gov_chan}"
+    oldest = args.get("oldest")
+    if oldest and "." not in oldest:
+        # Whole Unix seconds, which the schema admits: the route takes Slack's ts form.
+        args = {**args, "oldest": f"{oldest}.000000"}
     resp = mcp_core._post("/api/slack-history", args, session_key=caller)
     if resp.get("error"):
         _audit("error")
@@ -633,6 +651,21 @@ def _caption_not_sent(refusal: str) -> str:
     second ``file_send``: that would add another outbox copy and dashboard card.
     """
     return f" (description not sent: {refusal}; send the note with send_message)"
+
+
+def _upload_reply_lost(leg: str, error: object) -> str:
+    """The clause for an upload leg whose reply was lost (``transport_error``).
+
+    The gateway keeps uploading after this client stops waiting, so the file may
+    still arrive. "upload failed" reads as undelivered and the agent sends the
+    file again, so the person gets it twice. Worded as ``send_message`` words its
+    own lost reply.
+    """
+    return (
+        f" ({leg} upload outcome unknown: {error}. The gateway may still deliver this "
+        "file after this call stopped waiting. Do not send it again; look at the "
+        "destination first.)"
+    )
 
 
 def file_send(name: str, args: dict[str, Any]) -> str:
@@ -725,12 +758,12 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     )
     if d.get("error"):
         return f"Error: {d['error']}"
-    # Native channel delivery first: when the caller's session is linked to a
-    # non-Slack conversation with a document-capable transport (a Telegram
-    # chat today), the file belongs THERE — the user who asked for it is
-    # reading that surface, and the dashboard card is the fallback, not the
-    # delivery. The endpoint resolves the destination exclusively from the
-    # caller's session map entry (this tool cannot name a conversation) and
+    # Native channel delivery first: when the caller's session is linked to, or
+    # reads in, a non-Slack conversation with a document-capable transport,
+    # the file belongs THERE — the user who asked for it is reading that
+    # surface, and the dashboard card is the fallback, not the delivery. The
+    # endpoint resolves the destination only from what the gateway holds for
+    # the caller (this tool cannot name a conversation) and
     # answers ``delivered: false`` for every "no destination here" case — in
     # which case the Slack leg below runs exactly as it always has.
     #
@@ -746,6 +779,7 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # the named Slack channel.
     channel_warning = ""
     channel_skip_reason = ""
+    msg = f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
     # Resolve-half of the shared strict gate only: file_send degrades (skips
     # the native channel leg) rather than refusing when identity is absent.
     strict_key, _ = mcp_core.require_strict_session_key("file_send native delivery")
@@ -767,16 +801,17 @@ def file_send(name: str, args: dict[str, Any]) -> str:
                 {"file_path": str(dest), "filename": dest.name, "description": ""},
                 session_key=strict_key,
             )
+            if channel_resp.get("transport_error"):
+                return msg + _upload_reply_lost("channel", channel_resp["error"]) + caption_note
             if not channel_resp.get("delivered"):
                 failed = channel_resp.get("error") or channel_resp.get("skipped") or "not delivered"
                 return f"Error: {failed}"
         if channel_resp.get("delivered"):
             via = channel_resp.get("channel_type") or "channel"
-            msg = (
-                f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
-            )
             return f"{msg} (delivered to {via}){caption_note}"
-        if channel_resp.get("error"):
+        if channel_resp.get("transport_error"):
+            channel_warning = _upload_reply_lost("channel", channel_resp["error"])
+        elif channel_resp.get("error"):
             channel_warning = f" (channel upload failed: {channel_resp['error']})"
         elif channel_resp.get("skipped"):
             # A SKIP is the endpoint's "no destination here" answer, and it
@@ -841,7 +876,9 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             # Same rule as the linked chat above: deliver once, without the caption.
             slack_caption_note = _caption_not_sent(str(slack_resp["error"]))
             slack_resp = mcp_core._post("/api/slack/upload-file", {**slack_body, "description": ""})
-        if slack_resp.get("error"):
+        if slack_resp.get("transport_error"):
+            slack_warning = _upload_reply_lost("Slack", slack_resp["error"]) + slack_caption_note
+        elif slack_resp.get("error"):
             slack_warning = f" (Slack upload failed: {slack_resp['error']})"
         elif slack_resp.get("skipped"):
             # Same three-state response as the channel leg above, same rule: a
@@ -852,7 +889,6 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             # every resolved identity (owner DM, session-map thread, tracked
             # channel) — not just Slack-linked threads.
             slack_warning = " (delivered to Slack)" + slack_caption_note
-    msg = f"File sent: {dest.name} ({echo_desc})" if echo_desc else f"File sent: {dest.name}"
     return msg + channel_warning + slack_warning
 
 

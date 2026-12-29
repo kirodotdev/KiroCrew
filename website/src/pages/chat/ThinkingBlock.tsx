@@ -56,7 +56,13 @@ function liveTail(content: string): string {
  * dim pre-wrapped text rather than markdown -- thought streams are often
  * partial/ill-formed and shouldn't run through the markdown renderer.
  */
-function ThinkingBlock({ content, disclosureKey }: { content: string; disclosureKey?: string }) {
+function ThinkingBlock({ content, disclosureKey, live = false }: {
+  content: string
+  disclosureKey?: string
+  /** The row belongs to a turn that is still running, so more reasoning can
+   *  arrive. Read once, at mount; a later change moves nothing. */
+  live?: boolean
+}) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Held outside the row: the transcript is virtualised, so this block is
   // unmounted whenever its row leaves the mounted window.
@@ -73,7 +79,7 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // can tell an upward move from a downward one. null = nothing observed yet.
   const lastPos = useRef<TailPosition | null>(null)
   // The two refs above, kept outside the row like the open state.
-  const { read: readScroll, write: writeScroll } = useRowScroll(disclosureKey)
+  const { read: readScroll, write: writeScroll, backed: scrollBacked } = useRowScroll(disclosureKey)
   const remember = useCallback((el: HTMLElement) => {
     writeScroll({ top: el.scrollTop, following: autoScroll.current })
   }, [writeScroll])
@@ -84,12 +90,23 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // top, where the latch effect below reads a settled trace and releases, so
   // the box goes back where it was with its latch. A layout effect: a row that
   // mounts open has no height animation to hide a frame painted at the top.
+  // With nothing saved (the reader just switched into this session), a block
+  // that mounts open in a running turn starts at its end with its latch, as it
+  // would in a turn watched from its start; a finished one starts at its top.
+  // `live` counts only on the effect's first run, so a turn that starts later
+  // never moves a reader who is reading the block from its top. Only a store
+  // can tell a first mount from a remount, so a host without one keeps the
+  // plain path: a remount there must not re-arm a reader who scrolled up.
+  const liveAtMount = useRef(live && scrollBacked)
   useLayoutEffect(() => {
     const el = bodyRef.current
+    const fresh = liveAtMount.current
+    liveAtMount.current = false
+    if (!el) return
     const saved = readScroll()
-    if (!el || !saved) return
-    el.scrollTop = saved.following ? el.scrollHeight : saved.top
-    autoScroll.current = saved.following
+    if (!saved && !fresh) return
+    el.scrollTop = !saved || saved.following ? el.scrollHeight : saved.top
+    autoScroll.current = saved ? saved.following : true
     lastPos.current = tailPosition(el)
   }, [readScroll])
 
@@ -282,7 +299,9 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
             data-clipped={clipped ? 'true' : 'false'}
             className="flex-1 min-w-0 overflow-hidden whitespace-nowrap opacity-70 leading-5 text-[12px]"
             style={clipped ? { maskImage: fade, WebkitMaskImage: fade } : undefined}
-          >{tail}</span>
+          >{/* Base stays LTR: the scroll-to-right effect and the left fade assume the
+              newest text sits at the right edge, which an RTL-resolved line would flip. */}
+          <bdi dir="ltr">{tail}</bdi></span>
         )}
       </button>
       {expanded && (
@@ -335,7 +354,7 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                 <AppendOnlyText
                   text={shown}
                   className="py-1 text-muted whitespace-pre-wrap"
-                  style={{ wordBreak: 'break-word' }}
+                  dir="auto" style={{ wordBreak: 'break-word', unicodeBidi: 'plaintext' }}
                 />
               </div>
             </div>

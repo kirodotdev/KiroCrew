@@ -45,7 +45,7 @@ _REPO = "kirodotdev/KiroCrew"
 _SHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 _OTHER_SHA = "0123456789abcdef0123456789abcdef01234567"
 _OPUS = "Opus 5.5 Review"
-_GPT = "GPT 6.1 Review"
+_GPT = "GPT 6.2 Review"
 
 needs_bash = pytest.mark.skipif(
     os.name == "nt" or shutil.which("bash") is None,

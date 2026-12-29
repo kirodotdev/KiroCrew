@@ -1,4 +1,5 @@
-"""The worker pool for the reads a claim and an agent binding make before they send.
+"""The worker pool for the reads a claim and an agent binding make before they send,
+and for the ones gatewayd makes to identify a registering stub.
 
 A claim frame carries the runtime's start token and a binding its confinement
 tier, and both are read off the event loop because a ``/proc`` read can wedge on
@@ -6,7 +7,10 @@ a D-state target. They run here, not on :func:`kiro_crew.executors.subprocess_ex
 that pool serves teardown that can block on a wedged kernel resource (PTY closes,
 ``ps``/``pgrep`` spawns, process-tree kills), and a claim queued behind its busy
 workers spent its whole time budget waiting, so the session's stubs were left
-unclaimed and its strict Kiro Crew tools refused writes.
+unclaimed and its strict Kiro Crew tools refused writes. gatewayd's own peer walk
+and start-token snapshot share that pool with its backend kills, so a stub that
+registered while the kills held every worker waited for them before it had an
+identity.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 #: Workers for the reads; each is one short /proc or profile read, so a few
-#: cover the claims of many sessions starting at once.
+#: cover the claims, or in gatewayd the registrations, of many sessions starting at once.
 MAX_CLAIM_WORKERS = 4
 
 _pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data

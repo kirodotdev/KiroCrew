@@ -155,6 +155,37 @@ class TestRoute:
 
         assert resp.status == 503
 
+    async def test_a_commit_answer_counts_claimed_cron_runs_and_leaves_idle_alone(self):
+        # A claimed run waiting out its jitter and an unfinished fire: the census
+        # leaves both out, so `idle` stays true and only the new field counts them.
+        done = MagicMock(done=MagicMock(return_value=True))
+        running = MagicMock(done=MagicMock(return_value=False))
+        orch = SimpleNamespace(
+            cron_svc=SimpleNamespace(claimed_run_count=lambda: 1),
+            _cron_fires_in_flight={running, done},
+            _cron_runs_holding=set(),
+        )
+        state = SimpleNamespace()
+        restart_admission.wire(state, orch)
+        # Only the cron seam is the wired one; the census and admission are stubs.
+        state._quiescence_probe = MagicMock(return_value=_census())
+        state._restart_admission = AsyncMock(
+            return_value=restart_admission.RestartAdmission(True, "", _census())
+        )
+        state._restart_release = AsyncMock()
+        req = _request(state._quiescence_probe, body={"commit": True})
+        req.app["state"] = state
+        try:
+            body = json.loads((await restart_gate.api_restart_when_idle(req)).body)
+            assert (body["idle"], body["cron_claims"]) == (True, 2)
+            plain = _request(state._quiescence_probe)
+            plain.app["state"] = state
+            assert "cron_claims" not in json.loads(
+                (await restart_gate.api_restart_when_idle(plain)).body
+            )
+        finally:
+            restart_gate._cancel_commit_hold(state)
+
     async def test_a_recent_chat_with_no_running_work_reads_idle_for_the_explicit_ask(self):
         probe = MagicMock(return_value=_census(since_input_secs=10.0))
 

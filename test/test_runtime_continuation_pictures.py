@@ -792,6 +792,8 @@ SITES = {
         "child_stop_continuation -> marker HOOK_CONTINUATION_RECOVERY_PREFIX",
         "child_stop_continuation -> parse_hook_continuations",
     ],
+    # A steer of fixed wording and two numbers, text only: it quotes nothing.
+    "subagent_manager/limit_bail.py": ["warn_near_turn_limit -> steer_notice_into_refused_turn"],
     # The dashboard queues each as a recovery entry, and the turn that runs a
     # runner-written one sends it as injected context (``_turn_build_prompt``).
     # A replay of the person's own message stays theirs.
@@ -812,6 +814,8 @@ SITES = {
     ],
     "dashboard/chat_turn/turn_ending.py": ["_turn_ending_chain -> build_infra_retry_prompt"],
     "dashboard/chat_turn/acp_recovery.py": [
+        # Fixed wording after an oversized conversation was made smaller.
+        "_on_acp_context_overflow -> marker POSTTOKEN_RECOVERY_PREFIX",
         "_on_acp_retryable -> build_recovery_requeue",
         "_on_acp_session_not_found -> build_recovery_requeue",
         "_on_process_died -> build_recovery_requeue",
@@ -826,6 +830,7 @@ SITES = {
         "<module> -> marker BUSY_RECOVERY_PREFIX",
         "<module> -> marker COMPACTION_RECOVERY_PREFIX",
         "<module> -> marker CONN_RECOVERY_PREFIX",
+        "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
@@ -848,6 +853,21 @@ SITES = {
         "_steer_policy_notice -> build_refusal_steer_notice",
         "_steer_policy_notice -> marker REFUSAL_INBAND_RECOVERY_PREFIX",
     ],
+    # A steer; the turn queued in its place is enqueued as injected text.
+    "dashboard/chat_turn/approval_defer.py": [
+        "_pass_on_answer -> steer_notice_into_refused_turn",
+    ],
+    # The turn, started or queued as injected text, and the notes, which join the next
+    # prompt's own injected lines.
+    "dashboard/approval_news.py": ["<module> -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX"],
+    # The text of both: the turn above, and a sub-agent run's next prompt.
+    "dashboard/deferred_approvals.py": [
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+    ],
+    # A steer; the run's next prompt is sent as injected context, like its others.
+    "late_approvals.py": ["_tell -> steer_notice_into_refused_turn"],
     "deny_notice.py": [
         "build_refused_turn_resume_prompt -> build_refusal_steer_notice",
         "steer_refusal_notice -> build_refusal_steer_notice",

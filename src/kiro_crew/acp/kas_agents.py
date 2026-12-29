@@ -69,6 +69,7 @@ imports every name they define and stays their import path and patch surface, as
 
 from __future__ import annotations
 
+import fnmatch
 import importlib as _importlib
 import json
 import logging
@@ -79,7 +80,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup  # noqa: F401
-from kiro_crew import _facade_mirror, platform_compat
+from kiro_crew import _facade_mirror, platform_compat, verdict_log
 from kiro_crew.acp import kas_engine_features as engine  # noqa: F401
 from kiro_crew.acp import kas_env_launch, session_label  # noqa: F401
 from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
@@ -87,7 +88,6 @@ from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
     NOT_RUN_INSECURE_URL,
     NOT_RUN_REGISTRY,
     NOT_RUN_REGISTRY_IF_GOVERNED,
-    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
     _project_mcp_servers,
 )
@@ -179,6 +179,7 @@ from kiro_crew.acp.kas_prompt import (
     _KAS_FALLBACK_PROMPT_AGENTS,
     _PROMPT_FILE_SCHEME,
     prompt_file_path,
+    prompt_file_spelling,
     spec_prompt,
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
@@ -190,6 +191,7 @@ from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases,
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
 from kiro_crew.acp.kas_spec_denies import (
     denied_command_items,
+    hook_added_shell_ask,
     spec_denies_record,
     uncarried_denied_commands,
     web_fetch_carried,
@@ -295,6 +297,7 @@ def spec_keys_without_carrier(
     oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
+    names_per_tool_exclusions: bool = False,
 ) -> list[str]:
     """What *spec* sets that the session runs without, sorted.
 
@@ -321,9 +324,15 @@ def spec_keys_without_carrier(
     a confidential block that keeps a ``clientId`` is sent and so not named.
     *oauth_features* are the engine's ``oauth`` wire features
     (``kas_engine_features.version_features``): a block that keeps only a ``mode``
-    the engine takes is sent, and so not named.
+    the engine takes is sent, and so not named. *names_per_tool_exclusions* says the
+    backend applies only a whole-server ``excludedTools`` entry (Strands); each other
+    entry is then named as ``excludedTools[<entry>]``.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
+    if names_per_tool_exclusions:
+        from kiro_crew.providers.mirrors.strands import unapplied_excluded_tools
+
+        lost.extend(f"excludedTools[{entry}]" for entry in unapplied_excluded_tools(spec))
     lost.extend(projected_resources(spec.get("resources"))[1])
     if user_tool_aliases(spec.get("toolAliases")):
         lost.append("toolAliases")
@@ -567,7 +576,7 @@ def resolve_prompt(
     except (OSError, RuntimeError) as exc:  # ``~nosuchuser``, a symlink loop
         bad = f"agent {agent_id!r} prompt path {ref!r} cannot be resolved: {exc}"
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
-    if _is_unsafe_prompt_path(path):
+    if _is_unsafe_prompt_path(path, prompt_file_spelling(ref, agents_dir)):
         raise KasAgentTranslationError(
             f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
             "refusing to inline it"
@@ -616,6 +625,34 @@ def resolve_prompt(
 # spec that withholds ``fs_read`` on kiro-cli withholds the same reads here.
 
 
+#: KAS's background job tools. KAS adds them beside an allowlisted shell itself
+#: (``tools/tool-filter.ts`` step 2c), except when its Default v2 deferral holds
+#: them in the ``load_resource`` catalogue: that filter (``scopeDeferred``) sees
+#: the deferred tools alone, without the shell pinned on the belt, and drops them,
+#: so the model had no ``job_cancel``. Named here they survive it. The engine's
+#: pool holds them only with the session's ``universalBackgroundTool`` on, so the
+#: names mount nothing in a session without jobs.
+_KAS_JOB_TOOL_IDS: tuple[str, ...] = ("job_list", "job_cancel")
+#: What admits KAS's job shell: its two ids and their ``shell`` tag, each matched
+#: by an allowlist entry exactly or as a ``*``/``?`` glob (``execute_*``).
+_KAS_JOB_SHELL_NAMES: tuple[str, ...] = ("execute_bash", "execute_pwsh", "shell")
+
+
+def _names_job_shell(entries: list[str]) -> bool:
+    """Whether a tool list entry names KAS's job shell (:data:`_KAS_JOB_SHELL_NAMES`).
+
+    Matched as KAS's ``globMatch`` does: an exact id admits either shell (KAS's
+    alias pair), a glob knows only ``*`` and ``?`` (``[`` is literal) and meets
+    only the shell this session runs, plus the ``shell`` tag.
+    """
+    session = ("execute_pwsh" if platform_compat.IS_WINDOWS else "execute_bash", "shell")
+    return any(
+        t in _KAS_JOB_SHELL_NAMES
+        or any(fnmatch.fnmatchcase(n, t.replace("[", "[[]")) for n in session)
+        for t in entries
+    )
+
+
 def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     """Resolve the tool allowlist, failing closed when the spec is silent.
 
@@ -623,6 +660,8 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     different type from a list, so it cannot simply be passed through. A list
     is spelled out in KAS's own tool ids as well as the spec's
     (:func:`expand_kiro_cli_tool_names`), because the engine translates nothing.
+    A list with the shell also names the job tools (:data:`_KAS_JOB_TOOL_IDS`),
+    unless the spec's ``excludedTools`` withholds the shell.
     """
     raw = spec.get("tools")
     if raw == "*":
@@ -631,7 +670,14 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
         entries = [t for t in raw if isinstance(t, str) and t]
         if "*" in entries:
             return "*"
-        return expand_kiro_cli_tool_names(entries)
+        tools = expand_kiro_cli_tool_names(entries)
+        excluded = spec.get("excludedTools")
+        withheld = expand_kiro_cli_tool_names(
+            [t for t in excluded if isinstance(t, str) and t] if isinstance(excluded, list) else []
+        )
+        if _names_job_shell(tools) and not _names_job_shell(withheld):
+            tools += [t for t in _KAS_JOB_TOOL_IDS if t not in tools]
+        return tools
     # Absent or malformed: KAS would resolve this to zero tools anyway. Emit that
     # explicitly and say so, rather than inferring an allowlist nobody wrote.
     logger.warning(
@@ -695,7 +741,10 @@ def _ceiling_permitted(
     Each entry is asked of *permits* under Crew's name for it (``subagent`` as
     ``use_subagent``). It fails closed: what is dropped here keeps prompting.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("ceiling withholds", agent_id)
     if not isinstance(allowed_tools, list):
+        verdict_log.end(logger, verdict)
         return []
     permitted: list[str] = []
     withheld: list[str] = []
@@ -715,9 +764,13 @@ def _ceiling_permitted(
         if exact not in permitted
     ]
     permitted.extend(stand_ins)
-    if withheld:
+    if not withheld:
+        verdict_log.end(logger, verdict)
+    else:
         names = ", ".join(sorted(withheld))
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: the governance ceiling withholds auto-approval for %s; "
             "projecting no rule for them, so they keep prompting%s",
             agent_id,
@@ -784,17 +837,20 @@ def _audit_permission_decision(refs: str, outcome: str, reason: str, agent_id: s
         logger.debug("SEL audit unavailable for KAS projection decision", exc_info=True)
 
 
-def _audit_skill_scope(rules: tuple[dict[str, Any], ...], agent_id: str) -> None:
+def _audit_skill_scope(
+    rules: tuple[dict[str, Any], ...], agent_id: str, *, replaces: bool = False
+) -> None:
     """Record the skill-scope denies a projection adds in the security event log.
 
     They narrow only, so no ceiling decides them, but they are part of the session's
-    permission policy and the trail must be able to reconstruct it. Never fails the
-    projection on an audit error.
+    permission policy and the trail must be able to reconstruct it. *replaces*
+    says that *rules* took the place of those recorded for this agent before them. Never
+    fails the projection on an audit error.
     """
     try:
         sel().log_api_access(
             caller="system",
-            operation="kas_skill_scope_denied",
+            operation="kas_skill_scope_replaced" if replaces else "kas_skill_scope_denied",
             outcome="ok",
             source="kas_agent_projection",
             resources=f"{_skill_scope_summary(rules)} for agent {agent_id or '?'}",
@@ -1094,6 +1150,7 @@ def to_client_custom_agent(
         policy=untranslated_policy,
         commands=answered_commands,
         commands_answered=CREW_ANSWERED_COMMANDS_KEY in out,
+        hook_shell_ask=hook_added_shell_ask(unhooked, permissions),
     )
     # A plain-URL `web_fetch.trusted` grant, held back by any blocked match, and
     # the blocked entries the gate refuses; with the asks above, a fetch they hold
@@ -1134,7 +1191,7 @@ def to_client_custom_agent(
         spec, authored_policy, tools_settings, "fs_write"
     ):
         out[CREW_ANSWERED_PATHS_KEY] = answered_paths
-    # The read tool's `allowedPaths`, answered alike (`gate_tiers._spec_read_granted`).
+    # The read tool's `allowedPaths`, answered alike (`gate_spec_tiers._spec_read_granted`).
     read_paths = crew_answered_read_paths(tools_settings)
     if read_paths and not _allowed_commands_withheld(
         spec, authored_policy, tools_settings, "fs_read"
@@ -1428,6 +1485,7 @@ def pre_tool_hook_matchers(
     *,
     session_key: str = "",
     checkout: str | None = None,
+    store_hooks: bool = True,
 ) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
@@ -1454,21 +1512,23 @@ def pre_tool_hook_matchers(
     auto-approval away from every other chat. With no *session_key* yet (a pooled
     runtime projected before any session claims it) every scoped hook counts:
     withholding costs a permission prompt, and the gate then decides from the
-    claiming session.
+    claiming session. So does a *session_key* whose bot or folder lookup failed
+    (:func:`kiro_crew.hook_scope.gating_scope_of`).
+
+    *store_hooks* False leaves the Hooks page's store out, for a turn on which
+    its hooks never refuse (a cron turn).
     """
-    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+    from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
-        store = get_global_hook_store() or persisted_hook_store()
-        hooks = [
-            *spec_script_hooks(agent_id, spec),
-            *store.list_all(),
-            *user_hook_files(),
-            *project_hook_files_for_gating(checkout),
-        ]
+        hooks = [*spec_script_hooks(agent_id, spec)]
+        if store_hooks:
+            hooks += (get_global_hook_store() or persisted_hook_store()).list_all()
+        file_hooks = [*user_hook_files(), *project_hook_files_for_gating(checkout)]
+        hooks += file_hooks
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1477,14 +1537,19 @@ def pre_tool_hook_matchers(
         )
         return ("*",)
     key = str(session_key or "")
-    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    scope = gating_scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    # A hook file's regex matcher (``matcher_mode == "regex"``) is not a glob the
+    # projection can read, so it counts as covering every call: withholding costs a
+    # permission request, and the gate then fires the hook with its regex. A
+    # Hooks-page hook's tool matcher is a glob whatever its mode, as the gate reads it.
+    regex_ids = {id(h) for h in file_hooks if h.matcher_mode == "regex"}
     return tuple(
-        h.matcher
+        "*" if id(h) in regex_ids else h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
         and h.command.strip()
-        and (not key or not is_scoped(h) or in_scope(h, scope, key))
+        and (not key or not is_scoped(h) or scope is None or in_scope(h, scope, key))
     )
 
 

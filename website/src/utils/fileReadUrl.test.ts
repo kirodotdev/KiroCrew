@@ -6,6 +6,7 @@ import {
   fileOfficePreviewUrl,
   fileOfficeSlidesUrl,
   fileOfficeSlideUrl,
+  fileOfficeDeckUrl,
   partialDownloadName,
 } from './fileReadUrl'
 
@@ -28,6 +29,7 @@ const builders: Array<[string, (p: string) => string, string]> = [
   ['fileStreamUrl', fileStreamUrl, '/api/file-stream'],
   ['fileOfficePreviewUrl', fileOfficePreviewUrl, '/api/file-office-preview'],
   ['fileOfficeSlidesUrl', fileOfficeSlidesUrl, '/api/file-office-slides'],
+  ['fileOfficeDeckUrl', fileOfficeDeckUrl, '/api/file-office-deck'],
 ]
 
 describe('file endpoint URL builders', () => {

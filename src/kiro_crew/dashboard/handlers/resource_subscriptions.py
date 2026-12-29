@@ -137,20 +137,27 @@ def _store_unreadable(
     )
 
 
-def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
-    """One subscription as the tools and the CLI show it."""
+def _row(record: "HolderRecord", uri: str, wakes_per_day: Optional[int]) -> dict[str, Any]:
+    """One subscription as the tools and the CLI show it.
+
+    *wakes_per_day* is the daily budget in force (0 = no limit); None when the
+    caller cannot know it, and then no budget pause is inferred from the count.
+    """
     meta = record.subscriptions.get(uri)
     if record.paused_reason:
         state, reason = "paused", record.paused_reason
+    elif record.dormant_reason:
+        state, reason = "paused", record.dormant_reason
     elif uri in record.paused_uris:
         state, reason = "paused", record.paused_uris[uri]
     else:
         state, reason = "active", ""
-    from kiro_crew.dashboard.resource_wakes import WAKES_PER_DAY, utc_day
+    from kiro_crew.dashboard.resource_wakes import utc_day
 
     wakes = meta.wakes if meta is not None and meta.wake_day == utc_day() else 0
-    if state == "active" and wakes >= WAKES_PER_DAY:
-        state, reason = "paused", f"{WAKES_PER_DAY} wakes today; resumes at the next UTC day"
+    if state == "active" and wakes_per_day and wakes >= wakes_per_day:
+        state = "paused"
+        reason = f"daily limit of {wakes_per_day} wakes reached; resumes at the next UTC day"
     return {
         "id": meta.id if meta is not None else "",
         "server": record.server,
@@ -162,12 +169,12 @@ def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
     }
 
 
-def rows_for(records: "list[HolderRecord]") -> list[dict[str, Any]]:
+def rows_for(records: "list[HolderRecord]", wakes_per_day: Optional[int]) -> list[dict[str, Any]]:
     """Every subscription in *records*, each as :func:`_row`, in a stable order."""
     rows = []
     for record in records:
         for uri in [*record.uris, *(u for u in record.paused_uris if u not in record.uris)]:
-            row = _row(record, uri)
+            row = _row(record, uri, wakes_per_day)
             row["session_key"] = record.session_key
             rows.append(row)
     return sorted(rows, key=lambda r: (r["session_key"], r["server"], r["uri"]))
@@ -202,8 +209,10 @@ def _require_internal(request: web.Request, operation: str) -> Optional[web.Resp
     return web.json_response({"error": "forbidden", "code": "internal_secret_required"}, status=403)
 
 
-async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[web.Response]]:
-    """The vetted calling session, or the refusal to return.
+async def _caller(
+    request: web.Request, operation: str, thing: str = "resource subscriptions"
+) -> tuple[str, Optional[web.Response]]:
+    """The vetted calling session, or the refusal to return. *thing* names what it asks for.
 
     ``_recognize_session`` audits the recognition as allowed, so each refusal it
     lets through here is audited as denied with its reason, as
@@ -221,7 +230,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", refusal
     if sk == "dashboard:ui":
         _audit(sk, operation, "denied", "dashboard_ui")
-        return "", _refused(REFUSED_IDENTITY, "a subscription belongs to a session, not the UI")
+        return "", _refused(REFUSED_IDENTITY, f"{thing} belong to a session, not the UI")
     # A bare X-Session-Key is the caller's own word, and any holder of the
     # internal secret can name another session's key. Attestation reads key
     # files, so it runs off the event loop.
@@ -230,9 +239,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", _refused(REFUSED_IDENTITY, "this session could not be verified")
     if _is_restricted_session(state, request):
         _audit(sk, operation, "denied", "restricted_session")
-        return "", _refused(
-            REFUSED_IDENTITY, "resource subscriptions are not available in this session mode"
-        )
+        return "", _refused(REFUSED_IDENTITY, f"{thing} are not available in this session mode")
     return sk, None
 
 
@@ -284,6 +291,16 @@ async def _body(request: web.Request) -> Optional[dict[str, Any]]:
 async def api_resource_subscribe(request: web.Request) -> web.Response:
     """POST /api/resource-subscriptions — subscribe the calling session (§4.9.3)."""
     operation = "resource_subscribe"
+    state = request.app["state"]
+    from kiro_crew.dashboard.resource_wakes import event_service_on
+
+    events = event_service_on()
+    turn = None
+    if events:
+        from kiro_crew.dashboard import resource_event_sink as sink
+
+        # The calling tab, its turn and the turn's right, read before anything is awaited.
+        turn = sink.calling_turn(state, request.headers.get("X-Session-Key", ""))
     sk, refusal = await _caller(request, operation)
     if refusal is not None:
         return refusal
@@ -314,9 +331,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         return _still_starting(sk, operation)
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-    # A surfaced tab is not enough: wake delivery and every closure check key
-    # on a ``dashboard:`` session, so any other key would never be delivered
-    # to or retired once its tab went away.
+    # Subscriptions are accepted only for ``dashboard:`` sessions. A Task Runner
+    # result chat's close does not retire its ``taskrunner:`` records yet
+    # (``session_closure_recorded`` accepts ``dashboard:`` keys only), so
+    # admitting it would leave a persisted holder behind; a channel or cron key
+    # has no wake tab and is refused too.
     if not sk.startswith("dashboard:") or not dashboard_slot_key(sk):
         _audit(sk, operation, "denied", f"server={server} refused={REFUSED_NO_DASHBOARD_SLOT}")
         return _refused(
@@ -326,8 +345,14 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
+    bind_for = None
+    if events:
+        bind_for, refused = await sink.bind_for_call(state, turn, sk, server, uri, instruction)
+        if refused:
+            _audit(sk, operation, "denied", f"server={server} refused=not_own_chat")
+            return _refused(REFUSED_NO_DASHBOARD_SLOT, refused)
     try:
-        reply = await service.subscribe(sk, server, uri, instruction=instruction)
+        reply = await service.subscribe(sk, server, uri, instruction=instruction, bind_for=bind_for)
     except SubscribeRefused as exc:
         _audit(sk, operation, "denied", f"server={server} refused={exc.code}")
         return _refused(exc.code, str(exc))
@@ -365,7 +390,7 @@ async def api_resource_subscriptions_list(request: web.Request) -> web.Response:
         return _still_starting(sk, operation)
     if service.store_unreadable:
         return _store_unreadable(sk, operation)
-    rows = rows_for(service.records(sk))
+    rows = rows_for(service.records(sk), service.wakes_per_day)
     for row in rows:
         row.pop("session_key")
     return web.json_response({"ok": True, "subscriptions": rows})

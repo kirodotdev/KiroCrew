@@ -9,14 +9,18 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_network_urls``,
-``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``, ``_mcp_reattempt_waiting``,
-``_mcp_seen_starting``, ``_mcp_sign_in_completed``,
-``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``, ``_mcp_sign_in_needed``,
+``_mcp_pre_registered``, ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``,
+``_mcp_reattempt_phase``, ``_mcp_reattempt_waiting``, ``_mcp_seen_starting``,
+``_mcp_sign_in_completed``, ``_mcp_sign_in_dropped``,
+``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``, ``_mcp_wire_servers``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
 Instance fields read: ``_mcp_report``, ``_queue``, ``_runtime``, ``_session_id``,
 ``_session_key``, ``_watchdog``.
+
+The lists cover the ``self``-first functions only; ``_await_sign_in`` and
+``_try_saved_sign_in`` take the handle as ``handle`` and write fields through it too.
 """
 
 from __future__ import annotations
@@ -24,10 +28,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
+import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
@@ -42,8 +47,11 @@ from kiro_crew.acp.mcp_reattempt import (
     is_recoverable_auth_failure,
     is_refused_sign_in,
     is_sse_fallback_failure,
+    is_sse_passing_failure,
     is_start_timeout_failure,
+    mcp_pre_registered,
 )
+from kiro_crew.acp.mcp_report_bound import blocked_on
 from kiro_crew.acp.mcp_session_report import (
     BUCKET_CAP,
     NAME_CAP,
@@ -53,18 +61,22 @@ from kiro_crew.acp.mcp_session_report import (
     sanitize_sink_text,
 )
 from kiro_crew.acp.oauth_offline import with_google_offline_access
+from kiro_crew.acp.session_handle_mcp_ask import offer_held_ask
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
     AcpRuntimeDead,
     AcpRuntimeError,
 )
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
     METHOD_KAS_MCP_STATUS,
     JsonRpcMessage,
 )
+from kiro_crew.config.paths import kiro_home
+from kiro_crew.kas_watch_census import WatchedTree, describe, heavy_trees
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -311,8 +323,10 @@ def record_mcp_launches(self: AcpSessionHandle, spec: Any, wire_servers: Any) ->
         logger.debug("session %s: MCP launch roster not recorded", self._session_id, exc_info=True)
         roster, refused = {}, 0
     self._mcp_launches = roster
+    self._mcp_wire_servers = list(wire_servers) if isinstance(wire_servers, list) else []
     self._mcp_network_urls = mcp_network_urls(spec, wire_servers)
     self._mcp_network_servers = frozenset(self._mcp_network_urls)
+    self._mcp_pre_registered = mcp_pre_registered(spec, wire_servers, self._mcp_network_urls)
     if refused:
         logger.warning(
             "session %s: %d MCP server launch(es) past the roster bounds are not "
@@ -546,10 +560,16 @@ async def wait_mcp_ready(
         _hold_reattempted(readiness, reattempted)
         while readiness.failure:
             if not _reattempt_timed_out_start(self, readiness, reattempted):
+                failure = readiness.failure
+                heavy: list[WatchedTree] = []
+                if sys.platform == "darwin" and _is_spawn_ebadf(failure):
+                    # macOS kqueue keeps one descriptor per watched entry. Keep the
+                    # bounded filesystem walk off the event loop and off other hosts.
+                    heavy = await asyncio.to_thread(_heavy_watched_trees, self)
                 raise AcpRuntimeError(
-                    f"KAS managed MCP initialization failed: {readiness.failure}"
-                    + _missing_cwd_hint(self, readiness.failure)
-                    + _spawn_ebadf_hint(readiness.failure)
+                    f"KAS managed MCP initialization failed: {failure}"
+                    + _missing_cwd_hint(self, failure)
+                    + _spawn_ebadf_hint(failure, heavy)
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
@@ -592,14 +612,15 @@ class KasGovernanceOffError(AcpRuntimeError):
     """
 
     transient = True
+    new_start_reads_again = False
 
 
 def _governance_off_message() -> str:
     return (
         "This chat could not start: Kiro could not read your organization's MCP "
-        "settings for the sign-in on this machine, so the tools this chat needs were "
-        "turned off. If sending again fails the same way, sign out of Kiro and sign in "
-        "again, or ask your organization's admin to check its MCP settings."
+        "settings, so the tools this chat needs were turned off. Check that this "
+        "machine is online and that your Kiro sign-in or API key still works, then send "
+        "again. If it still fails, ask your organization's admin to check its MCP settings."
     )
 
 
@@ -688,16 +709,53 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
     )
 
 
-def _spawn_ebadf_hint(failure: str) -> str:
+def _is_spawn_ebadf(failure: str) -> bool:
+    return "spawn EBADF" in failure
+
+
+def _heavy_watched_trees(handle: AcpSessionHandle) -> list[WatchedTree]:
+    """macOS KAS-watched trees, home and cwd, large enough to exhaust descriptors."""
+    if sys.platform != "darwin":
+        return []
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    kiro_dirs = [kiro_home()]
+    cwd = getattr(handle, "_bound_cwd", "") or ""
+    if cwd:
+        kiro_dirs.append(Path(cwd) / ".kiro")
+    try:
+        return heavy_trees(kiro_dirs, janitor_agents_dir=kiro_agents_dir())
+    except (OSError, ValueError):
+        return []
+
+
+def _spawn_ebadf_hint(failure: str, heavy: list[WatchedTree]) -> str:
     """Give the way forward for a ``spawn EBADF`` readiness failure, or nothing.
 
-    On a host where kiro-cli kept a numbered copy of Crew's agent files on every
-    rewrite, the engine holds one handle per file in the agents directory and then
-    starts no process at all. A restart ends that engine, and the boot sweep of
-    :mod:`kiro_crew.agents_janitor` removes the copies.
+    On macOS, kqueue holds one descriptor per watched entry. When a watched
+    directory holds the person's own files (*heavy*, largest first), only moving
+    unrelated contents or a named nested directory out helps: a restart starts
+    the same watch again. A watched root itself remains in place because it can
+    contain active Kiro settings. Numbered copies of Crew-owned specs are
+    excluded only in the directory the boot janitor reclaims. On other platforms,
+    and when no person's directory is known to be heavy, retain the general
+    restart advice without asserting the macOS descriptor diagnosis.
     """
-    if "spawn EBADF" not in failure:
+    if not _is_spawn_ebadf(failure):
         return ""
+    if sys.platform == "darwin" and heavy:
+        tree = heavy[0]
+        if tree.heaviest == tree.path:
+            remedy = (
+                f" inspect {tree.path} and move only unrelated files inside it out of .kiro;"
+                " never move the watched directory itself, then start a new chat"
+            )
+        else:
+            remedy = f" move {tree.heaviest} out of .kiro, then start a new chat"
+        return (
+            f". {describe(tree)}, and it keeps one descriptor per watched file;"
+            f"{remedy} (a restart does not help)"
+        )
     return ". Restart Kiro Crew, then try again."
 
 
@@ -1191,6 +1249,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                     dropped += 1
             self._mcp_sign_in_needed.discard(name)
             self._mcp_reattempt_waiting.discard(name)
+            self._mcp_reattempt_phase.pop(name, None)
             # A tokenless probe answers the same with or without a grant, so its
             # answer is spent once the server is up or switched off.
             if name in self._mcp_sign_in_spent or len(self._mcp_sign_in_spent) < BUCKET_CAP:
@@ -1198,6 +1257,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             probe = self._mcp_sign_in_probes.get(name)
             if probe is not None:
                 probe.cancel()
+            self._mcp_sign_in_kept_apart.discard(name)
             if name in self._mcp_sign_in_probed:
                 self._mcp_sign_in_probed.discard(name)
                 self._mcp_report.set_unauthorized(self._mcp_sign_in_probed)
@@ -1209,15 +1269,48 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             error = server.get("errorMessage")
             if is_recoverable_auth_failure(error) or is_start_timeout_failure(error):
                 self._mcp_reattempt_waiting.add(name)
+                if is_start_timeout_failure(error):
+                    # A saved sign-in whose refresh hangs fails this way.
+                    self._probe_mcp_sign_in(name)
             elif is_sse_fallback_failure(error):
-                self._probe_mcp_sign_in(name)
+                self._probe_mcp_sign_in(name, passing=is_sse_passing_failure(error))
             elif inherited and room:
                 self._mcp_reattempt_waiting.add(name)
             elif inherited:
                 dropped += 1
+        elif server.get("status") == "failed" and name not in self._mcp_sign_in_needed:
+            # A waiting server failed again. A listed connect that failed ends its
+            # phase, as ``"failed"`` if it was our re-attempt's and timed out;
+            # under ``"sent"`` or ``"failed"`` this entry is the old failure.
+            error = server.get("errorMessage")
+            timed_out = is_start_timeout_failure(error)
+            phase = self._mcp_reattempt_phase.get(name)
+            if phase == "saved-acting" and not timed_out:
+                # The one try of a sign-in saved elsewhere failed (``_try_saved_sign_in``).
+                # Only a refusal asks for another; after any other end it reads failed.
+                self._mcp_reattempt_waiting.discard(name)
+                refused = is_sse_fallback_failure(error) and not is_sse_passing_failure(error)
+                if (refused or is_auth_failure_output(str(error))) and not blocked_on(server):
+                    _await_sign_in(self, name)
+            elif phase in ("acting", "saved-acting") and timed_out:
+                self._mcp_reattempt_phase[name] = "failed"
+            elif phase in ("acting", "connecting"):
+                del self._mcp_reattempt_phase[name]
+            if timed_out:
+                self._probe_mcp_sign_in(name)
+        elif server.get("status") != "failed" and name in self._mcp_reattempt_waiting:
+            # A connect is listed: our re-attempt's if one was sent.
+            phase = self._mcp_reattempt_phase.get(name)
+            if phase in ("saved", "saved-acting"):
+                self._mcp_reattempt_phase[name] = "saved-acting"
+            else:
+                sent = phase in ("sent", "acting")
+                self._mcp_reattempt_phase[name] = "acting" if sent else "connecting"
     self._mcp_sign_in_needed &= present
     self._mcp_sign_in_wanted &= self._mcp_sign_in_needed
     self._mcp_reattempt_waiting &= present
+    for gone in self._mcp_reattempt_phase.keys() - self._mcp_reattempt_waiting:
+        del self._mcp_reattempt_phase[gone]
     self._mcp_reattempt_dropped &= self._mcp_reattempt_waiting
     self._sync_mcp_reattempting()
     if dropped != self._mcp_sign_in_dropped:
@@ -1243,7 +1336,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         self._offer_mcp_sign_in()
 
 
-def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
+def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = False) -> None:
     """Ask once, in the background, whether failed server *name* wants a sign-in.
 
     KAS can report a remote OAuth server it holds no grant for with the error of
@@ -1255,10 +1348,23 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     answer is matched against the turn's held ask when it lands, and offered at
     once if a turn is reading, because it usually lands after the turn-start
     match. Only on a host that runs sign-ins, once per server, and never for one
-    that connected or was disabled this session: the answer is spent, before or
-    after it lands. Only for a name this session declared with a url, and only
-    at that url. No-ops without a running loop, like
+    that connected or was disabled this session. A connect or disable cancels a
+    probe still running and ends any listing of the server as awaiting
+    authorization; an answer that landed before it is kept for
+    ``_take_asked_sign_ins``, which takes a server only once a re-attempt sent
+    since that connect timed out. Only for a name this session declared with a
+    url, and only at that url. No-ops without a running loop, like
     ``mcp_mount_check.schedule_mount_check``.
+
+    A server waiting for a re-attempt is probed for a start timeout, which a saved
+    sign-in whose refresh hangs reports, without consulting the grant vault, which
+    still holds that sign-in. Its ``needs_auth`` answer counts only once a message
+    names the server after a re-attempt sent since its last connect also timed out
+    (``_take_asked_sign_ins``).
+
+    The failure can be older than a sign-in the person saved elsewhere (Settings,
+    another chat), before this chat inherited it or while the probe ran. Such a
+    sign-in is tried once before the server is tracked (``_try_saved_sign_in``).
     """
     # Only a name this session declared with a url is probed; a url entry with a
     # placeholder ``command`` is still in ``_mcp_network_urls``, an over-long url
@@ -1279,27 +1385,94 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     # sign-in cannot serve.
     if crew_oauth_proxy.is_connection_server(self._session_key, name):
         return
+    # A waiting server's answer waits for a message naming it.
+    on_ask = name in self._mcp_reattempt_waiting
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    probe = loop.create_task(_remote_wants_sign_in(name, self._mcp_network_urls[name]))
+    url = self._mcp_network_urls[name]
+    saved_elsewhere = False
+
+    async def _ask() -> bool:
+        nonlocal saved_elsewhere
+        wants = await _remote_wants_sign_in(name, url, passing=passing)
+        if wants is not False and not on_ask and await _saved_sign_in_unread(self, name, url):
+            # Not refused yet, so only a finished sign-in may replace it.
+            self._mcp_sign_in_kept_apart.add(name)
+            # Tried once, or asked for when no re-attempt is left: never dropped.
+            saved_elsewhere = name not in self._mcp_reattempt_counts
+            return True
+        return wants is True
+
+    probe = loop.create_task(_ask())
     self._mcp_sign_in_probes[name] = probe
 
     def _landed(done: asyncio.Future[bool]) -> None:
-        if done.cancelled() or name in self._mcp_sign_in_spent or not done.result():
+        if (
+            done.cancelled()
+            or (name in self._mcp_sign_in_spent and not on_ask)
+            or not done.result()
+        ):
             return
-        self._mcp_sign_in_probed.add(name)
-        self._mcp_sign_in_needed.add(name)
-        self._mcp_report.set_unauthorized(self._mcp_sign_in_probed)
-        self._match_mcp_sign_in_ask()
-        if self.is_turn_active:
-            self._offer_mcp_sign_in()
+        if saved_elsewhere and name not in self._mcp_sign_in_needed:
+            self._mcp_reattempt_waiting.add(name)
+            self._mcp_reattempt_phase[name] = "saved"
+            _try_saved_sign_in(self, name)
+            self._sync_mcp_reattempting()
+        elif not on_ask:
+            _await_sign_in(self, name)
+        offer_held_ask(self)
 
     probe.add_done_callback(_landed)
 
 
-async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
+def _await_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Track probed server *name* as awaiting a sign-in, in the session report too."""
+    handle._mcp_reattempt_waiting.discard(name)
+    handle._mcp_sign_in_probed.add(name)
+    handle._mcp_sign_in_needed.add(name)
+    handle._mcp_report.set_unauthorized(handle._mcp_sign_in_probed)
+
+
+async def _saved_sign_in_unread(handle: AcpSessionHandle, name: str, url: str) -> bool:
+    """Whether a sign-in for *url* was saved that this session's engine has not read."""
+    secrets = getattr(handle._runtime, "_mcp_secret_server", None)
+    if secrets is None:
+        return False
+    try:
+        return await secrets.holds_unread_sign_in(url) is True
+    except Exception as exc:  # noqa: BLE001 -- unknown asks for a sign-in, as with none
+        logger.debug(
+            "saved MCP sign-in check of %s raised %s",
+            sanitize_sink_text(name, NAME_CAP),
+            type(exc).__name__,
+        )
+        return False
+
+
+def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Send the one re-attempt that lets the engine use a sign-in saved elsewhere.
+
+    For a server in phase ``"saved"``. One the runtime refuses stays owed to the next
+    turn start; one answered but never listed leaves the server failed. With no
+    re-attempt left the server awaits a sign-in, which keeps the saved one apart.
+    """
+    if (handle._session_id, name) in getattr(handle._runtime, "_mcp_reattempts", ()):
+        return
+    counts = handle._mcp_reattempt_counts
+    if name in counts:
+        handle._mcp_reattempt_waiting.discard(name)
+        return
+    if len(counts) >= BUCKET_CAP:
+        _await_sign_in(handle, name)
+        return
+    begin = getattr(handle._runtime, "begin_mcp_reattempt", None)
+    if begin is not None and begin(handle._session_id, name):
+        counts[name] = 1
+
+
+async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool) -> bool | None:
     """Whether configured remote server *name* answers the tokenless probe with ``needs_auth``.
 
     The probe the MCP Servers page runs (``mcp_discovery.probe_server`` on the
@@ -1309,8 +1482,12 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
     raised.
     Also False for a row with headers: KAS withholds them, so it reaches that
     server through Crew's local bridge or without them, never as the probe asks.
-    And False when the KAS grant vault holds a grant for the url: that server
-    failed for another reason.
+    A grant the KAS vault holds for the url does not change the answer: KAS
+    reports a stored grant the server refuses at connect with the same SSE
+    fallback error (KAS 0.66.179, a ``401`` with ``error="invalid_token"``).
+    Except for a fallback answered with a status that passes (*passing*, see
+    ``mcp_reattempt.is_sse_passing_failure``): that server refused nothing, so a
+    grant the vault holds for the url makes it None: only one not yet read is tried.
     """
     from kiro_crew import mcp_discovery, mcp_grant_kas  # deferred: discovery is heavy
 
@@ -1324,7 +1501,9 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
         row = await mcp_discovery.probe_server(row)
         if row.status != "needs_auth":
             return False
-        return await mcp_grant_kas.kas_grant_observed(row.url) is not True
+        if passing and await mcp_grant_kas.kas_grant_observed(row.url) is True:
+            return None
+        return True
     except Exception as exc:  # noqa: BLE001 -- no answer leaves the failure as it reads
         logger.debug(
             "MCP sign-in probe of %s raised %s",
@@ -1332,183 +1511,6 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
             type(exc).__name__,
         )
         return False
-
-
-#: Separators an MCP server name may use between words.
-_NAME_SEPARATORS = re.compile(r"[\s_.:/@-]+")
-#: Trailing words that say "this is an MCP server" rather than naming it.
-_GENERIC_NAME_SUFFIXES = ("mcp", "server", "mcp server")
-#: An alias shorter than this is too likely to occur in unrelated prose.
-_MIN_ALIAS_CHARS = 3
-
-
-def mcp_server_aliases(name: str) -> tuple[str, ...]:
-    """The lowercase word sequences a user may write to name server *name*.
-
-    The configured name itself, its words split at separators
-    (``power-figma-figma`` -> ``power figma figma``), the part after a
-    ``namespace:`` prefix (one word only when it repeats the namespace), the
-    name with a Kiro Power's ``power-`` prefix removed (``figma``; never a
-    multi-word name's last word alone), and each of those without a trailing ``mcp``
-    or ``server`` word. Words repeated back to back collapse (``figma
-    figma`` -> ``figma``). The configured name itself (its words joined by
-    single spaces) is always an alias, however short or generic, so a server
-    named ``gh`` or ``mcp`` can still be named. A derived alias under
-    ``_MIN_ALIAS_CHARS`` characters, or one that is only a generic word, is
-    dropped. Pure.
-    """
-    words = [w for w in _NAME_SEPARATORS.split(name.lower()) if w]
-    if not words:
-        return ()
-    # The full configured name, kept unfiltered.
-    aliases: list[str] = [" ".join(words)]
-    # Each form with the one word it may be reduced to, if any: a namespace
-    # tail is a one-word alias only when that word is the namespace itself
-    # (``beehive:beehive-mcp`` gives ``beehive``, while ``acme:api`` and
-    # ``acme:api-server`` never give ``api``, which is everyday prose).
-    forms: list[tuple[list[str], str | None]] = [(words, None)]
-    if ":" in name:
-        head, _, rest = name.lower().partition(":")
-        tail = [w for w in _NAME_SEPARATORS.split(rest) if w]
-        forms.append((tail, " ".join(w for w in _NAME_SEPARATORS.split(head) if w)))
-    if words[0] == "power" and len(words) >= 3:
-        # ``power-<power>-<server>`` without its prefix. Its repeated words
-        # collapse below, so ``power-figma-figma`` gives ``figma``, while
-        # ``power-aws-docs-search`` keeps ``aws docs search``, never ``search``.
-        forms.append((words[1:], None))
-    for form, one_word in forms:
-        collapsed = [w for i, w in enumerate(form) if i == 0 or w != form[i - 1]]
-        phrase = " ".join(collapsed)
-        candidates = [phrase]
-        for suffix in _GENERIC_NAME_SUFFIXES:
-            if phrase.endswith(" " + suffix):
-                candidates.append(phrase[: -len(suffix) - 1])
-        for alias in candidates:
-            if one_word is not None and " " not in alias and alias != one_word:
-                continue
-            if len(alias) >= _MIN_ALIAS_CHARS and alias not in _GENERIC_NAME_SUFFIXES:
-                aliases.append(alias)
-    return tuple(dict.fromkeys(aliases))
-
-
-def text_names_mcp_server(text: str, name: str) -> bool:
-    """Whether *text* names server *name* as a whole word, case-insensitive.
-
-    Each alias from :func:`mcp_server_aliases` matches with any run of
-    separators between its words, or none, and only between word boundaries, so
-    ``notion`` matches "sign in to Notion" and not "notional", and ``acme-docs``
-    matches "AcmeDocs". A configured name that splits a compound word
-    (``work-flow``) is therefore also named by the glued word, which is accepted
-    because only a server already waiting for a sign-in and named in the
-    person's own message is offered. A registry
-    provider whose slug is *name* adds its ``sign_in_words`` (``atlassian``:
-    "jira", "confluence"), matched the same way. Pure.
-    """
-    from kiro_crew.connections.registry import sign_in_words
-
-    if not text or not name:
-        return False
-    for alias in (*mcp_server_aliases(name), *sign_in_words(name)):
-        pattern = r"[\s_.:/@-]*".join(re.escape(word) for word in alias.split(" "))
-        if re.search(rf"(?<![A-Za-z0-9]){pattern}(?![A-Za-z0-9])", text, re.IGNORECASE):
-            return True
-    return False
-
-
-def want_mcp_sign_in_named(self: AcpSessionHandle, text: str) -> None:
-    """Ask for a sign-in to each unsigned server the user's message names.
-
-    The one automatic trigger. A server that needs authorization exposes
-    no tools on KAS (exposure needs a connected catalog), so the model can
-    never call it, and being needed alone never offers it. The user naming
-    it in their own message is the ask. *text* is the user's message as
-    typed, never a composed prompt: injected context could name every
-    server.
-
-    A server whose sign-in this session already holds in the runtime is
-    not asked for again, so a message naming it while its card is live
-    starts no second one. Once that attempt ends (signed in, timed out, or
-    left by the user), only a later message naming it offers it again.
-    The offer is made at the next offer point (turn start); its link reaches
-    the chat through the turn, or through the provider's consent hook when it
-    lands after the turn ended. At most ``BUCKET_CAP`` names are held.
-
-    Called from ``_run_turn`` after the pre-turn drain with that turn's ask.
-    The text is held for that turn (``_mcp_sign_in_ask``) and matched again
-    by ``_match_mcp_sign_in_ask`` because a named server's
-    ``failedAuthorization`` status may arrive mid-turn. ``_run_turn`` clears
-    it when that turn ends.
-    """
-    self._mcp_sign_in_ask = text or ""
-    self._mcp_sign_in_asked = set()
-    self._match_mcp_sign_in_ask()
-
-
-def _match_mcp_sign_in_ask(self: AcpSessionHandle) -> None:
-    """Mark each tracked server the held ask names as wanted, once per ask.
-
-    A server this ask already marked is not marked again, so a sign-in that
-    ends during the turn is not restarted by a later status snapshot.
-    """
-    text = self._mcp_sign_in_ask
-    if not text or not self._session_id or not self._mcp_sign_in_needed:
-        return
-    holds = getattr(self._runtime, "mcp_sign_in_holds", None)
-    for name in sorted(self._mcp_sign_in_needed):
-        if (
-            name in self._mcp_sign_in_wanted
-            or name in self._mcp_sign_in_asked
-            or not text_names_mcp_server(text, name)
-        ):
-            continue
-        if holds is not None and holds(self._session_id, name):
-            # Its live card is this ask's answer: a later snapshot in the
-            # same turn does not start a second one once that card ends.
-            if len(self._mcp_sign_in_asked) < BUCKET_CAP:
-                self._mcp_sign_in_asked.add(name)
-            continue
-        if len(self._mcp_sign_in_wanted) >= BUCKET_CAP:
-            logger.info(
-                "MCP sign-in for %s not asked for on %s: %d sign-ins already wait",
-                sanitize_sink_text(name, NAME_CAP),
-                self._session_id,
-                BUCKET_CAP,
-            )
-            continue
-        self._mcp_sign_in_wanted.add(name)
-        self._mcp_sign_in_asked.add(name)
-
-
-def _offer_mcp_sign_in(self: AcpSessionHandle) -> None:
-    """Ask the runtime to start one wanted sign-in, if it can take one.
-
-    Only servers a user message asked for (``want_mcp_sign_in_named``) and
-    that still need authorization are candidates. An accepted start removes
-    the server from the wanted set and marks it asked for this turn, including
-    a request carried over from a busy slot, so a later status snapshot cannot
-    restart it for the same ask. A start the runtime refuses (its one slot is
-    busy) leaves the server wanted, and the next offer point tries again.
-
-    Called at turn start after the pre-turn drain, and from the dispatch
-    loop on a status snapshot: a turn reads the link the engine sends back
-    while it runs, and a dashboard chat's consent hook
-    (``AcpRuntime.set_mcp_consent_hook``) draws one that lands after it ended.
-    Never called during a session-start drain.
-
-    The server's banner dedupe is cleared first: its earlier link is dead
-    once a new sign-in starts, and the new link must not be dropped as a
-    duplicate.
-    """
-    begin = getattr(self._runtime, "begin_mcp_sign_in", None)
-    if begin is None or not self._session_id:
-        return
-    for name in sorted(self._mcp_sign_in_wanted & self._mcp_sign_in_needed):
-        if begin(self._session_id, name):
-            self._mcp_sign_in_wanted.discard(name)
-            if len(self._mcp_sign_in_asked) < BUCKET_CAP:
-                self._mcp_sign_in_asked.add(name)
-            self._oauth_emitted_servers.discard(name)
-            return
 
 
 def _sync_mcp_reattempting(self: AcpSessionHandle) -> None:
@@ -1578,14 +1580,24 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
     session has no waiting server and does no work here. Nothing is sent
     while an OAuth sign-in holds the runtime's slot or on a host without
     the reset request; the runtime refuses those, no attempt is spent, and
-    the server waits for the next turn.
+    the server waits for the next turn. A re-attempt sent moves the server's
+    ``_mcp_reattempt_phase`` on. A server whose saved sign-in no re-attempt is
+    left to try is asked for once the others are sent.
     """
     if not self._mcp_reattempt_waiting or not self._session_id:
         return
     begin = getattr(self._runtime, "begin_mcp_reattempt", None)
     if begin is None or not self._runtime_reattempts_mcp():
         return
+    asks = False
     for name in sorted(self._mcp_reattempt_waiting):
+        phase = self._mcp_reattempt_phase.get(name)
+        if phase == "saved":
+            _try_saved_sign_in(self, name)
+            self._sync_mcp_reattempting()
+            asks = asks or name in self._mcp_sign_in_needed
+        if phase in ("saved", "saved-acting"):
+            continue
         attempts = self._mcp_reattempt_counts.get(name, 0)
         if attempts >= REATTEMPT_MAX:
             continue
@@ -1593,6 +1605,10 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
             continue
         if not begin(self._session_id, name):
             continue
+        # It joins a connect the host listed; after a ``failed`` entry, a
+        # ``failed`` entry sent before the host acts is that old failure.
+        joins = self._mcp_reattempt_phase.get(name) in ("connecting", "acting")
+        self._mcp_reattempt_phase[name] = "acting" if joins else "sent"
         self._mcp_reattempt_counts[name] = attempts + 1
         if attempts + 1 >= REATTEMPT_MAX:
             self._sync_mcp_reattempting()
@@ -1604,6 +1620,8 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
             attempts + 1,
             REATTEMPT_MAX,
         )
+    if asks:
+        offer_held_ask(self)
 
 
 def _apply_init_notification(self: AcpSessionHandle, msg: JsonRpcMessage, action: str) -> None:

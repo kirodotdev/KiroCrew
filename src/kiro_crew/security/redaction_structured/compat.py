@@ -33,21 +33,33 @@ over the WHOLE text with
 :data:`~kiro_crew.security.redaction.REDACTION_UNAVAILABLE_TAG`, one value-free
 warning, rule :data:`~kiro_crew.security.redaction.REDACTION_UNAVAILABLE_RULE`, a
 log line naming only the error's type, and one count on
-:data:`FAIL_CLOSED_METRIC`. It never raises and never returns the raw text.
+:data:`FAIL_CLOSED_METRIC`. It never raises and never returns the raw text. Where the
+joined-token reading leaves a candidate unread (one that overlaps a joined candidate),
+the same span covers only that candidate's stretch, and the rest of the text keeps its plan.
 
 Streaming
 ---------
 ``StreamRedactor`` asks :func:`stream_read` where the detectors need a buffer held:
 the start of any unit still undecided at the buffer's end, of any hit that would
 be cut, and the last :data:`~.stream.TAIL` characters, so a partial anchor is
-never committed. A unit decided while still running (a private-key block with no
+never committed. The joined-token parser (:func:`.readings.joined_candidates`) holds
+a candidate still open across blanks, line breaks and string joins, and keeps a cut
+outside complete candidates. The mapped NFKC reading (:func:`.readings.nfkc_candidates`)
+holds a folded ``eyJ`` run to its end or :data:`.readings._MAX_SPAN` raw characters.
+At that bound it masks the run and drops only its token-character continuation:
+other credential detectors can still mask a run past the link-token payload limit.
+A joined candidate is held only while the whole text could read it as a token,
+to its span bound. Other held text is committed through the credential plan.
+A unit decided while still running (a private-key block with no
 END past its bound) is replaced and the stream drops input to that unit's end
 (:func:`discard_run`). A header, cookie or command-line value still running past its
-hold bound is replaced too, and the stream drops the rest of its line, or the rest
-of the text once that line names a private-key block (:func:`line_drop_tail`). From a
-line drop on the stream also keeps its look-behind as the whole text is read
-(:func:`stream_left`), and every read of a window is joined with a read of it after
-that one, so a value paired with the end of the dropped line is masked. Each
+hold bound is replaced too, and the stream drops the rest of its line (one the decoded
+reading holds to its decoded line end or its JSON string's closing quote, an escaped
+member's value to that quote: ``stream.discard``), or the rest of the text once what it
+drops names a private-key block (:func:`line_drop_tail`). From such a drop on the stream
+also keeps its look-behind as the whole text is read (:func:`stream_left`), and every
+read of a window is joined with a read of it after that one, so a value paired with the
+end of the dropped text is masked. Each
 committed window is read after the raw text that
 preceded it and before the raw text after it (:func:`look_behind`), as the whole text
 reads it. A read that fails
@@ -59,6 +71,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import functools
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -68,7 +81,14 @@ from typing import TYPE_CHECKING, Pattern
 
 import kiro_crew.security.redaction as redaction
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE, DEFAULT_IGNORABLE_RUN_RE
-from kiro_crew.security.redaction_structured import charsets
+from kiro_crew.security.redaction_structured import charsets, encoded
+from kiro_crew.security.redaction_structured.readings import (
+    _MAX_SPAN,
+    _is_token_char,
+    folds_to_token_char,
+    joined_candidates,
+    nfkc_candidates,
+)
 from kiro_crew.terminal_safe import holds_control
 
 if TYPE_CHECKING:
@@ -132,6 +152,12 @@ _LOAD_FAILED = False
 #: an alert), and the fail-closed flag must never be set by that race.
 _LOAD_LOCK = threading.Lock()
 
+#: Set once a load succeeded. Every later plan returns before ``_LOAD_LOCK``:
+#: a plan that queued on the lock every call would hold its caller (the event
+#: loop included) behind whichever thread owns it, which on a busy process with
+#: many redacting threads is seconds, not microseconds.
+_LOADED = False
+
 
 def _load() -> None:
     """Import the detectors and build their table; raises if that ever failed.
@@ -147,13 +173,19 @@ def _load() -> None:
     genuinely failed (a bad table), never by concurrency — once set it
     poisons every later plan fail-closed for the life of the process, which
     is exactly right for a broken table and exactly wrong for a lost race.
+    A load that succeeded sets ``_LOADED``, and every later call returns
+    before the lock, so only first-callers ever wait on it.
     """
-    global _LOAD_FAILED
+    global _LOAD_FAILED, _LOADED
     if _LOAD_FAILED:
         raise RuntimeError("structured credential detectors unavailable")
+    if _LOADED:
+        return
     with _LOAD_LOCK:
         if _LOAD_FAILED:
             raise RuntimeError("structured credential detectors unavailable")
+        if _LOADED:
+            return
         try:
             import importlib
 
@@ -171,6 +203,7 @@ def _load() -> None:
         except Exception:
             _LOAD_FAILED = True
             raise
+        _LOADED = True
 
 
 #: ``(context, window, armour_from, ahead, kept)`` a stream sets while it redacts one window.
@@ -285,24 +318,28 @@ def _count_fail_closed() -> None:
         _counting.active = False
 
 
-def _fail_closed(text: str, exc: BaseException) -> _Plan:
+def _fail_closed(text: str, exc: BaseException, at: int = 0, stop: int | None = None) -> _Plan:
+    """The plan that replaces *text* from offset *at* (the whole text at 0) to *stop*
+    (its end when None)."""
+    stop = len(text) if stop is None else stop
     # A handler that redacts the warning below (the live log stream) fails the same
     # way; that nested failure still replaces its text but reports nothing more, so
     # one failure is one warning and one count.
+    what = "whole text" if (at, stop) == (0, len(text)) else "part of text"
     if not getattr(_reporting, "active", False):
         _reporting.active = True
         try:
             # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure -- logs the exception type only, never the text or a value
             logger.warning(
-                "credential redaction failed (%s); whole text replaced", type(exc).__name__
+                "credential redaction failed (%s); %s replaced", type(exc).__name__, what
             )
             _count_fail_closed()
         finally:
             _reporting.active = False
     return (
-        [(0, len(text), redaction.REDACTION_UNAVAILABLE_TAG)],
-        ["Redaction unavailable: whole text replaced"],
-        {0: redaction.REDACTION_UNAVAILABLE_RECORD},
+        [(at, stop, redaction.REDACTION_UNAVAILABLE_TAG)],
+        [f"Redaction unavailable: {what} replaced"],
+        {at: redaction.REDACTION_UNAVAILABLE_RECORD},
     )
 
 
@@ -382,7 +419,7 @@ def credential_plan(
         _load()
         read = _exempting_tokens(_read(text), defer_token_param, token_param_prefixes)
         hits = _secrets_of(read)
-        spans = [(h.start, h.end, _tag(h.rule_id)) for h in hits]
+        spans = [(h.start, h.end, h.quote + _tag(h.rule_id) + h.quote) for h in hits]
         warnings = [_warning(h.rule_id, h.end - h.start) for h in hits]
         rules = {h.start: (old_rule(h.rule_id), "") for h in hits}
         return spans, warnings, rules
@@ -414,18 +451,21 @@ class StreamRead:
     armour_blocks: tuple[tuple[int, int], ...] = ()
     #: ``(start, end)`` of each Secret hit the read decided, in buffer offsets.
     secrets: tuple[tuple[int, int], ...] = ()
-    #: The drop is the line drop of a header, cookie or command-line value replaced
-    #: at its hold bound (``headers._held``), and nothing that runs further: never
-    #: set with a drop to the end of the text. ``seen`` is what that line drop has
-    #: read so far for :func:`line_drop_tail`.
+    #: The drop is that of a value replaced at its hold bound (``model.HELD_TAILS``: a
+    #: header, cookie or command-line value's line, ``headers._held``, or a JSON string
+    #: value's rest), and nothing that runs further: never set with a drop to the end of
+    #: the text. ``seen`` is what that drop has read so far for :func:`line_drop_tail`.
     held: bool = False
     seen: str = ""
 
 
 #: How every credential placeholder starts (``[REDACTED: credential]`` and the rest).
 _TAG_HEAD = "[REDACTED"
+#: A folded token run withheld at its raw span bound; only its continuation is dropped.
+_TAIL_NFKC = "nfkc-token"
 
 
+@functools.lru_cache(maxsize=4096)
 def ends_word(c: str) -> bool:
     """Whether *c* ends a word for the stream's holds: a blank, or a non-ASCII
     character that no reader folds onto ASCII. Every anchor literal and credential
@@ -440,7 +480,10 @@ def ends_word(c: str) -> bool:
     if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
         return False
     folds = (charsets.ascii_lower(c), c.casefold(), c.lower(), c.upper())
-    return not any(f.isascii() for f in folds)
+    # A character the plan's NFKC reading takes for token characters (a full-width,
+    # math-bold or superscript letter or digit) can sit inside a credential too, so the
+    # stream holds the run until a blank or a character that folds to nothing ends it.
+    return not (any(f.isascii() for f in folds) or folds_to_token_char(c))
 
 
 def word_start(buf: str, pos: int) -> int:
@@ -480,10 +523,11 @@ def _last_word_end(buf: str, end: int | None = None) -> int:
 
     The stream asks this of its whole buffer on every feed, and a long run with no
     blank (a key body, a base64 line) is common, so no character is checked one at
-    a time unless it might end a word. ``str.rfind`` finds the last ASCII blank.
-    After it only a non-ASCII character can end a word, so windows that double
-    backwards from ``end`` skip any slice ``str.isascii`` accepts, and check the
-    others a character at a time: the work stays linear in the distance walked back."""
+    a time. ``str.rfind`` finds the last ASCII blank. After it only a non-ASCII
+    character can end a word, so windows that double backwards from ``end`` skip any
+    slice ``str.isascii`` accepts. In any other slice each distinct character is
+    checked once, and ``str.rfind`` finds the last of those that end a word: the work
+    stays linear in the distance walked back, with a per-character cost in C."""
     hi = len(buf) if end is None else end
     blank = -1
     for c in _ASCII_BLANKS:
@@ -491,10 +535,11 @@ def _last_word_end(buf: str, end: int | None = None) -> int:
     size = 64
     while hi > blank + 1:
         lo = max(blank + 1, hi - size)
-        if not buf[lo:hi].isascii():
-            for i in range(hi - 1, lo - 1, -1):
-                if ends_word(buf[i]):
-                    return i
+        window = buf[lo:hi]
+        if not window.isascii():
+            enders = [c for c in set(window) if ends_word(c)]
+            if enders:
+                return lo + max(window.rfind(c) for c in enders)
         hi, size = lo, size * 2
     return blank
 
@@ -569,9 +614,10 @@ def stream_read(
             return _joined_stream_read(context, buf, boundary, armour_from, kept)
     try:
         _load()
-        from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
+        from kiro_crew.security.redaction_structured.model import HELD_TAILS, IDENTIFIER, SECRET
         from kiro_crew.security.redaction_structured.stream import (
             TAIL,
+            kept_from,
             open_after_runs,
             span_tail,
         )
@@ -594,19 +640,37 @@ def stream_read(
     ]
     secrets = tuple((h.start - base, h.end - base) for h in resolved if h.tier == SECRET)
     n = base + len(buf)
+    # Link-token candidates of the joined and NFKC readings: one still open at the end
+    # is held from its start, and no cut falls inside one.
+    joined = [(start, end) for start, end, _ in joined_candidates(read.window, final=False)]
+    folded = list(nfkc_candidates(read.window))
+    joined.extend(folded)
+    for start, end in joined:
+        if end == n:
+            open_from = start if open_from is None else min(open_from, start)
+    for start, end in folded:
+        if end - start >= _MAX_SPAN and (open_from is None or start <= open_from):
+            return StreamRead(
+                max(0, start - base),
+                _TAIL_NFKC,
+                tag=redaction.REDACTION_UNAVAILABLE_TAG,
+                armour_blocks=blocks,
+                secrets=secrets,
+            )
     tail_hit = next((h for h in resolved if h.tier == SECRET and h.tail and h.end == n), None)
     if tail_hit is not None and (open_from is None or open_from >= tail_hit.start):
         tail, seen = span_tail(read.hits, tail_hit, read.window)
+        tail = encoded.overflow_tail(tail, read.window, tail_hit.start, tail_hit.end)
         return StreamRead(
             tail_hit.start - base,
             tail,
             tag=_tag(tail_hit.rule_id),
             armour_blocks=blocks,
             secrets=secrets,
-            held=tail == TAIL_LINE,
+            held=tail in HELD_TAILS,
             seen=seen,
         )
-    cut = n if boundary else _tail_cut(buf, base, n - TAIL)
+    cut = n if boundary else _tail_cut(buf, base, kept_from(read.window, TAIL))
     undecided = open_from is not None
     if open_from is not None:
         cut = min(cut, open_from)
@@ -614,6 +678,10 @@ def stream_read(
     moved = True
     while moved:
         moved = False
+        for start, end in joined:
+            if start < cut < end and max(base, start) < cut:
+                cut = max(base, start)
+                moved = undecided = True
         for h in resolved:
             # A hit not committed yet keeps the text it was decided from (its
             # anchor) buffered, so the window that commits it decides it alike.
@@ -795,8 +863,13 @@ def _join(
         # key ID after its secret), which this read of the window alone does not see.
         if any(start < cut for start, _ in hits):
             window = buf[:cut]
-            with look_behind(context, window, armour_from, kept=kept):
-                spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
+            # Read as the stream reads its window, at any length.
+            suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+            try:
+                with look_behind(context, window, armour_from, kept=kept):
+                    spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
+            finally:
+                redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
             # The plan's spans are sorted and disjoint: only the last one starting at or
             # before a hit can cover it.
             starts = [a for a, _, _ in spans]
@@ -856,7 +929,9 @@ def _longest_block() -> int:
 def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
     """``(dropped, pad, done)`` for a dropped unit's continuation in ``buf``.
 
-    The structured stream drops with the same reader, :func:`.stream.discard`. A run
+    The structured stream drops with :func:`.stream.discard`; a hex overflow drops
+    only hex digits and no padding, and a folded run drops characters that NFKC maps
+    onto token characters. A run
     reads on through default-ignorable characters and control codes, as the credential
     plan reads it (each of ``redaction._CONTROL_READERS``, whose page reading takes the
     ignorable ones), so one inside a later chunk does not end the drop and stream the
@@ -866,7 +941,17 @@ def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
     longest block; a longer one streams as written. A stretch of default-ignorable
     characters alone at the end of ``buf`` is dropped and the drop goes on.
     """
-    from kiro_crew.security.redaction_structured.stream import discard
+    from kiro_crew.security.redaction_structured.stream import discard as structured_discard
+
+    def discard(tail: str, pad: int, text: str) -> tuple[int, int, bool]:
+        if tail == encoded.TAIL_HEXRUN:
+            return encoded.discard_hex(text)
+        if tail != _TAIL_NFKC:
+            return structured_discard(tail, pad, text)
+        end = 0
+        while end < len(text) and _is_token_char(text[end]):
+            end += 1
+        return end, 0, end < len(text)
 
     dropped, pad, done = discard(tail, pad, buf)
     n = len(buf)
@@ -891,15 +976,16 @@ def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
 
 
 def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
-    """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a line drop
-    takes the rest of the text once the line it drops names a private-key block
-    (:func:`.stream.line_tail`, which *seen* belongs to); any other tail stays."""
-    from kiro_crew.security.redaction_structured.model import TAIL_LINE
+    """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a held value's drop
+    (a line drop, or one to the end of its JSON string) takes the rest of the text once
+    the text it drops names a private-key block (:func:`.stream.line_tail`, which *seen*
+    belongs to); any other tail stays."""
+    from kiro_crew.security.redaction_structured.model import HELD_TAILS
     from kiro_crew.security.redaction_structured.stream import discard, line_tail
 
-    if tail != TAIL_LINE:
+    if tail not in HELD_TAILS:
         return tail, seen
-    return line_tail(seen, buf[: discard(tail, 0, buf)[0]])
+    return line_tail(seen, buf[: discard(tail, 0, buf)[0]], tail)
 
 
 def stream_left(
@@ -915,7 +1001,9 @@ def stream_left(
 
 
 def stream_context_max() -> int:
-    """How much raw emitted text a stream keeps for :func:`look_behind`."""
+    """The least raw emitted text a stream keeps for :func:`look_behind`: it keeps
+    ``stream.CONTEXT`` characters as its JSON strings decode (``stream.kept_from``),
+    which is at least as many as written."""
     from kiro_crew.security.redaction_structured.stream import CONTEXT
 
     return CONTEXT

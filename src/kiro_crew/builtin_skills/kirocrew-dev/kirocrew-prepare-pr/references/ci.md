@@ -17,7 +17,7 @@ over prose.
 | `Code Review` | yes | grep rules, Semgrep, woke |
 | `PR Hygiene` | yes | a Conventional-Commits title, the template's headings with a filled `**Goal:**`, `## Pattern harvest` on a `fix`/`revert` PR (plus a `## Sibling sweep` and, on a `fix:` PR, a `Proof:` line inside `## Tests`, both warnings for now), and a `Reader:` line when the diff takes something away; a description edit re-runs it, no push needed |
 | `Issue Gate` | once enabled | the issue line or its tier (`references/ci-glance.md`'s *Issue first*) |
-| `Opus 5.5 Review`, `GPT 6.1 Review` | Critical/High | line-level findings — Phase 3 (b) |
+| `Opus 5.5 Review`, `GPT 6.2 Review` | Critical/High | line-level findings — Phase 3 (b) |
 | `Security Scope Review` | yes | each row is a legitimate operation your tightening newly refuses; narrow the rule, or override `scope` |
 | `Design Review`, `First Principles Review`, `UX Review` | BLOCK only | PASS needs no reply; every BLOCK item is fixed or answered |
 | CodeQL | yes | a fork head cannot run it: a "Not eligible" note, not a blocker |

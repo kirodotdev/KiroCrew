@@ -1,7 +1,9 @@
-import { useEffect, useState, lazy, Suspense, isValidElement, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, lazy, Suspense, isValidElement, type ReactNode } from 'react'
+import { waitingItemCount } from '../../components/notifications/notificationInboxModel'
 import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
 import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
+import { CapsuleFoldPopover } from './capsuleFold'
 import { ResourcePostureChip } from './resourcePostureChip'
 import { Bell, BellOff, Fullscreen, Loader2, Menu, Plug, Unplug } from 'lucide-react'
 import { useNotificationDnd } from '../../hooks/useNotificationDnd'
@@ -13,7 +15,9 @@ import { SELECTION_INERT_ATTR } from '../../pages/chat/useSelectionInertOverlays
 import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
+import { getAnnouncedOutage, subscribeTransportOutage } from '../../api/transportHealth'
 import { useNotificationSheet, NotificationSheet } from '../notifications/notificationSheet'
+import { WithNotificationInbox, type NotificationInboxData } from '../../components/notifications/useNotificationInbox'
 import InstanceTabBar from '../../components/InstanceTabBar'
 import { getTopBarWidgets } from '../../apps/topBarWidgets'
 import { getCapsuleSegments } from '../../apps/capsuleSegments'
@@ -162,29 +166,36 @@ export function DoNotDisturbBadge() {
  * bell, so the window shows one bell while local notes still raise a banner
  * and count on the dock.
  */
-function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?: boolean; dndBadge?: boolean }) {
+export function NotificationsBellButton(props: { hidden?: boolean; dndBadge?: boolean }) {
+  return <WithNotificationInbox>{inbox => <NotificationsBell {...props} inbox={inbox} />}</WithNotificationInbox>
+}
+
+/** The bell itself; `inbox` is Smart notification's list, null while it is off. */
+function NotificationsBell({ hidden = false, dndBadge = true, inbox }: { hidden?: boolean; dndBadge?: boolean; inbox: NotificationInboxData | null }) {
   // The Notifications surface is `hiddenFromNav`, so this bell — not a rail row —
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
   const shortcut = useNavShortcutHint('/notifications')
-  const sheet = useNotificationSheet()
+  const sheet = useNotificationSheet(!!inbox, inbox?.items)
   const { items, open, containerRef, bellRef } = sheet
   // Badge counts attention-worthy rows only (RFC Phase 3): passive and
   // muted-channel (silenced) rows are excluded, mirroring the backend's
-  // unread_count semantics.
-  const unacked = items.filter(n => !n.acked && n.priority !== 'passive' && !n.silenced)
+  // unread_count semantics. With the inbox on it is the number of items waiting.
+  // A note Do Not Disturb or a mute silenced is listed but never counted.
+  const badge = inbox ? waitingItemCount(inbox.items) : items.filter(n => !n.acked && n.priority !== 'passive' && !n.silenced).length
 
   // RFC Phase 4: mirror the unread count onto the desktop dock/taskbar badge.
   useEffect(() => {
-    setNativeBadgeCount(unacked.length)
-  }, [unacked.length])
+    setNativeBadgeCount(badge)
+  }, [badge])
 
   return (
     <>
     {dndBadge && !hidden && <DoNotDisturbBadge />}
     <div ref={containerRef} className="relative" data-testid="notifications-bell-host">
       {!hidden && (
-      <HoverTip label={unacked.length > 0 ? i18nT('app.notification_count', { count: unacked.length }) : i18nT('app.notifications')}>
+      // No hint over the open inbox: it would cover Open inbox in the header.
+      <HoverTip label={open && inbox ? undefined : badge > 0 ? i18nT(inbox ? 'components.notifications.notificationInbox.bell_count' : 'app.notification_count', { count: badge }) : i18nT('app.notifications')}>
       <button
         className={`flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 relative ${open ? 'text-accent' : 'text-muted hover:text-text'}`}
         onClick={sheet.toggle}
@@ -200,9 +211,9 @@ function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?:
         aria-expanded={open}
       >
         <Bell size={15} />
-        {unacked.length > 0 && (
+        {badge > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-accent text-accent-fg text-[10px] font-bold flex items-center justify-center shadow-[0_0_2px_var(--accent-glow)]" aria-hidden="true">
-            {unacked.length > 99 ? '99+' : unacked.length}
+            {badge > 99 ? '99+' : badge}
           </span>
         )}
       </button>
@@ -210,7 +221,7 @@ function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?:
       )}
       {/* The sheet's scope owner, outside the sheet's own open conditional. */}
       <GuideRevealScope id="menu:shell.notifications" open={open}>
-        <NotificationSheet sheet={sheet} />
+        <NotificationSheet sheet={sheet} inbox={inbox} />
       </GuideRevealScope>
     </div>
     </>
@@ -229,7 +240,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
     connected, gatewayConnecting, updatePillShown, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
     toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
-    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
+    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold, setReportProblemOpen,
     requestFeature, toggleNav, mobileSingle, membersRoute, membersBarPending, mobileNavOpen, topbarSearch,
     relayPaneHeader,
   } = shell
@@ -248,6 +259,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
   // the window shows one bell and one set of readouts, the relay Crew's.
   // Until the shell confirms it, and for any other tab, the bar is whole.
   const tabStripOnly = useAppSelector(relayHeaderInFront)
+  // One offline sign at a time: the ConnectionBanner's, while it is on screen.
+  const bannerSpeaks = useSyncExternalStore(subscribeTransportOutage, getAnnouncedOutage) !== null
   // Every Explore surface below mounts only while its Feature Preview is on.
   // Turning it off closes an open sheet; turning it on reads milestones once.
   const explore = useExplorePreview()
@@ -299,7 +312,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         // `topbar-no-search` is the desktop form with "Show search in the top
         // bar" turned off: the centre cell holds only the focus-mode toggle,
         // and the side tracks take the width the search box leaves.
-        className={`topbar topbar-glass relative pl-2 pr-3${mobileSingle ? ' topbar-single' : ''}${isMobile ? ' topbar-phone' : ' tb-measured'}${searchHidden ? ' topbar-no-search' : ''}`}
+        className={`topbar topbar-glass pl-rail-offset-2 pr-rail-offset-3 relative${mobileSingle ? ' topbar-single' : ''}${isMobile ? ' topbar-phone' : ' tb-measured'}${searchHidden ? ' topbar-no-search' : ''}`}
         // On a phone the chat title is portaled into this bar, above the
         // transcript: inert while a transcript selection is held, so a dragged
         // handle cannot land on the title (useSelectionInertOverlays).
@@ -663,7 +676,19 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             // region announces the connection cause, not the button's toggle
             // affordance, which would speak "click to collapse" on every
             // reconnect).
-            const capsuleActionMsg = `${gatewayStatusMsg} · ${capsuleCollapsed ? i18nT('app.click_to_expand_readouts') : i18nT('app.click_to_collapse_readouts')}`
+            // Under a fold (capsuleFold.tsx) the click opens or closes the
+            // popover, so the name and `aria-expanded` follow the popover; the
+            // saved collapse toggle is not what the click changes there.
+            const readoutsShown = capsuleFold.folded ? capsuleFold.open : !capsuleCollapsed
+            const capsuleActionMsg = `${gatewayStatusMsg} · ${readoutsShown ? i18nT('app.click_to_collapse_readouts') : i18nT('app.click_to_expand_readouts')}`
+            // No tip while the popover is open: it would sit over the popover.
+            const dotTip = capsuleFold.open ? undefined : capsuleActionMsg
+            const onDotClick = () => {
+              if (capsuleFold.folded) { capsuleFold.toggle(); return }
+              if (capsuleCollapsed) capsuleFold.expandAsked()
+              pulseCapsuleLayout()
+              setCapsuleCollapsed(c => !c)
+            }
             // whitespace-nowrap is the ladder's backstop for the BUILT-IN
             // segments that share this class string: if the group is ever
             // narrower than its contents (a locale wider than the measured
@@ -678,12 +703,14 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             // Padding + negative margin keep a usable hit target without
             // growing the visual dot.
             segments.push(
-              <HoverTip key="conn" label={capsuleActionMsg} className="tb-capsule-keep">
+              <HoverTip key="conn" label={dotTip} className="tb-capsule-keep">
               <button
+                ref={capsuleFold.dotRef}
                 className="flex items-center justify-center -mx-1 -my-0.5 px-1.5 py-0.5 rounded-md bg-transparent border-none cursor-pointer shrink-0"
-                onClick={() => { pulseCapsuleLayout(); setCapsuleCollapsed(c => !c) }}
+                onClick={onDotClick}
                 aria-label={capsuleActionMsg}
-                aria-expanded={!capsuleCollapsed}
+                aria-expanded={readoutsShown}
+                aria-haspopup={capsuleFold.folded ? 'dialog' : undefined}
               >
                 {/* The glyph's SHAPE carries the state (WCAG 1.4.1): a plug when
                     connected, an unplugged plug when offline, a spinner while
@@ -706,44 +733,51 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               </button>
               </HoverTip>
             )
-            // Resource pressure indicator — always visible when tight/critical
-            if (sysMetrics?.posture && sysMetrics.posture !== 'ample' && sysMetrics.posture !== 'unknown') {
-              segments.push(
-                <ResourcePostureChip
-                  key="resource-health"
-                  posture={sysMetrics.posture}
-                  availableGb={sysMetrics.availableGb}
-                  subagentCap={sysMetrics.subagentCap}
-                  seg={seg}
-                />
-              )
-            }
-            if (!capsuleCollapsed) {
-            if (!isMobile) segments.push(metricsSegment(metrics, seg))
-            const usage = kiroSignInPrompt
-              ? kiroSignInSegment(openKiroSignIn, seg, isMobile)
-              : kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUsageOpen }, seg, isMobile)
-            if (usage) segments.push(usage)
-            }
-            // Extension slot: downstream-registered capsule segments (e.g. an
-            // edition credential-TTL or spend segment) join the capsule INSIDE
-            // its border/dividers/offline-tint, after the core segments, in
-            // `order`. Each is isolated in its own ErrorBoundary (fallback=null)
-            // so a throwing segment disables only itself. Empty in stock build.
-            // Gated on !capsuleCollapsed exactly like the core readouts, so
-            // collapsing reduces the capsule to the bare connection dot rather
-            // than leaving extension segments + their dividers visible.
-            if (!capsuleCollapsed) {
+            // Everything after the dot. Built once for the capsule and, while
+            // a fold hides them there, once more for the fold popover: the
+            // same readouts, each keeping its own click. `inFold` gives the
+            // popover's metrics control its own ref (metricsSegment).
+            const readouts = (withReadings: boolean, inFold: boolean): ReactNode[] => {
+              const out: ReactNode[] = []
+              // Memory pill — always visible while the gateway asks for one
+              if (sysMetrics?.memoryPill) {
+                out.push(
+                  <ResourcePostureChip
+                    key="resource-health"
+                    pill={sysMetrics.memoryPill}
+                    subagentCap={sysMetrics.subagentCap}
+                    seg={seg}
+                  />
+                )
+              }
+              if (!withReadings) return out
+              if (!isMobile) out.push(metricsSegment(metrics, seg, inFold ? { btnRef: capsuleFold.metricsBtnRef } : undefined))
+              const usage = kiroSignInPrompt
+                ? kiroSignInSegment(openKiroSignIn, seg, isMobile)
+                : kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUsageOpen }, seg, isMobile)
+              if (usage) out.push(usage)
+              // Extension slot: downstream-registered capsule segments (e.g. an
+              // edition credential-TTL or spend segment) join the capsule INSIDE
+              // its border/dividers/offline-tint, after the core segments, in
+              // `order`. Each is isolated in its own ErrorBoundary (fallback=null)
+              // so a throwing segment disables only itself. Empty in stock build.
+              // Gated on the collapse toggle exactly like the core readouts, so
+              // collapsing reduces the capsule to the bare connection dot rather
+              // than leaving extension segments + their dividers visible.
               for (const cs of getCapsuleSegments()) {
                 if (cs.hideOnMobile && isMobile) continue
                 const SegComp = cs.component
-                segments.push(
+                out.push(
                   <ErrorBoundary key={cs.id} scope={`capsule-segment:${cs.id}`} fallback={null}>
                     <SegComp offline={offline} />
                   </ErrorBoundary>
                 )
               }
+              return out
             }
+            const withSeparators = (list: ReactNode[]) =>
+              list.flatMap((s, i) => (i === 0 ? [s] : [<span key={`sep-${i}`} className="w-px h-3.5 bg-border shrink-0" aria-hidden="true" />, s]))
+            segments.push(...readouts(!capsuleCollapsed, false))
             return (
               /* layout + tween (not spring: springs bounced in a prior
                  attempt) animates the capsule's width as segments mount and
@@ -770,8 +804,17 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                   radius={TOPBAR_PILL_RADIUS}
                   className={`tb-capsule glass-shadow flex items-center gap-2 h-7 px-2.5 ${offline && !relayRetrying ? 'glass-danger' : ''}`}
                 >
-                  {segments.flatMap((s, i) => (i === 0 ? [s] : [<span key={`sep-${i}`} className="w-px h-3.5 bg-border shrink-0" aria-hidden="true" />, s]))}
+                  {withSeparators(segments)}
+                  {/* After the dot, so every rule that hides the readouts
+                      hides it too; capsuleFold.tsx reads it. Always mounted,
+                      out of flow and 0x0, so the ladder never counts it. */}
+                  <span ref={capsuleFold.probeRef} className="tb-capsule-fold-probe" aria-hidden="true" />
                 </Glass>
+                {capsuleFold.open && (
+                  <CapsuleFoldPopover fold={capsuleFold}>
+                    {withSeparators(readouts(true, true))}
+                  </CapsuleFoldPopover>
+                )}
               </motion.div>
             )
           })()}
@@ -794,7 +837,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               <span className="tb-offline-notice-msg truncate">{i18nT('app.relay_crew_connecting')}</span>
             </span>
           )}
-          {!isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
+          {!isMobile && !tabStripOnly && !bannerSpeaks && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
             <ErrorNotice
               variant="inline"
               announce={false}
@@ -887,11 +930,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             this stays quiet then rather than saying "reconnecting" over a fix
             that is pasting a token. Absolute (out of the bar's grid flow) so
             the three-track invariant holds. The same ErrorNotice as the
-            desktop notice, announced: nothing else on the phone speaks it.
+            desktop notice, announced. Gone while the ConnectionBanner is on
+            screen: that says the same, with the reason and the retry.
             `pointer-events-none`: the strip hangs over the top 24px of
             whatever <main> paints; a readout must not swallow the taps and
             scroll starts that land there while the socket is down. */}
-        {isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
+        {isMobile && !tabStripOnly && !bannerSpeaks && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
           <ErrorNotice
             variant="inline"
             noHandoffReason="The gateway is offline, so a hand-off to the agent cannot be delivered."
@@ -911,7 +955,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             announcement a screen-reader user gets. Nothing visible: the banner
             already says it. */}
         {isMobile && !tabStripOnly && !connected && authRequired && (
-          <span role="status" data-testid="mobile-offline-sr" className="sr-only">{i18nT('app.gateway_offline_session_expired_see_banner_above')}</span>
+          <span role="status" data-testid="mobile-offline-sr" className="sr-only">{gatewayStatusMsg}</span>
         )}
       </header>
     </>

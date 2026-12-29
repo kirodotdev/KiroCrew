@@ -4,7 +4,7 @@
  *
  * Importing it pulls 14 modules and ~12 MB into the graph, which is why it is
  * separate from `./index`: only `./all` (the eager entry the catalog tests and
- * the crew-companion / Mochi app windows use) and the tests that audit the full
+ * the Mochi app windows use) and the tests that audit the full
  * catalog set pay that cost. The browser entry, `./lazy`, imports each catalog
  * dynamically instead. Under vitest that cost is charged
  * once per test FILE, and it is the module count rather than the bytes that
@@ -21,10 +21,19 @@ import pt from './locales/pt.json'
 import ru from './locales/ru.json'
 import de from './locales/de.json'
 import ja from './locales/ja.json'
+import tr from './locales/tr.json'
 import ko from './locales/ko.json'
 import it from './locales/it.json'
 import enXA from './locales/en-XA.json'
-import { EN_TRANSLATION } from './enCatalog'
+import enRest from 'virtual:kirocrew-en-rest'
+import { EN_TRANSLATION, mergeCatalogs } from './enCatalog'
+
+/**
+ * English whole. A build keeps only the first load's keys in `EN_TRANSLATION`
+ * and serves the rest separately (`./enRest`); outside a build the rest is
+ * empty, so the bundle keeps its identity (`registerCatalogs` skips it then).
+ */
+const EN_FULL = Object.keys(enRest).length > 0 ? mergeCatalogs(EN_TRANSLATION, enRest) : EN_TRANSLATION
 
 /**
  * Catalog registry — the SINGLE place a language's catalog is bound to its code.
@@ -47,7 +56,7 @@ import { EN_TRANSLATION } from './enCatalog'
  * grouping a namespace split would without making every call site name one.
  */
 const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }> = {
-  en: { translation: EN_TRANSLATION },
+  en: { translation: EN_FULL },
   'zh-CN': { translation: zhCN },
   hi: { translation: hi },
   es: { translation: es },
@@ -57,6 +66,7 @@ const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }
   ru: { translation: ru },
   de: { translation: de },
   ja: { translation: ja },
+  tr: { translation: tr },
   ko: { translation: ko },
   it: { translation: it },
 }

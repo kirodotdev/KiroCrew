@@ -357,7 +357,7 @@ def _hides_processes(proc_root: Path) -> bool:
         parts, described = fields.split(" "), tail.split(" ")
         if len(parts) < 5 or len(described) < 3 or described[0] != "proc":
             continue
-        if parts[4] != str(proc_root):
+        if _unescaped(parts[4]) != str(proc_root):
             continue
         for option in described[2].split(","):
             # Every hidepid mode but the default hides something (1, 2, 4,
@@ -730,23 +730,23 @@ def _temp_root(resolved: Path, roots: Sequence[str]) -> Path | None:
 _MOUNTINFO = Path("/proc/self/mountinfo")
 
 
-def _mount_table(raw: bytes) -> list[tuple[str, str, str]]:
-    """``(mount point, maj:min, root)`` for each line of a ``mountinfo`` text (fields 5, 3, 4).
+def _unescaped(field: str) -> str:
+    """A ``mountinfo`` path field with its three-digit octal escapes (``\\040``) decoded.
 
-    The kernel writes a space, tab, newline or backslash in a path as a
-    three-digit octal escape (``\\040``), which is decoded here.
+    The kernel writes a space, tab, newline or backslash in a path that way.
     """
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _mount_table(raw: bytes) -> list[tuple[str, str, str]]:
+    """``(mount point, maj:min, root)`` for each line of a ``mountinfo`` text (fields 5, 3, 4)."""
     table: list[tuple[str, str, str]] = []
     # Only at LF: the kernel escapes that one, and str.splitlines would also cut a
     # path at CR, U+2028 or any other line boundary the kernel leaves as is.
     for line in os.fsdecode(raw).split("\n"):
         fields = line.split(" ")
         if len(fields) > 4:
-            point, root = (
-                re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
-                for field in (fields[4], fields[3])
-            )
-            table.append((point, fields[2], root))
+            table.append((_unescaped(fields[4]), fields[2], _unescaped(fields[3])))
     return table
 
 

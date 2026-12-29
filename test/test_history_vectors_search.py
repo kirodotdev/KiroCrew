@@ -9,6 +9,9 @@ section 9 ownership test, and the section 12 deletion and count tests.
 
 from __future__ import annotations
 
+import json
+import math
+import os
 from pathlib import Path
 
 import pytest
@@ -34,6 +37,16 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 @pytest.fixture
 def leg_on(monkeypatch: pytest.MonkeyPatch) -> _Embedder:
     return install_leg(monkeypatch)
+
+
+def _file_in_folder(path: Path, folder_id: str) -> None:
+    """File the transcript at *path* in *folder_id*, keeping its modified time."""
+    stat = path.stat()
+    meta, rest = path.read_text(encoding="utf-8").split("\n", 1)
+    path.write_text(
+        json.dumps({**json.loads(meta), "folder_id": folder_id}) + "\n" + rest, encoding="utf-8"
+    )
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
 def _search(base: Path, query: str, **kwargs):
@@ -268,7 +281,8 @@ class TestPrivacyAndOwnership:
         for base in (visible, mixed):
             _write(base, "late", "pipeline release rollout", age=3600)
 
-        found = [_search(base, "deploy") for base in (visible, mixed)]
+        # As a caller that hides private rows asks: the owner's counts include them.
+        found = [_search(base, "deploy", visible_only=True) for base in (visible, mixed)]
 
         assert found[0].semantic == found[1].semantic == {"complete": False}
         notes = [(search_coverage_note(rows), semantic_coverage_note(rows)) for rows in found]
@@ -348,6 +362,28 @@ class TestReviewFixes:
 
         assert rows.semantic == {"complete": True}
         assert rows[0]["match"] == "meaning", "a fully embedded window routes meaning first"
+
+    def test_a_folder_scope_counts_coverage_over_the_sessions_the_chunk_pass_embeds(
+        self, tmp_path: Path, leg_on: _Embedder, monkeypatch: pytest.MonkeyPatch
+    ):
+        from kiro_crew import history
+        from kiro_crew.search_folder_scope import FolderScope
+
+        monkeypatch.setattr(history, "_SEARCH_SCAN_WINDOW", 3)
+        _write(tmp_path, "fresh", "The rollout went through the pipeline.", age=3600)
+        _write(tmp_path, "ship", "The release shipped.", age=3700)
+        _write(tmp_path, "food", "We ordered pizza for lunch.", age=3800)
+        # Past the scan window, so the chunk pass never embeds it.
+        _write(tmp_path, "old", "An old deploy note.", age=3900)
+        for key in ("fresh", "old"):
+            _file_in_folder(tmp_path / f"{key}.jsonl", "proj")
+        _build(tmp_path)
+
+        rows = _search(tmp_path, "deploy", folders=FolderScope(frozenset({"proj"})))
+
+        assert sorted(row["key"] for row in rows) == ["fresh", "old"]
+        assert rows.semantic == {"complete": True}
+        assert rows[0]["key"] == "fresh" and rows[0]["match"] == "meaning"
 
     def test_legs_over_one_directory_share_one_matrix_and_one_timer(
         self, tmp_path: Path, leg_on: _Embedder, monkeypatch: pytest.MonkeyPatch
@@ -461,7 +497,12 @@ class TestPickerAndStore:
             # The same text again: the shared chunk is already embedded, so the
             # reference and vector counts come back as they were.
             _write(tmp_path, "c", "The rollout went through the pipeline.", age=3800)
-            chunking.backfill_chunks(ConversationLog(base_dir=tmp_path), store, _TOKENIZER)
+            chunking.backfill_chunks(
+                ConversationLog(base_dir=tmp_path),
+                store,
+                _TOKENIZER,
+                budget_secs=math.inf,  # flake-ok: no budget, not a wait
+            )
 
             assert len(store.vector_rows("topics-1", chunking.chunker_value(_TOKENIZER))) == 2
             assert store.vectors_fingerprint("topics-1") != before
@@ -708,7 +749,12 @@ class TestUnits:
                 "food",
                 "We moved the schema to postgres and ran the migration on the table.",
             )
-            chunking.backfill_chunks(ConversationLog(base_dir=tmp_path), store, _TOKENIZER)
+            chunking.backfill_chunks(
+                ConversationLog(base_dir=tmp_path),
+                store,
+                _TOKENIZER,
+                budget_secs=math.inf,  # flake-ok: no budget, not a wait
+            )
             after = store.vectors_fingerprint("topics-1"), store.vector_rows(
                 "topics-1", chunking.chunker_value(_TOKENIZER)
             )

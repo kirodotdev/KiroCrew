@@ -31,11 +31,20 @@ counter                                        one increment per
                                                ``duration``)
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
+``kirocrew.approval_mode.turns``               admitted dashboard chat turn
+                                               (``mode``: the approval mode in
+                                               force for it)
 ``kirocrew.ui.control.clicked``                click on an agent-rendered control
 ``kirocrew.onboarding.step``                   first-run step a person finished
                                                (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
-                                               (``action``, ``source``, ``feature``)
+                                               (``action``, ``source``, ``feature``,
+                                               ``pick``, ``arm``)
+``kirocrew.tips.context_pick``                 one new tip pick made with the
+                                               contextual-tips setting on
+                                               (``placement``, ``signal``, ``result``)
+``kirocrew.tips.arm``                          one point per install per UTC day: its
+                                               tip-rotation arm (``arm``)
 ``kirocrew.feature_video.status``              saved feature-video status
                                                (``status``, ``feature``)
 =============================================  ====================================
@@ -89,9 +98,12 @@ APP_PRESENT = "kirocrew.app.present"
 APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
+APPROVAL_MODE_TURNS = "kirocrew.approval_mode.turns"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
 ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
+TIPS_CONTEXT_PICK = "kirocrew.tips.context_pick"
+TIPS_ARM = "kirocrew.tips.arm"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
 OTHER = "other"
@@ -741,6 +753,25 @@ def record_channel_message(session_key: object, *, admitted: bool, automation: b
         _feature_day("channel_message")
 
 
+# -- approval_mode.turns ------------------------------------------------------
+
+#: The approval mode a dashboard chat turn runs under: the ids the picker and
+#: ``approval_mode_policy`` use. A turn whose mode could not be read is ``other``.
+APPROVAL_MODE_VALUES: tuple[str, ...] = (
+    "normal",
+    "trust_reads",
+    "approve_for_me",
+    "trust",
+    "yolo",
+    OTHER,
+)
+
+
+def record_approval_mode_turn(mode: object) -> None:
+    """One admitted dashboard chat turn that ran under *mode*."""
+    _emit(APPROVAL_MODE_TURNS, {"mode": _closed(mode, APPROVAL_MODE_VALUES)})
+
+
 # -- ui.control.clicked -------------------------------------------------------
 
 #: The agent-rendered controls a click can be reported for.
@@ -811,6 +842,7 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
     "dismiss",
     "snooze",
     "helpful",
+    "expanded",
     "optout",
     "optin",
     OTHER,
@@ -821,6 +853,29 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
 #: shipped in ``tips_exploratory.json``, or ``other`` when the id matches none of
 #: them (an opt-out carries no tip id at all).
 TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", "exploratory", OTHER)
+
+#: How the tip was chosen: ``context`` when a contextual trigger chose it,
+#: ``rotation`` when contextual tips were on and no trigger matched (the usual
+#: random pick), ``holdout`` for a card tip picked on an install in the rotation's
+#: holdout arm (``tips_rotation``), ``other`` when none of these applies or the
+#: pick is not known.
+TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", "holdout", OTHER)
+
+#: An install's tip-rotation arm: ``treatment`` rotates the card tips, ``holdout``
+#: keeps the weighted-random pick, ``other`` is the rotation switched off or no install id.
+TIP_ARM_VALUES: tuple[str, ...] = ("treatment", "holdout", OTHER)
+
+#: Where a contextual pick was made, and what chose it.
+TIP_PLACEMENT_VALUES: tuple[str, ...] = ("card", "thinking", OTHER)
+TIP_SIGNAL_VALUES: tuple[str, ...] = (
+    "first_use",
+    "not_used",
+    "rate_limited",
+    "turn_draft",
+    "none",
+    OTHER,
+)
+TIP_RESULT_VALUES: tuple[str, ...] = ("matched", "no_match", OTHER)
 
 
 @functools.lru_cache(maxsize=1)
@@ -866,6 +921,8 @@ def record_tip_feedback(
     source: object,
     feature: object,
     edition_tip_ids: frozenset[str] = frozenset(),
+    pick: object = OTHER,
+    arm: object = OTHER,
 ) -> None:
     """One saved tip reaction. Never raises."""
     try:
@@ -875,10 +932,35 @@ def record_tip_feedback(
                 "action": _closed(action, TIP_ACTION_VALUES),
                 "source": _closed(source, TIP_SOURCE_VALUES),
                 "feature": tip_feature_label(feature, edition_tip_ids),
+                "pick": _closed(pick, TIP_PICK_VALUES),
+                "arm": _closed(arm, TIP_ARM_VALUES),
             },
         )
     except Exception:
         logger.debug("tips feedback counter failed", exc_info=True)
+
+
+def record_tip_context_pick(placement: object, signal: object, result: object) -> None:
+    """One new tip pick made with contextual tips on (not a re-serve). Never raises."""
+    try:
+        _emit(
+            TIPS_CONTEXT_PICK,
+            {
+                "placement": _closed(placement, TIP_PLACEMENT_VALUES),
+                "signal": _closed(signal, TIP_SIGNAL_VALUES),
+                "result": _closed(result, TIP_RESULT_VALUES),
+            },
+        )
+    except Exception:
+        logger.debug("tips context pick counter failed", exc_info=True)
+
+
+def record_tips_arm(arm: object) -> None:
+    """This install's tip-rotation arm, once per UTC day (``metrics/tips_arm.py``). Never raises."""
+    try:
+        _emit(TIPS_ARM, {"arm": _closed(arm, TIP_ARM_VALUES)})
+    except Exception:
+        logger.debug("tips arm counter failed", exc_info=True)
 
 
 # -- feature_video.status -----------------------------------------------------

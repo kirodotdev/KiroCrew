@@ -5,7 +5,8 @@ Pinned: ``off`` renders today's block byte for byte and records no stage field;
 prints the fold line and does not count them as budget omissions, on the default
 and the private store alike; a stored ``shadow`` reads as ``enforce``. A user-taught row is
 never folded; a missing, zero, mismatched or unattributed vector never folds; a
-row with a NOT-clause its leader lacks stays; and leaders never chain.
+row with a NOT-clause folds only into a leader with that clause, and stays when
+none has it; and leaders never chain.
 """
 
 from __future__ import annotations
@@ -430,12 +431,16 @@ def _one_leader_of_call_per_row(entries, newest_first, *, space, dim) -> list[tu
         item = memory_lesson_fold._item(row, value, space, dim)
         if item is None or not item.key:
             continue
-        leader = mii.leader_of(item, leaders)
         clause = memory_lesson_fold._clause(value, item.key)
-        if leader is None or clause not in (
-            "",
-            memory_lesson_fold._clause(values[leader.key], leader.key),
-        ):
+        leader = mii.leader_of(
+            item,
+            (
+                lead
+                for lead in leaders
+                if clause in ("", memory_lesson_fold._clause(values[lead.key], lead.key))
+            ),
+        )
+        if leader is None:
             leaders.append(item)
             values[item.key] = value
             continue
@@ -527,6 +532,26 @@ class TestLeaders:
         out, _ = _block(store, "enforce")
         assert "Rule A" in out and "Rule C" in out and "Rule B" not in out
         assert c
+
+    def test_a_copy_folds_past_a_leader_without_its_clause(self, store):
+        # Oldest first: two copies with one clause, then a newer copy without it,
+        # which leads. The older clause copy folds into the other, so the clause
+        # renders once and is not lost.
+        older = _put(store, "Install packages with pnpm", _vec(0.0), negative="npm install")
+        middle = _put(store, "Use pnpm to install packages", _vec(0.05), negative="npm install")
+        _put(store, "Always install dependencies with pnpm", _vec(0.1))
+        out, receipts = _block(store, "enforce")
+        assert receipts[STAGE]["pairs"] == [[middle, older]]
+        assert NOTICE_1 in out
+        assert out.count("— NOT: npm install") == 1
+
+    def test_a_copy_folds_into_the_later_leader_with_its_clause(self, store):
+        # The newest copy leads with another clause; the oldest folds into the copy
+        # that states its own clause.
+        copy = _put(store, "Run every test before a push", _vec(0.0), negative="skip slow tests")
+        same = _put(store, "Run all tests before pushing", _vec(0.05), negative="skip slow tests")
+        _put(store, "Before pushing, run the tests", _vec(0.1), negative="push with failures")
+        assert _pairs(store) == [[same, copy]]
 
 
 class TestTheFlag:

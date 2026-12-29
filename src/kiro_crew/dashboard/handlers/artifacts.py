@@ -70,6 +70,7 @@ __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.sta
 if TYPE_CHECKING:  # every owner-defined name this module forwards, for type checkers
     from kiro_crew.dashboard.handlers.artifacts_parts.artifact_comments import (  # noqa: F401
         _comment_identity,
+        _comments_full,
         _redact_anchor_context,
         api_artifact_comments,
         api_artifact_delete_comment,
@@ -99,7 +100,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         api_artifact_set_pinned,
     )
     from kiro_crew.dashboard.handlers.artifacts_parts.canvas_assets import (  # noqa: F401
-        _read_capped_body,
         api_canvas_asset_read,
         api_canvas_asset_upload,
     )
@@ -174,6 +174,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.publish_sharing import (  # noqa: F401
         _ARTIFACT_PROVIDER_RE,
         _VALID_VISIBILITY,
+        _serialized_after_change,
         _sharing_model_dict,
         _sync_error_response,
         _validate_expiry_body,
@@ -207,6 +208,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _REMOTE_COMMENT_TTL_SECS,
         _annotate_local_slugs,
         _audit_remote_denied,
+        _CachedComments,
         _invalidate_remote_comment_cache,
         _remote_cache_put,
         _remote_cache_sweep,
@@ -236,6 +238,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _is_agent_call,
         _json_response,
         _non_owner_refusal,
+        _notify_artifact_folders_changed,
         _notify_artifact_update,
         _publish_governance_denied,
         _read_json_body,
@@ -251,6 +254,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.session_documents import (  # noqa: F401
         _collect_session_docs,
         _collision_report,
+        _is_own_strict_realpath,
         _materialize_and_pin,
         _PinnedSourcePaths,
         _recorded_doc_identities,
@@ -266,7 +270,11 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew import sel as _sel_mod  # noqa: F401
     from kiro_crew.artifact_source import LINK  # noqa: F401
     from kiro_crew.artifact_source import classify_source  # noqa: F401
+    from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
+    from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE  # noqa: F401
+    from kiro_crew.artifact_store.model import CommentParentNotFoundError  # noqa: F401
+    from kiro_crew.artifact_store.model import CommentsFullError  # noqa: F401
     from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
     from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401
@@ -303,8 +311,12 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.handlers._shared import bounded_json_error_as_exception  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import bounded_json_error_code  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import string_field_error  # noqa: F401
+    from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        require_owner_for_dashboard_caller,
+    )
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.executors import discovery_executor  # noqa: F401
     from kiro_crew.executors import subprocess_executor  # noqa: F401
@@ -331,7 +343,11 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import as_written_refusal  # noqa: F401
+    from kiro_crew.security import gate_expands_spelling  # noqa: F401
+    from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.security.redaction import _wrapped_b64_runs  # noqa: F401
     from kiro_crew.validation import infer_use_case  # noqa: F401

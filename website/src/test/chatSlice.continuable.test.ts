@@ -21,7 +21,7 @@ import type { ChatMessage } from '../types'
 const msg = (role: string, content = 'x', meta?: Record<string, unknown>): ChatMessage =>
   ({ role, content, cls: '', ...(meta ? { meta } : {}) }) as ChatMessage
 
-const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote' }> = []) =>
+const state = (over: Partial<{ messages: ChatMessage[]; slotRunning: boolean; slotStopping: boolean; pendingTurnSlot: string | null }> = {}, slots: Array<{ key: string; subagents_running?: boolean; executor?: 'local' | 'remote'; has_conversation?: boolean }> = []) =>
   ({
     chat: {
       messages: [],
@@ -134,6 +134,13 @@ describe('selectContinuable', () => {
     expect(selectContinuable(state({
       messages: [msg('tool_call', 'grep'), msg('tool_result', 'hit')],
     }))).toBe(false)
+  })
+
+  it.each([true, false])('takes the server guard when the loaded rows hold no floor: %s', has => {
+    // A long turn's tool rows fill all the rows a fresh open loads; the server's
+    // guard (`_has_conversation`) read rows this tab has not.
+    const rows = [...Array.from({ length: 99 }, () => msg('tool', 'read page')), msg('error', 'restarted')]
+    expect(selectContinuable(state({ messages: rows }, [{ key: 'slot-1', has_conversation: has }]))).toBe(has)
   })
 
   it('is false when a user row exists but carries no content', () => {

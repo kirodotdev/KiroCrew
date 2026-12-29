@@ -543,6 +543,7 @@ async def _fail_init(
     *,
     log_event: str = "initialize_failed",
     log_reason: str = "unknown",
+    log_error: object = None,
 ) -> None:
     """Transition init to the terminal ``"failed"`` state and flush every
     queued waiter with an explicit JSON-RPC error.
@@ -552,16 +553,21 @@ async def _fail_init(
     queued in ``_init_pending`` during the in-flight window would hang
     forever, and future stubs would keep piling into ``_init_pending``
     because ``is_alive`` is still True.
+
+    ``log_error`` is the backend's JSON-RPC ``error`` object, when it sent
+    one; its integer code goes on the log line.
     """
     self._init_state = "failed"
     self._dead_reason = self._dead_reason or f"init failed: {reason}"
     self._init_done_event.set()
     self._cancel_init_deadline()
     logger.error(
-        "backend pid=%s %s %s",
+        "backend pid=%s pool=%s %s %s%s",
         self.pid,
+        self.pool_key.human_readable(),
         self._dead_reason,
         self.lifecycle_fields(log_event, log_reason),
+        lifecycle_log.error_code_field(log_error),
     )
     pending = list(self._init_pending)
     self._init_pending.clear()
@@ -583,7 +589,9 @@ async def _fail_init(
         )
 
 
-async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> None:
+async def _on_upstream_initialize(
+    self: Backend, response: dict[str, Any], *, verdict_unknown: bool = False
+) -> None:
     """Process the backend's reply to the first stub's ``initialize``.
 
     Caches the ``result`` so later stubs can be served locally; detects
@@ -598,6 +606,10 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     A reply that lands after the handshake already failed (the deadline
     fired, or the backend died) is dropped: ``"failed"`` is terminal, and
     reading it as ``"ready"`` would serve later stubs from a reaped process.
+
+    ``verdict_unknown`` marks an error the gateway made for a reply it
+    could not read or route (see ``_settle``): it is not the server's
+    refusal, so its line keeps ``reason=unknown`` and no ``error_code``.
     """
     if self._init_state == "failed":
         logger.info("backend pid=%s ignored initialize reply after the handshake failed", self.pid)
@@ -606,7 +618,12 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
         result, self.supports_caller_identity = _parse_initialize_response(response)
     except ValueError as exc:
         self._init_refused = True
-        await self._fail_init(str(exc))
+        if "error" in response and not verdict_unknown:
+            await self._fail_init(
+                str(exc), log_reason="error_response", log_error=response["error"]
+            )
+        else:
+            await self._fail_init(str(exc))
         return
     self.reports_inflight = _reports_inflight(result)
     self._init_result = result

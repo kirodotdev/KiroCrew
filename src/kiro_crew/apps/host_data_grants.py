@@ -16,10 +16,15 @@ the built-in version and go through the gateway"):
   of the data-home snapshot, of the chat sessions, and of kiro-cli's conversation store,
   each made by the gateway into the app's own data folder (``ctx.host_exports``,
   ``apps/host_exports_sdk.py``).
+* ``export.sessions.attachments``: the pictures shared in those chat sessions, added to the
+  sessions copy: a raster image byte for byte, a file that reads as UTF-8 text redacted
+  like a transcript, and anything else left out. Never implied by ``export.sessions``, and
+  declarable only beside it (:func:`host_data_errors`).
 
 The family is staged and explicit-only, like ``kiroOperations``: an install approves what
 the trust prompt listed, and an update that adds an entry holds it until the owner
-approves it on the app's page. Every call re-reads the live declaration, the owner's
+approves it on the app's page. An entry in ``OWNER_ONLY_ENTRIES`` is approved only by
+the owner, on a built-in too. Every call re-reads the live declaration, the owner's
 approved set and the owner's enable, and every admitted call writes exactly one Security
 Event Log row with the app as the caller, however it leaves (:func:`admitted`). Pure data
 at import, so the manifest's validation reads it
@@ -43,10 +48,16 @@ AWS_PROFILES_EDIT = "awsProfiles.edit"
 ARTIFACTS_READ = "artifacts.read"
 EXPORT_SNAPSHOT = "export.snapshot"
 EXPORT_SESSIONS = "export.sessions"
+EXPORT_SESSIONS_ATTACHMENTS = "export.sessions.attachments"
 EXPORT_CONVERSATIONS = "export.conversations"
 
 #: The entries ``ctx.host_exports`` serves.
-EXPORT_ENTRIES: tuple[str, ...] = (EXPORT_SNAPSHOT, EXPORT_SESSIONS, EXPORT_CONVERSATIONS)
+EXPORT_ENTRIES: tuple[str, ...] = (
+    EXPORT_SNAPSHOT,
+    EXPORT_SESSIONS,
+    EXPORT_SESSIONS_ATTACHMENTS,
+    EXPORT_CONVERSATIONS,
+)
 
 #: Every entry an app may declare, in the order the trust prompt lists them.
 DECLARABLE: tuple[str, ...] = (
@@ -55,6 +66,14 @@ DECLARABLE: tuple[str, ...] = (
     ARTIFACTS_READ,
     *EXPORT_ENTRIES,
 )
+
+#: The entries only the owner approves, a built-in's included. A built-in's start keeps
+#: one only where the owner's stored approval already holds it
+#: (``manager.builtin_approved_grants``), and an adoption carries one held for the owner
+#: (``builtin_adoption_checks.held_outside_carried``). Each copies data the gateway cannot
+#: redact (a picture goes byte for byte), so a shipped copy never approves one on the
+#: owner's behalf.
+OWNER_ONLY_ENTRIES: tuple[str, ...] = (EXPORT_SESSIONS_ATTACHMENTS,)
 
 #: The row outcome of an admitted call that found nothing under the name it asked for.
 NOT_FOUND = "not_found"
@@ -98,6 +117,11 @@ def host_data_errors(value: Any) -> list[str]:
     ]
     if len(set(value)) != len(value):
         errors.append(f"permissions.{GRANT_KEY} repeats an entry")
+    if EXPORT_SESSIONS_ATTACHMENTS in value and EXPORT_SESSIONS not in value:
+        errors.append(
+            f"permissions.{GRANT_KEY} entry {EXPORT_SESSIONS_ATTACHMENTS!r} needs "
+            f"{EXPORT_SESSIONS!r} too: it only adds the chat pictures to that export"
+        )
     return errors
 
 
@@ -240,6 +264,7 @@ __all__ = [
     "EXPORT_CONVERSATIONS",
     "EXPORT_ENTRIES",
     "EXPORT_SESSIONS",
+    "EXPORT_SESSIONS_ATTACHMENTS",
     "EXPORT_SNAPSHOT",
     "GRANT_KEY",
     "HostDataCall",
@@ -248,6 +273,7 @@ __all__ = [
     "NOT_DECLARED",
     "NOT_ENABLED",
     "NOT_FOUND",
+    "OWNER_ONLY_ENTRIES",
     "admitted",
     "audit",
     "declared_host_data",

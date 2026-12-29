@@ -237,6 +237,10 @@ self.addEventListener('fetch', e => {
   // mode === 'navigate', so the offline fallback would serve the SPA shell
   // (/index.html) INTO the widget frame instead of the document.
   if (url.pathname.startsWith('/sandbox-doc/')) return
+  // A relayed remote pane and its documents. Each response carries its own
+  // opaque CSP sandbox; the cached hub shell served as a navigation fallback
+  // would carry none and run on the hub's own origin under a pane URL.
+  if (url.pathname.startsWith('/instance-pane/') || url.pathname.startsWith('/instance-doc/')) return
   // Standalone app-window documents. These are full top-level applications,
   // not SPA routes: serving the cached dashboard shell into a frameless overlay
   // can create an always-on-top, full-display dashboard with no close controls.

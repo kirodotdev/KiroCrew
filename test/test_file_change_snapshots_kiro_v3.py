@@ -10,8 +10,11 @@ older ``command`` shapes are covered in ``test_file_change_snapshots.py``.
 
 from __future__ import annotations
 
+import socket
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.request import url2pathname
 
 import pytest
 from file_change_snapshots_helpers import short_tmp_dir_fixture  # noqa: F401
@@ -26,7 +29,11 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard.chat_runner import _MAX_SNAPSHOT, _snapshot_write_target
+from kiro_crew.dashboard.chat_runner import (
+    _MAX_SNAPSHOT,
+    _content_block_path,
+    _snapshot_write_target,
+)
 from kiro_crew.tool_row_prefix import tool_row_kind
 
 BEFORE = "one\ntwo\nthree\n"
@@ -220,6 +227,27 @@ class TestCommandlessWriteSnapshot:
         )
         assert snap is not None and snap["content"] == "old\n"
 
+    def test_an_encoded_drive_colon_reads_as_a_literal_one(self):
+        # kiro-cli on Windows writes the drive colon as %3A; it must name the same
+        # path a literal colon does, on every platform's url2pathname.
+        assert _content_block_path("file:///d%3A/proj/a.txt") == url2pathname("/d:/proj/a.txt")
+        assert _content_block_path("file:///d%3a/proj/a.txt") == url2pathname("/d:/proj/a.txt")
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows drive spelling")
+    def test_a_windows_block_with_an_encoded_lowercase_drive_is_recorded(self, short_tmp_dir: Path):
+        # The block shape a live kiro-cli v3 session on Windows sends:
+        # file:///d%3A/... for a call whose path says D:\...
+        f = short_tmp_dir / "a.txt"
+        f.write_text("old\n")
+        posix = f.as_posix()
+        block = "file:///" + posix[0].lower() + "%3A" + posix[2:]
+        snap = _snapshot_write_target(
+            {"path": str(f), "oldStr": "old", "newStr": "new"},
+            diff_old_text="old\n",
+            diff_path=block,
+        )
+        assert snap is not None and snap["path"] == str(f)
+
     def test_a_space_in_the_path_survives_the_uri(self, short_tmp_dir: Path):
         f = short_tmp_dir / "my notes.txt"
         snap = _snapshot_write_target(
@@ -271,6 +299,23 @@ class TestCommandlessWriteTurn:
         # The first write's before is kept: the card shows the whole turn's change.
         assert entry["before"] == ""
         assert entry["after"] == AFTER
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="two leading slashes name a share there")
+    @pytest.mark.parametrize("host", ["server", socket.gethostname()], ids=["other", "own-name"])
+    def test_a_uri_with_two_leading_slashes_keeps_its_first_folder(self, host: str):
+        # From Python 3.14 ``url2pathname`` refuses the first and drops the second's host.
+        assert _content_block_path(f"file:////{host}/a%20b.md") == f"//{host}/a b.md"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="two leading slashes name a share there")
+    @pytest.mark.asyncio
+    async def test_a_write_to_a_path_with_two_leading_slashes_keeps_its_card(
+        self, short_tmp_dir: Path
+    ):
+        # Its URI is ``file:////...``, which ``url2pathname`` refuses from Python 3.14.
+        f = Path("/" + str(short_tmp_dir / "a.txt"))
+        f.write_text(BEFORE)
+        record = await _snapshot_turn(*_events(_create_frames(f)), *_LANDS)
+        assert [c["path"] for c in _persisted_meta(record, "done")["file_changes"]] == [str(f)]
 
     @pytest.mark.asyncio
     async def test_a_replace_block_outranks_its_reconstruction(self, short_tmp_dir: Path):

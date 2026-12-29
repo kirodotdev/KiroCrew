@@ -995,37 +995,38 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
           localStorage.setItem('mc-import-onboarded', '1')
         }, locale.code)
 
-        const page = await context.newPage()
-        if (VERBOSE) logPageProblems(page)
-        // A crashed surface is the gate's most dangerous failure mode, because it
-        // does not look like a failure: React's error boundary replaces the panel
-        // with its own English message, the scan dutifully reports that message as
-        // untranslated copy, and the run charges a number that has nothing to do
-        // with the product. Treat any uncaught page error as INFRASTRUCTURE broken
-        // (exit 2) rather than as findings.
-        const pageErrors = []
-        page.on('pageerror', err => pageErrors.push(String(err.message || err)))
-        // Cumulative counters, deliberately never reset per surface. A request that
-        // outlives the surface that started it still settles, so the difference
-        // stays honest across the loop; resetting would strand those stragglers and
-        // leave the count permanently short. `open` names the requests still in
-        // flight so a timeout can say WHICH one it was waiting on, not just how
-        // many -- the diagnostic the quiet-wait failure needs to be actionable.
-        const open = createInflightUrls()
-        const net = {
-          started: 0, settled: 0, open,
-          get inflight() { return this.started - this.settled },
-        }
-        page.on('request', request => { net.started += 1; open.start(request) })
-        page.on('requestfinished', request => { net.settled += 1; open.finish(request) })
-        page.on('requestfailed', request => { net.settled += 1; open.finish(request) })
-        await stubDashboardApi(page, {
-          theme: 'dark',
-          extra: (path, route) => FIXTURE_OVERRIDES(locale.code, path, route),
-        })
-
+        // Reported once per path per viewport, not once per capture page.
+        const announced = new Set()
         for (const surface of surfaces) {
-          pageErrors.length = 0
+          // One page per capture. A document left while it is still fetching can
+          // start requests as it unloads that Playwright reports as started and
+          // never as finished or failed; a page shared across surfaces would count
+          // them against every later surface. A fresh page takes the previous
+          // document's requests with it, so each count covers one surface only.
+          const page = await context.newPage()
+          if (VERBOSE) logPageProblems(page)
+          // A crashed surface is the gate's most dangerous failure mode, because it
+          // does not look like a failure: React's error boundary replaces the panel
+          // with its own English message, the scan dutifully reports that message as
+          // untranslated copy, and the run charges a number that has nothing to do
+          // with the product. Treat any uncaught page error as INFRASTRUCTURE broken
+          // (exit 2) rather than as findings.
+          const pageErrors = []
+          page.on('pageerror', err => pageErrors.push(String(err.message || err)))
+          // `open` names the requests still in flight so a timeout can say WHICH one
+          // it was waiting on, not just how many -- the diagnostic the quiet-wait
+          // failure needs to be actionable.
+          const open = createInflightUrls()
+          const net = { open, get inflight() { return open.size } }
+          page.on('request', request => open.start(request))
+          page.on('requestfinished', request => open.finish(request))
+          page.on('requestfailed', request => open.finish(request))
+          await stubDashboardApi(page, {
+            theme: 'dark',
+            announced,
+            extra: (path, route) => FIXTURE_OVERRIDES(locale.code, path, route),
+          })
+
           await page.goto(base + surface.url, { waitUntil: 'domcontentloaded' })
           // Did this bundle actually HAVE this route? Both fallbacks in `App.tsx`
           // redirect — an unregistered builtin app hits
@@ -1075,10 +1076,10 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
           // FLOOR for that beat, but it is no longer the whole of it: a fixed sleep
           // made the wait a race whose loss was silent, so the surface now has to
           // actually go quiet before it is scanned (lib/render-settle.mjs has the
-          // two conditions and the `app-detail` regression that came from checking
-          // neither). The floor and the quiet window OVERLAP rather than stack, so a
-          // surface that was already settled during its old sleep waits no longer
-          // than it did before.
+          // conditions and the `app-detail` regression that came from checking
+          // none of them). The floor and the quiet window OVERLAP rather than
+          // stack, so a surface that was already settled during its old sleep
+          // waits no longer than it did before.
           await waitForSurfaceQuiet(page, net, surface, label)
           // Every width this gate reports is a text measurement, and text measures
           // differently while a face is still loading than once it has. The remote
@@ -1114,6 +1115,7 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
             if (locale.dntOnly && finding.kind !== 'dnt') continue
             all.push({ surface: surface.id, locale: locale.code, viewport: viewport.id, finding })
           }
+          await page.close()
         }
         await context.close()
       }
@@ -1159,6 +1161,10 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
     const shot = await page.evaluate(() => ({
       chars: document.body.innerText.trim().length,
       nodes: document.querySelectorAll('*').length,
+      // A route chunk still loading leaves `<main>` empty, and a lazy panel shows
+      // its Suspense skeleton: neither is the surface, however still it holds.
+      loading: !document.getElementById('main-content')?.innerText.trim()
+        || [...document.querySelectorAll('[data-slot="skeleton"]')].some(el => el.checkVisibility()),
     }))
     const quiet = tracker.observe({ ...shot, inflight: net.inflight })
     if (quiet && Date.now() >= floor) return
@@ -1171,7 +1177,8 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
     ? `\n    Still in flight: ${stuck.join(', ')}.`
     : ''
   die(`[${label}] ${surface.url} never went quiet in ${SETTLE_TIMEOUT_MS}ms `
-    + `(${net.inflight} request(s) in flight, ${seen.chars} chars, ${seen.nodes} nodes).`
+    + `(${net.inflight} request(s) in flight, ${seen.loading ? 'still loading, ' : ''}`
+    + `${seen.chars} chars, ${seen.nodes} nodes).`
     + stuckLine + ' '
     + 'A surface that keeps changing cannot be compared against a second sweep. Give it a '
     + 'deterministic fixture in FIXTURE_OVERRIDES, or drop it from lib/i18n-surfaces.mjs '

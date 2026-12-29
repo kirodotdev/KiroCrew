@@ -136,8 +136,8 @@ class BenchQuery:
 
     ``gold_session_ids`` / ``gold_turn_ids`` are the evidence sets the retrieval
     ruler scores against. Either may be empty: 4 LoCoMo items ship an empty
-    evidence list, and 7 of its 2 815 evidence refs are dangling (they name a
-    ``dia_id`` present in no conversation). Queries with no resolvable gold are
+    evidence list, and 5 of the 2 824 refs its 2 815 evidence entries name are
+    dangling (they name a ``dia_id`` present in no conversation). Queries with no resolvable gold are
     excluded from retrieval metrics rather than counted as misses — scoring a
     question whose ground truth is missing measures the dataset, not the system.
     """

@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import chunk_generation, open_construct_at_end
 from kiro_crew.dashboard.live_thinking import note_live_thinking
-from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
+from kiro_crew.messaging.alternation_echo import (
+    could_be_echo,
+    echo_prefix_len,
+    is_echo,
+    past_echo,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -25,6 +30,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _cut_segment,
         _held_cut_close_offset,
+        _notice_segment_cut,
         _pay_held_steer_cut,
         _settle_held,
     )
@@ -139,6 +145,10 @@ async def _on_text_chunk(
     in_tool_group = False
     turn.in_tool_group = in_tool_group
     if turn._terminal_directive_applied and not _person_steered_turn and not released:
+        if turn._held_after_job_notice is not None and not event.control_notice:
+            turn._held_after_job_notice.append(event)
+            await _answer_job_notice(turn)
+            return None
         # Turn-end contract: the applied terminal directive is the
         # turn's LAST act, so text after it is never the turn's
         # output. It is not accumulated, streamed or persisted: a
@@ -158,6 +168,19 @@ async def _on_text_chunk(
             # May answer a pending steer: _release_held_text streams it.
             turn._held_after_terminal.append(event)
         return None
+    _live = not (released or echo_checked or event.control_notice)
+    if _live and turn._steer_break_owed is not None:
+        # The first text after the turn took a steer in: what the segment holds
+        # answers the message before the steer, so it becomes a row of its own.
+        # Held text goes out first (its own part of the answer makes the cut),
+        # unless this text continues the placeholder: then the cut stays owed.
+        _joined = "".join(e.text or "" for e, _ in turn._echo_held) + (event.text or "")
+        if not turn._echo_held or not (could_be_echo(_joined) or echo_prefix_len(_joined)):
+            await _settle_echo_hold(turn)
+            _old = turn.assistant_text if turn._steer_break_owed is not None else ""
+            turn._steer_break_owed = None
+            if _old.strip() and not open_construct_at_end(_old):
+                _notice_segment_cut(turn)
     if not echo_checked and not event.control_notice and not turn.has_assistant_text:
         # A segment that opens like the backend's alternation placeholder
         # (``alternation_echo``) is held off the wire and the window until it
@@ -261,6 +284,10 @@ async def _on_text_chunk(
         row = slot.append("chunk", wire, "chunk")
         row["seq"] = turn.chunk_seq
         row["gen"] = chunk_generation()
+        # Imported here: this function runs on chat_runner's globals.
+        from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
+
+        _live_stream.note_text(state, slot.key, wire)
         # Push chunk to WS clients (HTTP SSE reader drains from slot._pending)
         state.broadcast_ws(
             "chat_chunk",
@@ -317,12 +344,32 @@ async def _drop_echo(turn: _ChatTurn) -> None:
     logger.info("dropped the backend's alternation placeholder echoed on %s", turn.slot.key)
 
 
+async def _answer_job_notice(turn: _ChatTurn, *, settle: bool = False) -> None:
+    """Take the quiet end back once the text held since a job's notice is a reply.
+
+    Blank text and the placeholder leave the quiet end in place. ``settle``: no more
+    text comes, so text that only opens like the placeholder is a reply too.
+    """
+    held = turn._held_after_job_notice
+    if not held:
+        return None
+    reply = past_echo("".join(e.text or "" for e in held))
+    if not reply.strip() or (not settle and could_be_echo(reply)):
+        return None
+    turn.leave_quiet_end()
+    # Text still held for a person's steer came first, so it goes out first.
+    await _release_held_text(turn, before_tool=True)
+    await _on_text_chunk(turn, _event_with_text(held[-1], text=reply))
+    return None
+
+
 async def _settle_echo_hold(turn: _ChatTurn) -> None:
     """End the placeholder hold at a segment's end (a tool call, the turn's end).
 
     A held segment that is the whole placeholder is dropped; any other is replayed
     in order, so the transcript keeps the model's own words.
     """
+    await _answer_job_notice(turn, settle=True)
     _echo_held = turn._echo_held
     if not _echo_held:
         return None
@@ -331,8 +378,11 @@ async def _settle_echo_hold(turn: _ChatTurn) -> None:
     if is_echo("".join(e.text or "" for e, _ in _echo_replay)):
         await _drop_echo(turn)
         return None
-    for _echo_ev, _echo_rel in _echo_replay:
-        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
+    # Text from after a steer is new text: it goes through the cut still owed.
+    _owed = turn._steer_break_owed
+    for _i, (_echo_ev, _echo_rel) in enumerate(_echo_replay):
+        _is_old = _owed is None or _i < _owed
+        await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=_is_old)
     return None
 
 

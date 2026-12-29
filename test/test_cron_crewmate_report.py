@@ -117,6 +117,8 @@ async def test_a_changed_crewmate_cron_result_wakes_the_conductor_once(monkeypat
     assert key == "member-alpha"
     assert prompt.startswith(wakes.WORKER_REPORT_PREFIX)
     assert "cron:hourly" in prompt and "3 new threads in #oncall" in prompt
+    # A scheduled run is no session of the Bot's, so its report links none.
+    assert "/members?" not in prompt
 
 
 @pytest.mark.asyncio
@@ -143,6 +145,25 @@ async def test_an_identical_crewmate_cron_result_wakes_nobody(monkeypatch, woken
 
     assert woken == []
     assert job.consecutive_dupes == 1
+
+
+@pytest.mark.asyncio
+async def test_a_silent_crewmate_crons_unchanged_result_wakes_the_thread_once(monkeypatch, woken):
+    """A silent run posts nothing, yet the next run is still compared with its result."""
+    monkeypatch.setattr(mate_worker, "cron_worker_execution", lambda execution, config=None: True)
+    state = _State()
+    # A post from before the job went silent: its time must not hold back an unposted repeat.
+    job = _job(silent=True, last_posted_at=time.time())
+
+    for _ in range(2):
+        # The repeat is stored as it came, with no "same result" reminder, and rings no bell.
+        assert await _deliver(state, job, "nothing new", "same") == "nothing new"
+        await _settle()
+        state.notify.assert_not_called()
+
+    assert len(woken) == 1
+    assert job.last_posted_hash == "same"
+    assert (job.consecutive_dupes, job.last_posted_at) == (0, 0.0)
 
 
 @pytest.mark.asyncio

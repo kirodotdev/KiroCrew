@@ -28,7 +28,7 @@ import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { McpManagement } from '../pages/settings/McpManagement'
 import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
-import { autoShareCandidates, DOCS_URL, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
+import { autoShareCandidates, DOCS_URL, memorySize, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
 
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 
@@ -109,6 +109,27 @@ describe('the hero numbers', () => {
     expect(screen.getByText(M('gb_value_approx', { value: '2.3' }))).toBeTruthy()
     expect(screen.getByText(M('using_now'))).toBeTruthy()
     expect(screen.getByText(M('with_sharing'))).toBeTruthy()
+  })
+
+  it('shows a reading under 1 GB in MB, never as zero', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
+    vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(
+      footprint({ using_now_bytes: 42 * 1024 ** 2, with_sharing_bytes: 30 * 1024 ** 2 }) as never,
+    )
+
+    mount()
+    expect(await screen.findByText(M('mb_value', { value: '42' }), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.getByText(M('mb_value_approx', { value: '30' }))).toBeTruthy()
+  })
+
+  it('picks the unit by size, at the edges too', () => {
+    expect(memorySize(0)).toEqual({ value: 0, unit: 'mb' })
+    expect(memorySize(1)).toEqual({ value: 1, unit: 'mb' })
+    expect(memorySize(1023 * 1024 ** 2)).toEqual({ value: 1023, unit: 'mb' })
+    // Rounds to 1024 MB, so it reads as 1.0 GB.
+    expect(memorySize(GIB - 1)).toEqual({ value: 1, unit: 'gb' })
+    expect(memorySize(5.44 * GIB)).toEqual({ value: 5.4, unit: 'gb' })
   })
 
   it('hides the number row when the reading now is missing', async () => {

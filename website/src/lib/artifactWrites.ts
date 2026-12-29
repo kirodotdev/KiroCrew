@@ -20,6 +20,8 @@
  * both be outstanding, and the first to return must not clear the second's guard.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 const pending = new Map<string, number>()
 
 /** Record that a mutating request for `slug` has been issued. */
@@ -50,3 +52,4 @@ export function hasPendingArtifactWrite(slug: string): boolean {
 export function __resetArtifactWrites(): void {
   pending.clear()
 }
+registerModuleStateReset(__resetArtifactWrites)

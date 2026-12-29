@@ -41,7 +41,7 @@ REASON_LOGIN_REQUIRED = "login_required"
 #: clients match on it to fail closed rather than read the 403 as a decision.
 GATE_CLOSED_CODE = "lts_gate_closed"
 
-_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
 
 # How often the login watch checks, and how old the last read may be before a
 # check reads again. While closed it checks often, so a fresh sign-in reopens the
@@ -137,7 +137,7 @@ class LtsGate:
 
 
 def _checked(reason: str) -> str:
-    if not isinstance(reason, str) or not _REASON_RE.match(reason):
+    if not isinstance(reason, str) or not _REASON_RE.fullmatch(reason):
         raise ValueError(f"invalid LTS gate reason: {reason!r}")
     return reason
 

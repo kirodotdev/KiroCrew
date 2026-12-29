@@ -8,29 +8,29 @@ import {
 import { formatAnnotationDraft, formatAnnotationLine, formatAnnotationTargetLine } from '../utils/browserAnnotations.prompt'
 
 const item = (over: Partial<AnnotationItem> = {}): AnnotationItem => ({
-  id: 1, n: 1, note: 'too far right', ref: 'e12', tag: 'button', role: 'button', name: 'Save', text: 'Save',
+  id: 1, n: 1, note: 'too far right', ref: 'e12', tag: 'button', role: 'button', name: 'Save',
   selector: 'form > footer > button.primary', detached: false, ...over,
 })
 
 describe('describeAnnotationTarget / labels', () => {
   it('prefers the accessible name, falls back to visible text, truncates to LABEL_MAX', () => {
-    expect(annotationLabel({ name: 'Save', text: 'Save changes now' })).toBe('Save')
-    expect(annotationLabel({ name: '', text: '  Some   paragraph\n text ' })).toBe('Some paragraph text')
+    expect(annotationLabel({ name: 'Save' })).toBe('Save')
+    expect(annotationLabel({ name: '  Some   paragraph\n text ' })).toBe('Some paragraph text')
     const long = 'x'.repeat(50)
-    expect(annotationLabel({ name: long, text: '' })).toHaveLength(40)
-    expect(annotationLabel({ name: long, text: '' }).endsWith('…')).toBe(true)
-    expect(annotationLabel({ name: 'short', text: '' })).toBe('short')
-    expect(annotationLabel({ name: 'two\n  lines', text: '' })).toBe('two lines')
+    expect(annotationLabel({ name: long })).toHaveLength(40)
+    expect(annotationLabel({ name: long }).endsWith('…')).toBe(true)
+    expect(annotationLabel({ name: 'short' })).toBe('short')
+    expect(annotationLabel({ name: 'two\n  lines' })).toBe('two lines')
   })
 
   it('renders role (else tag) + quoted label -- the draft\'s vocabulary -- or the bare kind when the element has no words', () => {
-    expect(describeAnnotationTarget({ tag: 'button', role: 'button', name: 'Save', text: 'Save' })).toBe('button "Save"')
-    expect(describeAnnotationTarget({ tag: 'input', role: 'combobox', name: 'Search', text: '' })).toBe('combobox "Search"')
+    expect(describeAnnotationTarget({ tag: 'button', role: 'button', name: 'Save' })).toBe('button "Save"')
+    expect(describeAnnotationTarget({ tag: 'input', role: 'combobox', name: 'Search' })).toBe('combobox "Search"')
     // Opaque ARIA roles get a plain name for the user; unmapped roles pass through.
-    expect(describeAnnotationTarget({ tag: 'input', role: 'combobox', name: 'Search', text: '' }, { combobox: 'dropdown' })).toBe('dropdown "Search"')
-    expect(describeAnnotationTarget({ tag: 'a', role: 'link', name: 'Docs', text: 'Docs' }, { combobox: 'dropdown' })).toBe('link "Docs"')
-    expect(describeAnnotationTarget({ tag: 'p', role: '', name: '', text: 'Some paragraph text here.' })).toBe('p "Some paragraph text here."')
-    expect(describeAnnotationTarget({ tag: 'div', role: '', name: '', text: '' })).toBe('div')
+    expect(describeAnnotationTarget({ tag: 'input', role: 'combobox', name: 'Search' }, { combobox: 'dropdown' })).toBe('dropdown "Search"')
+    expect(describeAnnotationTarget({ tag: 'a', role: 'link', name: 'Docs' }, { combobox: 'dropdown' })).toBe('link "Docs"')
+    expect(describeAnnotationTarget({ tag: 'p', role: '', name: 'Some paragraph text here.' })).toBe('p "Some paragraph text here."')
+    expect(describeAnnotationTarget({ tag: 'div', role: '', name: '' })).toBe('div')
   })
 })
 
@@ -52,8 +52,8 @@ describe('annotation draft', () => {
 
   it('formats one fenced target line as ref: role "label" -- selector, falling back to the tag and omitting an unknown selector', () => {
     expect(formatAnnotationTargetLine(item())).toBe('e12: button "Save" -- form > footer > button.primary')
-    expect(formatAnnotationTargetLine(item({ role: '', tag: 'p', name: '', text: 'Body copy', selector: '' }))).toBe('e12: p "Body copy"')
-    expect(formatAnnotationTargetLine(item({ name: '', text: '' }))).toBe('e12: button -- form > footer > button.primary')
+    expect(formatAnnotationTargetLine(item({ role: '', tag: 'p', name: 'Body copy', selector: '' }))).toBe('e12: p "Body copy"')
+    expect(formatAnnotationTargetLine(item({ name: '' }))).toBe('e12: button -- form > footer > button.primary')
     expect(formatAnnotationTargetLine(item({ detached: true }))).toContain('(no longer on the page)')
   })
 

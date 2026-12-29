@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew.acp import client_transport
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_transport import (
     ADVERTISED_COMMAND_NAME_MAX_CHARS,
@@ -114,7 +117,9 @@ def _live(tmp_path, backend: str, advertised: list[dict], client: Any = None):
         client.capabilities = capabilities_for(backend)
         client.manual_compact_unsupported_backend = None
         client.is_process_alive.return_value = True
-        client.advertised_commands.return_value = bounded_commands("sop-session", advertised)
+        client.advertised_commands.return_value = bounded_commands(
+            "sop-session", advertised, prompts_only=backend == ACP_BACKEND_KAS
+        )
     sent: list[tuple[str, str]] = []
 
     def _recorder(channel: str):
@@ -285,21 +290,37 @@ class TestNearbyInputsKeepTheirPath:
         assert [ch for ch, _ in sent] == ["stream"], _shown(sent)
 
 
-def _advertising_frame() -> JsonRpcMessage:
+def _advertising_frame(commands: list[dict] | None = None) -> JsonRpcMessage:
     return JsonRpcMessage(
         method="session/update",
         params={
             "sessionId": "kas-session-1",
             "update": {
                 "sessionUpdate": "available_commands_update",
-                "availableCommands": [SOP_PROMPT, CUSTOM_AGENT],
+                "availableCommands": [SOP_PROMPT, CUSTOM_AGENT] if commands is None else commands,
             },
         },
     )
 
 
+def _kas_long_list() -> list[dict]:
+    """A list in the order KAS sends it: every custom agent, then every skill, then the
+    prompts. The counts are a live capture's (205 agents, 340 skills, 18 prompts); the
+    names are made up."""
+    rows = [
+        {"name": f"{kind}-{i}", "description": "", "_meta": {"kiro": {"type": kind}}}
+        for kind, count in (("custom-agent", 205), ("skill", 340))
+        for i in range(count)
+    ]
+    prompts = [
+        {**SOP_PROMPT, "name": name, "_meta": {"kiro": {"type": "prompt", "originalName": name}}}
+        for name in (f"prompt-{i}" for i in range(18))
+    ]
+    return rows + prompts
+
+
 def _kept_if_kas(backend: str) -> list[dict[str, str]]:
-    rows = bounded_commands("kas-session-1", [SOP_PROMPT, CUSTOM_AGENT])
+    rows = bounded_commands("kas-session-1", [SOP_PROMPT, CUSTOM_AGENT], prompts_only=True)
     return rows if backend == ACP_BACKEND_KAS else []
 
 
@@ -329,27 +350,24 @@ def _shared_handle(backend: str) -> AcpSessionHandle:
     return AcpSessionHandle("kas-session-1", asyncio.Queue(), runtime)
 
 
+async def _kas_client_after(commands: list[dict]) -> AcpClient:
+    """A per-chat KAS client that has read one ``available_commands_update`` of *commands*."""
+    message = _advertising_frame(commands)
+    frame = {"jsonrpc": "2.0", "method": message.method, "params": message.params}
+    client = AcpClient(acp_backend=ACP_BACKEND_KAS)
+    reader = asyncio.StreamReader()
+    reader.feed_data((json.dumps(frame) + "\n").encode())
+    client._process = SimpleNamespace(stdout=reader, returncode=None)
+    client._session_id = "kas-session-1"
+    assert await client._read_message() is not None
+    return client
+
+
 class TestKasKeepsWhatItAdvertised:
     @pytest.mark.asyncio
     async def test_a_kas_client_keeps_the_prompt_rows(self):
         """RED on main: only claude's list is kept, so a KAS chat has none to read."""
-        frame = {
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": "kas-session-1",
-                "update": {
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": [SOP_PROMPT, CUSTOM_AGENT],
-                },
-            },
-        }
-        client = AcpClient(acp_backend=ACP_BACKEND_KAS)
-        reader = asyncio.StreamReader()
-        reader.feed_data((json.dumps(frame) + "\n").encode())
-        client._process = SimpleNamespace(stdout=reader, returncode=None)
-        client._session_id = "kas-session-1"
-        assert await client._read_message() is not None
+        client = await _kas_client_after([SOP_PROMPT, CUSTOM_AGENT])
 
         assert "agent-sopcanary" in {row["name"] for row in client.advertised_commands()}
 
@@ -374,11 +392,9 @@ class TestKasKeepsWhatItAdvertised:
         assert handle._handle_update(frame) == []
 
         rows = AcpSessionProvider(handle, runtime).advertised_commands()
-        assert rows == bounded_commands("kas-session-1", [SOP_PROMPT, CUSTOM_AGENT])
-        assert {row["name"]: row.get("type") for row in rows} == {
-            "agent-sopcanary": "prompt",
-            "reviewer": None,
-        }
+        assert rows == _kept_if_kas(ACP_BACKEND_KAS)
+        # The slash gate reads nothing else, so the custom agent is not kept.
+        assert {row["name"]: row.get("type") for row in rows} == {"agent-sopcanary": "prompt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_KIRO], ids=["kas", "kiro"])
@@ -417,6 +433,44 @@ class TestKasKeepsWhatItAdvertised:
 
         assert sent == [("stream_command", SOP)], _shown(sent)
 
+    def test_a_handle_keeps_every_prompt_kas_lists_after_its_agents_and_skills(self, caplog):
+        """RED on main: the bound kept the first 256 rows, all custom agents and skills,
+        so none of the prompts KAS lists last was kept, and each update said 307 rows
+        were left out although the gate reads none of them."""
+        handle = _shared_handle(ACP_BACKEND_KAS)
+
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+            assert handle._handle_update(_advertising_frame(_kas_long_list())) == []
+
+        rows = _provider(handle).advertised_commands()
+        assert [(row["name"], row["type"]) for row in rows] == [
+            (f"prompt-{i}", "prompt") for i in range(18)
+        ]
+        assert _warned(caplog, {"kas-session-1"}) == []
+
+    @pytest.mark.asyncio
+    async def test_a_client_keeps_every_prompt_of_a_long_list_too(self):
+        """RED on main: as on the shared runtime's handle."""
+        client = await _kas_client_after(_kas_long_list())
+
+        assert [row["name"] for row in client.advertised_commands()] == [
+            f"prompt-{i}" for i in range(18)
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_last_prompt_of_a_long_list_runs_as_the_command(self, tmp_path):
+        """RED on main: the prompt fell past the bound, so ``/prompt-17`` went out as
+        text behind Crew's context."""
+        handle = _shared_handle(ACP_BACKEND_KAS)
+        handle._handle_update(_advertising_frame(_kas_long_list()))
+        provider = _provider(handle)
+        provider.is_process_alive = MagicMock(return_value=True)  # type: ignore[method-assign]
+        state, slot, sent = _live(tmp_path, ACP_BACKEND_KAS, [], client=provider)
+
+        await _run_chat(state, slot, "/prompt-17")
+
+        assert sent == [("stream_command", "/prompt-17")], _shown(sent)
+
     def test_a_name_another_row_shares_past_the_bound_is_no_prompt(self):
         """The clash is read over the whole list, not only the rows the bound keeps."""
         filler = [
@@ -430,6 +484,7 @@ class TestKasKeepsWhatItAdvertised:
         assert len(kept) == ADVERTISED_COMMANDS_MAX
         assert kept[0]["name"] == SOP_PROMPT["name"]
         assert "type" not in kept[0]
+        assert bounded_commands("kas-session-1", rows, prompts_only=True) == []
 
     def test_a_row_whose_name_is_not_text_is_skipped(self):
         rows = [{"name": ["agent-sopcanary"], "_meta": {"kiro": {"type": "skill"}}}, SOP_PROMPT]
@@ -447,3 +502,80 @@ class TestKasKeepsWhatItAdvertised:
         assert kept["original_name"] == "agent-sop:canary"
         assert kept_over["type"] == "prompt"
         assert "original_name" not in kept_over
+
+
+_OMISSION_LINE = re.compile(
+    r"session (?P<session>\S+) advertised (?P<count>\d+) command\(s\) "
+    r"(?:past the \d+ kept|with a name over \d+ characters);"
+)
+
+
+def _warned(caplog, sessions: set[str]) -> list[tuple[str, str]]:
+    """The session and count of each omission WARNING the bound logged for *sessions*,
+    in order. Any other record (another logger, or a warning a background worker logs
+    meanwhile) is not one."""
+    said = []
+    for record in caplog.records:
+        line = _OMISSION_LINE.match(record.getMessage())
+        if (
+            record.name == "kiro_crew.acp.client"
+            and record.levelno == logging.WARNING
+            and line is not None
+            and line["session"] in sessions
+        ):
+            said.append((line["session"], line["count"]))
+    return said
+
+
+class TestWhatTheBoundLeavesOutIsSaidOncePerSession:
+    """A session re-sends its list (KAS after each prompt's answer, claude after its
+    first prompt), and each update replaces the last."""
+
+    def test_a_resent_list_is_said_once_and_again_only_when_it_drops_more(self, caplog):
+        """RED on main: each update of the same list said it again."""
+
+        def rows(over: int) -> list[dict]:
+            return [{"name": f"c{i}"} for i in range(ADVERTISED_COMMANDS_MAX + over)]
+
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+            for session_id, over in (("s-1", 5), ("s-1", 5), ("s-1", 3), ("s-1", 7), ("s-2", 5)):
+                assert len(bounded_commands(session_id, rows(over))) == ADVERTISED_COMMANDS_MAX
+
+        assert _warned(caplog, {"s-1", "s-2"}) == [("s-1", "5"), ("s-1", "7"), ("s-2", "5")]
+
+    def test_an_overlong_name_is_said_once_per_session_too(self, caplog):
+        """RED on main: as above, for a name over its bound."""
+        rows = [{"name": "n" * (ADVERTISED_COMMAND_NAME_MAX_CHARS + 1)}, {"name": "short"}]
+
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+            for _ in range(3):
+                assert bounded_commands("s-1", rows) == [{"name": "short", "description": ""}]
+
+        assert _warned(caplog, {"s-1"}) == [("s-1", "1")]
+
+    def test_at_the_bound_a_growing_session_keeps_what_the_others_were_told(
+        self, caplog, monkeypatch
+    ):
+        """RED on e2335be59e4c: a larger drop at the bound cleared the whole memo, so
+        every other session's unchanged resend was said again. Now a held key is updated
+        in place, and only a new key evicts one entry, the oldest."""
+        monkeypatch.setattr(client_transport, "_SAID_OMITTED_MAX", 3)
+
+        def rows(over: int) -> list[dict]:
+            return [{"name": f"c{i}"} for i in range(ADVERTISED_COMMANDS_MAX + over)]
+
+        sends = [("s-1", 1), ("s-2", 1), ("s-3", 1), ("s-1", 2), ("s-2", 1), ("s-3", 1)]
+        # A new session at the bound evicts the oldest key (s-1) and nothing else.
+        sends += [("s-4", 1), ("s-3", 1), ("s-1", 2)]
+        with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+            for session_id, over in sends:
+                bounded_commands(session_id, rows(over))
+
+        assert _warned(caplog, {"s-1", "s-2", "s-3", "s-4"}) == [
+            ("s-1", "1"),
+            ("s-2", "1"),
+            ("s-3", "1"),
+            ("s-1", "2"),
+            ("s-4", "1"),
+            ("s-1", "2"),
+        ]

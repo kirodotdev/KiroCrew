@@ -95,6 +95,34 @@ class TestSessionRename:
             state.push_slot_title.assert_called_once_with("s1", "x" * 200, full=False)
 
     @pytest.mark.asyncio
+    async def test_rename_to_the_same_title_keeps_its_origin(self, tmp_path, monkeypatch):
+        """Saving the name a session already has is not a rename: an auto title
+        stays refreshable and no manual-rename row is written."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        rows: list = []
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_title.record_manual_rename",
+            lambda slot, old, **kw: rows.append((slot.key, old, kw)),
+        )
+        state = _make_state(tmp_path)
+        state.push_slot_title = MagicMock()
+        slot = state.get_or_create_slot("s1")
+        slot.title = "Auto Title"
+        slot._titled = True
+        slot._title_origin = "auto"
+        epoch = slot._title_epoch
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch("/api/chat/slots/s1/title", json={"title": " Auto Title "})
+            data = await resp.json()
+            assert resp.status == 200
+            assert data == {"ok": True, "title": "Auto Title"}
+        assert slot._title_origin == "auto"
+        assert slot._title_epoch == epoch
+        assert rows == []
+        state.push_slot_title.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_resumed_session_preserves_title(self, tmp_path, monkeypatch):
         """Resumed session should set _titled=True so auto-title doesn't overwrite."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)

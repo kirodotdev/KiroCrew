@@ -30,6 +30,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from kiro_crew.cron_service.identity import APP_CRON_CREATOR_PREFIX
+
 logger = logging.getLogger(__name__)
 
 TRIGGER_SCHEDULED = "scheduled"
@@ -114,6 +116,10 @@ def trigger_of(
 ) -> Optional[SessionTrigger]:
     """The trigger that started the session, or ``None`` for one a person (or nobody known) started."""
     created = str(created_by or "")
+    if created.startswith(APP_CRON_CREATOR_PREFIX):
+        # An app's job records its app and job name, not its id (`app_cron_creator`).
+        name = created[len(APP_CRON_CREATOR_PREFIX) :].partition("/")[2]
+        return SessionTrigger(TRIGGER_SCHEDULED, name=name[:_NAME_MAX])
     job_id = _cron_job_id(created) if created.startswith("cron:") else ""
     bare = _strip_dashboard(str(key or ""))
     if not job_id:

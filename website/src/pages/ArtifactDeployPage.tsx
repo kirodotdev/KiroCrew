@@ -16,6 +16,7 @@ import InfoTip from '../components/InfoTip'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { copyToClipboard, copyCode } from '../utils/clipboard'
 import { formatCost } from '../utils/formatCost'
+import { shlexQuote } from '../utils/posixQuote'
 
 import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
@@ -23,6 +24,7 @@ import { fmtNumber, fmtRelative } from '../i18n/format'
 import { ApiError, statusErrText, toApiError } from '../api/apiError'
 import { errMessage } from '../utils/thunkError'
 import { apiTransport } from '../api/apiTransport'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 const BASE = '/api/deploy'
 
 // Shared copy affordance for this page's three copy sites. `code` routes a
@@ -172,7 +174,11 @@ export default function ArtifactDeployPage() {
   const [npRole, setNpRole] = useState('')
   const [npCreate, setNpCreate] = useState(false)
 
-  const cfgQ = useQuery<{ cloudDeploymentEnabled?: boolean; reaperInstallScript?: string }>({
+  const cfgQ = useQuery<{
+    cloudDeploymentEnabled?: boolean
+    cloudDeploymentDisabledReason?: string
+    reaperInstallScript?: string
+  }>({
     queryKey: ['deploy-web', 'config'],
     queryFn: () => jget('/config'),
   })
@@ -266,6 +272,7 @@ export default function ArtifactDeployPage() {
     },
     onError: (e) => setFailure((errMessage(e) || i18nT('components.errorBoundary.something_went_wrong'))),
   })
+  const profilesHeld = useOwnerOnlyAction('saved_credentials.write')
   const setDefaultProfile = useMutation({
     mutationFn: (name: string) => jsend<{ error?: string }>(`/profiles/${encodeURIComponent(name)}`, { default: true }, 'PUT'),
     onSuccess: () => {
@@ -407,7 +414,7 @@ export default function ArtifactDeployPage() {
           uses the shared `Btn` primitive with no className of its own: the
           layout contract wants the primitive, and restyling one would add a site
           to the restyle ratchet, so the spacing lives on the wrapper. */}
-      <div className="mb-4">
+      <div className="mb-4 pl-rail-offset-0 pr-rail-offset-0">
         <Btn
           onClick={() => navigate('/artifacts')}
           aria-label={i18nT('pages.artifactDeployPage.back_to_artifacts')}
@@ -428,7 +435,9 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.cloud_deployment_disabled')}
           </CardTitle>
           <p style={{ fontSize: 13, color: 'var(--muted)', margin: 0 }}>
-            {i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
+            {deployCfg?.cloudDeploymentDisabledReason === 'native_windows'
+              ? i18nT('pages.artifactDeployPage.cloud_deployment_disabled_windows_detail')
+              : i18nT('pages.artifactDeployPage.cloud_deployment_disabled_detail')}
           </p>
         </Card>
       )}
@@ -513,7 +522,10 @@ export default function ArtifactDeployPage() {
               <b>{i18nT('pages.artifactDeployPage.4_optional_install_auto_cleanup')}</b>
               <div>{i18nT('pages.artifactDeployPage.auto_cleanup_explainer')}</div>
               <div style={{ marginTop: 6 }}>
-                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile || '<profile>'} --region ${npRegion || 'us-west-2'}`} />
+                {/* The script path arrives already shlex-quoted from the gateway; the
+                    profile and region are quoted here the same way, so a value with a
+                    space or `;` stays one argument when the line is pasted. */}
+                <CmdRow text={`${cleanupScriptPath} --profile ${defaultProfile ? shlexQuote(defaultProfile) : '<profile>'} --region ${shlexQuote(npRegion.trim() || 'us-west-2')}`} />
               </div>
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>
@@ -578,7 +590,7 @@ export default function ArtifactDeployPage() {
             {i18nT('pages.artifactDeployPage.aws_profiles_count', { count: profiles.length })} <InfoTip text={i18nT('pages.artifactDeployPage.aws_profiles_tip')} />
           </CardTitle>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <Btn aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
+            <Btn disabled={profilesHeld} aria-expanded={showNewProfile} onClick={() => setShowNewProfile((v) => !v)}><Plus size={12} /> {i18nT('pages.artifactDeployPage.new_profile')}</Btn>
             <SimpleSelect
               options={['static', 'fullstack']}
               value={policyTier}
@@ -616,6 +628,7 @@ export default function ArtifactDeployPage() {
                 <tr key={p.name} className="hover:bg-bg-hover transition-colors">
                   <td className="px-2.5 py-2 border-b border-border">
                     <Btn
+                      disabled={profilesHeld}
                       title={p.name === defaultProfile ? i18nT('pages.artifactDeployPage.default_profile') : i18nT('pages.artifactDeployPage.make_default')}
                       aria-label={p.name === defaultProfile
                         ? i18nT('pages.artifactDeployPage.is_the_default_profile', { name: p.name })
@@ -644,7 +657,7 @@ export default function ArtifactDeployPage() {
                         className="aria-disabled:opacity-30 aria-disabled:cursor-default"
                         onClick={() => { if (!verifying.has(p.name)) verify.mutate(p.name) }}
                       ><ShieldCheck size={11} /> {i18nT('pages.artifactDeployPage.verify')}</Btn>
-                      <Btn aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
+                      <Btn disabled={profilesHeld} aria-label={i18nT('pages.artifactDeployPage.remove_from_registry', { name: p.name })}
                         onClick={async () => {
                           if (await confirm({
                             title: i18nT('pages.artifactDeployPage.remove_profile_title'),
@@ -665,7 +678,7 @@ export default function ArtifactDeployPage() {
           <div style={{ marginTop: 10, fontSize: 12, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <span>{i18nT('pages.artifactDeployPage.found_in_your_aws_config')}</span>
             {availableProfiles.slice(0, 8).map((n) => (
-              <Btn key={n} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
+              <Btn key={n} disabled={profilesHeld} onClick={() => addProfile.mutate({ name: n, region: 'us-west-2' })}>
                 <Plus size={10} /> {n}
               </Btn>
             ))}

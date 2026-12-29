@@ -562,6 +562,12 @@ def read_file_pinned(
       symlink or not a regular file. That check is portable, so it holds where
       ``O_NOFOLLOW`` does not.
 
+    The ``lstat`` asks about the NAME, so the answer that decides is asked of the
+    descriptor: the open never waits (``O_NONBLOCK``) and what it returns is
+    ``fstat``-ed and refused unless it is a regular file. A FIFO renamed over the
+    name after the ``lstat`` is refused instead of parking the reader until a
+    writer appears, on both branches.
+
     Windows degrades exactly as the write does: the ``lstat`` refusal of a
     non-regular target is KEPT (the leg that stops a PLANTED name from being
     followed, which needs no race), ancestor pinning is LOST, and no supported
@@ -581,27 +587,50 @@ def read_file_pinned(
     # of host -- so pinning an UNRESOLVED parent refuses every legitimate read.)
     parent = os.path.realpath(target.parent)
     name = target.name
-    if not supports_pinned_walk():
-        # Degraded but not defeated: keep the floor the docstring promises.
-        st = lstat_by_name(target)
+    # O_NONBLOCK for the reason :func:`copy_file_pinned` gives: opening a FIFO for
+    # reading BLOCKS until a writer appears, and the look below asks about the name, so
+    # a FIFO renamed over the file after it parked this read in ``open`` for good. The
+    # ``fstat`` of the descriptor is the check that decides; the flag only guarantees it
+    # is reached. On a regular file it has no effect. O_BINARY keeps the by-name
+    # branch's bytes on Windows what ``open(..., "rb")`` returned.
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    not_regular = f"refusing to read {what}: {target} is not a regular file"
+
+    def _read(look: Callable[[], os.stat_result | None], open_it: Callable[[], int]) -> str:
+        st = look()
         if st is None:
             raise FileNotFoundError(f"{what} is not there: {target}")
         if not _stat.S_ISREG(st.st_mode):
-            raise refusal(f"refusing to read {what}: {target} is not a regular file")
-        with open(target, "rb") as handle:
-            return handle.read(max_bytes).decode("utf-8", errors="replace")
-    dir_fd = pin_parent(parent, what=what, refusal=refusal)
-    try:
-        st = stat_at(dir_fd, name)
-        if st is None:
-            raise FileNotFoundError(f"{what} is not there: {target}")
-        if not _stat.S_ISREG(st.st_mode):
-            raise refusal(f"refusing to read {what}: {target} is not a regular file")
-        fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
+            raise refusal(not_regular)
         try:
+            fd = open_it()
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            # A link or a socket swapped in after the look cannot be opened at all.
+            # Looking again only words the refusal: nothing is read either way.
+            now = look()
+            if now is not None and not _stat.S_ISREG(now.st_mode):
+                raise refusal(not_regular) from exc
+            raise
+        try:
+            if not _stat.S_ISREG(os.fstat(fd).st_mode):
+                raise refusal(not_regular)
             return os.read(fd, max_bytes).decode("utf-8", errors="replace")
         finally:
             os.close(fd)
+
+    if not supports_pinned_walk():
+        # Degraded but not defeated: keep the floor the docstring promises.
+        return _read(lambda: lstat_by_name(target), lambda: os.open(target, flags))
+    dir_fd = pin_parent(parent, what=what, refusal=refusal)
+    try:
+        return _read(lambda: stat_at(dir_fd, name), lambda: os.open(name, flags, dir_fd=dir_fd))
     finally:
         os.close(dir_fd)
 

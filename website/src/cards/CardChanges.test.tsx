@@ -246,17 +246,6 @@ describe('CardChanges', () => {
     expect(screen.getByText('run.py')).toBeTruthy()
   })
 
-  it('shows the "request tools" flag as off → on in plain words, with what it means', () => {
-    render(<CardChanges changes={[{ field: 'dynamic_capabilities', label: 'dynamic_capabilities', before: false, after: true }]} />)
-    const value = screen.getByTestId('change-card-value').textContent ?? ''
-    expect(value).toContain(L('tool_access_not_allowed'))
-    expect(value).toContain(L('tool_access_allowed'))
-    expect(value).not.toMatch(/true|false/)
-    expect(screen.getByText(L('field_dynamic_capabilities'))).toBeTruthy()
-    expect(screen.getByTestId('change-card-hint')).toHaveTextContent(L('dynamic_capabilities_hint'))
-    expect(L('field_dynamic_capabilities')).not.toMatch(/preview|dynamic/i)
-  })
-
   it("shows an import card's sender and what it leaves out in the reader's language", () => {
     render(<CardChanges changes={[
       { field: 'sender', label: 'From', after: 'Ana' },
@@ -407,6 +396,17 @@ describe('CardChanges: a capabilities card in plain words', () => {
     expect(line.textContent).toContain(L('addition_no_new_grants'))
     expect(line.textContent).toContain('io/gh')
     expect(screen.queryByTestId('change-card-details')).toBeNull()
+  })
+
+  it('names the MCP source a server was found in', () => {
+    render(
+      <CardChanges
+        changes={[{ label: 'gh', addition: { kind: 'server', name: 'gh', origin: 'registry', registry_id: 'gh', registry_name: 'Docker', auto_approve: [] } }]}
+      />,
+    )
+    const line = screen.getByTestId('change-card-addition').textContent
+    expect(line).toContain('Docker (gh)')
+    expect(line).not.toContain('the MCP registry')
   })
 
   it('says every tool runs without asking when the card grants the whole server', () => {
