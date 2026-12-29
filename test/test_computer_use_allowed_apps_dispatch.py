@@ -335,7 +335,7 @@ _BLOCKED = "'{app}' is a blocked target for computer use ({reason})."
 _PROMPT = AppRef(name="SecurityAgent", pid=5001, bundle_id="com.apple.SecurityAgent")
 _PROMPT_REASON = "it matches the built-in list of system sign-in and permission prompt programs"
 _TERMINAL = "com.apple.Terminal"
-_TERMINAL_REASON = "a terminal runs typed commands outside the agent's sandbox"
+_TERMINAL_REASON = "it matches the built-in list of terminal programs"
 _GHOSTTY = AppRef(name="Ghostty", pid=5002, bundle_id="com.mitchellh.ghostty", window_id=8805)
 
 

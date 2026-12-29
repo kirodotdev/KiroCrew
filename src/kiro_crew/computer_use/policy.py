@@ -171,7 +171,7 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # the row: a terminal run by an interpreter, an unlisted Flatpak id, a renamed
         # copy, a terminal inside another app (an IDE's panel), and one whose program
         # the driver cannot read (another account's on Linux, such as one under sudo).
-        reason="a terminal runs typed commands outside the agent's sandbox",
+        reason="it matches the built-in list of terminal programs",
         program_prefixes=(
             # macOS bundle ids
             "com.apple.Terminal",

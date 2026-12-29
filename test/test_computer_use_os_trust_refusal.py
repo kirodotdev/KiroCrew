@@ -165,7 +165,7 @@ def test_the_status_view_names_each_category_once_with_kiro_crew_first() -> None
 # ── Terminals ──
 
 _BLOCKED = "'{app}' is a blocked target for computer use ({reason})."
-_TERMINAL_REASON = "a terminal runs typed commands outside the agent's sandbox"
+_TERMINAL_REASON = "it matches the built-in list of terminal programs"
 _NOT_LISTED = "not in the operator's allowed-apps list"
 _MAC_TERMINAL = _mac("com.apple.Terminal", "Terminal")
 
