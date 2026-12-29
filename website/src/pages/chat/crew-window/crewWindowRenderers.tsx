@@ -21,6 +21,7 @@ import NoticeCard from '../NoticeCard'
 import { isProjectHooksNotice } from '../projectHooksNoticeMatch'
 import { formatTs, quoteMessageFor, renderAssistantBubble, type MessageRenderer } from '../../../app-sdk/messageRenderers'
 import UserMessage from '../UserMessage'
+import { resolveWakeCard } from '../RecoveryCard'
 import { renderUserContent } from '../ChatPageMessageContent'
 import { fmtMessageTimeFull } from '../messageTime'
 import { createTranscriptRenderers } from '../transcriptRenderers'
@@ -75,6 +76,7 @@ export function createCrewWindowRenderers(o: {
     {
       id: 'user',
       roles: ['user'],
+      match: m => resolveWakeCard(m) === null,
       // The local chat's bubble and hover row (Quote, Copy, and Edit & Resend
       // while it can rewind; More only for app actions). No copy link or pin:
       // each names a session or record on THIS machine.

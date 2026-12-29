@@ -1283,6 +1283,13 @@
       "owned_by": "Alguns arquivos do {{productName}} em {{home}} pertencem a {{owner}}, por isso o {{productName}} não consegue lê-los.",
       "unusable": "Alguns arquivos do {{productName}} em {{home}} não podem ser usados por esta conta, por isso o {{productName}} não consegue lê-los."
     },
+    "dataHomeNotSavingNotice": {
+      "title_disk_full": "Disco cheio: as novas mensagens não estão sendo salvas",
+      "title_quota": "Cota de disco atingida: as novas mensagens não estão sendo salvas",
+      "title_read_only": "A pasta de dados é somente leitura: as novas mensagens não estão sendo salvas",
+      "message_free_space": "Libere espaço no disco que contém a pasta de dados do {{productName}}. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar.",
+      "message_read_only": "Torne o disco que contém a pasta de dados do {{productName}} gravável de novo. Mantenha o {{productName}} em execução até este aviso sumir: as mensagens não salvas se perdem se ele parar."
+    },
     "mateWorkers": {
       "approvals_label": "Aprovações de ferramentas das sessões deste Bot: {{n}}",
       "trust": "Confiar nesta sessão",
@@ -3902,6 +3909,7 @@
       "agent_restart_required_detail": "O {{name}} está instalado no host do gateway. Toque em Verificar novamente para detectá-lo. Se esta linha continuar, reinicie o {{productName}} nesse host.",
       "agent_unverified_detail": "O {{productName}} não conseguiu confirmar que o {{name}} está instalado. Pressione Verificar novamente para confirmar a instalação antes de usar este agente. A configuração continua aberta até que o agente escolhido esteja pronto. Você pode trocar de agente aqui ou, mais tarde, em Configurações > Harness do agente.",
       "agent_ready_to_use": "O {{name}} está instalado e pronto para uso.",
+      "agent_version_unreadable_detail": "O {{name}} está instalado, mas o {{productName}} não consegue ler a versão dele aqui. O {{productName}} só funciona com a versão {{version}}. Com outra, a primeira mensagem é recusada.",
       "sandbox_blocked_agent_detail": "O {{productName}} executa o {{name}} dentro de um sandbox que mantém suas credenciais fora do alcance dele. Este host não consegue fornecer esse sandbox agora, então o {{name}} continua indisponível até que consiga.",
       "sandbox_windows_agent_detail": "O {{productName}} executa o {{name}} dentro de um sandbox que mantém suas credenciais fora do alcance dele. O {{productName}} não consegue criar esse sandbox para o {{name}} no Windows nativo, então o {{name}} não funciona aqui. Escolha aqui um agente que funcione no Windows, ou execute o {{productName}} no WSL, no Linux ou no macOS para usar o {{name}}.",
       "workload_pod_no_sandbox": "Este host não consegue criar um sandbox, como num pod Restricted do Kubernetes. Para que o contêiner seja o único limite, defina isto e reinicie o {{productName}}.",
@@ -4398,7 +4406,13 @@
         "cron_deny_refused_body": "A regra {{rule}} recusou: {{command}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_refused_body_about": "A regra {{rule}} recusou: {{command}}. Sobre esta regra: {{about}}. Esta regra não pode ser permitida para um job.",
         "cron_deny_allow_once_action": "Permitir uma vez e executar de novo",
-        "cron_deny_review_action": "Revisar no job"
+        "cron_deny_review_action": "Revisar no job",
+        "wake_waits_title": "Uma ativação aguarda em uma conversa fechada",
+        "wake_waits_named_title": "Uma ativação aguarda em “{{chat}}”",
+        "wake_waits_body": "“{{text}}” estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_waits_event_body": "Estava prevista para {{due}}. Ela chega quando você abrir a conversa.",
+        "wake_chat_deleted_title": "Ativação de uma conversa excluída",
+        "wake_chat_deleted_body": "“{{text}}” estava prevista para {{due}}. A conversa foi excluída, então ela não pode chegar."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",
@@ -5133,7 +5147,8 @@
       "run": "Executar",
       "run_anyway": "Executar mesmo assim",
       "title": "Executar no terminal",
-      "title_copy": "Copiar para o terminal"
+      "title_copy": "Copiar para o terminal",
+      "written_for_linux_or_macos": "Este bloco foi escrito para Linux ou macOS. Um terminal do Windows pode executá-lo de outra forma."
     },
     "scheduleTemplateGallery": {
       "subtitle": "Comece a partir de um agendamento pronto — você revisa e salva antes de qualquer execução.",
@@ -5941,7 +5956,8 @@
       "update_available": "Atualização disponível",
       "update_ready": "Atualização pronta",
       "update_when_i_restart": "Atualizar quando eu reiniciar",
-      "installing": "Instalando a atualização…"
+      "installing": "Instalando a atualização…",
+      "did_not_install": "A atualização não foi instalada"
     },
     "voiceDictationPanel": {
       "esc_to_cancel_click_mic_to_finish": "Esc para cancelar, clique no microfone para terminar",
@@ -8681,7 +8697,7 @@
       "close": "Fechar",
       "confirm_uninstall": "Confirmar desinstalação",
       "copy_command": "Copiar comando",
-      "cron_yes": "Cron: sim",
+      "cron_yes": "Executar em horários programados",
       "desktop_app_hint": "Dá para ativar por aqui, mas a janela própria do app precisa do app de desktop do {{productName}}.",
       "details": "Detalhes",
       "disable": "Desativar",
@@ -8728,7 +8744,7 @@
       "memory_value": "Memória: {{value}}",
       "memory_yes": "Memória: sim",
       "min_product_version": "{{productName}} mín.: v{{version}}",
-      "network_yes": "Rede: sim",
+      "network_yes": "Usar a rede",
       "hidden_sessions_desc": "Os chats que ele cria como chats privados próprios ficam fora da sua barra lateral e da lista de sessões; abra-os pela página do app. Os outros chats dele continuam listados sob o app. Aprovações e perguntas dos chats ocultos continuam chegando até você.",
       "next": "Próximo",
       "once_launched_the_app_will_automatically_connect": "Depois de iniciado, o app se conectará automaticamente a esta instância do {{productName}} e aparecerá em Apps.",
@@ -8757,7 +8773,7 @@
       "screenshots": "Capturas de tela",
       "self_managed": "Autogerenciado",
       "starting_install": "Iniciando a instalação…",
-      "storage_yes": "Armazenamento: sim",
+      "storage_yes": "Guardar dados próprios",
       "sync": "Sincronizar",
       "sync_app_from_its_source_directory": "Sincronizar o app a partir do seu diretório de origem",
       "trust_repository_and_update": "Confiar no repositório e atualizar",
@@ -10203,7 +10219,8 @@
         "tool_call_blocked": "Chamada de ferramenta bloqueada",
         "tool_stopped_responding": "A ferramenta parou de responder",
         "turn_interrupted": "Turno interrompido",
-        "turn_stalled": "Turno travado"
+        "turn_stalled": "Turno travado",
+        "wake_up": "Ativação agendada"
       },
       "sessionColorPicker": {
         "change_your_color_palette_in_display_settings": "Altere sua paleta de cores nas configurações de Exibição",
